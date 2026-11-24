@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   watch:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -17,6 +18,7 @@ jobs:
       deployments: read
     env:
       PROD_HEALTH_HOST: ${{ vars.PROD_HEALTH_HOST || format('{0}.togethercommunity.app', vars.SMOKE_TENANT || 'acme') }}
+      MAIN_WATCHDOG_ACKNOWLEDGED_SHA: ${{ vars.MAIN_WATCHDOG_ACKNOWLEDGED_SHA }}
     defaults:
       run:
         working-directory: app
@@ -35,9 +37,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/main-watchdog.ts
+      - name: Fail the run without paging when nothing could be measured
+        if: steps.watch.outputs.outcome == 'unmeasured'
+        timeout-minutes: 1
+        env:
+          REASON: ${{ steps.watch.outputs.reason }}
+        run: |
+          echo "::error::$REASON"
+          exit 1
       - name: Gate the alert on a state change
         id: alert
-        if: steps.watch.outputs.outcome != 'pending'
+        if: (steps.watch.outputs.outcome == 'failing' || steps.watch.outputs.outcome == 'green')
         timeout-minutes: 5
         uses: ./.github/actions/alert-gate
         with:
@@ -47,7 +57,7 @@ jobs:
           checks: ${{ steps.watch.outputs.checks }}
           github-token: ${{ github.token }}
       - name: Send an SMS alert
-        if: steps.alert.outputs.should_page == 'true'
+        if: (steps.watch.outputs.outcome == 'failing' || steps.watch.outputs.outcome == 'green') && steps.alert.outputs.should_page == 'true'
         timeout-minutes: 3
         uses: ./.github/actions/alert-sms
         with:
@@ -56,16 +66,16 @@ jobs:
           aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
           phone-number: ${{ secrets.ALERT_SMS_PHONE }}
       - name: Send a recovery SMS
-        if: steps.alert.outputs.recovered == 'true'
+        if: (steps.watch.outputs.outcome == 'failing' || steps.watch.outputs.outcome == 'green') && steps.alert.outputs.recovered == 'true'
         timeout-minutes: 3
         uses: ./.github/actions/alert-sms
         with:
-          message: 'Together main watchdog RECOVERED: every measured check on the head of main is green'
+          message: 'Together main watchdog RECOVERED: the head of main has a ci push run or an acknowledgement, and production serves it'
           aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
           phone-number: ${{ secrets.ALERT_SMS_PHONE }}
-      - name: Fail the run on a failing or unmeasured check
-        if: steps.watch.outputs.failing != ''
+      - name: Fail the run on a failing delivery
+        if: steps.watch.outputs.outcome == 'failing'
         timeout-minutes: 1
         env:
           REASON: ${{ steps.watch.outputs.reason }}

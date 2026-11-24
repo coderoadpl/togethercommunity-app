@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { unmeasuredVerdict, watchdogOutputs } from '../scripts/main-watchdog.js';
+import { READ_DEADLINE_MS, unmeasuredVerdict, watchdogOutputs } from '../scripts/main-watchdog.js';
 
 const stepSchema = z.object({
   name: z.string().optional(),
@@ -19,6 +19,7 @@ const stepSchema = z.object({
 }).strict();
 
 const jobSchema = z.object({
+  if: z.string().optional(),
   'runs-on': z.string(),
   'timeout-minutes': z.number(),
   permissions: z.record(z.string()),
@@ -51,6 +52,7 @@ const step = (id: string) => {
   return found;
 };
 const alerts = steps.filter((entry) => entry.uses === './.github/actions/alert-sms');
+const GATED = "(steps.watch.outputs.outcome == 'failing' || steps.watch.outputs.outcome == 'green')";
 const pinned = /^[^@]+@[0-9a-f]{40}$/;
 
 describe('main-watchdog workflow', () => {
@@ -106,12 +108,24 @@ describe('main-watchdog workflow', () => {
     }
   });
 
-  it('hands every measured run to the alert gate under its own monitor name', () => {
+  it('runs only on main, so no other ref executes its code with the SMS secrets or writes the gate state', () => {
+    expect(job.if).toBe("github.ref == 'refs/heads/main'");
+  });
+
+  it('passes the owner acknowledgement variable to the script', () => {
+    expect(job.env?.['MAIN_WATCHDOG_ACKNOWLEDGED_SHA']).toBe('${{ vars.MAIN_WATCHDOG_ACKNOWLEDGED_SHA }}');
+  });
+
+  it('ends every read clearly before the measuring step times out', () => {
+    expect((step('watch')['timeout-minutes'] ?? 0) * 60_000 - READ_DEADLINE_MS).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it('hands only failing and green runs to the alert gate under its own monitor name', () => {
     const gate = step('alert');
 
     expect(steps.filter((entry) => entry.uses === './.github/actions/alert-gate')).toHaveLength(1);
     expect(gate.uses).toBe('./.github/actions/alert-gate');
-    expect(gate.if).toBe("steps.watch.outputs.outcome != 'pending'");
+    expect(gate.if).toBe(GATED);
     expect(gate.with).toEqual({
       monitor: 'main-watchdog.yml',
       environment: 'production',
@@ -121,15 +135,15 @@ describe('main-watchdog workflow', () => {
     });
   });
 
-  it('pages and announces recovery only on the gate, with the credentials prod-health uses', () => {
+  it('pages and announces recovery only for failing and green runs, on the gate, with the credentials prod-health uses', () => {
     const credentials = (entry: z.infer<typeof stepSchema>) =>
       ['aws-access-key-id', 'aws-secret-access-key', 'phone-number'].map((input) => entry.with?.[input]);
     const healthAlerts = Object.values(healthWorkflow.jobs).flatMap((entry) => entry.steps)
       .filter((entry) => entry.uses === './.github/actions/alert-sms');
 
     expect(alerts.map((entry) => entry.if)).toEqual([
-      "steps.alert.outputs.should_page == 'true'",
-      "steps.alert.outputs.recovered == 'true'",
+      `${GATED} && steps.alert.outputs.should_page == 'true'`,
+      `${GATED} && steps.alert.outputs.recovered == 'true'`,
     ]);
     expect(String(alerts[0]?.with?.['message'])).toBe('Together main watchdog FAILED: ${{ steps.watch.outputs.reason }}');
     expect(String(alerts[1]?.with?.['message'])).toContain('RECOVERED');
@@ -138,11 +152,31 @@ describe('main-watchdog workflow', () => {
     }
   });
 
-  it('fails the run last whenever a check fails or nothing could be measured', () => {
+  it('fails an unmeasured run red but silent, before the gate and the SMS steps', () => {
+    const unmeasured = steps.filter((entry) => entry.if === "steps.watch.outputs.outcome == 'unmeasured'");
+    const index = steps.findIndex((entry) => entry === unmeasured[0]);
+
+    expect(unmeasured).toHaveLength(1);
+    expect(unmeasured[0]?.uses).toBeUndefined();
+    expect(unmeasured[0]?.run).toContain('echo "::error::$REASON"');
+    expect(unmeasured[0]?.run).toContain('exit 1');
+    expect(index).toBe(steps.findIndex((entry) => entry.id === 'watch') + 1);
+    for (const entry of steps.slice(index + 1)) expect(entry.if ?? '').not.toContain('always()');
+  });
+
+  it('fails the run last when the delivery check fails', () => {
     const last = steps.at(-1);
 
-    expect(last?.if).toBe("steps.watch.outputs.failing != ''");
+    expect(last?.if).toBe("steps.watch.outputs.outcome == 'failing'");
+    expect(last?.run).toContain('echo "::error::$REASON"');
     expect(last?.run).toContain('exit 1');
+  });
+
+  it('reads no deployment status in the script', () => {
+    const source = readFileSync(join(import.meta.dirname, '..', 'scripts', 'main-watchdog.ts'), 'utf8');
+
+    expect(source).toContain('/deployments?sha=');
+    expect(source).not.toMatch(/statuses/);
   });
 
   it('reads only outputs the script writes', () => {

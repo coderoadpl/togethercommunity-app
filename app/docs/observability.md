@@ -299,6 +299,7 @@ synthetic demo tenant instead of the deployment that matters.
 | --- | --- | --- |
 | `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
+| `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked on `deployment` events and on a dispatch that leaves `base_url` empty. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
@@ -314,40 +315,57 @@ records without delivering its push event: no workflow starts, so `ci` never
 creates the release tag, and the hosting provider builds nothing while
 production keeps serving the previous release. It runs every ten minutes (at
 minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
-install (`app/scripts/main-watchdog.ts`). It reads the head commit of `main`,
-the `ci` runs and the `Production` deployment records for that commit, and the
-`sha` that `/api/health` on `PROD_HEALTH_HOST` reports.
+install (`app/scripts/main-watchdog.ts`). The job runs only on `main`, so a
+manual run from another ref never executes that ref's code with the SMS secrets
+or writes the alert gate's state.
 
-| Check | Grace after the commit time | Fails when |
+It hands the alert gate one check, `main-delivery`, with two parts that appear
+only in the reason text:
+
+| Part | Judged from | Passes when |
 | --- | --- | --- |
-| `main-ci-run` | 10 minutes | No `ci` run with event `push` on `main` exists for the head commit. A run in any status counts: a red run belongs to CI, a missing one means no release tag. |
-| `main-deployment` | 20 minutes | Production does not serve the head commit and no production deployment of it is queued or in progress. |
+| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (a red run belongs to CI; a missing one means no release tag), or the owner acknowledged the head commit (below). |
+| deployment | 30 minutes after the commit time | `/api/health` on `PROD_HEALTH_HOST` reports the head commit as its `sha`. |
 
-The health endpoint's commit is the evidence for `main-deployment`; the
-deployment record only stands in while a deployment is building or while the
-health endpoint cannot be read, when a successful record passes the check.
-Every `main` commit is built (`app/vercel.json` has no ignored-build command),
-so no commit is exempt. The 20 minutes cover the build's own bound on waiting
-for a parallel invocation (`app/scripts/vercel-build-policy.ts`) and the 15
-minutes the staging smoke allows for a pushed commit to be served; with the
-ten-minute schedule a missing deployment is reported 20 to 30 minutes after the
+The health endpoint's commit is the only deployment evidence. The `Production`
+deployment records for the head are read as one list only to say in the reason
+how many exist; a record never passes the part. Every `main` commit is built
+(`app/vercel.json` has no ignored-build command), so no commit is exempt. The
+30 minutes cover the build's own wait of up to 20 minutes for a parallel build
+(`app/scripts/vercel-build-policy.ts`) plus the build itself; with the
+ten-minute schedule a missing deployment is reported 30 to 40 minutes after the
 merge.
 
-Inside its grace period a check is `pending` and stays out of the run's check
-inventory; a run that measured nothing skips the alert gate, so it neither arms
-nor recovers the monitor. A failed GitHub API read (retried once on a server or
-network error) reports `github-api`, outside the inventory, with
-`outcome=unmeasured`: the run fails and the gate treats it as a monitor that
-could not measure, never as a missing run or deployment. An unreachable health
-endpoint is evidence for `main-deployment`, not an API failure.
+Each run ends in one outcome:
+
+| Outcome | When | Alert gate and SMS | Run |
+| --- | --- | --- | --- |
+| `failing` | At least one part is past its grace and fails. | Yes | Red |
+| `green` | Both parts are past their grace and pass. | Yes | Green |
+| `pending` | No part fails and at least one is not measured: inside its grace, or the health endpoint could not be read. | No | Green |
+| `unmeasured` | A GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait), or all reads together ran past their two-minute deadline. | No | Red, silent |
+
+Only `failing` and `green` reach the gate. Because the gate sees one check, an
+incident is one stable failing set: it pages once, and fixing one part while the
+other still fails sends nothing; the `RECOVERED` SMS follows the first green
+run. An `unmeasured` run fails with an `::error::` and sends no SMS: a GitHub
+API blip never pages, and it leaves the gate's recorded state untouched. A
+`pending` run neither arms nor recovers the monitor. The production host never
+appears in the reason, the outputs, the summary or the SMS.
+
+Nothing can produce a `ci` push run for an old head until the next push to
+`main`, so the owner can acknowledge one: the repository variable
+`MAIN_WATCHDOG_ACKNOWLEDGED_SHA` set to the full head commit makes the ci run
+part pass with the reason "acknowledged by the owner". It never affects the
+deployment part, and a value for any other commit changes nothing.
 
 The monitor pages through the alert gate as `main-watchdog.yml` on
-`production`. It starts observe-only, and the first run whose measured checks
-are all green arms it. Scheduled workflows run from the default branch, so the
-watchdog, and its manual dispatch, start working only once this workflow
-reaches `main` with a promotion; when that promotion is built and deployed
-normally, its first run after the grace periods arms the monitor. Recovery
-steps are in [promotion.md](promotion.md#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+`production`. It starts observe-only, and the first green run arms it.
+Scheduled workflows run from the default branch, so the watchdog, and its
+manual dispatch, start working only once this workflow reaches `main` with a
+promotion; when that promotion is built and deployed normally, its first run
+after the grace periods arms the monitor. Recovery steps are in
+[promotion.md](promotion.md#recovery-the-merge-commit-is-on-main-but-nothing-ran).
 
 ## Staging smoke
 

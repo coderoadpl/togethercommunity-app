@@ -27,7 +27,10 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge. Then clear the freeze:
+6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
+   commit, follow
+   [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   Then clear the freeze:
 
    ```bash
    gh variable set STAGING_FREEZE --body false
@@ -51,6 +54,40 @@ Production is promoted through a pull request from `staging` to `main`.
    before this workflow file has been promoted to `main`, the only ways to
    refresh the check on open pull requests are `gh run rerun` or pushing a new
    commit to the pull request branch.
+
+## Recovery: the merge commit is on `main` but nothing ran
+
+GitHub can create the merge commit and still deliver no push event, for example
+when the merge request itself answers with a server error. No workflow starts
+and the hosting provider builds nothing; `main-watchdog` reports `main-ci-run`
+and, after 20 minutes, `main-deployment`.
+
+1. Confirm on the commit page
+   (`https://github.com/<owner>/<repo>/commit/<commit>`) that the merge commit
+   has no checks and no deployment, or from the command line:
+
+   ```bash
+   gh run list --commit <commit>
+   gh api "repos/{owner}/{repo}/deployments?sha=<commit>&environment=Production"
+   ```
+
+   No run with event `push` and an empty list confirm it.
+
+2. The owner creates a production deployment of that commit in the hosting
+   provider's dashboard. Agents hold no hosting access.
+
+3. Once production serves the commit, smoke it explicitly:
+
+   ```bash
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   ```
+
+What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
+`ci` run on `main` and its release tag are not produced until the next push to
+`main`, and `main-watchdog` keeps reporting `main-ci-run` until then. That
+release number is never tagged: the next promotion derives the next minor
+version, because the untagged promotion still counts, and its changelog starts
+at the last existing tag, so it lists both promotions.
 
 ## Promotion Guard
 

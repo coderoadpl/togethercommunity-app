@@ -1,13 +1,14 @@
 # Observability
 
-Production is watched by three independent layers. Each one answers a different
-question and none of them depends on the other two.
+Production is watched by four independent layers. Each one answers a different
+question and none of them depends on the others.
 
 | Layer | Surface | Question |
 | --- | --- | --- |
 | Liveness and readiness | `/api/health/live`, `/api/health/ready`, `/api/health` | Does the process answer and is its schema current? |
 | Deep health | `/api/health/deep` | Does every tenant still parse, load and sign? |
 | Post-deploy smoke | `.github/workflows/prod-smoke.yml` | Can a real member sign in and play a lesson on the deployed commit? |
+| Main watchdog | `.github/workflows/main-watchdog.yml` | Did the head of `main` start its CI run and reach production? |
 
 ## Alerting doctrine
 
@@ -15,7 +16,8 @@ An SMS wakes a person up. A monitor that pages for something the owner cannot
 act on — a check that has never worked here, a failure already known and being
 worked on — teaches the owner to ignore the channel, and the next real outage
 arrives on a phone nobody reads. So paging is governed by one rule set, applied
-identically by `prod-health.yml`, `prod-smoke.yml` and `staging-smoke.yml`:
+identically by `prod-health.yml`, `prod-smoke.yml`, `staging-smoke.yml` and
+`main-watchdog.yml`:
 
 1. **Observe-only until green.** Every monitor that can page starts silent on an
    environment it has never been green on. It writes its verdict to the job
@@ -63,7 +65,7 @@ The decision itself is `app/scripts/alert-gate.ts` — a pure function with no
 dependencies, run by the composite action under Node's own type stripping and
 unit-tested in `app/scripts/alert-gate.test.ts`. The workflow wiring is asserted
 in `app/config-regression/alert-gate-action.test.ts`, which fails when any SMS
-step in the three monitors is conditioned on anything other than the gate.
+step in the monitors is conditioned on anything other than the gate.
 
 Because the state starts empty, the first run of each monitor after this doctrine
 landed is observe-only, and the monitor arms itself on its next green run.
@@ -274,9 +276,9 @@ Settings → Secrets and variables → Actions → repository secrets:
 
 | Secret | Used by | Purpose |
 | --- | --- | --- |
-| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke | IAM user allowed to `sns:Publish` only. |
-| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke | Its secret key. |
-| `ALERT_SMS_PHONE` | prod-health, prod-smoke | On-call number in E.164 form. |
+| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke, main-watchdog | IAM user allowed to `sns:Publish` only. |
+| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke, main-watchdog | Its secret key. |
+| `ALERT_SMS_PHONE` | prod-health, prod-smoke, main-watchdog | On-call number in E.164 form. |
 | `SMOKE_MEMBER_EMAIL` | prod-smoke | Optional override; defaults to `kontakt+smoke-member@togethercommunity.app`. Absent (with no default) → member checks skipped. |
 | `SMOKE_MEMBER_PASSWORD` | prod-smoke | Password the smoke member is seeded with **and** signed in with. Must equal the deployment's `SMOKE_MEMBER_PASSWORD` environment variable. Set exactly one of the pair and the smoke fails. |
 | `OPERATOR_SECRET_PRODUCTION` | prod-smoke | Operator secret for `POST /api/internal/reseed-acme`; must equal the production deployment's `OPERATOR_SECRET`. Falls back to the deprecated `PROD_OPERATOR_SECRET` repository secret. Absent → the reseed step prints a notice and is skipped. Sent only to the tenant host, so a dispatch against another host skips the reseed instead of leaking the secret to it. |
@@ -295,8 +297,8 @@ synthetic demo tenant instead of the deployment that matters.
 
 | Variable | Used by | Fallback when unset |
 | --- | --- | --- |
-| `SMOKE_TENANT` | prod-health, prod-smoke | `acme` — the tenant slug the production smoke variables build their default host from. |
-| `PROD_HEALTH_HOST` | prod-health | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
+| `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
+| `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked on `deployment` events and on a dispatch that leaves `base_url` empty. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
@@ -304,6 +306,48 @@ synthetic demo tenant instead of the deployment that matters.
 Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
 the route rebuilds `tenant-acme` only, and wiping it would serve no run that
 checks something else.
+
+## Main watchdog
+
+`.github/workflows/main-watchdog.yml` catches a merge into `main` that GitHub
+records without delivering its push event: no workflow starts, so `ci` never
+creates the release tag, and the hosting provider builds nothing while
+production keeps serving the previous release. It runs every ten minutes (at
+minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
+install (`app/scripts/main-watchdog.ts`). It reads the head commit of `main`,
+the `ci` runs and the `Production` deployment records for that commit, and the
+`sha` that `/api/health` on `PROD_HEALTH_HOST` reports.
+
+| Check | Grace after the commit time | Fails when |
+| --- | --- | --- |
+| `main-ci-run` | 10 minutes | No `ci` run with event `push` on `main` exists for the head commit. A run in any status counts: a red run belongs to CI, a missing one means no release tag. |
+| `main-deployment` | 20 minutes | Production does not serve the head commit and no production deployment of it is queued or in progress. |
+
+The health endpoint's commit is the evidence for `main-deployment`; the
+deployment record only stands in while a deployment is building or while the
+health endpoint cannot be read, when a successful record passes the check.
+Every `main` commit is built (`app/vercel.json` has no ignored-build command),
+so no commit is exempt. The 20 minutes cover the build's own bound on waiting
+for a parallel invocation (`app/scripts/vercel-build-policy.ts`) and the 15
+minutes the staging smoke allows for a pushed commit to be served; with the
+ten-minute schedule a missing deployment is reported 20 to 30 minutes after the
+merge.
+
+Inside its grace period a check is `pending` and stays out of the run's check
+inventory; a run that measured nothing skips the alert gate, so it neither arms
+nor recovers the monitor. A failed GitHub API read (retried once on a server or
+network error) reports `github-api`, outside the inventory, with
+`outcome=unmeasured`: the run fails and the gate treats it as a monitor that
+could not measure, never as a missing run or deployment. An unreachable health
+endpoint is evidence for `main-deployment`, not an API failure.
+
+The monitor pages through the alert gate as `main-watchdog.yml` on
+`production`. It starts observe-only, and the first run whose measured checks
+are all green arms it. Scheduled workflows run from the default branch, so the
+watchdog, and its manual dispatch, start working only once this workflow
+reaches `main` with a promotion; when that promotion is built and deployed
+normally, its first run after the grace periods arms the monitor. Recovery
+steps are in [promotion.md](promotion.md#recovery-the-merge-commit-is-on-main-but-nothing-ran).
 
 ## Staging smoke
 

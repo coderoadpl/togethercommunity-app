@@ -26,7 +26,7 @@ const actionSchema = z.object({
 
 const workflowSchema = z.object({
   permissions: z.record(z.string()),
-  jobs: z.record(z.object({ steps: z.array(stepSchema) })),
+  jobs: z.record(z.object({ permissions: z.record(z.string()).optional(), steps: z.array(stepSchema) })),
 });
 
 const action = actionSchema.parse(parse(read('actions', 'alert-gate', 'action.yml')));
@@ -35,15 +35,18 @@ const MONITORS = [
   { workflow: 'prod-health.yml', environment: 'production' },
   { workflow: 'prod-smoke.yml', environment: 'production' },
   { workflow: 'staging-smoke.yml', environment: 'staging' },
+  { workflow: 'main-watchdog.yml', environment: 'production' },
 ] as const;
 
 const monitors = MONITORS.map(({ workflow, environment }) => {
   const parsed = workflowSchema.parse(parse(read('workflows', workflow)));
   const steps = Object.values(parsed.jobs).flatMap((job) => job.steps);
+  const gateJobs = Object.values(parsed.jobs)
+    .filter((job) => job.steps.some((step) => step.uses === './.github/actions/alert-gate'));
   return {
     workflow,
     environment,
-    permissions: parsed.permissions,
+    gateJobPermissions: gateJobs.map((job) => job.permissions ?? parsed.permissions),
     steps,
     gates: steps.filter((step) => step.uses === './.github/actions/alert-gate'),
     alerts: steps.filter((step) => step.uses === './.github/actions/alert-sms'),
@@ -80,7 +83,7 @@ describe('alert-gate composite action', () => {
       environment: monitor.environment,
       'github-token': '${{ github.token }}',
     });
-    expect(monitor.permissions['actions']).toBe('read');
+    expect(monitor.gateJobPermissions.map((permissions) => permissions['actions'])).toEqual(['read']);
 
     for (const alert of monitor.alerts) {
       expect(alert.if ?? '')

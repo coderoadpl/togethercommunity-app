@@ -20,6 +20,11 @@ const cases = [
     },
   },
   {
+    file: 'main-watchdog.yml',
+    defaults: {},
+    jobs: { watch: { contents: 'read', actions: 'read', deployments: 'read' } },
+  },
+  {
     file: 'promotion-guard.yml',
     defaults: { contents: 'read' },
     jobs: { 'promotion-guard': { contents: 'read', 'pull-requests': 'write', actions: 'read' } },

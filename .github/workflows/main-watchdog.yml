@@ -1,0 +1,74 @@
+name: main-watchdog
+on:
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: main-watchdog
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    env:
+      PROD_HEALTH_HOST: ${{ vars.PROD_HEALTH_HOST || format('{0}.togethercommunity.app', vars.SMOKE_TENANT || 'acme') }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        timeout-minutes: 3
+        with:
+          node-version: 24
+      - name: Check that main was built, tagged and deployed
+        id: watch
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/main-watchdog.ts
+      - name: Gate the alert on a state change
+        id: alert
+        if: steps.watch.outputs.outcome != 'pending'
+        timeout-minutes: 5
+        uses: ./.github/actions/alert-gate
+        with:
+          monitor: main-watchdog.yml
+          environment: production
+          failing: ${{ steps.watch.outputs.failing }}
+          checks: ${{ steps.watch.outputs.checks }}
+          github-token: ${{ github.token }}
+      - name: Send an SMS alert
+        if: steps.alert.outputs.should_page == 'true'
+        timeout-minutes: 3
+        uses: ./.github/actions/alert-sms
+        with:
+          message: 'Together main watchdog FAILED: ${{ steps.watch.outputs.reason }}'
+          aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
+          phone-number: ${{ secrets.ALERT_SMS_PHONE }}
+      - name: Send a recovery SMS
+        if: steps.alert.outputs.recovered == 'true'
+        timeout-minutes: 3
+        uses: ./.github/actions/alert-sms
+        with:
+          message: 'Together main watchdog RECOVERED: every measured check on the head of main is green'
+          aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
+          phone-number: ${{ secrets.ALERT_SMS_PHONE }}
+      - name: Fail the run on a failing or unmeasured check
+        if: steps.watch.outputs.failing != ''
+        timeout-minutes: 1
+        env:
+          REASON: ${{ steps.watch.outputs.reason }}
+        run: |
+          echo "::error::$REASON"
+          exit 1

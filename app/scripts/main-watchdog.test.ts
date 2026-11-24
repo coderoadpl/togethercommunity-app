@@ -5,22 +5,28 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { decideAlert, type AlertGateState } from './alert-gate.js';
 import {
   DEFAULT_SETTINGS,
-  UNMEASURED_FAILURE,
+  MAX_RETRY_WAIT_MS,
+  READ_DEADLINE_MS,
+  RETRY_DELAY_MS,
+  WATCHDOG_CHECK,
   decideWatchdog,
   readAndDecide,
   unmeasuredVerdict,
   watchdogOutputs,
   watchdogSummary,
-  type DeploymentRecord,
+  type ReadOptions,
   type ServedCommit,
   type WatchdogInput,
+  type WatchdogVerdict,
   type WorkflowRun,
 } from './main-watchdog.js';
 
 const HEAD = '779b7198962c93afa06cd884be1bad3f13bd1780';
 const PREVIOUS = '4c76b068c840a23fec1e462ed99de5311adf7125';
+const NEXT = '0d4bd9e2a5c7f81b3e6a9c2d4f708192a3b4c5d6';
 const COMMITTED_AT = '2026-11-24T18:32:18Z';
 
 const minutesLater = (minutes: number): Date => new Date(Date.parse(COMMITTED_AT) + minutes * 60_000);
@@ -34,52 +40,72 @@ const run = (overrides: Partial<WorkflowRun> = {}): WorkflowRun => ({
   ...overrides,
 });
 
-const deployment = (state: string | null, environment = 'Production'): DeploymentRecord => ({ environment, state });
-
-const servesHead: ServedCommit = { ok: true, sha: HEAD };
-const servesPrevious: ServedCommit = { ok: true, sha: PREVIOUS };
+const serves = (sha: string): ServedCommit => ({ ok: true, sha });
+const servesHead = serves(HEAD);
+const servesPrevious = serves(PREVIOUS);
 const unreachable: ServedCommit = { ok: false, error: 'TypeError ECONNREFUSED' };
 
 const input = (overrides: Partial<WatchdogInput> = {}): WatchdogInput => ({
   head: { sha: HEAD, committedAt: COMMITTED_AT },
   now: minutesLater(60),
   runs: [run()],
-  deployments: [deployment('success')],
+  productionDeployments: 1,
   served: servesHead,
+  acknowledgedSha: '',
   settings: DEFAULT_SETTINGS,
   ...overrides,
 });
 
-const stateOf = (overrides: Partial<WatchdogInput>) => {
-  const verdict = decideWatchdog(input(overrides));
-  return Object.fromEntries(verdict.results.map((result) => [result.name, result.state]));
-};
+const partStates = (verdict: WatchdogVerdict) =>
+  Object.fromEntries(verdict.parts.map((part) => [part.name, part.state]));
+
+const part = (verdict: WatchdogVerdict, name: string) => verdict.parts.find((entry) => entry.name === name);
 
 describe('decideWatchdog', () => {
   it.each([
-    { label: 'one minute after the commit', minutes: 1, ci: 'pending', deploy: 'pending' },
-    { label: 'just inside the ci grace', minutes: 9.9, ci: 'pending', deploy: 'pending' },
-    { label: 'at the ci grace, inside the deployment grace', minutes: 10, ci: 'fail', deploy: 'pending' },
-    { label: 'just inside the deployment grace', minutes: 19.9, ci: 'fail', deploy: 'pending' },
-    { label: 'at the deployment grace', minutes: 20, ci: 'fail', deploy: 'fail' },
-    { label: 'a commit dated in the future', minutes: -3, ci: 'pending', deploy: 'pending' },
-  ])('never fails a check inside its grace period: $label', ({ minutes, ci, deploy }) => {
-    const verdict = decideWatchdog(input({ now: minutesLater(minutes), runs: [], deployments: [], served: servesPrevious }));
+    { label: 'one minute after the commit', minutes: 1, ci: 'not measured', deploy: 'not measured' },
+    { label: 'just inside the ci grace', minutes: 9.9, ci: 'not measured', deploy: 'not measured' },
+    { label: 'at the ci grace, inside the deployment grace', minutes: 10, ci: 'fail', deploy: 'not measured' },
+    { label: 'past the old 20-minute deployment grace', minutes: 20, ci: 'fail', deploy: 'not measured' },
+    { label: 'just inside the deployment grace', minutes: 29.9, ci: 'fail', deploy: 'not measured' },
+    { label: 'at the deployment grace', minutes: 30, ci: 'fail', deploy: 'fail' },
+    { label: 'a commit dated in the future', minutes: -3, ci: 'not measured', deploy: 'not measured' },
+  ])('judges each part only after its grace: $label', ({ minutes, ci, deploy }) => {
+    const verdict = decideWatchdog(input({ now: minutesLater(minutes), runs: [], served: servesPrevious }));
 
-    expect(Object.fromEntries(verdict.results.map((result) => [result.name, result.state])))
-      .toEqual({ 'main-ci-run': ci, 'main-deployment': deploy });
-    for (const result of verdict.results.filter((entry) => entry.state === 'pending')) {
-      expect(result.reason).toMatch(/^not measured yet: /);
+    expect(partStates(verdict)).toEqual({ 'ci run': ci, deployment: deploy });
+    for (const entry of verdict.parts.filter((candidate) => candidate.state === 'not measured')) {
+      expect(entry.reason).toMatch(/^not measured yet, /);
     }
   });
 
-  it('reports nothing measured as pending, with an empty inventory and no failure', () => {
-    const verdict = decideWatchdog(input({ now: minutesLater(5), runs: [], deployments: [], served: servesPrevious }));
+  it.each([
+    { label: 'ci run missing, deployment inside its grace', minutes: 15, runs: [], served: servesPrevious, outcome: 'failing' },
+    { label: 'ci run present, deployment inside its grace', minutes: 15, runs: [run()], served: servesHead, outcome: 'pending' },
+    { label: 'nothing past its grace', minutes: 5, runs: [], served: servesPrevious, outcome: 'pending' },
+    { label: 'both parts pass', minutes: 30, runs: [run()], served: servesHead, outcome: 'green' },
+    { label: 'ci run present, production serves an older commit', minutes: 30, runs: [run()], served: servesPrevious, outcome: 'failing' },
+    { label: 'ci run missing, production serves the head', minutes: 30, runs: [], served: servesHead, outcome: 'failing' },
+    { label: 'ci run present, health unreadable', minutes: 60, runs: [run()], served: unreachable, outcome: 'pending' },
+    { label: 'ci run missing, health unreadable', minutes: 60, runs: [], served: unreachable, outcome: 'failing' },
+  ])('reports $outcome when $label', ({ minutes, runs, served, outcome }) => {
+    const verdict = decideWatchdog(input({ now: minutesLater(minutes), runs, served }));
 
-    expect(verdict.outcome).toBe('pending');
-    expect(verdict.checks).toEqual([]);
-    expect(verdict.failing).toEqual([]);
-    expect(verdict.headline).toMatch(/^main-watchdog: PENDING 779b719 — /);
+    expect(verdict.outcome).toBe(outcome);
+    expect(verdict.checks).toEqual([WATCHDOG_CHECK]);
+    expect(verdict.failing).toEqual(outcome === 'failing' ? [WATCHDOG_CHECK] : []);
+  });
+
+  it('names one gate check and keeps the two parts in the reason', () => {
+    const verdict = decideWatchdog(input({ now: minutesLater(35), runs: [], served: servesPrevious, productionDeployments: 0 }));
+
+    expect(verdict.checks).toEqual(['main-delivery']);
+    expect(verdict.failing).toEqual(['main-delivery']);
+    expect(verdict.reason).toBe([
+      'ci run: no ci push run for 779b719 on main 35 min after the commit',
+      'deployment: production serves 4c76b06, not 779b719, 35 min after the commit; no production deployment record',
+    ].join('; '));
+    expect(verdict.headline).toBe(`main-watchdog: main-delivery FAILING 779b719 — ${verdict.reason}`);
   });
 
   it.each([
@@ -88,19 +114,11 @@ describe('decideWatchdog', () => {
     { status: 'completed', conclusion: 'success' },
     { status: 'completed', conclusion: 'failure' },
     { status: 'completed', conclusion: 'cancelled' },
-    { status: 'completed', conclusion: 'skipped' },
   ])('counts a ci push run as present when it is $status / $conclusion', ({ status, conclusion }) => {
     const verdict = decideWatchdog(input({ runs: [run({ status, conclusion })] }));
 
-    expect(verdict.results.find((result) => result.name === 'main-ci-run')?.state).toBe('pass');
-    expect(verdict.failing).toEqual([]);
-  });
-
-  it('fails main-ci-run when no ci run exists after the grace', () => {
-    const verdict = decideWatchdog(input({ runs: [] }));
-
-    expect(verdict.failing).toEqual(['main-ci-run']);
-    expect(verdict.reason).toBe('main-ci-run: no ci push run for 779b719 on main 60 min after the commit');
+    expect(part(verdict, 'ci run')?.state).toBe('pass');
+    expect(verdict.outcome).toBe('green');
   });
 
   it.each([
@@ -108,125 +126,90 @@ describe('decideWatchdog', () => {
     { label: 'a workflow_dispatch run', runs: [run({ event: 'workflow_dispatch' })] },
     { label: 'a push run on another branch', runs: [run({ headBranch: 'staging' })] },
     { label: 'a push run of another workflow', runs: [run({ path: '.github/workflows/codeql.yml' })] },
-  ])('does not count $label for main-ci-run', ({ runs }) => {
-    expect(stateOf({ runs })['main-ci-run']).toBe('fail');
+  ])('does not count $label for the ci run part', ({ runs }) => {
+    expect(part(decideWatchdog(input({ runs })), 'ci run')?.state).toBe('fail');
   });
 
-  it('names the other events it saw when only those exist', () => {
-    const verdict = decideWatchdog(input({ runs: [run({ event: 'workflow_dispatch' }), run({ event: 'pull_request' })] }));
+  describe('deployment evidence', () => {
+    it('passes only on the commit the health endpoint reports', () => {
+      const verdict = decideWatchdog(input({ productionDeployments: 0 }));
 
-    expect(verdict.reason).toContain('(ci runs of other events only: pull_request, workflow_dispatch)');
+      expect(part(verdict, 'deployment')).toEqual({
+        name: 'deployment',
+        state: 'pass',
+        reason: 'production serves 779b719; no production deployment record',
+      });
+    });
+
+    it('fails on an older served commit however many deployment records exist', () => {
+      const verdict = decideWatchdog(input({ served: servesPrevious, productionDeployments: 3 }));
+
+      expect(part(verdict, 'deployment')?.state).toBe('fail');
+      expect(part(verdict, 'deployment')?.reason)
+        .toBe('production serves 4c76b06, not 779b719, 60 min after the commit; 3 production deployment records');
+      expect(verdict.outcome).toBe('failing');
+    });
+
+    it('leaves the part unmeasured when health is unreadable, with or without deployment records', () => {
+      for (const productionDeployments of [0, 1]) {
+        const verdict = decideWatchdog(input({ served: unreachable, productionDeployments }));
+
+        expect(part(verdict, 'deployment')?.state).toBe('not measured');
+        expect(verdict.outcome).toBe('pending');
+      }
+      expect(part(decideWatchdog(input({ served: unreachable })), 'deployment')?.reason)
+        .toBe('health unreadable (TypeError ECONNREFUSED); 1 production deployment record');
+    });
   });
 
-  it('passes main-deployment when production serves the head', () => {
-    const verdict = decideWatchdog(input({ deployments: [] }));
+  describe('owner acknowledgement', () => {
+    it('passes the ci run part when the variable names the full head commit', () => {
+      const verdict = decideWatchdog(input({ runs: [], acknowledgedSha: HEAD }));
 
-    expect(verdict.outcome).toBe('measured');
-    expect(verdict.checks).toEqual(['main-ci-run', 'main-deployment']);
-    expect(verdict.failing).toEqual([]);
-    expect(verdict.headline).toMatch(/^main-watchdog: GREEN 779b719 — /);
+      expect(part(verdict, 'ci run')).toEqual({
+        name: 'ci run',
+        state: 'pass',
+        reason: 'no ci push run for 779b719, acknowledged by the owner',
+      });
+      expect(verdict.outcome).toBe('green');
+    });
+
+    it.each([
+      { label: 'another commit', value: PREVIOUS },
+      { label: 'the short head commit', value: HEAD.slice(0, 7) },
+      { label: 'the head commit in upper case', value: HEAD.toUpperCase() },
+      { label: 'an empty value', value: '' },
+    ])('changes nothing for $label', ({ value }) => {
+      expect(part(decideWatchdog(input({ runs: [], acknowledgedSha: value })), 'ci run')?.state).toBe('fail');
+    });
+
+    it('never affects the deployment part', () => {
+      const verdict = decideWatchdog(input({ runs: [], served: servesPrevious, acknowledgedSha: HEAD }));
+
+      expect(partStates(verdict)).toEqual({ 'ci run': 'pass', deployment: 'fail' });
+      expect(verdict.outcome).toBe('failing');
+    });
   });
 
-  it.each(['queued', 'pending', 'in_progress', null])(
-    'does not fail main-deployment while a production deployment of the head is %s',
-    (state) => {
-      const verdict = decideWatchdog(input({ served: servesPrevious, deployments: [deployment(state)] }));
-
-      expect(verdict.failing).toEqual([]);
-      expect(verdict.results.find((result) => result.name === 'main-deployment')?.reason)
-        .toBe(`production serves 4c76b06; the production deployment of 779b719 is ${state ?? 'created'}`);
-    },
-  );
-
-  it('fails main-deployment when production serves an older commit and no deployment exists', () => {
-    const verdict = decideWatchdog(input({ served: servesPrevious, deployments: [] }));
-
-    expect(verdict.failing).toEqual(['main-deployment']);
-    expect(verdict.reason)
-      .toBe('main-deployment: production serves 4c76b06, not 779b719, 60 min after the commit; no production deployment');
-  });
-
-  it('ignores deployments of other environments', () => {
-    expect(stateOf({ served: servesPrevious, deployments: [deployment('in_progress', 'github-pages')] })['main-deployment'])
-      .toBe('fail');
-  });
-
-  it.each(['success', 'failure', 'error', 'inactive'])(
-    'fails main-deployment when production serves an older commit although the deployment reports %s',
-    (state) => {
-      const verdict = decideWatchdog(input({ served: servesPrevious, deployments: [deployment(state)] }));
-
-      expect(verdict.failing).toEqual(['main-deployment']);
-      expect(verdict.reason).toContain(`; production deployment ${state}`);
-    },
-  );
-
-  it('falls back to a successful deployment record when health is unreachable', () => {
-    const verdict = decideWatchdog(input({ served: unreachable, deployments: [deployment('success')] }));
-
-    expect(verdict.failing).toEqual([]);
-    expect(verdict.results.find((result) => result.name === 'main-deployment')?.reason)
-      .toBe('health unreadable (TypeError ECONNREFUSED); the production deployment of 779b719 reports success');
-  });
-
-  it('fails main-deployment when health is unreachable and no deployment succeeded', () => {
-    const verdict = decideWatchdog(input({ served: unreachable, deployments: [deployment('failure')] }));
-
-    expect(verdict.failing).toEqual(['main-deployment']);
-    expect(verdict.reason).toContain('health unreadable (TypeError ECONNREFUSED), not 779b719');
-  });
-
-  it('keeps an API read failure apart from a production fault', () => {
-    const verdict = unmeasuredVerdict('HTTP 502', HEAD);
+  it('keeps an API read failure out of the gate inventory', () => {
+    const verdict = unmeasuredVerdict('GitHub API read failed: HTTP 502', HEAD);
 
     expect(verdict.outcome).toBe('unmeasured');
-    expect(verdict.checks).toEqual([]);
-    expect(verdict.failing).toEqual([UNMEASURED_FAILURE]);
-    expect(verdict.checks).not.toContain(UNMEASURED_FAILURE);
-    expect(verdict.reason).toBe('cannot measure, GitHub API read failed: HTTP 502');
-    expect(verdict.headline).toMatch(/^main-watchdog: UNMEASURED 779b719 — /);
-  });
-
-  describe('the 2026-11-24 incident: no push run, no deployment, the previous commit served', () => {
-    const incident = (minutes: number) => decideWatchdog(input({
-      now: minutesLater(minutes),
-      runs: [],
-      deployments: [],
-      served: servesPrevious,
-    }));
-
-    it('fails only main-ci-run 15 minutes after the commit', () => {
-      const verdict = incident(15);
-
-      expect(verdict.outcome).toBe('measured');
-      expect(verdict.checks).toEqual(['main-ci-run']);
-      expect(verdict.failing).toEqual(['main-ci-run']);
-      expect(verdict.reason).toBe('main-ci-run: no ci push run for 779b719 on main 15 min after the commit');
-    });
-
-    it('fails both checks 25 minutes after the commit', () => {
-      const verdict = incident(25);
-
-      expect(verdict.checks).toEqual(['main-ci-run', 'main-deployment']);
-      expect(verdict.failing).toEqual(['main-ci-run', 'main-deployment']);
-      expect(verdict.reason).toBe([
-        'main-ci-run: no ci push run for 779b719 on main 25 min after the commit',
-        'main-deployment: production serves 4c76b06, not 779b719, 25 min after the commit; no production deployment',
-      ].join('; '));
-      expect(verdict.headline).toMatch(/^main-watchdog: RED 779b719 — /);
-    });
+    expect(verdict.failing).toEqual([]);
+    expect(verdict.reason).toBe('cannot measure: GitHub API read failed: HTTP 502');
+    expect(verdict.headline).toMatch(/^main-watchdog: main-delivery UNMEASURED 779b719 — /);
   });
 });
 
 describe('watchdog outputs', () => {
-  it('writes checks, failing and reason in the shape alert-gate reads', () => {
-    const verdict = decideWatchdog(input({ now: minutesLater(25), runs: [], deployments: [], served: servesPrevious }));
+  it('writes outcome, checks, failing and reason in the shape the workflow reads', () => {
+    const verdict = decideWatchdog(input({ now: minutesLater(25), runs: [], served: servesPrevious }));
 
     expect(watchdogOutputs(verdict).split('\n')).toEqual([
-      'outcome=measured',
+      'outcome=failing',
       `head=${HEAD}`,
-      'checks=main-ci-run,main-deployment',
-      'failing=main-ci-run,main-deployment',
+      'checks=main-delivery',
+      'failing=main-delivery',
       `reason=${verdict.reason}`,
       '',
     ]);
@@ -235,111 +218,448 @@ describe('watchdog outputs', () => {
   it('keeps the reason on one line and escapes table cells', () => {
     const verdict = unmeasuredVerdict('bad\nline | pipe');
 
-    expect(watchdogOutputs(verdict)).toContain('reason=cannot measure, GitHub API read failed: bad line | pipe\n');
-    expect(watchdogSummary(decideWatchdog(input()))).toContain('| check | state | reason |');
+    expect(watchdogOutputs(verdict)).toContain('reason=cannot measure: bad line | pipe\n');
+    expect(watchdogSummary(decideWatchdog(input()))).toContain('| main-delivery part | state | reason |');
     expect(watchdogSummary(verdict)).toContain('bad line \\| pipe');
   });
 });
 
-type Route = { status: number; body: unknown } | 'network-error';
+interface Route {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+  advance?: number;
+}
+type Answer = Route | 'network-error';
 
-const fakeFetch = (routes: Record<string, Route>, seen: string[]) =>
-  async (url: string, init: { headers: Record<string, string> }) => {
-    seen.push(`${url} auth=${init.headers['authorization'] === undefined ? 'none' : 'bearer'}`);
-    const route = routes[url];
-    if (route === undefined) throw new Error(`unexpected url ${url}`);
-    if (route === 'network-error') throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
-    return { ok: route.status < 400, status: route.status, json: () => Promise.resolve(route.body) };
+const fakeClock = () => {
+  let now = 0;
+  return {
+    clock: () => now,
+    advance: (milliseconds: number) => { now += milliseconds; },
   };
+};
+
+const fakeFetch = (
+  routes: Record<string, Answer | Answer[]>,
+  seen: string[],
+  advance: (milliseconds: number) => void = () => undefined,
+): ReadOptions['fetch'] => {
+  const calls = new Map<string, number>();
+  return async (url, init) => {
+    seen.push(`${url} auth=${init.headers['authorization'] === undefined ? 'none' : 'bearer'}`);
+    const entry = routes[url];
+    if (entry === undefined) throw new Error(`unexpected url ${url}`);
+    const index = calls.get(url) ?? 0;
+    calls.set(url, index + 1);
+    const answer = Array.isArray(entry) ? entry[Math.min(index, entry.length - 1)] : entry;
+    if (answer === undefined) throw new Error(`no answer for ${url}`);
+    if (answer === 'network-error') throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+    advance(answer.advance ?? 0);
+    return {
+      ok: answer.status < 400,
+      status: answer.status,
+      headers: { get: (name: string) => answer.headers?.[name] ?? null },
+      json: () => Promise.resolve(answer.body),
+    };
+  };
+};
 
 const API = 'https://api.github.com/repos/example/app';
-const incidentRoutes = (): Record<string, Route> => ({
-  [`${API}/commits/main`]: { status: 200, body: { sha: HEAD, commit: { committer: { date: COMMITTED_AT } } } },
-  [`${API}/actions/workflows/ci.yml/runs?head_sha=${HEAD}&per_page=100`]: { status: 200, body: { workflow_runs: [] } },
-  [`${API}/deployments?sha=${HEAD}&environment=Production&per_page=100`]: { status: 200, body: [] },
-  'https://prod.example.test/api/health': { status: 200, body: { ok: true, data: { sha: PREVIOUS } } },
+const COMMIT_URL = `${API}/commits/main`;
+const RUNS_URL = `${API}/actions/workflows/ci.yml/runs?head_sha=${HEAD}&event=push&branch=main&per_page=100`;
+const DEPLOYMENTS_URL = `${API}/deployments?sha=${HEAD}&environment=Production&per_page=100`;
+const HEALTH_URL = 'https://prod.example.test/api/health';
+
+const routesFor = (overrides: Record<string, Answer | Answer[]> = {}): Record<string, Answer | Answer[]> => ({
+  [COMMIT_URL]: { status: 200, body: { sha: HEAD, commit: { committer: { date: COMMITTED_AT } } } },
+  [RUNS_URL]: { status: 200, body: { workflow_runs: [] } },
+  [DEPLOYMENTS_URL]: { status: 200, body: [] },
+  [HEALTH_URL]: { status: 200, body: { ok: true, data: { sha: PREVIOUS } } },
+  ...overrides,
 });
+const API_PUSH_RUN = {
+  path: '.github/workflows/ci.yml',
+  event: 'push',
+  head_branch: 'main',
+  status: 'completed',
+  conclusion: 'success',
+};
+const SERVES_HEAD_ROUTE: Answer = { status: 200, body: { ok: true, data: { sha: HEAD } } };
 const env = { GITHUB_REPOSITORY: 'example/app', PROD_HEALTH_HOST: 'prod.example.test', GITHUB_TOKEN: 'token' };
 const noSleep = (): Promise<void> => Promise.resolve();
 
-describe('readAndDecide', () => {
-  it('reads the incident end to end and fails both checks', async () => {
-    const seen: string[] = [];
-    const verdict = await readAndDecide(env, {
-      fetch: fakeFetch(incidentRoutes(), seen),
-      sleep: noSleep,
-      now: () => minutesLater(25),
-    });
+const readWith = async (
+  routes: Record<string, Answer | Answer[]>,
+  { env: readEnv = env }: { env?: Record<string, string> } = {},
+) => {
+  const seen: string[] = [];
+  const sleeps: number[] = [];
+  const verdict = await readAndDecide(readEnv, {
+    fetch: fakeFetch(routes, seen),
+    sleep: (milliseconds) => { sleeps.push(milliseconds); return Promise.resolve(); },
+    now: () => minutesLater(35),
+  });
+  return { verdict, seen, sleeps };
+};
 
-    expect(verdict.failing).toEqual(['main-ci-run', 'main-deployment']);
+describe('readAndDecide', () => {
+  it('reads the incident end to end with one request per source', async () => {
+    const { verdict, seen } = await readWith(routesFor());
+
+    expect(verdict.outcome).toBe('failing');
+    expect(verdict.failing).toEqual([WATCHDOG_CHECK]);
     expect(seen).toEqual([
-      `${API}/commits/main auth=bearer`,
-      `${API}/actions/workflows/ci.yml/runs?head_sha=${HEAD}&per_page=100 auth=bearer`,
-      `${API}/deployments?sha=${HEAD}&environment=Production&per_page=100 auth=bearer`,
-      'https://prod.example.test/api/health auth=none',
+      `${COMMIT_URL} auth=bearer`,
+      `${RUNS_URL} auth=bearer`,
+      `${DEPLOYMENTS_URL} auth=bearer`,
+      `${HEALTH_URL} auth=none`,
     ]);
   });
 
-  it('reads the latest status of each production deployment', async () => {
-    const routes = incidentRoutes();
-    routes[`${API}/deployments?sha=${HEAD}&environment=Production&per_page=100`] = {
-      status: 200,
-      body: [{ id: 7, environment: 'Production' }],
-    };
-    routes[`${API}/deployments/7/statuses?per_page=1`] = { status: 200, body: [{ state: 'in_progress' }] };
+  it('asks only for push runs of the head on main', async () => {
+    const { seen } = await readWith(routesFor());
+    const runsRequest = new URL(seen[1]?.split(' ')[0] ?? '');
 
-    const verdict = await readAndDecide(env, { fetch: fakeFetch(routes, []), sleep: noSleep, now: () => minutesLater(25) });
-
-    expect(verdict.failing).toEqual(['main-ci-run']);
+    expect(runsRequest.searchParams.get('head_sha')).toBe(HEAD);
+    expect(runsRequest.searchParams.get('event')).toBe('push');
+    expect(runsRequest.searchParams.get('branch')).toBe('main');
   });
 
-  it('reports a GitHub API failure as unmeasured after one retry', async () => {
-    const routes = incidentRoutes();
-    routes[`${API}/actions/workflows/ci.yml/runs?head_sha=${HEAD}&per_page=100`] = { status: 502, body: {} };
-    const seen: string[] = [];
+  it('counts production deployment records from one list without reading their statuses', async () => {
+    const { verdict, seen } = await readWith(routesFor({
+      [DEPLOYMENTS_URL]: { status: 200, body: [{ id: 7, environment: 'Production' }, { id: 8, environment: 'Production' }] },
+    }));
 
-    const verdict = await readAndDecide(env, { fetch: fakeFetch(routes, seen), sleep: noSleep, now: () => minutesLater(25) });
+    expect(seen.filter((entry) => entry.includes('/deployments'))).toEqual([`${DEPLOYMENTS_URL} auth=bearer`]);
+    expect(part(verdict, 'deployment')?.reason).toContain('2 production deployment records');
+    expect(part(verdict, 'deployment')?.state).toBe('fail');
+  });
+
+  it('reads the acknowledgement variable from the environment', async () => {
+    const acknowledged = await readWith(
+      routesFor({ [HEALTH_URL]: SERVES_HEAD_ROUTE }),
+      { env: { ...env, MAIN_WATCHDOG_ACKNOWLEDGED_SHA: HEAD } },
+    );
+
+    expect(acknowledged.verdict.outcome).toBe('green');
+    expect(part(acknowledged.verdict, 'ci run')?.reason).toContain('acknowledged by the owner');
+  });
+
+  it.each([
+    { label: 'a server error', answer: { status: 502 }, wait: RETRY_DELAY_MS },
+    { label: 'a network error', answer: 'network-error' as const, wait: RETRY_DELAY_MS },
+    { label: 'a rate limit without retry-after', answer: { status: 429 }, wait: RETRY_DELAY_MS },
+    { label: 'a rate limit with retry-after', answer: { status: 429, headers: { 'retry-after': '12' } }, wait: 12_000 },
+    { label: 'a secondary rate limit 403 with retry-after', answer: { status: 403, headers: { 'retry-after': '7' } }, wait: 7_000 },
+    { label: 'a retry-after above the bound', answer: { status: 403, headers: { 'retry-after': '600' } }, wait: MAX_RETRY_WAIT_MS },
+  ])('retries $label once after a bounded wait', async ({ answer, wait }) => {
+    const recovered = await readWith(routesFor({
+      [RUNS_URL]: [answer, { status: 200, body: { workflow_runs: [API_PUSH_RUN] } }],
+      [HEALTH_URL]: SERVES_HEAD_ROUTE,
+    }));
+
+    expect(recovered.verdict.outcome).toBe('green');
+    expect(recovered.sleeps).toEqual([wait]);
+    expect(recovered.seen.filter((entry) => entry.startsWith(RUNS_URL))).toHaveLength(2);
+
+    const failed = await readWith(routesFor({ [RUNS_URL]: answer }));
+
+    expect(failed.verdict.outcome).toBe('unmeasured');
+    expect(failed.verdict.head).toBe(HEAD);
+    expect(failed.verdict.reason).toMatch(/^cannot measure: GitHub API read failed: /);
+    expect(failed.seen.filter((entry) => entry.startsWith(RUNS_URL))).toHaveLength(2);
+  });
+
+  it.each([
+    { label: 'a 404', answer: { status: 404 } },
+    { label: 'a 403 without retry-after', answer: { status: 403 } },
+  ])('does not retry $label', async ({ answer }) => {
+    const { verdict, seen, sleeps } = await readWith(routesFor({ [COMMIT_URL]: answer }));
 
     expect(verdict.outcome).toBe('unmeasured');
-    expect(verdict.head).toBe(HEAD);
-    expect(verdict.failing).toEqual([UNMEASURED_FAILURE]);
-    expect(verdict.reason).toBe('cannot measure, GitHub API read failed: HTTP 502');
-    expect(seen.filter((url) => url.includes('/runs?'))).toHaveLength(2);
-  });
-
-  it('does not retry a client error', async () => {
-    const routes = incidentRoutes();
-    routes[`${API}/commits/main`] = { status: 404, body: {} };
-    const seen: string[] = [];
-
-    const verdict = await readAndDecide(env, { fetch: fakeFetch(routes, seen), sleep: noSleep });
-
-    expect(verdict.reason).toBe('cannot measure, GitHub API read failed: HTTP 404');
+    expect(verdict.reason).toBe(`cannot measure: GitHub API read failed: HTTP ${String(answer.status)}`);
     expect(verdict.head).toBeNull();
     expect(seen).toHaveLength(1);
+    expect(sleeps).toEqual([]);
   });
 
-  it('treats an unreachable health endpoint as evidence, not as an API failure', async () => {
-    const routes = incidentRoutes();
-    routes['https://prod.example.test/api/health'] = 'network-error';
+  it('reports a failed deployment list read as unmeasured', async () => {
+    const { verdict } = await readWith(routesFor({ [DEPLOYMENTS_URL]: { status: 500 } }));
 
-    const verdict = await readAndDecide(env, { fetch: fakeFetch(routes, []), sleep: noSleep, now: () => minutesLater(25) });
+    expect(verdict.outcome).toBe('unmeasured');
+  });
 
-    expect(verdict.outcome).toBe('measured');
-    expect(verdict.reason).toContain('health unreadable (TypeError ECONNREFUSED)');
-    expect(verdict.reason).not.toContain('prod.example.test');
+  describe('overall read deadline', () => {
+    it('stays clearly below the three-minute step timeout', () => {
+      expect(READ_DEADLINE_MS).toBeLessThanOrEqual(2 * 60_000);
+    });
+
+    it.each([
+      { label: 'a failed read', answer: { status: 503, advance: READ_DEADLINE_MS + 1 } },
+      { label: 'a successful read', answer: { status: 200, body: { workflow_runs: [] }, advance: READ_DEADLINE_MS + 1 } },
+    ])('ends in unmeasured when $label finishes past the deadline', async ({ answer }) => {
+      const time = fakeClock();
+      const seen: string[] = [];
+      const verdict = await readAndDecide(env, {
+        fetch: fakeFetch(routesFor({ [RUNS_URL]: answer }), seen, time.advance),
+        sleep: noSleep,
+        clock: time.clock,
+      });
+
+      expect(verdict.outcome).toBe('unmeasured');
+      expect(verdict.reason).toBe('cannot measure: the 120-second read deadline passed');
+      expect(seen.filter((entry) => entry.startsWith(RUNS_URL))).toHaveLength(1);
+      expect(seen.filter((entry) => entry.startsWith(DEPLOYMENTS_URL))).toHaveLength(0);
+    });
+
+    it('does not start a retry wait that would end past the deadline', async () => {
+      const time = fakeClock();
+      const sleeps: number[] = [];
+      const verdict = await readAndDecide(env, {
+        fetch: fakeFetch(routesFor({ [COMMIT_URL]: { status: 502, advance: READ_DEADLINE_MS - 1_000 } }), [], time.advance),
+        sleep: (milliseconds) => { sleeps.push(milliseconds); return Promise.resolve(); },
+        clock: time.clock,
+      });
+
+      expect(verdict.outcome).toBe('unmeasured');
+      expect(verdict.reason).toBe('cannot measure: the 120-second read deadline passed');
+      expect(sleeps).toEqual([]);
+    });
+
+    it('ends in unmeasured when the health read runs past the deadline', async () => {
+      const time = fakeClock();
+      const verdict = await readAndDecide(env, {
+        fetch: fakeFetch(routesFor({ [HEALTH_URL]: { status: 502, advance: READ_DEADLINE_MS } }), [], time.advance),
+        sleep: noSleep,
+        clock: time.clock,
+        now: () => minutesLater(35),
+      });
+
+      expect(verdict.outcome).toBe('unmeasured');
+      expect(verdict.head).toBe(HEAD);
+    });
+  });
+
+  it('treats an unreadable health endpoint as an unmeasured part and never names the host', async () => {
+    const { verdict } = await readWith(
+      routesFor({ [RUNS_URL]: { status: 200, body: { workflow_runs: [API_PUSH_RUN] } }, [HEALTH_URL]: 'network-error' }),
+    );
+
+    expect(verdict.outcome).toBe('pending');
+    expect(part(verdict, 'deployment')?.reason).toBe('health unreadable (TypeError ECONNREFUSED); no production deployment record');
+    for (const text of [verdict.reason, verdict.headline, watchdogOutputs(verdict), watchdogSummary(verdict)]) {
+      expect(text).not.toContain('prod.example');
+    }
+  });
+
+  it('never names the host when production serves another commit', async () => {
+    const { verdict } = await readWith(routesFor());
+
+    for (const text of [verdict.reason, verdict.headline, watchdogOutputs(verdict), watchdogSummary(verdict)]) {
+      expect(text).not.toContain('prod.example');
+    }
+    expect(verdict.reason).not.toContain('\n');
   });
 
   it('reads anonymously without a token', async () => {
-    const seen: string[] = [];
-    await readAndDecide({ ...env, GITHUB_TOKEN: '' }, { fetch: fakeFetch(incidentRoutes(), seen), sleep: noSleep });
+    const { seen } = await readWith(routesFor(), { env: { ...env, GITHUB_TOKEN: '' } });
 
-    expect(seen[0]).toBe(`${API}/commits/main auth=none`);
+    expect(seen[0]).toBe(`${COMMIT_URL} auth=none`);
   });
 
   it('refuses to run without a repository or a health host', async () => {
     await expect(readAndDecide({ GITHUB_REPOSITORY: 'example/app' }, { fetch: fakeFetch({}, []) }))
       .rejects.toThrow('GITHUB_REPOSITORY and PROD_HEALTH_HOST must be set');
+  });
+});
+
+type Sms = 'FAILED' | 'RECOVERED';
+
+interface Monitor {
+  state: AlertGateState | null;
+  previousConclusion: string | null;
+}
+
+const armedGreenMonitor = (): Monitor => ({
+  state: { green: true, paging: false, failing: [], cleared: [WATCHDOG_CHECK] },
+  previousConclusion: 'success',
+});
+
+const outputsOf = (verdict: WatchdogVerdict): Record<string, string> =>
+  Object.fromEntries(watchdogOutputs(verdict).split('\n').filter((line) => line !== '').map((line) => {
+    const separator = line.indexOf('=');
+    return [line.slice(0, separator), line.slice(separator + 1)];
+  }));
+
+const names = (value: string | undefined): string[] => (value ?? '').split(',').filter((name) => name !== '');
+
+const GATED_OUTCOMES = ['failing', 'green'];
+const RED_OUTCOMES = ['failing', 'unmeasured'];
+
+const runMonitor = (monitor: Monitor, verdict: WatchdogVerdict): { sms: Sms | null; conclusion: string } => {
+  const outputs = outputsOf(verdict);
+  const outcome = outputs['outcome'] ?? '';
+  let sms: Sms | null = null;
+  if (GATED_OUTCOMES.includes(outcome)) {
+    const decision = decideAlert({
+      previous: monitor.state,
+      previousConclusion: monitor.previousConclusion,
+      failing: names(outputs['failing']),
+      checks: names(outputs['checks']),
+    });
+    monitor.state = decision.next;
+    if (decision.shouldPage) sms = 'FAILED';
+    if (decision.recovered) sms = 'RECOVERED';
+  }
+  const conclusion = RED_OUTCOMES.includes(outcome) ? 'failure' : 'success';
+  monitor.previousConclusion = conclusion;
+  return { sms, conclusion };
+};
+
+interface World {
+  head: string;
+  committedAt: number;
+  pushRun: (minute: number) => boolean;
+  served: (minute: number) => ServedCommit;
+  acknowledged: (minute: number) => string;
+}
+
+const verdictAt = (world: World, minute: number): WatchdogVerdict => decideWatchdog({
+  head: { sha: world.head, committedAt: minutesLater(world.committedAt).toISOString() },
+  now: minutesLater(minute),
+  runs: world.pushRun(minute) ? [run()] : [],
+  productionDeployments: 0,
+  served: world.served(minute),
+  acknowledgedSha: world.acknowledged(minute),
+  settings: DEFAULT_SETTINGS,
+});
+
+const play = (monitor: Monitor, world: World, from: number, to: number) => {
+  const pages: { minute: number; sms: Sms }[] = [];
+  const outcomes = new Map<number, string>();
+  for (let minute = from; minute <= to; minute += 1) {
+    const verdict = verdictAt(world, minute);
+    outcomes.set(minute, verdict.outcome);
+    const { sms } = runMonitor(monitor, verdict);
+    if (sms !== null) pages.push({ minute, sms });
+  }
+  return { pages, outcomes };
+};
+
+const healthyWorld = (servedFrom: number): World => ({
+  head: HEAD,
+  committedAt: 0,
+  pushRun: () => true,
+  served: (minute) => serves(minute >= servedFrom ? HEAD : PREVIOUS),
+  acknowledged: () => '',
+});
+
+const MANUAL_DEPLOYMENT_MINUTE = 25;
+const ACKNOWLEDGEMENT_MINUTE = 70;
+
+const incidentWorld = (): World => ({
+  head: HEAD,
+  committedAt: 0,
+  pushRun: () => false,
+  served: (minute) => serves(minute >= MANUAL_DEPLOYMENT_MINUTE ? HEAD : PREVIOUS),
+  acknowledged: (minute) => (minute >= ACKNOWLEDGEMENT_MINUTE ? HEAD : ''),
+});
+
+describe('SMS sequences on an armed, previously green monitor', () => {
+  it('A: sends nothing for a normal promotion served 3 minutes after the commit', () => {
+    const { pages, outcomes } = play(armedGreenMonitor(), healthyWorld(3), 0, 120);
+
+    expect(pages).toEqual([]);
+    expect(outcomes.get(120)).toBe('green');
+  });
+
+  it('B: sends nothing for a slow build served at minute 28', () => {
+    const { pages, outcomes } = play(armedGreenMonitor(), healthyWorld(28), 0, 120);
+
+    expect(pages).toEqual([]);
+    expect(outcomes.get(29)).toBe('pending');
+    expect(outcomes.get(30)).toBe('green');
+  });
+
+  it('C: pages once for the 2026-11-24 incident and recovers once after the acknowledgement', () => {
+    const { pages, outcomes } = play(armedGreenMonitor(), incidentWorld(), 0, 150);
+
+    expect(pages).toEqual([
+      { minute: 10, sms: 'FAILED' },
+      { minute: ACKNOWLEDGEMENT_MINUTE, sms: 'RECOVERED' },
+    ]);
+    expect(outcomes.get(30)).toBe('failing');
+    expect(outcomes.get(ACKNOWLEDGEMENT_MINUTE - 1)).toBe('failing');
+  });
+
+  describe('D: a new push while the incident is still failing', () => {
+    const NEW_PUSH_MINUTE = 50;
+    const newHead = (servesNewHead: boolean): World => ({
+      head: NEXT,
+      committedAt: NEW_PUSH_MINUTE,
+      pushRun: () => true,
+      served: (minute) => serves(servesNewHead && minute >= NEW_PUSH_MINUTE + 5 ? NEXT : HEAD),
+      acknowledged: () => '',
+    });
+
+    const replay = (servesNewHead: boolean) => {
+      const monitor = armedGreenMonitor();
+      const before = play(monitor, incidentWorld(), 0, NEW_PUSH_MINUTE - 1);
+      const after = play(monitor, newHead(servesNewHead), NEW_PUSH_MINUTE, NEW_PUSH_MINUTE + 120);
+      return { before, after };
+    };
+
+    it('recovers once at minute 30 of the new head when production serves it', () => {
+      const { before, after } = replay(true);
+
+      expect(before.pages).toEqual([{ minute: 10, sms: 'FAILED' }]);
+      expect(after.pages).toEqual([{ minute: NEW_PUSH_MINUTE + 30, sms: 'RECOVERED' }]);
+    });
+
+    it('sends nothing more when production does not serve it', () => {
+      const { after } = replay(false);
+
+      expect(after.pages).toEqual([]);
+      expect(after.outcomes.get(NEW_PUSH_MINUTE + 30)).toBe('failing');
+    });
+  });
+
+  describe('E: GitHub API errors never page and turn the run red', () => {
+    const apiError = async (): Promise<WatchdogVerdict> =>
+      readAndDecide(env, { fetch: fakeFetch(routesFor({ [COMMIT_URL]: { status: 502 } }), []), sleep: noSleep });
+
+    it.each([1, 5])('while green: %i failed runs in a row', async (count) => {
+      const monitor = armedGreenMonitor();
+      const healthy = verdictAt(healthyWorld(3), 60);
+      const results = [runMonitor(monitor, healthy)];
+      for (let index = 0; index < count; index += 1) results.push(runMonitor(monitor, await apiError()));
+      results.push(runMonitor(monitor, healthy));
+
+      expect(results.map((result) => result.sms)).toEqual(Array.from({ length: count + 2 }, () => null));
+      expect(results.slice(1, -1).map((result) => result.conclusion)).toEqual(Array.from({ length: count }, () => 'failure'));
+    });
+
+    it.each([1, 5])('while failing: %i failed runs in a row', async (count) => {
+      const monitor = armedGreenMonitor();
+      const failing = verdictAt(incidentWorld(), 40);
+      const first = runMonitor(monitor, failing);
+      const results = [];
+      for (let index = 0; index < count; index += 1) results.push(runMonitor(monitor, await apiError()));
+      results.push(runMonitor(monitor, failing));
+
+      expect(first.sms).toBe('FAILED');
+      expect(results.map((result) => result.sms)).toEqual(Array.from({ length: count + 1 }, () => null));
+      expect(results.slice(0, -1).map((result) => result.conclusion)).toEqual(Array.from({ length: count }, () => 'failure'));
+    });
+  });
+
+  it('F: sends nothing while the health endpoint is unreadable for an hour', () => {
+    const world: World = { ...healthyWorld(0), served: () => unreachable };
+    const { pages, outcomes } = play(armedGreenMonitor(), world, 0, 90);
+
+    expect(pages).toEqual([]);
+    expect(outcomes.get(90)).toBe('pending');
   });
 });
 

@@ -1,13 +1,11 @@
 import { appendFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const WATCHDOG_CHECKS = ['main-ci-run', 'main-deployment'] as const;
-export const UNMEASURED_FAILURE = 'github-api';
-const IN_PROGRESS_STATES = ['queued', 'pending', 'in_progress'] as const;
+export const WATCHDOG_CHECK = 'main-delivery';
 
-type CheckName = typeof WATCHDOG_CHECKS[number];
-type CheckState = 'pass' | 'fail' | 'pending';
-type Outcome = 'measured' | 'pending' | 'unmeasured';
+type PartName = 'ci run' | 'deployment';
+type PartState = 'pass' | 'fail' | 'not measured';
+export type Outcome = 'failing' | 'green' | 'pending' | 'unmeasured';
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface HeadCommit {
@@ -21,11 +19,6 @@ export interface WorkflowRun {
   headBranch: string | null;
   status: string;
   conclusion: string | null;
-}
-
-export interface DeploymentRecord {
-  environment: string;
-  state: string | null;
 }
 
 export type ServedCommit = { ok: true; sha: string } | { ok: false; error: string };
@@ -43,28 +36,29 @@ export const DEFAULT_SETTINGS: WatchdogSettings = {
   ciWorkflowPath: '.github/workflows/ci.yml',
   productionEnvironment: 'Production',
   ciGraceMinutes: 10,
-  deploymentGraceMinutes: 20,
+  deploymentGraceMinutes: 30,
 };
 
 export interface WatchdogInput {
   head: HeadCommit;
   now: Date;
   runs: readonly WorkflowRun[];
-  deployments: readonly DeploymentRecord[];
+  productionDeployments: number;
   served: ServedCommit;
+  acknowledgedSha: string;
   settings: WatchdogSettings;
 }
 
-export interface CheckResult {
-  name: CheckName;
-  state: CheckState;
+export interface PartResult {
+  name: PartName;
+  state: PartState;
   reason: string;
 }
 
 export interface WatchdogVerdict {
   outcome: Outcome;
   head: string | null;
-  results: CheckResult[];
+  parts: PartResult[];
   checks: string[];
   failing: string[];
   reason: string;
@@ -78,87 +72,76 @@ const minutesSince = (head: HeadCommit, now: Date): number =>
 
 const age = (minutes: number): string => `${String(Math.floor(minutes))} min after the commit`;
 
-const pendingResult = (name: CheckName, minutes: number, grace: number): CheckResult => ({
+const insideGrace = (name: PartName, minutes: number, grace: number): PartResult => ({
   name,
-  state: 'pending',
-  reason: `not measured yet: ${age(Math.max(minutes, 0))}, inside the ${String(grace)}-minute grace`,
+  state: 'not measured',
+  reason: `not measured yet, ${age(Math.max(minutes, 0))}, inside the ${String(grace)}-minute grace`,
 });
 
-const isInProgress = (state: string | null): boolean =>
-  state === null || IN_PROGRESS_STATES.some((candidate) => candidate === state);
-
-const judgeCiRun = (input: WatchdogInput, minutes: number): CheckResult => {
+const judgeCiRun = (input: WatchdogInput, minutes: number): PartResult => {
   const { settings, head } = input;
-  if (!(minutes >= settings.ciGraceMinutes)) return pendingResult('main-ci-run', minutes, settings.ciGraceMinutes);
-  const ciRuns = input.runs.filter((run) => run.path.split('@')[0] === settings.ciWorkflowPath);
-  const pushRun = ciRuns.find((run) => run.event === 'push' && run.headBranch === settings.branch);
+  if (!(minutes >= settings.ciGraceMinutes)) return insideGrace('ci run', minutes, settings.ciGraceMinutes);
+  const pushRun = input.runs.find((run) =>
+    run.path.split('@')[0] === settings.ciWorkflowPath && run.event === 'push' && run.headBranch === settings.branch);
   if (pushRun !== undefined) {
     const result = pushRun.conclusion === null ? pushRun.status : `${pushRun.status}, ${pushRun.conclusion}`;
-    return { name: 'main-ci-run', state: 'pass', reason: `the ci push run for ${short(head.sha)} exists (${result})` };
+    return { name: 'ci run', state: 'pass', reason: `the ci push run for ${short(head.sha)} exists (${result})` };
   }
-  const otherEvents = [...new Set(ciRuns.map((run) => run.event))].sort();
-  const others = otherEvents.length === 0 ? '' : ` (ci runs of other events only: ${otherEvents.join(', ')})`;
-  return {
-    name: 'main-ci-run',
-    state: 'fail',
-    reason: `no ci push run for ${short(head.sha)} on ${settings.branch} ${age(minutes)}${others}`,
-  };
+  if (input.acknowledgedSha === head.sha) {
+    return { name: 'ci run', state: 'pass', reason: `no ci push run for ${short(head.sha)}, acknowledged by the owner` };
+  }
+  return { name: 'ci run', state: 'fail', reason: `no ci push run for ${short(head.sha)} on ${settings.branch} ${age(minutes)}` };
 };
 
-const judgeDeployment = (input: WatchdogInput, minutes: number): CheckResult => {
+const deploymentRecords = (count: number): string =>
+  count === 0 ? 'no production deployment record' : `${String(count)} production deployment record${count === 1 ? '' : 's'}`;
+
+const judgeDeployment = (input: WatchdogInput, minutes: number): PartResult => {
   const { settings, head, served } = input;
   if (!(minutes >= settings.deploymentGraceMinutes)) {
-    return pendingResult('main-deployment', minutes, settings.deploymentGraceMinutes);
+    return insideGrace('deployment', minutes, settings.deploymentGraceMinutes);
   }
-  if (served.ok && served.sha === head.sha) {
-    return { name: 'main-deployment', state: 'pass', reason: `production serves ${short(head.sha)}` };
+  const records = deploymentRecords(input.productionDeployments);
+  if (!served.ok) {
+    return { name: 'deployment', state: 'not measured', reason: `health unreadable (${served.error}); ${records}` };
   }
-  const production = input.deployments.filter((record) => record.environment === settings.productionEnvironment);
-  const servedText = served.ok ? `production serves ${short(served.sha)}` : `health unreadable (${served.error})`;
-  const building = production.find((record) => isInProgress(record.state));
-  if (building !== undefined) {
-    return {
-      name: 'main-deployment',
-      state: 'pass',
-      reason: `${servedText}; the production deployment of ${short(head.sha)} is ${building.state ?? 'created'}`,
-    };
+  if (served.sha === head.sha) {
+    return { name: 'deployment', state: 'pass', reason: `production serves ${short(head.sha)}; ${records}` };
   }
-  const latest = production[0];
-  if (!served.ok && latest?.state === 'success') {
-    return {
-      name: 'main-deployment',
-      state: 'pass',
-      reason: `${servedText}; the production deployment of ${short(head.sha)} reports success`,
-    };
-  }
-  const record = latest === undefined ? 'no production deployment' : `production deployment ${latest.state ?? 'created'}`;
   return {
-    name: 'main-deployment',
+    name: 'deployment',
     state: 'fail',
-    reason: `${servedText}, not ${short(head.sha)}, ${age(minutes)}; ${record}`,
+    reason: `production serves ${short(served.sha)}, not ${short(head.sha)}, ${age(minutes)}; ${records}`,
   };
 };
 
-const summarize = (outcome: Outcome, head: string | null, results: CheckResult[], failing: string[], reason: string): WatchdogVerdict => {
-  const checks = results.filter((result) => result.state !== 'pending').map((result) => result.name);
-  const label = outcome === 'unmeasured' ? 'UNMEASURED' : failing.length > 0 ? 'RED' : outcome === 'pending' ? 'PENDING' : 'GREEN';
+const outcomeOf = (parts: readonly PartResult[]): Outcome => {
+  if (parts.some((part) => part.state === 'fail')) return 'failing';
+  return parts.every((part) => part.state === 'pass') ? 'green' : 'pending';
+};
+
+const summarize = (outcome: Outcome, head: string | null, parts: PartResult[], reason: string): WatchdogVerdict => {
   const subject = head === null ? '' : ` ${short(head)}`;
-  return { outcome, head, results, checks, failing, reason, headline: `main-watchdog: ${label}${subject} — ${reason}` };
+  return {
+    outcome,
+    head,
+    parts,
+    checks: [WATCHDOG_CHECK],
+    failing: outcome === 'failing' ? [WATCHDOG_CHECK] : [],
+    reason,
+    headline: `main-watchdog: ${WATCHDOG_CHECK} ${outcome.toUpperCase()}${subject} — ${reason}`,
+  };
 };
 
 export const decideWatchdog = (input: WatchdogInput): WatchdogVerdict => {
   const minutes = minutesSince(input.head, input.now);
-  const results = [judgeCiRun(input, minutes), judgeDeployment(input, minutes)];
-  const failed = results.filter((result) => result.state === 'fail');
-  const measured = results.some((result) => result.state !== 'pending');
-  const reason = failed.length > 0
-    ? failed.map((result) => `${result.name}: ${result.reason}`).join('; ')
-    : results.map((result) => `${result.name}: ${result.reason}`).join('; ');
-  return summarize(measured ? 'measured' : 'pending', input.head.sha, results, failed.map((result) => result.name), reason);
+  const parts = [judgeCiRun(input, minutes), judgeDeployment(input, minutes)];
+  const reason = parts.map((part) => `${part.name}: ${part.reason}`).join('; ');
+  return summarize(outcomeOf(parts), input.head.sha, parts, reason);
 };
 
 export const unmeasuredVerdict = (problem: string, head: string | null = null): WatchdogVerdict =>
-  summarize('unmeasured', head, [], [UNMEASURED_FAILURE], `cannot measure, GitHub API read failed: ${problem}`);
+  summarize('unmeasured', head, [], `cannot measure: ${problem}`);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -202,6 +185,7 @@ export const parseServedCommit = (payload: unknown): ServedCommit => {
 type Fetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<{
   ok: boolean;
   status: number;
+  headers: { get(name: string): string | null };
   json(): Promise<unknown>;
 }>;
 
@@ -209,50 +193,96 @@ export interface ReadOptions {
   fetch: Fetch;
   sleep?: (milliseconds: number) => Promise<void>;
   now?: () => Date;
+  clock?: () => number;
+  deadlineMs?: number;
   settings?: WatchdogSettings;
 }
 
+export const READ_DEADLINE_MS = 120_000;
+export const RETRY_DELAY_MS = 5_000;
+export const MAX_RETRY_WAIT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 15_000;
+
 class HttpError extends Error {
   readonly status: number;
+  readonly retryAfter: string | null;
 
-  constructor(status: number) {
+  constructor(status: number, retryAfter: string | null) {
     super(`HTTP ${String(status)}`);
     this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+class DeadlineError extends Error {
+  constructor(deadlineMs: number) {
+    super(`the ${String(Math.round(deadlineMs / 1000))}-second read deadline passed`);
   }
 }
 
 const describeError = (cause: unknown): string => {
-  if (cause instanceof HttpError) return cause.message;
+  if (cause instanceof HttpError || cause instanceof DeadlineError) return cause.message;
   if (!(cause instanceof Error)) return String(cause);
   const inner: unknown = cause.cause;
   const code = isRecord(inner) && typeof inner['code'] === 'string' ? inner['code'] : null;
   return code === null ? cause.name : `${cause.name} ${code}`;
 };
 
+const retryAfterMs = (header: string | null): number | null => {
+  if (header === null) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? null : Math.max(date - Date.now(), 0);
+};
+
+const retryWait = (cause: unknown): number | null => {
+  if (!(cause instanceof HttpError)) return RETRY_DELAY_MS;
+  const requested = retryAfterMs(cause.retryAfter);
+  const retryable = cause.status >= 500 || cause.status === 429 || (cause.status === 403 && requested !== null);
+  if (!retryable) return null;
+  return Math.min(requested ?? RETRY_DELAY_MS, MAX_RETRY_WAIT_MS);
+};
+
 const defaultSleep = async (milliseconds: number): Promise<void> => {
   await new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 };
 
-const getJson = async (
-  url: string,
-  headers: Record<string, string>,
-  options: ReadOptions,
-): Promise<unknown> => {
-  const attempt = async (): Promise<unknown> => {
-    const response = await options.fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
-    if (!response.ok) throw new HttpError(response.status);
-    return response.json();
-  };
-  try {
-    return await attempt();
-  } catch (cause) {
-    if (cause instanceof HttpError && cause.status < 500) throw cause;
-    await (options.sleep ?? defaultSleep)(5_000);
-    return attempt();
-  }
-};
+type Reader = (url: string, headers: Record<string, string>) => Promise<unknown>;
 
-const MAX_DEPLOYMENT_STATUS_READS = 5;
+const createReader = (options: ReadOptions): Reader => {
+  const clock = options.clock ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
+  const deadlineMs = options.deadlineMs ?? READ_DEADLINE_MS;
+  const deadlineAt = clock() + deadlineMs;
+  const remaining = (): number => {
+    const left = deadlineAt - clock();
+    if (left <= 0) throw new DeadlineError(deadlineMs);
+    return left;
+  };
+  const attempt = async (url: string, headers: Record<string, string>): Promise<unknown> => {
+    const signal = AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining()));
+    try {
+      const response = await options.fetch(url, { headers, signal });
+      if (!response.ok) throw new HttpError(response.status, response.headers.get('retry-after'));
+      return await response.json();
+    } catch (cause) {
+      remaining();
+      throw cause;
+    }
+  };
+  return async (url, headers) => {
+    try {
+      return await attempt(url, headers);
+    } catch (cause) {
+      const wait = retryWait(cause);
+      if (cause instanceof DeadlineError || wait === null) throw cause;
+      if (wait >= remaining()) throw new DeadlineError(deadlineMs);
+      await sleep(wait);
+      return attempt(url, headers);
+    }
+  };
+};
 
 export const readAndDecide = async (env: Env, options: ReadOptions): Promise<WatchdogVerdict> => {
   const settings = options.settings ?? DEFAULT_SETTINGS;
@@ -267,42 +297,46 @@ export const readAndDecide = async (env: Env, options: ReadOptions): Promise<Wat
     'x-github-api-version': '2022-11-28',
     ...token === '' ? {} : { authorization: `Bearer ${token}` },
   };
-  const github = (path: string): Promise<unknown> => getJson(`${api}${path}`, githubHeaders, options);
+  const read = createReader(options);
+  const github = (path: string): Promise<unknown> => read(`${api}${path}`, githubHeaders);
 
   let head: HeadCommit | null = null;
   let runs: WorkflowRun[];
-  let deployments: DeploymentRecord[];
+  let productionDeployments: number;
   try {
     head = parseHeadCommit(await github(`/commits/${settings.branch}`));
     const workflowFile = settings.ciWorkflowPath.split('/').at(-1) ?? '';
-    runs = parseWorkflowRuns(await github(`/actions/workflows/${workflowFile}/runs?head_sha=${head.sha}&per_page=100`));
+    const branch = encodeURIComponent(settings.branch);
+    runs = parseWorkflowRuns(
+      await github(`/actions/workflows/${workflowFile}/runs?head_sha=${head.sha}&event=push&branch=${branch}&per_page=100`),
+    );
     const records = await github(
       `/deployments?sha=${head.sha}&environment=${encodeURIComponent(settings.productionEnvironment)}&per_page=100`,
     );
     if (!Array.isArray(records)) throw new Error('the deployments response is not a list');
-    deployments = [];
-    for (const record of records.filter(isRecord).slice(0, MAX_DEPLOYMENT_STATUS_READS)) {
-      const id = record['id'];
-      if (typeof id !== 'number') throw new Error('a deployment in the response has no id');
-      const statuses = await github(`/deployments/${String(id)}/statuses?per_page=1`);
-      const latest = Array.isArray(statuses) ? statuses[0] : undefined;
-      deployments.push({
-        environment: optionalString(record['environment']) ?? '',
-        state: isRecord(latest) ? optionalString(latest['state']) : null,
-      });
-    }
+    productionDeployments = records.length;
   } catch (cause) {
-    return unmeasuredVerdict(describeError(cause), head?.sha ?? null);
+    const problem = cause instanceof DeadlineError ? cause.message : `GitHub API read failed: ${describeError(cause)}`;
+    return unmeasuredVerdict(problem, head?.sha ?? null);
   }
 
   let served: ServedCommit;
   try {
-    served = parseServedCommit(await getJson(`https://${host}/api/health`, { accept: 'application/json' }, options));
+    served = parseServedCommit(await read(`https://${host}/api/health`, { accept: 'application/json' }));
   } catch (cause) {
+    if (cause instanceof DeadlineError) return unmeasuredVerdict(cause.message, head.sha);
     served = { ok: false, error: describeError(cause) };
   }
 
-  return decideWatchdog({ head, now: (options.now ?? (() => new Date()))(), runs, deployments, served, settings });
+  return decideWatchdog({
+    head,
+    now: (options.now ?? (() => new Date()))(),
+    runs,
+    productionDeployments,
+    served,
+    acknowledgedSha: env['MAIN_WATCHDOG_ACKNOWLEDGED_SHA'] ?? '',
+    settings,
+  });
 };
 
 const oneLine = (value: string): string => value.replaceAll('\r', ' ').replaceAll('\n', ' ');
@@ -321,12 +355,12 @@ const tableCell = (value: string): string => oneLine(value).replaceAll('|', '\\|
 export const watchdogSummary = (verdict: WatchdogVerdict): string => [
   `### ${tableCell(verdict.headline)}`,
   '',
-  ...verdict.results.length === 0
+  ...verdict.parts.length === 0
     ? []
     : [
-      '| check | state | reason |',
+      `| ${WATCHDOG_CHECK} part | state | reason |`,
       '| --- | --- | --- |',
-      ...verdict.results.map((result) => `| ${result.name} | ${result.state} | ${tableCell(result.reason)} |`),
+      ...verdict.parts.map((part) => `| ${part.name} | ${part.state} | ${tableCell(part.reason)} |`),
       '',
     ],
 ].join('\n');

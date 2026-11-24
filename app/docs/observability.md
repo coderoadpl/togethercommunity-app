@@ -315,9 +315,10 @@ records without delivering its push event: no workflow starts, so `ci` never
 creates the release tag, and the hosting provider builds nothing while
 production keeps serving the previous release. It runs every ten minutes (at
 minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
-install (`app/scripts/main-watchdog.ts`). The job runs only on `main`, so a
-manual run from another ref never executes that ref's code with the SMS secrets
-or writes the alert gate's state.
+install (`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
+manual run from another ref that carries this workflow unchanged does nothing.
+The condition is read from the dispatched ref's own copy of the workflow, so it
+is a guard against accidents, not against a ref that edits it.
 
 It hands the alert gate one check, `main-delivery`, with two parts that appear
 only in the reason text:

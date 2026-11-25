@@ -86,7 +86,7 @@ const checkoutRun = async (run: string) => {
   const tenant = await deps.tenants.findById('acme');
   if (tenant === null) throw new Error('Tenant fixture missing');
   const session = await startCheckoutSession(tenant, `${baseUrl}/acme`, input, selection.value, checkoutDeps, `${run}-consent`);
-  const normalize = (value: unknown) => JSON.stringify(value).replaceAll(run, 'RUN').replaceAll(/cs_live_[0-9a-f]{32}/g, 'cs_live_SESSION');
+  const normalize = (value: unknown) => JSON.stringify(value).replaceAll(run, 'RUN').replaceAll(/cs_fake_[0-9a-f-]+/g, 'cs_fake_SESSION');
   return { requests: normalize(requests), session: normalize(session) };
 };
 
@@ -108,7 +108,7 @@ describe('linking a workspace to an organization', () => {
   it('leaves settings, masked secrets, payment configuration and checkout byte-identical', async () => {
     const before = await snapshot('before');
     expect(before).toContain('"stripeConfigured":true');
-    expect(before).toContain('cs_live_SESSION');
+    expect(before).toContain('cs_fake_SESSION');
 
     const octx = await organizationContext({ identity: ownerIdentity }, 'org-1', deps);
     if (!octx.ok) throw new Error(octx.error.message);

@@ -319,6 +319,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/organizations/:organizationId/stripe` | authenticated | mutating | organization stripe configure |
 | `GET /api/organizations/:organizationId/stripe` | authenticated | read | organization stripe status |
 | `DELETE /api/organizations/:organizationId/stripe/:mode` | authenticated | mutating | organization stripe remove |
+| `POST /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | mutating | organization workspace source set |
+| `GET /api/tenant/config-sources` | authenticated | read | tenant config sources |
+| `POST /api/tenant/config-sources` | authenticated | mutating | tenant config source set |
 | `POST /api/marketing/consent-definitions` | authenticated | mutating | marketing consent definitions create |
 | `GET /api/marketing/consent-definitions/:id` | authenticated | read | marketing consent definition |
 | `POST /api/marketing/consent-definitions/update` | authenticated | mutating | marketing consent definition update |

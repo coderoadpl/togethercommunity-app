@@ -130,7 +130,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/organizations/:organizationId/secrets/:key') return 'organization:secret:write';
   if (path === '/api/organizations/:organizationId/stripe') return method === 'GET' ? 'organization:secret:read' : 'organization:secret:write';
   if (path === '/api/organizations/:organizationId/stripe/:mode') return 'organization:secret:write';
-  if (path === '/api/organizations/:organizationId/workspaces/:tenantId/sources') return 'organization:read';
+  if (path === '/api/organizations/:organizationId/workspaces/:tenantId/sources') return method === 'GET' ? 'organization:read' : 'organization:config-source:write';
   if (path === '/api/organizations/:organizationId/members') {
     return method === 'GET' ? 'organization:member:read' : 'organization:member:write';
   }
@@ -143,6 +143,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
     return 'organization:workspace:link';
   }
   if (path === '/api/tenant/organization/unlink') return 'tenant:organization:unlink';
+  if (path === '/api/tenant/config-sources') return method === 'GET' ? 'tenant:secret:read' : 'tenant:config-source:write';
   if (path === '*' || path === '/*') return 'offer:read';
   if (path === '/manifest.webmanifest') return 'offer:read';
   if (path === '/robots.txt' || path === '/sitemap.xml') return 'offer:read';
@@ -410,6 +411,7 @@ const beforeForRoute = (
   if (path === '/api/tenant/settings' && method === 'GET') return staff;
   if (path.startsWith('/api/tenant/team')) return owner;
   if (path === '/api/tenant/organization/unlink') return owner;
+  if (path === '/api/tenant/config-sources') return method === 'GET' ? staff : owner;
   if (path === '/api/tenant/routing') return staff;
   if (path.startsWith('/api/tenant/redirects')) return method === 'GET' ? staff : owner;
   if (path === '/api/support/message') return tenantActors;
@@ -900,6 +902,7 @@ const beforeForUseCase = (
   if (file === 'meta-capi.ts') return name === 'listMetaCapiEvents' ? owner : tenantActors;
   if (file === 'tenant-team.ts') return owner;
   if (file === 'organization-workspaces.ts' && name === 'unlinkWorkspaceFromOrganization') return owner;
+  if (file === 'workspace-payment-source.ts') return name === 'getWorkspacePaymentSources' ? staff : owner;
   if (file === 'tenant-settings.ts' && name === 'getMemberSettings') return tenantActors;
   if (file === 'tenant-settings.ts') return name === 'getTenantSettings' ? staff : owner;
   if (file === 'shop-settings.ts') return name === 'getShopSettings' ? staff : owner;

@@ -69,7 +69,12 @@ export const routeOrganizationStripeWebhook = async (
 ): Promise<Result<{ received: true; processed: boolean }, AppError>> => {
   const { organizationId, mode } = input;
   const verificationFailed = () => err(validation('Organization webhook signature verification failed'));
-  const state = await deps.organizationStripe.readMode(organizationId, mode);
+  // Before a signature is verified, an unloadable slot must answer like a missing one, so this rejection does not reach the error seam.
+  const state = await deps.organizationStripe.readMode(organizationId, mode).catch(() => null);
+  if (state === null) {
+    deps.logger.error('[organization-stripe-webhook] slot-unreadable');
+    return verificationFailed();
+  }
   if (state.endpoint === null || state.key === null) return verificationFailed();
   const key = deps.secretCrypto.decrypt(state.key);
   if (!key.ok || stripeModeFromKey(key.value) !== mode) return verificationFailed();

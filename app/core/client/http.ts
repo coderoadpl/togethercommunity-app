@@ -557,7 +557,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   }
 
   if (refuseRedirects && (response.redirected || (response.status >= 300 && response.status < 400))) {
-    return err(internal(redirectRefused));
+    return err(internal(raw?.redactResponseErrors === true ? OPERATOR_REDIRECT_REFUSED : redirectRefused));
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {

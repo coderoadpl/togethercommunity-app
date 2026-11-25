@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
-import { memberSubscriptionSchema, ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
+import { memberSubscriptionSchema, ok, organizationStripeEndpointSchema, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
 import type { OrganizationStripeWebhookReader, PaymentEventRejectionRepository } from '#core/server/ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createOrganizationStripeFake } from '#core/server/testing/organization-stripe-fake.js';
@@ -189,6 +189,22 @@ describe('organization Stripe webhook route', () => {
       expect(await t.deliver(), failure).toEqual(expected);
       t.untouched();
     }
+  });
+
+  it('gives a stored slot that cannot be loaded the same public failure and one fixed marker', async () => {
+    const expected = await setup().deliver(checkout(), 'whsec_wrong');
+    const t = setup();
+    const { endpoint } = t.state;
+    t.organization.repository.readMode = async () => ({
+      key: null, inherited: true,
+      endpoint: organizationStripeEndpointSchema.parse({ ...endpoint, updatedAt: `not-a-timestamp ${current} ${restrictedKey}` }),
+    });
+    const answer = await t.deliver();
+    expect(answer).toEqual(expected);
+    expect(t.h.errors).toEqual(['[organization-stripe-webhook] slot-unreadable']);
+    t.h.errors.length = 0;
+    t.untouched();
+    expect(JSON.stringify(answer)).not.toMatch(/whsec_|rk_live_/);
   });
 
   it('accepts the previous secret before expiry', async () => {

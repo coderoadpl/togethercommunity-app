@@ -35,6 +35,25 @@ describe('organization Stripe typed client', () => {
     expect(JSON.stringify(results)).not.toContain(organizationId);
   });
 
+  it.each([{ status: 302, redirected: false }, { status: 200, redirected: true }])('answers a returned redirect under a labelled policy with a fixed text for all three operations: %j', async ({ status, redirected }) => {
+    const organizationId = 'private-organization-sentinel';
+    const api = createApiClient({
+      baseUrl: 'https://platform.example.test', refuseRedirects: { label: 'Labelled' },
+      fetchImpl: async () => {
+        const response = new Response(null, { status, headers: { location: `https://elsewhere.example.test/${organizationId}` } });
+        if (redirected) Object.defineProperty(response, 'redirected', { value: true });
+        return response;
+      },
+    });
+    const results = [
+      await api.configureOrganizationStripe({ organizationId, mode: 'test', restrictedKey: 'rk_test_private_1234' }),
+      await api.getOrganizationStripeStatus({ organizationId }),
+      await api.removeOrganizationStripeMode({ organizationId, mode: 'test' }),
+    ];
+    expect(results).toEqual(Array.from({ length: 3 }, () => ({ ok: false, error: { code: 'internal', message: 'Operator request refused a redirect' } })));
+    expect(JSON.stringify(results)).not.toContain(organizationId);
+  });
+
   it.each([
     { code: 'conflict', reason: 'configuration_changed', status: 409 },
     { code: 'conflict', reason: 'provider_account_mismatch', status: 409 },

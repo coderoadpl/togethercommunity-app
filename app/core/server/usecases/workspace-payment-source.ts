@@ -8,7 +8,6 @@ import {
   organizationWorkspacePaymentSourceInputSchema,
   organizationWorkspaceSelectionSchema,
   PAYMENT_CONFIG_GROUPS,
-  paymentGroupOfStripeMode,
   stripeModeFromKey,
   stripeModeOfPaymentGroup,
   validation,
@@ -26,6 +25,7 @@ import {
 
 import { authorizeOrganization, authorizeTenant, organizationSuspendedError, requireDirectGrant } from '../authorize.js';
 import type { Ctx, OrganizationCtx } from '../context.js';
+import type { TenantUrlDeps } from '../tenant-url.js';
 import type {
   Clock,
   IdGenerator,
@@ -37,8 +37,9 @@ import type {
   WorkspacePaymentSourceRefusal,
   WorkspacePaymentSourceRepository,
 } from '../ports.js';
+import { workspaceStripeWebhookUrl } from './configure-stripe.js';
 
-export interface WorkspacePaymentSourceDeps {
+export interface WorkspacePaymentSourceDeps extends TenantUrlDeps {
   workspacePaymentSources: WorkspacePaymentSourceRepository;
   payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'>;
   secretCrypto: Pick<SecretCrypto, 'decrypt'>;
@@ -79,29 +80,28 @@ type Proof = { status: 'proven' } | { status: 'refused'; error: AppError };
 
 const proveSameAccount = async (
   deps: WorkspacePaymentSourceDeps,
-  tenantId: string,
+  workspace: { tenantId: string; slug: string | null },
   mode: StripeMode,
   keys: { organization: string; workspace: string },
   webhookEndpointId: string,
 ): Promise<Proof> => {
   const check = deps.payment.checkWorkspaceWebhookEndpoint;
   if (check === undefined) return { status: 'refused', error: proofUnavailable() };
+  const webhookUrl = workspaceStripeWebhookUrl(workspace.slug, workspace.tenantId, mode, deps);
   for (const restrictedKey of [keys.organization, keys.workspace]) {
-    let answer: Awaited<ReturnType<typeof check>>;
-    try {
-      answer = await check({ tenantId, restrictedKey, mode, webhookEndpointId });
-    } catch {
-      return { status: 'refused', error: proofUnavailable() };
-    }
+    const answer = await check({ tenantId: workspace.tenantId, restrictedKey, mode, webhookEndpointId, webhookUrl });
     if (!answer.ok) return { status: 'refused', error: proofUnavailable() };
     if (!answer.value.accessible) return { status: 'refused', error: refusal('provider_account_mismatch') };
   }
   return { status: 'proven' };
 };
 
+const holdsOwnCredential = (evidence: WorkspacePaymentModeSnapshot['evidence']): boolean =>
+  evidence.workspaceKey !== null || evidence.workspaceWebhookSecret !== null || evidence.workspaceEndpointId !== null;
+
 const prepareProof = async (
   deps: WorkspacePaymentSourceDeps,
-  tenantId: string,
+  workspace: { tenantId: string; slug: string | null },
   mode: StripeMode,
   source: PaymentSourceChoice,
   state: WorkspacePaymentModeSnapshot,
@@ -112,7 +112,7 @@ const prepareProof = async (
   const endpointId = decrypted(deps.secretCrypto, evidence.workspaceEndpointId);
   if (source === 'organization') {
     if (!organizationReady(deps.secretCrypto, state, mode) || organizationKey === null) return err(refusal('organization_payments_unconfigured'));
-    if (evidence.workspaceKey === null) return ok(false);
+    if (!holdsOwnCredential(evidence)) return ok(false);
     if (workspaceKey === null || endpointId === null) return err(refusal('workspace_payments_unconfigured'));
   } else {
     if (!workspaceReady(deps.secretCrypto, state, mode) || workspaceKey === null || endpointId === null) {
@@ -120,7 +120,7 @@ const prepareProof = async (
     }
     if (organizationKey === null) return err(refusal('organization_payments_unconfigured'));
   }
-  const proof = await proveSameAccount(deps, tenantId, mode, { organization: organizationKey, workspace: workspaceKey }, endpointId);
+  const proof = await proveSameAccount(deps, workspace, mode, { organization: organizationKey, workspace: workspaceKey }, endpointId);
   return proof.status === 'proven' ? ok(true) : err(proof.error);
 };
 
@@ -145,25 +145,22 @@ const changeSource = async (
   const state = snapshot.modes[input.mode];
   let sameAccountProven = false;
   if (state.source !== input.source) {
-    const proof = await prepareProof(deps, tenantId, input.mode, input.source, state);
+    const proof = await prepareProof(deps, { tenantId, slug: snapshot.workspaceSlug }, input.mode, input.source, state);
     if (!proof.ok) return proof;
     sameAccountProven = proof.value;
   }
-  const group = paymentGroupOfStripeMode(input.mode);
   const at = deps.clock.nowIso();
   const actor = { actorUserId: input.actor.userId, actorEmail: input.actor.email };
   const result = await deps.workspacePaymentSources.change(tenantId, {
     organizationId: snapshot.organization?.id ?? null,
     mode: input.mode,
     source: input.source,
+    expectedSource: state.source,
     actor: { side: input.actor.side, userId: input.actor.userId },
     expected: state.evidence,
     sameAccountProven,
-    organizationAudit: {
-      ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null,
-      data: { group, from: state.source, to: input.source, sameAccountProof: sameAccountProven }, at,
-    },
-    tenantAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', subjectMemberId: null, reason: `${group}:${state.source}->${input.source}`, at },
+    organizationAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null, at },
+    tenantAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', subjectMemberId: null, at },
   });
   if (result.status === 'changed' || result.status === 'unchanged') return ok({ changed: result.status === 'changed' });
   return err(refusalError(result));
@@ -180,8 +177,8 @@ export const switchOrganizationWorkspacePaymentSource = async (
   const parsed = organizationWorkspacePaymentSourceInputSchema.safeParse({ group: input.group, source: input.source });
   if (!selection.success || !parsed.success) return err(validation('Invalid payment source change'));
   const { tenantId } = selection.data;
-  const snapshot = await deps.workspacePaymentSources.read(tenantId);
-  if (snapshot.organization?.id !== access.value.organizationId) return err(notFound('Workspace not found in this organization'));
+  const snapshot = await deps.workspacePaymentSources.readInOrganization(tenantId, access.value.organizationId);
+  if (snapshot === null) return err(notFound('Workspace not found in this organization'));
   return changeSource(deps, tenantId, snapshot, {
     mode: stripeModeOfPaymentGroup(parsed.data.group), source: parsed.data.source,
     actor: { side: 'organization', userId: octx.identity.userId, email: octx.identity.email },

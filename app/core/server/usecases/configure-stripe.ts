@@ -26,6 +26,9 @@ export interface ConfigureStripeResult {
   webhookUrl: string;
 }
 
+export const workspaceStripeWebhookUrl = (tenantSlug: string | null, tenantId: string, mode: StripeMode, deps: TenantUrlDeps): string =>
+  stripeWebhookUrl(tenantSlug, tenantId, deps) + (mode === 'test' ? '?mode=test' : '');
+
 export const configureStripe = async (
   ctx: Ctx,
   input: ConfigureStripeInput,
@@ -46,8 +49,7 @@ export const configureStripe = async (
     return err(integrationUnavailable('The payment provider cannot configure Stripe webhooks'));
   }
   const deleteWebhookEndpoint = deps.payment.deleteWebhookEndpoint;
-  const webhookUrl =
-    stripeWebhookUrl(ctx.identity.tenantSlug, tenant.value, deps) + (mode === 'test' ? '?mode=test' : '');
+  const webhookUrl = workspaceStripeWebhookUrl(ctx.identity.tenantSlug, tenant.value, mode, deps);
   const configured = await deps.payment.configureWebhook({
     tenantId: tenant.value,
     restrictedKey: parsed.data.restrictedKey,

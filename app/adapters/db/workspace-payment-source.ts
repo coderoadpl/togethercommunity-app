@@ -1,10 +1,11 @@
-import { and, eq, exists, inArray, isNotNull, isNull, like, notLike, or, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, like, not, notLike, or, sql } from 'drizzle-orm';
 
 import { organizationStripeEndpointSchema, paymentGroupOfStripeMode, type StripeMode } from '#core/domain/index.js';
 import type {
   StoredSecretEnvelope,
   WorkspacePaymentEvidence,
   WorkspacePaymentModeSnapshot,
+  WorkspacePaymentSnapshot,
   WorkspacePaymentSourceRepository,
 } from '#core/server/ports.js';
 
@@ -75,6 +76,9 @@ const readMode = async (db: Db, tenantId: string, organizationId: string | null,
   };
 };
 
+const holdsOwnCredential = (evidence: WorkspacePaymentEvidence): boolean =>
+  evidence.workspaceKey !== null || evidence.workspaceWebhookSecret !== null || evidence.workspaceEndpointId !== null;
+
 const sameEnvelope = (left: StoredSecretEnvelope | null, right: StoredSecretEnvelope | null): boolean =>
   left === null || right === null
     ? left === right
@@ -88,11 +92,17 @@ const sameEvidence = (left: WorkspacePaymentEvidence, right: WorkspacePaymentEvi
   && sameEnvelope(left.workspaceWebhookSecret, right.workspaceWebhookSecret)
   && sameEnvelope(left.workspaceEndpointId, right.workspaceEndpointId);
 
+const SIMULATED_EVENT = 'sim\\_evt\\_%';
+const SIMULATED_COUPON_SESSION = 'simulated\\_%';
+
 // A reference whose mode cannot be proven counts for both modes, and a checkout snapshot counts before its session is
 // attached: counting either for neither mode could leave a payment on an account the workspace no longer uses.
 const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode): Promise<boolean> => {
   const one = { one: sql`1` };
   const live = mode === 'live';
+  const simulatedCheckout = (reference: typeof processedPaymentEvents.objectId | typeof couponCheckoutSessions.providerSessionId) =>
+    exists(db.select(one).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.provider, 'simulated'),
+      sql`${orders.providerObjectIds}->>'checkoutSession' = ${reference}`)));
   const [row] = await db.select({
     present: sql<boolean>`${or(
       exists(db.select(one).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.provider, 'stripe'), eq(orders.mode, mode)))),
@@ -102,7 +112,8 @@ const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode
       exists(db.select(one).from(coupons).where(and(eq(coupons.tenantId, tenantId),
         or(isNotNull(coupons.stripeCouponId), isNotNull(coupons.stripePromotionCodeId))))),
       exists(db.select(one).from(couponCheckoutSessions).where(and(eq(couponCheckoutSessions.tenantId, tenantId),
-        isNotNull(couponCheckoutSessions.providerSessionId)))),
+        isNotNull(couponCheckoutSessions.providerSessionId), notLike(couponCheckoutSessions.providerSessionId, SIMULATED_COUPON_SESSION),
+        not(simulatedCheckout(couponCheckoutSessions.providerSessionId))))),
       exists(db.select(one).from(providerCustomerOwners).where(and(eq(providerCustomerOwners.tenantId, tenantId),
         eq(providerCustomerOwners.provider, 'stripe')))),
       exists(db.select(one).from(members).where(and(eq(members.tenantId, tenantId),
@@ -110,7 +121,8 @@ const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode
       exists(db.select(one).from(checkoutSnapshots).where(and(eq(checkoutSnapshots.tenantId, tenantId),
         or(eq(checkoutSnapshots.mode, mode), isNull(checkoutSnapshots.mode))))),
       exists(db.select(one).from(processedPaymentEvents).where(and(eq(processedPaymentEvents.tenantId, tenantId),
-        live ? notLike(processedPaymentEvents.id, 'test:%') : like(processedPaymentEvents.id, 'test:%')))),
+        live ? notLike(processedPaymentEvents.id, 'test:%') : like(processedPaymentEvents.id, 'test:%'),
+        notLike(processedPaymentEvents.id, SIMULATED_EVENT), not(simulatedCheckout(processedPaymentEvents.objectId))))),
       exists(db.select(one).from(checkoutConsentCaptures).where(and(eq(checkoutConsentCaptures.tenantId, tenantId),
         like(checkoutConsentCaptures.id, 'stripe:%')))),
       live ? exists(db.select(one).from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenantId))) : sql`false`,
@@ -121,18 +133,34 @@ const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode
   return row?.present !== false;
 };
 
+const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
+const workspaceOf = async (db: Db, tenantId: string) => (await db.select({ slug: tenants.slug, organizationId: tenants.organizationId })
+  .from(tenants).where(eq(tenants.id, tenantId)))[0];
+
+const snapshotOf = async (
+  db: Db,
+  tenantId: string,
+  workspace: { slug: string; organizationId: string | null } | undefined,
+): Promise<WorkspacePaymentSnapshot> => {
+  const organizationId = workspace?.organizationId ?? null;
+  const [organization] = organizationId === null ? [] : await db.select({ id: organizations.id, slug: organizations.slug, name: organizations.name })
+    .from(organizations).where(eq(organizations.id, organizationId));
+  return {
+    workspaceSlug: workspace?.slug ?? null,
+    organization: organization ?? null,
+    modes: { live: await readMode(db, tenantId, organizationId, 'live'), test: await readMode(db, tenantId, organizationId, 'test') },
+  };
+};
+
 export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWaitMs?: number } = {}): WorkspacePaymentSourceRepository => {
   const waitMs = lockWaitMs(options.lockWaitMs);
   return {
-    read: (tenantId) => db.transaction(async (tx) => {
-      const [workspace] = await tx.select({ id: organizations.id, slug: organizations.slug, name: organizations.name })
-        .from(tenants).innerJoin(organizations, eq(organizations.id, tenants.organizationId)).where(eq(tenants.id, tenantId));
-      const organizationId = workspace?.id ?? null;
-      return {
-        organization: workspace ?? null,
-        modes: { live: await readMode(tx, tenantId, organizationId, 'live'), test: await readMode(tx, tenantId, organizationId, 'test') },
-      };
-    }, { isolationLevel: 'repeatable read', accessMode: 'read only' }),
+    read: (tenantId) => db.transaction(async (tx) => snapshotOf(tx, tenantId, await workspaceOf(tx, tenantId)), SNAPSHOT),
+    readInOrganization: (tenantId, organizationId) => db.transaction(async (tx) => {
+      const workspace = await workspaceOf(tx, tenantId);
+      return workspace?.organizationId === organizationId ? snapshotOf(tx, tenantId, workspace) : null;
+    }, SNAPSHOT),
     change: (tenantId, input) => db.transaction(async (tx) => {
       const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
       const linked = read?.organizationId ?? null;
@@ -155,10 +183,12 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
       }
       const current = await readMode(tx, tenantId, linked, input.mode);
       if (current.source === input.source) return { status: 'unchanged' } as const;
-      if (linked === null || !sameEvidence(current.evidence, input.expected)) return { status: 'configuration_changed' } as const;
+      if (linked === null || current.source !== input.expectedSource || !sameEvidence(current.evidence, input.expected)) {
+        return { status: 'configuration_changed' } as const;
+      }
       if (input.source === 'organization') {
         if (!input.sameAccountProven) {
-          if (current.evidence.workspaceKey !== null) return { status: 'provider_account_mismatch' } as const;
+          if (holdsOwnCredential(current.evidence)) return { status: 'configuration_changed' } as const;
           if (await providerObjectsPresent(tx, tenantId, input.mode)) return { status: 'provider_objects_present' } as const;
         }
         await tx.insert(tenantConfigSources).values({
@@ -166,11 +196,15 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
           updatedAt: input.organizationAudit.at, updatedByUserId: input.actor.userId,
         });
       } else {
-        if (!input.sameAccountProven) return { status: 'provider_account_mismatch' } as const;
+        if (!input.sameAccountProven) return { status: 'configuration_changed' } as const;
         await tx.delete(tenantConfigSources).where(sourceRow(tenantId, input.mode));
       }
-      await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: linked });
-      await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
+      const group = paymentGroupOfStripeMode(input.mode);
+      await tx.insert(organizationAuditEvents).values({
+        ...input.organizationAudit, organizationId: linked,
+        data: { group, from: current.source, to: input.source, sameAccountProof: input.sameAccountProven },
+      });
+      await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, reason: `${group}:${current.source}->${input.source}` });
       return { status: 'changed' } as const;
     }, { isolationLevel: 'read committed' }),
   };

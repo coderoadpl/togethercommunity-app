@@ -687,7 +687,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
         return ok({ accessible: endpoint.id === input.webhookEndpointId && endpoint.metadata.tenantId === input.tenantId
-          && endpoint.metadata.organizationId === undefined && endpoint.livemode === (input.mode === 'live') });
+          && endpoint.metadata.organizationId === undefined && endpoint.livemode === (input.mode === 'live')
+          && endpoint.status === 'enabled' && endpoint.url === input.webhookUrl
+          && STRIPE_WEBHOOK_EVENTS.every((type) => endpoint.enabled_events.includes(type)) });
       } catch (cause) {
         return webhookEndpointMissing(cause)
           ? ok({ accessible: false })

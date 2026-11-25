@@ -8,6 +8,7 @@ import {
   ok,
   organizationRoleSchema,
   organizationSecretKeySchema,
+  stripeModeSchema,
   setOrganizationSecretInputSchema,
   updateOrganizationInputSchema,
   validation,
@@ -23,6 +24,9 @@ type OrganizationCliContext = {
     | 'listOrganizations'
     | 'getOrganization'
     | 'updateOrganization'
+    | 'configureOrganizationStripe'
+    | 'getOrganizationStripeStatus'
+    | 'removeOrganizationStripeMode'
     | 'listOrganizationSecrets'
     | 'setOrganizationSecret'
     | 'deleteOrganizationSecret'
@@ -182,6 +186,23 @@ export const registerOrganizationCommands = (
       if (!update.success) return err(validation('Invalid organization settings', update.error.flatten()));
       return ctx.api.updateOrganization({ organizationId, update: update.data });
     })));
+  const stripe = org.command('stripe').description('Organization Stripe configuration (session only)');
+  const stripeModeOptions = orgOptionSchema.extend({ mode: stripeModeSchema });
+  const stripeConfigureOptions = stripeModeOptions.extend({ valueEnv: environmentNameSchema.optional() });
+  stripe.command('configure').description('Configure an organization payment mode with a key from --value-env or stdin (owners only)')
+    .option(...orgOption).requiredOption('--mode <mode>', 'live or test')
+    .option('--value-env <name>', 'Environment variable holding the restricted key (default: read stdin)')
+    .action(run(stripeConfigureOptions, scoped(async (ctx, organizationId, options: z.output<typeof stripeConfigureOptions>) => {
+      const key = await readSecretValue(options.valueEnv, secretSource);
+      return key.ok ? ctx.api.configureOrganizationStripe({ organizationId, mode: options.mode, restrictedKey: key.value }) : key;
+    })));
+  stripe.command('status').description('Read masked payment configuration for both modes')
+    .option(...orgOption).action(run(orgOptionSchema,
+      scoped((ctx, organizationId) => ctx.api.getOrganizationStripeStatus({ organizationId }))));
+  stripe.command('remove').description('Remove a payment mode that no workspace inherits (owners only)')
+    .option(...orgOption).requiredOption('--mode <mode>', 'live or test')
+    .action(run(stripeModeOptions, scoped((ctx, organizationId, options: z.output<typeof stripeModeOptions>) =>
+      ctx.api.removeOrganizationStripeMode({ organizationId, mode: options.mode }))));
   const secret = org.command('secret').description('Organization secrets (values are never printed)');
   secret.command('list').description('List organization secrets with masked previews').option(...orgOption).action(run(
     orgOptionSchema,

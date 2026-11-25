@@ -1,4 +1,4 @@
-import type { Language, OrderChangeFeed } from '#core/domain/index.js';
+import type { Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
@@ -10,6 +10,10 @@ import { operatorTenantReadinessSchema, provisionTenantOutputSchema, type Provis
 import {
   operatorCreateOrganizationOutputSchema,
   operatorOrganizationLimitsOutputSchema,
+  organizationStripeConfigureOutputSchema,
+  organizationStripeStatusSchema,
+  organizationStripeRemoveOutputSchema,
+  type OrganizationStripeConfigureInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -683,6 +687,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.organizationUpdate.method,
       API_ROUTES.organizationUpdate.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
       organizationUpdateOutputSchema, input.update, signal),
+  configureOrganizationStripe: (input: { organizationId: string } & OrganizationStripeConfigureInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeConfigure.method,
+      API_ROUTES.organizationStripeConfigure.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { redactErrors: true }),
+  getOrganizationStripeStatus: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeStatus.method,
+      API_ROUTES.organizationStripeStatus.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStripeStatusSchema, undefined, signal, { redactErrors: true }),
+  removeOrganizationStripeMode: (input: { organizationId: string; mode: StripeMode }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeRemove.method,
+      API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
+      organizationStripeRemoveOutputSchema, undefined, signal, { redactErrors: true }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),

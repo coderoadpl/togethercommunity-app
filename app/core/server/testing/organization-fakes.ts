@@ -18,6 +18,8 @@ import type {
   TenantConfigSourceRepository,
 } from '../ports.js';
 
+import { createOrganizationStripeFake } from './organization-stripe-fake.js';
+
 const keep = <T>(next: T | undefined, stored: T): T => next === undefined ? stored : next;
 
 const defaultSettings: OrganizationSettings = {
@@ -283,7 +285,7 @@ export const createOrganizationFakes = (
   };
 
   return {
-    repositories: { organizations, organizationMembers, organizationAudit, organizationWorkspaces, organizationSecrets, tenantConfigSources },
+    repositories: { organizations, organizationMembers, organizationAudit, organizationWorkspaces, organizationSecrets, tenantConfigSources, organizationStripe: createOrganizationStripeFake().repository },
     authPort,
     organizationRows,
     memberRows,

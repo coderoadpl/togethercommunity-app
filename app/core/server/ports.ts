@@ -1,4 +1,5 @@
 import type {
+  OrganizationStripeEndpoint,
   StorageListInput,
   StorageListPage,
   StorageReferenceInventory,
@@ -2917,6 +2918,38 @@ export interface OrganizationSecretRepository {
     organizationId: string,
     input: { key: OrganizationSecretKey; group: ConfigGroup; audit: OrganizationSecretAuditInput },
   ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | OrganizationSuspended>;
+}
+
+export interface OrganizationStripeModeState {
+  key: OrganizationSecret | null;
+  endpoint: OrganizationStripeEndpoint | null;
+  inherited: boolean;
+}
+
+export type OrganizationStripeWriteRefusal =
+  | OrganizationSuspended
+  | { status: 'organization_owner_required' }
+  | { status: 'configuration_changed' }
+  | { status: 'provider_account_mismatch' }
+  | { status: 'config_inherited' };
+
+export interface OrganizationStripeRepository {
+  readMode(organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState>;
+  configure(organizationId: string, input: {
+    mode: StripeMode;
+    actorUserId: string;
+    expectedEndpoint: OrganizationStripeEndpoint | null;
+    sameAccountProven: boolean;
+    key: Omit<OrganizationSecret, 'organizationId'>;
+    endpoint: OrganizationStripeEndpoint;
+    audit: Omit<OrganizationAuditEvent, 'organizationId'>;
+  }): Promise<{ status: 'configured' } | OrganizationStripeWriteRefusal>;
+  remove(organizationId: string, input: {
+    mode: StripeMode;
+    actorUserId: string;
+    audit: Omit<OrganizationAuditEvent, 'organizationId'>;
+    removeEndpoint: (state: OrganizationStripeModeState) => Promise<Result<void, AppError>>;
+  }): Promise<{ status: 'removed' } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
 }
 
 export interface TenantConfigSourceRepository {

@@ -128,6 +128,8 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
     return method === 'GET' ? 'organization:secret:read' : 'organization:secret:write';
   }
   if (path === '/api/organizations/:organizationId/secrets/:key') return 'organization:secret:write';
+  if (path === '/api/organizations/:organizationId/stripe') return method === 'GET' ? 'organization:secret:read' : 'organization:secret:write';
+  if (path === '/api/organizations/:organizationId/stripe/:mode') return 'organization:secret:write';
   if (path === '/api/organizations/:organizationId/workspaces/:tenantId/sources') return 'organization:read';
   if (path === '/api/organizations/:organizationId/members') {
     return method === 'GET' ? 'organization:member:read' : 'organization:member:write';

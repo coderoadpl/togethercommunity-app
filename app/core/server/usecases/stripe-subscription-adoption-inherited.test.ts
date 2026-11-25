@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ok, type Identity, type StripeMode } from '#core/domain/index.js';
+import { err, ok, validation, type Identity, type StripeMode } from '#core/domain/index.js';
 
-import type { PaymentSource, PaymentSourceReader, SubscriptionAdoptionTransaction } from '../ports.js';
+import type { PaymentProvider, PaymentSource, PaymentSourceReader, SubscriptionAdoptionTransaction } from '../ports.js';
 import {
   adoptStripeSubscription,
   listStripeSubscriptions,
@@ -29,12 +29,12 @@ const harness = (sources: Array<PaymentSource['source']>) => {
       return (sources.shift() ?? 'workspace') === 'organization' ? organization : { source: 'workspace' };
     },
   };
-  const retrieveStripeSubscription = vi.fn(async () => ok({
+  const retrieveStripeSubscription = vi.fn<NonNullable<PaymentProvider['retrieveStripeSubscription']>>(async () => ok({
     id: input.subscriptionId, status: 'active', currentPeriodEnd: '2026-12-25T12:00:00.000Z', cancelAtPeriodEnd: false,
     customerId: 'cus_shared', customerEmail: 'buyer@example.test', metadataTenantId: null,
     price: { id: 'price_shared', amountCents: 1000, currency: 'EUR', interval: 'month' as const, intervalCount: 1 },
   }));
-  const listAccount = vi.fn(async () => ok({ subscriptions: [{ id: 'sub_shared', status: 'active', providerPriceId: 'price_shared', customerId: 'cus_shared', metadataTenantId: null }], nextCursor: 'sub_shared' }));
+  const listAccount = vi.fn<NonNullable<PaymentProvider['listStripeSubscriptions']>>(async () => ok({ subscriptions: [{ id: 'sub_shared', status: 'active', providerPriceId: 'price_shared', customerId: 'cus_shared', metadataTenantId: null }], nextCursor: 'sub_shared' }));
   const transactions = { started: 0 };
   const subscriptionAdoptionTransaction: SubscriptionAdoptionTransaction = {
     run: async () => { transactions.started++; throw new Error('The adoption transaction must not run'); },
@@ -81,6 +81,16 @@ describe('subscription adoption for a workspace whose live mode is inherited', (
     const listed = await m2mListStripeSubscriptions(tenantId, {}, list.listing);
     expect(listed).toEqual(inheritedRefusal);
     expect(JSON.stringify(listed)).not.toContain('sub_shared');
+  });
+
+  it('refuses a claim and a listing whose source switched while the provider failed, without its error', async () => {
+    const failure = err(validation('Stripe rejected the lookup'));
+    const claim = harness(['workspace', 'organization']);
+    claim.retrieveStripeSubscription.mockResolvedValueOnce(failure);
+    expect(await m2mAdoptStripeSubscription(tenantId, input, claim.adoption)).toEqual(inheritedRefusal);
+    const list = harness(['workspace', 'organization']);
+    list.listAccount.mockResolvedValueOnce(failure);
+    expect(await m2mListStripeSubscriptions(tenantId, {}, list.listing)).toEqual(inheritedRefusal);
   });
 
   it('keeps the listing of a workspace using its own configuration', async () => {

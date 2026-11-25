@@ -19,6 +19,8 @@ import {
 } from './workspace-payment-source.js';
 
 const at = '2026-11-25T12:00:00.000Z';
+const liveWebhookUrl = 'https://workspace.example.test/api/webhooks/stripe/workspace-1';
+const testWebhookUrl = `${liveWebhookUrl}?mode=test`;
 const sealed = (value: string): StoredSecretEnvelope => ({ ciphertext: `sealed:${value}`, iv: 'iv', authTag: 'tag' });
 const secretCrypto: WorkspacePaymentSourceDeps['secretCrypto'] = {
   decrypt: (input) => input.ciphertext.startsWith('sealed:')
@@ -45,13 +47,19 @@ const ownConfiguration = (value: StripeMode = 'live') => ({
 const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
   const events: string[] = [];
   const changes: WorkspacePaymentSourceChange[] = [];
+  const proofs: Array<Parameters<NonNullable<PaymentProvider['checkWorkspaceWebhookEndpoint']>>[0]> = [];
   const state: WorkspacePaymentSnapshot = {
+    workspaceSlug: 'workspace',
     organization: { id: 'org-1', slug: 'holding', name: 'Holding' },
     modes: { live: mode(), test: mode({}, 'workspace', 'test') },
     ...snapshot,
   };
   const repository: WorkspacePaymentSourceRepository = {
     read: async (tenantId) => { events.push(`read:${tenantId}`); return state; },
+    readInOrganization: async (tenantId, organizationId) => {
+      events.push(`read:${tenantId}:${organizationId}`);
+      return state.organization?.id === organizationId ? state : null;
+    },
     change: async (tenantId, input) => {
       events.push(`change:${tenantId}`);
       changes.push(input);
@@ -59,11 +67,14 @@ const harness = (snapshot: Partial<WorkspacePaymentSnapshot> = {}) => {
     },
   };
   const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
-    checkWorkspaceWebhookEndpoint: async (input) => { events.push(`proof:${input.restrictedKey}`); return ok({ accessible: true }); },
+    checkWorkspaceWebhookEndpoint: async (input) => { events.push(`proof:${input.restrictedKey}`); proofs.push(input); return ok({ accessible: true }); },
   };
   let next = 0;
-  const deps: WorkspacePaymentSourceDeps = { workspacePaymentSources: repository, payment, secretCrypto, clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` } };
-  return { deps, events, changes, state };
+  const deps: WorkspacePaymentSourceDeps = {
+    workspacePaymentSources: repository, payment, secretCrypto, clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` },
+    appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false,
+  };
+  return { deps, events, changes, proofs, state };
 };
 
 const octx = (role: 'owner' | 'admin' = 'owner', organizationStatus: 'active' | 'suspended' = 'active', organizationId = 'org-1'): OrganizationCtx => ({
@@ -96,33 +107,52 @@ describe('organization-side payment source switch', () => {
     expect(h.events).toEqual([]);
   });
 
-  it('answers not found for a workspace linked elsewhere or not linked', async () => {
+  it('answers not found for a workspace linked elsewhere or not linked through a read scoped to the organization', async () => {
     for (const organization of [{ id: 'org-2', slug: 'other', name: 'Other' }, null]) {
       const h = harness({ organization });
       expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
-      expect(h.events).toEqual(['read:workspace-1']);
+      expect(h.events).toEqual(['read:workspace-1:org-1']);
     }
   });
 
   it('calls the provider only before the transaction, with the explicit keys of the requested mode', async () => {
     const h = harness({ modes: { live: mode(), test: mode(ownConfiguration('test'), 'workspace', 'test') } });
     expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput('organization', 'payments_test'), h.deps)).toEqual(ok({ changed: true }));
-    expect(h.events).toEqual(['read:workspace-1', 'proof:rk_test_organization_private', 'proof:rk_test_workspace_private', 'change:workspace-1']);
-    expect(h.changes[0]).toMatchObject({ organizationId: 'org-1', mode: 'test', source: 'organization', sameAccountProven: true,
+    expect(h.events).toEqual(['read:workspace-1:org-1', 'proof:rk_test_organization_private', 'proof:rk_test_workspace_private', 'change:workspace-1']);
+    expect(h.changes[0]).toMatchObject({ organizationId: 'org-1', mode: 'test', source: 'organization', expectedSource: 'workspace', sameAccountProven: true,
       actor: { side: 'organization', userId: 'org-owner' }, expected: h.state.modes.test.evidence });
+    expect(h.proofs.map((proof) => proof.webhookUrl)).toEqual([testWebhookUrl, testWebhookUrl]);
   });
 
-  it('asks the transaction to confirm a state already in force without a proof', async () => {
+  it('asks the transaction to confirm a state already in force without a proof and with the source the snapshot showed', async () => {
     const h = harness({ modes: { live: mode(ownConfiguration(), 'organization'), test: mode({}, 'workspace', 'test') } });
     expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps)).toEqual(ok({ changed: false }));
-    expect(h.events).toEqual(['read:workspace-1', 'change:workspace-1']);
+    expect(h.events).toEqual(['read:workspace-1:org-1', 'change:workspace-1']);
+    expect(h.changes[0]).toMatchObject({ source: 'organization', expectedSource: 'organization', sameAccountProven: false });
   });
 
   it('passes the fresh path to the transaction without a proof', async () => {
     const h = harness();
     expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps)).toEqual(ok({ changed: true }));
-    expect(h.changes[0]).toMatchObject({ sameAccountProven: false, organizationAudit: { data: { sameAccountProof: false } } });
+    expect(h.changes[0]).toMatchObject({ sameAccountProven: false, expectedSource: 'workspace' });
     expect(h.events.some((event) => event.startsWith('proof:'))).toBe(false);
+  });
+
+  it.each([
+    ['an own signing secret', { workspaceWebhookSecret: sealed('whsec_workspace_private') }],
+    ['an own endpoint id', { workspaceEndpointId: sealed('we_workspace_private') }],
+  ])('treats a workspace holding only %s as not fresh', async (_name, own) => {
+    const h = harness({ modes: { live: mode(own), test: mode({}, 'workspace', 'test') } });
+    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'workspace_payments_unconfigured' } } });
+    expect(h.events).toEqual(['read:workspace-1:org-1']);
+  });
+
+  it('lets an unexpected provider rejection reach the error seam', async () => {
+    const h = harness({ modes: { live: mode(ownConfiguration()), test: mode({}, 'workspace', 'test') } });
+    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = { checkWorkspaceWebhookEndpoint: async () => { throw new Error('adapter defect'); } };
+    await expect(switchOrganizationWorkspacePaymentSource(octx(), switchInput(), { ...h.deps, payment })).rejects.toThrow('adapter defect');
+    expect(h.changes).toEqual([]);
   });
 
   it('answers unavailable when the provider adapter cannot prove an account', async () => {
@@ -140,8 +170,9 @@ describe('workspace-side payment source switch', () => {
     const h = harness(inherited);
     expect(await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps)).toEqual(ok({ changed: true }));
     expect(h.events).toEqual(['read:workspace-1', 'proof:rk_live_organization_private', 'proof:rk_live_workspace_private', 'change:workspace-1']);
-    expect(h.changes[0]).toMatchObject({ actor: { side: 'workspace', userId: 'workspace-owner' }, sameAccountProven: true,
-      tenantAudit: { kind: 'config_source.changed', reason: 'payments_live:organization->workspace', actorUserId: 'workspace-owner' } });
+    expect(h.changes[0]).toMatchObject({ actor: { side: 'workspace', userId: 'workspace-owner' }, sameAccountProven: true, expectedSource: 'organization',
+      tenantAudit: { kind: 'config_source.changed', actorUserId: 'workspace-owner' } });
+    expect(h.proofs.map((proof) => proof.webhookUrl)).toEqual([liveWebhookUrl, liveWebhookUrl]);
   });
 
   const refused: Array<[string, Ctx, string]> = [

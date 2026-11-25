@@ -13,8 +13,11 @@ import {
   tenantConfigSources,
   tenants,
   tenantSecrets,
+  user,
 } from '#adapters/db/schema.js';
-import { API_PATHS, TENANT_HEADER, envelopeSchema, organizationWorkspaceSourcesOutputSchema } from '#core/contract/index.js';
+import {
+  API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, TENANT_HEADER, apiKeysShopManagementCreateOutputSchema, envelopeSchema, organizationWorkspaceSourcesOutputSchema,
+} from '#core/contract/index.js';
 import { ok } from '#core/domain/index.js';
 
 import { buildApp } from './app.js';
@@ -53,9 +56,15 @@ beforeAll(async () => {
     { id: 'initech', slug: 'initech', name: 'Initech', organizationId: 'org-1', createdAt: at },
     { id: 'globex', slug: 'globex', name: 'Globex', organizationId: 'org-suspended', createdAt: at },
     { id: 'solo', slug: 'solo', name: 'Solo', createdAt: at },
+    { id: 'inheriting-reader', slug: 'inheriting-reader', name: 'Inheriting reader', organizationId: 'org-1', createdAt: at },
+    { id: 'own-reader', slug: 'own-reader', name: 'Own reader', organizationId: 'org-suspended', createdAt: at },
   ]);
-  const staff = [['acme', 'ws-owner', 'owner'], ['acme', 'ws-admin', 'admin'], ['initech', 'ws-admin', 'admin'], ['globex', 'ws-owner', 'owner'], ['solo', 'ws-admin', 'admin']] as const;
+  const staff = [
+    ['acme', 'ws-owner', 'owner'], ['acme', 'ws-admin', 'admin'], ['initech', 'ws-admin', 'admin'], ['globex', 'ws-owner', 'owner'], ['solo', 'ws-admin', 'admin'],
+    ['inheriting-reader', 'ws-admin', 'admin'], ['own-reader', 'ws-owner', 'owner'],
+  ] as const;
   await db.insert(tenantAdmins).values(staff.map(([tenantId, userId, role]) => ({ id: `${tenantId}-${userId}`, tenantId, userId, role })));
+  await db.insert(user).values({ id: 'ws-owner', name: 'ws-owner', email: 'ws-owner@example.test', emailVerified: true });
   const people = [...staff.map(([tenantId, userId]) => [tenantId, userId] as const), ['acme', 'org-owner'] as const];
   await db.insert(members).values(people.map(([tenantId, userId]) => ({ id: `${tenantId}-${userId}-member`, tenantId, userId, email: `${userId}@example.test`, createdAt: at })));
   for (const organizationId of ['org-1', 'org-suspended']) {
@@ -63,12 +72,17 @@ beforeAll(async () => {
     await db.insert(organizationStripeEndpoints).values({ organizationId, mode: 'live', endpointId: `we_${organizationId}`, ...deps.secretCrypto.encrypt('whsec_organization_routes_private'),
       apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
   }
-  await db.insert(tenantSecrets).values([
-    { id: 'globex-key', tenantId: 'globex', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(workspaceKey), maskedPreview: '••••vate', updatedAt: at },
-    { id: 'globex-secret', tenantId: 'globex', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt('whsec_workspace_routes_private'), maskedPreview: '••••vate', updatedAt: at },
-    { id: 'globex-endpoint', tenantId: 'globex', key: 'stripe.webhookEndpointId', ...deps.secretCrypto.encrypt('we_workspace_routes_private'), maskedPreview: '••••vate', updatedAt: at },
+  for (const tenantId of ['globex', 'own-reader']) {
+    await db.insert(tenantSecrets).values([
+      { id: `${tenantId}-key`, tenantId, key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(workspaceKey), maskedPreview: '••••vate', updatedAt: at },
+      { id: `${tenantId}-secret`, tenantId, key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt('whsec_workspace_routes_private'), maskedPreview: '••••vate', updatedAt: at },
+      { id: `${tenantId}-endpoint`, tenantId, key: 'stripe.webhookEndpointId', ...deps.secretCrypto.encrypt('we_workspace_routes_private'), maskedPreview: '••••vate', updatedAt: at },
+    ]);
+  }
+  await db.insert(tenantConfigSources).values([
+    { tenantId: 'globex', configGroup: 'payments_live', source: 'organization', updatedAt: at, updatedByUserId: 'org-owner' },
+    { tenantId: 'inheriting-reader', configGroup: 'payments_live', source: 'organization', updatedAt: at, updatedByUserId: 'org-owner' },
   ]);
-  await db.insert(tenantConfigSources).values({ tenantId: 'globex', configGroup: 'payments_live', source: 'organization', updatedAt: at, updatedByUserId: 'org-owner' });
 });
 afterAll(async () => { await database?.close(); });
 
@@ -98,11 +112,18 @@ const payments = (liveSource: 'organization' | 'workspace', liveWorkspace: boole
 ];
 
 describe('workspace payment source routes', () => {
-  it('requires a session on every route even when a key is presented', async () => {
+  it('requires a session on every route, also from a valid shop management key holding the read scope', async () => {
+    const created = await request('ws-owner', 'POST', API_ROUTES.apiKeysShopManagementCreate.path, {
+      tenant: 'acme', body: { name: 'Integration reader', scopes: ['shop:integrations:read'], expiresAt: '2026-12-01T00:00:00.000Z' },
+    });
+    expect(created.status).toBe(200);
+    const { secret } = envelopeSchema(apiKeysShopManagementCreateOutputSchema).parse(await created.json()).data;
+    const keyHeaders = { 'x-api-key': secret };
+    expect((await request(null, 'GET', SHOP_INTEGRATION_ROUTES.listSecrets.path, { tenant: 'acme', headers: keyHeaders })).status).toBe(200);
     const before = await stored();
-    for (const headers of [{}, { 'x-api-key': 'shop-management-key' }, { authorization: 'Bearer application-key' }]) {
+    for (const headers of [{}, keyHeaders, { authorization: 'Bearer application-key' }]) {
       expect((await request(null, 'POST', organizationPath('org-1', 'acme'), { body: live('organization'), headers })).status).toBe(401);
-      expect((await request(null, 'POST', API_PATHS.tenantConfigSourceSet, { body: live('workspace'), tenant: 'globex', headers })).status).toBe(401);
+      expect((await request(null, 'POST', API_PATHS.tenantConfigSourceSet, { body: live('workspace'), tenant: 'acme', headers })).status).toBe(401);
       expect((await request(null, 'GET', API_PATHS.tenantConfigSources, { tenant: 'acme', headers })).status).toBe(401);
     }
     expect(await stored()).toEqual(before);
@@ -144,12 +165,13 @@ describe('workspace payment source routes', () => {
 
   it('reads the source of both modes without any secret', async () => {
     const read = async (userId: string, tenant: string) => answer(await request(userId, 'GET', API_PATHS.tenantConfigSources, { tenant }));
-    const inheriting = await read('ws-admin', 'acme');
+    const inheriting = await read('ws-admin', 'inheriting-reader');
     expect(inheriting).toEqual({ status: 200, body: { ok: true, data: { organization: { slug: 'holding', name: 'Holding' }, payments: payments('organization', false, true) } } });
     expect(await read('ws-admin', 'initech')).toEqual({ status: 200, body: { ok: true, data: { organization: { slug: 'holding', name: 'Holding' }, payments: payments('workspace', false, false) } } });
     expect(await read('ws-admin', 'solo')).toEqual({ status: 200, body: { ok: true, data: { organization: null, payments: payments('workspace', false, false) } } });
-    expect(await read('ws-owner', 'globex')).toEqual({ status: 200, body: { ok: true, data: { organization: { slug: 'paused', name: 'Paused' }, payments: payments('workspace', true, true) } } });
-    const text = JSON.stringify([inheriting, await read('ws-owner', 'globex')]);
+    const own = await read('ws-owner', 'own-reader');
+    expect(own).toEqual({ status: 200, body: { ok: true, data: { organization: { slug: 'paused', name: 'Paused' }, payments: payments('workspace', true, true) } } });
+    const text = JSON.stringify([inheriting, own]);
     for (const value of [organizationKey, workspaceKey, 'whsec_', 'we_', 'org-1', 'ws-owner', 'org-owner']) expect(text).not.toContain(value);
   });
 

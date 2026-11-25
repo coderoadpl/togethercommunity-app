@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -15,13 +15,15 @@ import {
   type StripeMode,
 } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
-import type { PaymentProvider } from '#core/server/ports.js';
+import type { PaymentProvider, WorkspacePaymentSourceChange } from '#core/server/ports.js';
+import { m2mAdoptStripeSubscription, type StripeSubscriptionAdoptionDeps } from '#core/server/usecases/stripe-subscription-adoption.js';
 import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import type { Db } from './client.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationWorkspaceRepository } from './organizations.js';
+import { createPaymentSourceReader } from './payment-source.js';
 import { createTenantSecretRepository } from './repositories.js';
 import * as dbSchema from './schema.js';
 import {
@@ -39,6 +41,7 @@ import {
   organizations,
   paymentEventRejections,
   processedPaymentEvents,
+  productGrants,
   productPrices,
   products,
   providerCustomerOwners,
@@ -48,6 +51,8 @@ import {
   tenantSecrets,
   tenants,
 } from './schema.js';
+import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
+import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import { createTestDatabase } from './test-database-name.js';
 import { createWorkspacePaymentSourceRepository } from './workspace-payment-source.js';
 
@@ -129,12 +134,15 @@ describe('workspace payment source repository', () => {
     await target.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: org, createdAt: at });
     await target.db.insert(tenantAdmins).values({ id: `${tenantId}-grant`, tenantId, userId: workspaceOwner, role: 'owner' });
     let next = 0;
-    const proofs: Array<{ restrictedKey: string; webhookEndpointId: string; tenantId: string; mode: StripeMode }> = [];
+    const proofs: Array<{ restrictedKey: string; webhookEndpointId: string; webhookUrl: string; tenantId: string; mode: StripeMode }> = [];
     const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
       checkWorkspaceWebhookEndpoint: async (input) => { proofs.push(input); return ok({ accessible: true }); },
     };
     const repository = createWorkspacePaymentSourceRepository(target.db, options);
-    const deps = { workspacePaymentSources: repository, payment, secretCrypto: crypto, clock: { nowIso: () => at }, ids: { nextId: () => `${tenantId}-id-${++next}` } };
+    const deps = {
+      workspacePaymentSources: repository, payment, secretCrypto: crypto, clock: { nowIso: () => at }, ids: { nextId: () => `${tenantId}-id-${++next}` },
+      appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false,
+    };
     const octx: OrganizationCtx = {
       identity: { userId: owner, email: `${owner}@example.test`, emailVerified: true },
       membership: { organizationId: org, role: 'owner', organizationStatus: options.status ?? 'active' },
@@ -166,13 +174,17 @@ describe('workspace payment source repository', () => {
       switchOrganizationWorkspacePaymentSource(octx, { organizationId: org, tenantId, group: `payments_${mode}`, source }, { ...deps, ...overrides });
     const restore = (mode: StripeMode = 'live', overrides: Partial<typeof deps> = {}) =>
       restoreWorkspacePaymentSource(ctx, { group: `payments_${mode}`, source: 'workspace' }, { ...deps, ...overrides });
+    const removeOwn = async (mode: StripeMode) => {
+      const keys = workspaceKeys(mode);
+      await target.db.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [keys.key, keys.webhookSecret, keys.endpointId])));
+    };
     const state = async () => ({
       sources: (await target.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, tenantId)))
         .map((row) => `${row.configGroup}:${row.source}`).sort(),
       organizationAudits: await target.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, org)),
       tenantAudits: await target.db.select().from(tenantAuditEvents).where(eq(tenantAuditEvents.tenantId, tenantId)),
     });
-    return { n, org, tenantId, owner, workspaceOwner, octx, ctx, deps, repository, proofs, configureOrganization, configureWorkspace, inherit, switchTo, restore, state, target };
+    return { n, org, tenantId, owner, workspaceOwner, octx, ctx, deps, repository, proofs, configureOrganization, configureWorkspace, inherit, removeOwn, switchTo, restore, state, target };
   };
   type Harness = Awaited<ReturnType<typeof harness>>;
 
@@ -189,7 +201,11 @@ describe('workspace payment source repository', () => {
       await h.inherit('live');
       await other.configureWorkspace('live');
       const snapshot = await h.repository.read(h.tenantId);
+      expect(snapshot.workspaceSlug).toBe(h.tenantId);
       expect(snapshot.organization).toEqual({ id: h.org, slug: h.org, name: `Organization ${h.n}` });
+      expect(await h.repository.readInOrganization(h.tenantId, h.org)).toEqual(snapshot);
+      expect(await h.repository.readInOrganization(other.tenantId, h.org)).toBeNull();
+      expect(await h.repository.readInOrganization('missing-workspace', h.org)).toBeNull();
       expect(snapshot.modes.live).toMatchObject({ source: 'organization', organizationEndpointReadable: true,
         evidence: { workspaceKey: null, workspaceWebhookSecret: null, workspaceEndpointId: null, organizationEndpoint: { endpointId: `we_${h.org}_live` } } });
       expect(snapshot.modes.test).toMatchObject({ source: 'workspace', organizationEndpointReadable: false,
@@ -198,6 +214,7 @@ describe('workspace payment source repository', () => {
       await h.target.db.update(tenants).set({ organizationId: null }).where(eq(tenants.id, other.tenantId));
       const unlinked = await h.repository.read(other.tenantId);
       expect(unlinked.organization).toBeNull();
+      expect(await h.repository.readInOrganization(other.tenantId, other.org)).toBeNull();
       expect(unlinked.modes.live.evidence.organizationKey).toBeNull();
       expect(crypto.decrypt(unlinked.modes.live.evidence.workspaceKey ?? { ciphertext: '', iv: '', authTag: '' })).toEqual({ ok: true, value: `rk_live_workspace_${other.n}` });
       expect(await h.repository.read('missing-workspace')).toMatchObject({ organization: null, modes: { live: { source: 'workspace' }, test: { source: 'workspace' } } });
@@ -257,22 +274,31 @@ describe('workspace payment source repository', () => {
       await h.configureWorkspace('live');
       expect(await h.switchTo('organization')).toEqual(changed);
       expect(h.proofs.map((proof) => proof.restrictedKey)).toEqual([`rk_live_organization_${h.n}`, `rk_live_workspace_${h.n}`]);
-      expect(h.proofs.every((proof) => proof.webhookEndpointId === `we_${h.tenantId}_live` && proof.tenantId === h.tenantId && proof.mode === 'live')).toBe(true);
+      expect(h.proofs.every((proof) => proof.webhookEndpointId === `we_${h.tenantId}_live` && proof.tenantId === h.tenantId && proof.mode === 'live'
+        && proof.webhookUrl === `https://${h.tenantId}.example.test/api/webhooks/stripe/${h.tenantId}`)).toBe(true);
       expect((await h.state()).organizationAudits.at(-1)?.data).toMatchObject({ sameAccountProof: true });
     });
 
-    it('refuses a key row without the proof inside the transaction', async () => {
+    const directChange = (h: Harness, evidence: Parameters<Harness['repository']['change']>[1]['expected'], input: { source: 'organization' | 'workspace'; expectedSource: 'organization' | 'workspace' }) => {
+      const audit = { actorUserId: h.owner, actorEmail: 'owner@example.test', at };
+      return h.repository.change(h.tenantId, {
+        organizationId: h.org, mode: 'live', ...input, actor: { side: 'organization', userId: h.owner }, expected: evidence, sameAccountProven: false,
+        organizationAudit: { ...audit, id: `${h.tenantId}-direct`, kind: 'config_source.changed', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null },
+        tenantAudit: { ...audit, id: `${h.tenantId}-direct-tenant`, kind: 'config_source.changed', subjectMemberId: null },
+      });
+    };
+
+    it.each([
+      ['a key row', ['stripe.restrictedKey']],
+      ['only a signing secret row', ['stripe.webhookSecret']],
+      ['only an endpoint id row', ['stripe.webhookEndpointId']],
+    ])('refuses %s without the proof inside the transaction', async (_name, kept) => {
       const h = await harness();
       await h.configureOrganization('live');
       await h.configureWorkspace('live');
+      await h.target.db.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, h.tenantId), notInArray(tenantSecrets.key, kept)));
       const snapshot = await h.repository.read(h.tenantId);
-      const audit = { id: 'audit', actorUserId: h.owner, actorEmail: 'owner@example.test', at };
-      expect(await h.repository.change(h.tenantId, {
-        organizationId: h.org, mode: 'live', source: 'organization', actor: { side: 'organization', userId: h.owner },
-        expected: snapshot.modes.live.evidence, sameAccountProven: false,
-        organizationAudit: { ...audit, kind: 'config_source.changed', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, data: {} },
-        tenantAudit: { ...audit, id: 'tenant-audit', kind: 'config_source.changed', subjectMemberId: null, reason: null },
-      })).toEqual({ status: 'provider_account_mismatch' });
+      expect(await directChange(h, snapshot.modes.live.evidence, { source: 'organization', expectedSource: 'workspace' })).toEqual({ status: 'configuration_changed' });
       expect((await h.state()).sources).toEqual([]);
     });
 
@@ -284,6 +310,14 @@ describe('workspace payment source repository', () => {
       ['an own key without an endpoint id', async (h: Harness) => {
         await h.configureWorkspace('live');
         await h.target.db.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.webhookEndpointId')));
+      }],
+      ['only an own signing secret', async (h: Harness) => {
+        await h.configureWorkspace('live');
+        await h.target.db.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, h.tenantId), inArray(tenantSecrets.key, ['stripe.restrictedKey', 'stripe.webhookEndpointId'])));
+      }],
+      ['only an own endpoint id', async (h: Harness) => {
+        await h.configureWorkspace('live');
+        await h.target.db.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, h.tenantId), inArray(tenantSecrets.key, ['stripe.restrictedKey', 'stripe.webhookSecret'])));
       }],
     ])('cannot prove the account with %s', async (_name, arrange) => {
       const h = await harness();
@@ -447,8 +481,8 @@ describe('workspace payment source repository', () => {
     it.each([
       ['the organization key', 0],
       ['the workspace key', 1],
-    ])('answers a mismatch when %s cannot reach the endpoint and unavailable when the provider fails', async (_name, failing) => {
-      for (const outcome of ['inaccessible', 'error', 'thrown'] as const) {
+    ])('answers a mismatch when %s cannot reach the endpoint and unavailable when the provider refuses', async (_name, failing) => {
+      for (const outcome of ['inaccessible', 'error'] as const) {
         const h = await harness();
         await h.configureOrganization('live');
         await h.configureWorkspace('live');
@@ -456,7 +490,6 @@ describe('workspace payment source repository', () => {
         const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
           checkWorkspaceWebhookEndpoint: async () => {
             if (calls++ !== failing) return ok({ accessible: true });
-            if (outcome === 'thrown') throw new Error('rk_live_private connection lost');
             return outcome === 'error' ? err(validation('rk_live_private')) : ok({ accessible: false });
           },
         };
@@ -469,6 +502,22 @@ describe('workspace payment source repository', () => {
       }
     });
 
+    it.each([0, 1])('lets an unexpected rejection of proof call %i propagate and writes nothing', async (failing) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      let calls = 0;
+      const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+        checkWorkspaceWebhookEndpoint: async () => {
+          if (calls++ !== failing) return ok({ accessible: true });
+          throw new Error('adapter defect');
+        },
+      };
+      const before = await h.state();
+      await expect(h.switchTo('organization', 'live', { payment })).rejects.toThrow('adapter defect');
+      expect(await h.state()).toEqual(before);
+    });
+
     it('answers configuration_changed when a row the proof relied on changes before the transaction', async () => {
       const replacements: Array<[string, (h: Harness) => Promise<void>]> = [
         ['organization key', async (h) => { await h.target.db.update(organizationSecrets).set(crypto.encrypt(`rk_live_rotated_${h.n}`)).where(eq(organizationSecrets.organizationId, h.org)); }],
@@ -476,6 +525,7 @@ describe('workspace payment source repository', () => {
         ['workspace key', async (h) => { await h.target.db.update(tenantSecrets).set(crypto.encrypt(`rk_live_other_${h.n}`)).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.restrictedKey'))); }],
         ['workspace signing secret', async (h) => { await h.target.db.update(tenantSecrets).set(crypto.encrypt('whsec_other')).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.webhookSecret'))); }],
         ['workspace endpoint id', async (h) => { await h.target.db.update(tenantSecrets).set(crypto.encrypt('we_other')).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.webhookEndpointId'))); }],
+        ['workspace signing secret deleted', async (h) => { await createTenantSecretRepository(h.target.db).delete(h.tenantId, 'stripe.webhookSecret'); }],
       ];
       for (const [, replace] of replacements) {
         for (const direction of ['organization', 'workspace'] as const) {
@@ -491,6 +541,51 @@ describe('workspace payment source repository', () => {
           expect(await h.state()).toEqual(before);
         }
       }
+    });
+  });
+
+  describe('a snapshot that is no longer in force', () => {
+    const committingFirst = (h: Harness, commit: () => Promise<void>): Partial<Harness['deps']> => ({
+      workspacePaymentSources: {
+        ...h.repository,
+        change: async (tenantId: string, input: WorkspacePaymentSourceChange) => { await commit(); return h.repository.change(tenantId, input); },
+      },
+    });
+
+    it('refuses a request whose snapshot showed the organization in force after a switch back committed', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const result = await h.switchTo('organization', 'live', committingFirst(h, async () => { expect(await h.restore()).toEqual(changed); }));
+      expect(result).toEqual(conflict('configuration_changed'));
+      const after = await h.state();
+      expect(after.sources).toEqual([]);
+      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: true }]);
+    });
+
+    it('refuses a request whose snapshot showed the workspace in force after a switch to the organization committed', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      const result = await h.switchTo('workspace', 'live', committingFirst(h, async () => { expect(await h.switchTo('organization')).toEqual(changed); }));
+      expect(result).toEqual(conflict('configuration_changed'));
+      expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+
+    it('never takes the fresh way on a snapshot that showed the organization in force', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.inherit('live');
+      const result = await h.switchTo('organization', 'live', committingFirst(h, async () => {
+        await h.configureWorkspace('live');
+        expect(await h.restore()).toEqual(changed);
+        await h.removeOwn('live');
+      }));
+      expect(result).toEqual(conflict('configuration_changed'));
+      const after = await h.state();
+      expect(after.sources).toEqual([]);
+      expect(after.tenantAudits.map((row) => row.reason)).toEqual(['payments_live:organization->workspace']);
     });
   });
 
@@ -632,6 +727,121 @@ describe('workspace payment source repository', () => {
       expect(await configured).toMatchObject({ key: keys.key });
       expect(order).toEqual(['switch', 'configuration']);
       expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+
+    it('makes a switch back wait for a credential deletion that holds the workspace row and then refuses it', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const blocker = await holding(database.url, async (client) => {
+        await client.query('select id from tenant_secrets where tenant_id = $1 and key = $2 for update', [h.tenantId, 'stripe.webhookSecret']);
+      });
+      const deleted = createTenantSecretRepository(database.db).delete(h.tenantId, 'stripe.webhookSecret');
+      await untilWaiting(database.url, 1);
+      const switched = h.restore();
+      await untilWaiting(database.url, 2);
+      await blocker.commit();
+      expect(await deleted).toBe(true);
+      expect(await switched).toEqual(conflict('configuration_changed'));
+      expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+
+    it('makes a credential deletion wait for a switch back that holds the workspace row', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const blocker = await holding(database.url, async (client) => {
+        await client.query('select tenant_id from tenant_config_sources where tenant_id = $1 for update', [h.tenantId]);
+      });
+      const order: string[] = [];
+      const switched = h.restore().then((result) => { order.push('switch'); return result; });
+      await untilWaiting(database.url, 1);
+      const deleted = createTenantSecretRepository(database.db).delete(h.tenantId, 'stripe.webhookSecret')
+        .then((result) => { order.push('deletion'); return result; });
+      await untilWaiting(database.url, 2);
+      await blocker.commit();
+      expect(await switched).toEqual(changed);
+      expect(await deleted).toBe(true);
+      expect(order).toEqual(['switch', 'deletion']);
+    });
+
+    it.each(['unlink', 'unlinkAsWorkspaceOwner'] as const)('refuses an %s that waited for a switch on a repeatable read database', async (kind) => {
+      const target = targetFor('repeatable read default');
+      const h = await harness(target);
+      await h.configureOrganization('live');
+      const blocker = await holding(target.url, async (client) => { await client.query('select id from tenants where id = $1 for share', [h.tenantId]); });
+      const switched = h.switchTo('organization');
+      await untilWaiting(target.url, 1);
+      const workspaces = createOrganizationWorkspaceRepository(target.db);
+      const audit = { actorUserId: h.owner, actorEmail: 'owner@example.test', at };
+      const organizationAudit = { ...audit, id: `${h.tenantId}-unlink`, kind: 'workspace.unlinked' as const, actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, data: {} };
+      const tenantAudit = { ...audit, id: `${h.tenantId}-unlink-tenant`, kind: 'organization.unlinked' as const, subjectMemberId: null };
+      const unlinked = kind === 'unlink'
+        ? workspaces.unlink(h.tenantId, { organizationId: h.org, actorUserId: h.owner, organizationAudit, tenantAudit: { ...tenantAudit, reason: h.org } })
+        : workspaces.unlinkAsWorkspaceOwner(h.tenantId, { actorUserId: h.workspaceOwner, organizationAudit: { ...organizationAudit, actorUserId: h.workspaceOwner }, tenantAudit });
+      await untilWaiting(target.url, 2);
+      await blocker.commit();
+      expect(await switched).toEqual(changed);
+      expect(await unlinked).toEqual({ status: 'config_sources_present' });
+      const [workspace] = await target.db.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, h.tenantId));
+      expect(workspace?.organizationId).toBe(h.org);
+      expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+
+    describe('subscription adoption', () => {
+      const subscriptionId = 'sub_adoptionrace';
+      const adoption = async (h: Harness, beforeClaim: () => Promise<void>): Promise<StripeSubscriptionAdoptionDeps> => {
+        await h.target.db.insert(members).values({ id: `${h.tenantId}-buyer`, tenantId: h.tenantId, userId: `${h.tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
+        await h.target.db.insert(products).values({ id: `${h.tenantId}-product`, tenantId: h.tenantId, slug: 'course', title: 'Course', type: 'course', published: true,
+          description: '', priceCents: 1000, currency: 'EUR', createdAt: at });
+        const ownership = createStripeWebhookOwnershipReader(h.target.db);
+        let next = 0;
+        return {
+          payment: { retrieveStripeSubscription: async () => ok({ id: subscriptionId, status: 'active', currentPeriodEnd: '2026-12-25T12:00:00.000Z', cancelAtPeriodEnd: false,
+            customerId: `cus_${h.tenantId}`, customerEmail: 'buyer@example.test', metadataTenantId: null,
+            price: { id: 'price_adoption_race', amountCents: 1000, currency: 'EUR', interval: 'month', intervalCount: 1 } }) },
+          paymentSource: createPaymentSourceReader(h.target.db, crypto),
+          stripeWebhookOwnership: { hasForeignOwner: async (tenantId, ids) => { await beforeClaim(); return ownership.hasForeignOwner(tenantId, ids); } },
+          subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(h.target.db),
+          clock: { nowIso: () => at }, ids: { nextId: () => `${h.tenantId}-adoption-${++next}` },
+        };
+      };
+      const claimed = async (h: Harness) => ({
+        subscriptions: await h.target.db.select().from(memberSubscriptions).where(eq(memberSubscriptions.tenantId, h.tenantId)),
+        grants: await h.target.db.select().from(productGrants).where(eq(productGrants.tenantId, h.tenantId)),
+        customers: await h.target.db.select().from(providerCustomerOwners).where(eq(providerCustomerOwners.tenantId, h.tenantId)),
+      });
+      const nothingClaimed = { subscriptions: [], grants: [], customers: [] };
+      const inherited = { ok: false, error: { code: 'conflict', message: expect.any(String), details: { reason: 'config_inherited' } } };
+
+      it('refuses a claim when a switch commits after the use-case checks', async () => {
+        const h = await harness();
+        await h.configureOrganization('live');
+        const deps = await adoption(h, async () => { expect(await h.switchTo('organization')).toEqual(changed); });
+        expect(await m2mAdoptStripeSubscription(h.tenantId, { subscriptionId, memberId: `${h.tenantId}-buyer`, productId: `${h.tenantId}-product` }, deps)).toEqual(inherited);
+        expect(await claimed(h)).toEqual(nothingClaimed);
+      });
+
+      it.each(['database default', 'repeatable read default'] as const)('makes a claim wait for a switch holding the workspace row and then refuses it (%s)', async (isolation) => {
+        const target = targetFor(isolation);
+        const h = await harness(target);
+        await h.configureOrganization('live');
+        let switching: Awaited<ReturnType<typeof holding>> | undefined;
+        const deps = await adoption(h, async () => {
+          switching = await holding(target.url, async (client) => {
+            await client.query('select id from tenants where id = $1 for no key update', [h.tenantId]);
+            await client.query("insert into tenant_config_sources (tenant_id, config_group, source, updated_at, updated_by_user_id) values ($1, 'payments_live', 'organization', $2, $3)",
+              [h.tenantId, at, h.owner]);
+          });
+        });
+        const claim = m2mAdoptStripeSubscription(h.tenantId, { subscriptionId, memberId: `${h.tenantId}-buyer`, productId: `${h.tenantId}-product` }, deps);
+        await untilWaiting(target.url, 1);
+        await switching?.commit();
+        expect(await claim).toEqual(inherited);
+        expect(await claimed(h)).toEqual(nothingClaimed);
+      });
     });
   });
 });

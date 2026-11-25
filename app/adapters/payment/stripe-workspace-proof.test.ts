@@ -3,15 +3,16 @@ import { describe, expect, it } from 'vitest';
 
 import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
-import { createStripePaymentProvider } from './stripe.js';
+import { createStripePaymentProvider, STRIPE_WEBHOOK_EVENTS } from './stripe.js';
 
 const tenantId = 'workspace-a';
 const restrictedKey = 'rk_live_candidate_private';
 const webhookEndpointId = 'we_workspace_private';
-const input = { tenantId, restrictedKey, webhookEndpointId, mode: 'live' as const };
+const webhookUrl = 'https://workspace.example.test/api/webhooks/stripe/workspace-a';
+const input = { tenantId, restrictedKey, webhookEndpointId, webhookUrl, mode: 'live' as const };
 const endpoint = {
   id: webhookEndpointId, object: 'webhook_endpoint', livemode: true, metadata: { tenantId },
-  url: 'https://workspace.example.test/api/webhooks/stripe/workspace-a',
+  status: 'enabled', url: webhookUrl, enabled_events: [...STRIPE_WEBHOOK_EVENTS],
 };
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -47,6 +48,11 @@ describe('workspace webhook endpoint proof', () => {
     ['an organization tag', { ...endpoint, metadata: { tenantId, organizationId: 'organization-a' } }],
     ['the other mode', { ...endpoint, livemode: false }],
     ['another endpoint id', { ...endpoint, id: 'we_other' }],
+    ['a disabled status', { ...endpoint, status: 'disabled' }],
+    ['the address of another workspace', { ...endpoint, url: 'https://workspace.example.test/api/webhooks/stripe/workspace-b' }],
+    ['the address of the other mode', { ...endpoint, url: `${webhookUrl}?mode=test` }],
+    ['one platform event missing', { ...endpoint, enabled_events: STRIPE_WEBHOOK_EVENTS.slice(1) }],
+    ['only the all-events wildcard', { ...endpoint, enabled_events: ['*'] }],
   ])('fails the proof for an endpoint with %s', async (_name, stored) => {
     expect(await harness(() => json(stored)).check(input)).toEqual({ ok: true, value: { accessible: false } });
   });

@@ -1,7 +1,12 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, tenants, tenantSecrets } from '#adapters/db/schema.js';
+import {
+  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, processedPaymentEvents, products, productPrices, tenants, tenantSecrets,
+} from '#adapters/db/schema.js';
+import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
 
@@ -16,17 +21,22 @@ const organizationSecret = 'whsec_organization_switch_private';
 const sharedKey = 'rk_live_shared_workspace_private';
 const sharedSecret = 'whsec_shared_workspace_private';
 const sharedEndpoint = 'we_shared_workspace_private';
+const sharedEndpointUrl = 'http://shared.localhost:48730/api/webhooks/stripe/shared';
 const calls: Array<{ authorization: string | null; method: string; path: string }> = [];
+const healthyEndpoint = { status: 'enabled', url: sharedEndpointUrl, enabled_events: [...STRIPE_WEBHOOK_EVENTS] };
+let endpointState: { status: string; url: string; enabled_events: string[] } = healthyEndpoint;
 const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${tenantId === 'fresh' ? '1' : '2'}`;
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3' };
+const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 beforeAll(async () => {
   database = await createTestDatabase('together_payment_switch_e2e_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   deps = createDeps(envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', PAYMENT_PROVIDER: 'fake', BETTER_AUTH_SECRET: 'payment-switch-e2e-test-secret-32-characters' }), { db: database.db, clock: { nowIso: () => at } });
   deps.logger = { error: () => undefined, warn: () => undefined };
+  deps.devEndpoints = { simulatedPayments: true, exposeMagicLinks: false };
   deps.dispatchEmail = () => undefined;
   deps.authPort = {
     ...deps.authPort,
@@ -41,7 +51,7 @@ beforeAll(async () => {
       calls.push({ authorization: request.headers.get('authorization'), method: request.method, path });
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } });
       if (request.method === 'GET' && path === `/v1/webhook_endpoints/${sharedEndpoint}`) {
-        return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, url: `${baseUrl}/api/webhooks/stripe/shared` });
+        return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, ...endpointState });
       }
       if (request.method === 'POST' && path === '/v1/checkout/sessions') {
         const metadata = Object.fromEntries([...new URLSearchParams(await request.text())]
@@ -59,11 +69,14 @@ beforeAll(async () => {
   await db.insert(organizationSecrets).values({ id: 'org-key', organizationId: 'org-1', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(organizationKey), maskedPreview: '••••vate', updatedAt: at });
   await db.insert(organizationStripeEndpoints).values({ organizationId: 'org-1', mode: 'live', endpointId: 'we_organization_switch', ...deps.secretCrypto.encrypt(organizationSecret),
     apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
-  for (const tenantId of ['fresh', 'shared']) {
+  for (const tenantId of ['fresh', 'shared', 'simulated']) {
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at });
     await db.insert(products).values({ id: productOf(tenantId), tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: 4900, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at });
     await db.insert(productPrices).values({ id: `price-${tenantId}`, tenantId, productId: productOf(tenantId), kind: 'one_time', amountCents: 4900, currency: 'PLN', active: true, createdAt: at });
   }
+  await db.insert(productPrices).values({ id: 'price-simulated-monthly', tenantId: 'simulated', productId: productOf('simulated'), kind: 'recurring', interval: 'month',
+    amountCents: 1900, currency: 'PLN', active: true, createdAt: at });
+  await db.insert(coupons).values({ id: 'coupon-simulated', tenantId: 'simulated', code: 'SIMULATED', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
   await db.insert(tenantSecrets).values([
     { id: 'shared-key', tenantId: 'shared', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '••••vate', updatedAt: at },
     { id: 'shared-secret', tenantId: 'shared', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '••••vate', updatedAt: at },
@@ -92,15 +105,25 @@ const checkout = async (tenantId: string, email: string) => {
     data: { object: { id, metadata: sessions.get(id), customer: `cus_${id}`, customer_email: email,
       payment_status: 'paid', payment_intent: `pi_${id}`, amount_total: 4900, currency: 'pln' } } });
 };
+const storedSecret = async (tenantId: string): Promise<string> => {
+  const stored = await deps.tenantSecrets.findByKey(tenantId, 'stripe.webhookSecret');
+  const decrypted = stored === null ? null : deps.secretCrypto.decrypt(stored);
+  if (decrypted?.ok !== true) throw new Error('The workspace has no readable signing secret');
+  return decrypted.value;
+};
 const deliver = async (route: 'organization' | 'workspace', tenantId: string, raw: string) => {
   const path = route === 'organization' ? '/api/webhooks/stripe-organization/org-1' : API_PATHS.stripeWebhook.replace(':tenantId', tenantId);
+  const secret = route === 'organization' ? organizationSecret : await storedSecret(tenantId);
   const response = await buildApp(deps).request(`${baseUrl}${path}`, {
-    method: 'POST', body: raw, headers: { 'stripe-signature': signStripeFixture(raw, route === 'organization' ? organizationSecret : sharedSecret) },
+    method: 'POST', body: raw, headers: { 'stripe-signature': signStripeFixture(raw, secret) },
   });
   return { status: response.status, body: await response.json() };
 };
 const processed = (value: boolean) => ({ status: 200, body: { ok: true, data: { received: true, processed: value } } });
+const inProgress = (route: 'organization' | 'workspace') => ({ status: 409, body: { ok: false, error: { code: 'conflict',
+  message: route === 'organization' ? 'Organization webhook refused: conflict' : 'Payment event is being processed' } } });
 const ordersOf = async (tenantId: string) => database.db.query.orders.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+const sourcesOf = async (tenantId: string) => database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 
 describe('switching the payment source end to end', () => {
   it('lets a fresh workspace take payments through the organization', async () => {
@@ -113,27 +136,85 @@ describe('switching the payment source end to end', () => {
     expect(await deps.tenantSecrets.listByTenant('fresh')).toEqual([]);
   });
 
-  it('fulfills one order when a same-account workspace receives the same event on both routes and serves its own route after switching back', async () => {
+  it('fulfills one order per event when a same-account workspace receives it on both routes, also concurrently', async () => {
     calls.length = 0;
     expect(await switchSource('shared', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(calls).toEqual([
       { authorization: `Bearer ${organizationKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
       { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
     ]);
+    const before = (await ordersOf('shared')).length;
     const first = await checkout('shared', 'first-buyer@example.test');
     expect(calls.at(-1)).toEqual({ authorization: `Bearer ${organizationKey}`, method: 'POST', path: '/v1/checkout/sessions' });
-    const firstAnswers = [await deliver('workspace', 'shared', first), await deliver('organization', 'shared', first)];
-    expect(firstAnswers).toContainEqual(processed(true));
-    expect(firstAnswers).toContainEqual(processed(false));
-    expect(await ordersOf('shared')).toHaveLength(1);
+    expect(await deliver('organization', 'shared', first)).toEqual(processed(true));
+    expect(await ordersOf('shared')).toHaveLength(before + 1);
+    expect(await deliver('workspace', 'shared', first)).toEqual(processed(false));
+    expect(await ordersOf('shared')).toHaveLength(before + 1);
 
     const second = await checkout('shared', 'second-buyer@example.test');
+    const answers = await Promise.all([deliver('workspace', 'shared', second), deliver('organization', 'shared', second)]);
+    expect(answers.filter((answer) => JSON.stringify(answer) === JSON.stringify(processed(true)))).toHaveLength(1);
+    for (const [index, route] of (['workspace', 'organization'] as const).entries()) {
+      const answer = answers[index];
+      if (JSON.stringify(answer) === JSON.stringify(processed(true))) continue;
+      expect([processed(false), inProgress(route)]).toContainEqual(answer);
+      expect(await deliver(route, 'shared', second)).toEqual(processed(false));
+    }
+    expect(await ordersOf('shared')).toHaveLength(before + 2);
+  });
+
+  it('switches back only to an enabled endpoint addressed to the workspace, which then fulfils events of objects created while it inherited', async () => {
+    const before = (await ordersOf('shared')).length;
+    const whileRefused = await checkout('shared', 'refused-buyer@example.test');
+    const unfit = [
+      { ...healthyEndpoint, status: 'disabled' },
+      { ...healthyEndpoint, url: `${baseUrl}/api/webhooks/stripe/shared` },
+      { ...healthyEndpoint, enabled_events: healthyEndpoint.enabled_events.filter((type) => type !== 'checkout.session.completed') },
+    ];
+    for (const endpoint of unfit) {
+      endpointState = endpoint;
+      expect(await switchSource('shared', 'workspace')).toEqual({ status: 409, body: { ok: false,
+        error: { code: 'conflict', message: expect.any(String), details: { reason: 'provider_account_mismatch' } } } });
+      expect(await sourcesOf('shared')).toEqual([expect.objectContaining({ configGroup: 'payments_live', source: 'organization' })]);
+    }
+    expect(await deliver('organization', 'shared', whileRefused)).toEqual(processed(true));
+    expect(await ordersOf('shared')).toHaveLength(before + 1);
+
+    const whileInheriting = await checkout('shared', 'inheriting-buyer@example.test');
+    endpointState = healthyEndpoint;
     expect(await switchSource('shared', 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
-    expect(await database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, 'shared') })).toEqual([]);
-    expect(await deliver('organization', 'shared', second)).toEqual(processed(false));
-    expect(await ordersOf('shared')).toHaveLength(1);
-    expect(await deliver('workspace', 'shared', second)).toEqual(processed(true));
-    expect(await ordersOf('shared')).toHaveLength(2);
-    expect(await ordersOf('fresh')).toHaveLength(1);
+    expect(await sourcesOf('shared')).toEqual([]);
+    expect(await deliver('organization', 'shared', whileInheriting)).toEqual(processed(false));
+    expect(await ordersOf('shared')).toHaveLength(before + 1);
+    expect(await deliver('workspace', 'shared', whileInheriting)).toEqual(processed(true));
+    expect(await ordersOf('shared')).toHaveLength(before + 2);
+  });
+});
+
+describe('simulated payment history', () => {
+  const simulate = async (path: string, body: unknown) => {
+    const response = await buildApp(deps).request(`${baseUrl}${path}`, {
+      method: 'POST', headers: { [TENANT_HEADER]: 'simulated', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const parsed = z.object({ ok: z.literal(true), data: z.object({ subscriptionId: z.string().nullable().optional() }).passthrough() }).safeParse(await response.json());
+    return { status: response.status, subscriptionId: parsed.success ? parsed.data.data.subscriptionId : undefined };
+  };
+
+  it('lets a workspace with simulated purchases, a simulated subscription cycle and a simulated coupon purchase switch the fresh way', async () => {
+    const { subscriptionId, status } = await simulate(API_PATHS.devSimulatePurchase, { email: 'simulated-buyer@example.test', productId: productOf('simulated'), priceId: 'price-simulated-monthly' });
+    expect(status).toBe(200);
+    expect(subscriptionId).toEqual(expect.any(String));
+    expect((await simulate(API_PATHS.devSubscriptionSimulateCycle, { subscriptionId })).status).toBe(200);
+    expect((await simulate(API_PATHS.devSubscriptionSimulateFailure, { subscriptionId })).status).toBe(200);
+    expect((await simulate(API_PATHS.devSimulatePurchase, { email: 'coupon-buyer@example.test', productId: productOf('simulated'), priceId: 'price-simulated', couponCode: 'SIMULATED' })).status).toBe(200);
+    const events = await database.db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, 'simulated'));
+    expect(events.map((event) => event.id)).toEqual(expect.arrayContaining([expect.stringMatching(/^sim_evt_/), expect.stringMatching(/^event_simulated_/)]));
+    expect(await database.db.query.couponCheckoutSessions.findMany({ where: (row, { eq: same }) => same(row.tenantId, 'simulated') }))
+      .toEqual([expect.objectContaining({ providerSessionId: expect.stringMatching(/^simulated_/) })]);
+
+    expect(await switchSource('simulated', 'organization')).toEqual({ status: 409, body: { ok: false,
+      error: { code: 'conflict', message: expect.any(String), details: { reason: 'provider_objects_present' } } } });
+    await database.db.delete(checkoutSnapshots).where(eq(checkoutSnapshots.tenantId, 'simulated'));
+    expect(await switchSource('simulated', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
   });
 });

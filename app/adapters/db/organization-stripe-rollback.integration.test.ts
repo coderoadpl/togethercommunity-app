@@ -55,7 +55,7 @@ describe('organization Stripe rollback to production 779b7198', () => {
     for (const mode of ['live', 'test'] as const) {
       expect(await configureOrganizationStripe(ctx, { organizationId: 'org-1', mode, restrictedKey: `rk_${mode}_private_value` }, {
         organizationStripe: createOrganizationStripeRepository(database.db), payment, secretCrypto: crypto,
-        clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` }, appBaseUrl: 'https://platform.example.test',
+        clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` }, appBaseUrl: 'https://platform.example.test', logger: { error: () => undefined },
       })).toMatchObject({ ok: true });
       await database.db.insert(schema.tenantConfigSources).values({ tenantId: 'acme', configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
     }

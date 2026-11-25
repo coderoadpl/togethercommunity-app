@@ -1,9 +1,10 @@
+import { eq } from 'drizzle-orm';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { organizationSecrets, organizations, organizationStripeEndpoints, orders, processedPaymentEvents, products, productPrices, tenantConfigSources, tenants } from '#adapters/db/schema.js';
+import { checkoutConsentCaptures, consents, members, organizationSecrets, organizations, organizationStripeEndpoints, orders, processedPaymentEvents, products, productPrices, tenantConfigSources, tenants } from '#adapters/db/schema.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
 
@@ -83,6 +84,29 @@ describe('organization checkout and webhook end to end', () => {
     expect(processed).toHaveLength(1);
     expect(processed[0]).toMatchObject({ tenantId: 'acme', id: 'evt_organization_paid' });
     expect(await deps.tenantSecrets.listByTenant('acme')).toEqual([]);
+  });
+
+  it('refuses paid checkout before provider calls or checkout writes when the inherited key is unreadable', async () => {
+    const snapshot = async () => ({
+      orders: await database.db.select().from(orders), members: await database.db.select().from(members),
+      consents: await database.db.select().from(consents), captures: await database.db.select().from(checkoutConsentCaptures),
+    });
+    const before = await snapshot();
+    const callsBefore = [...calls];
+    await database.db.update(organizationSecrets).set({ ciphertext: 'unreadable' }).where(eq(organizationSecrets.id, 'key-live'));
+    try {
+      expect(await deps.paymentSource.read('acme', 'live')).toMatchObject({ source: 'organization', keyMode: null, webhookReady: false });
+      const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
+        method: 'POST', headers: { [TENANT_HEADER]: 'acme', 'content-type': 'application/json' },
+        body: JSON.stringify({ productId, email: 'unconfigured@example.test', language: 'en' }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(calls).toEqual(callsBefore);
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      await database.db.update(organizationSecrets).set(deps.secretCrypto.encrypt(key)).where(eq(organizationSecrets.id, 'key-live'));
+    }
   });
 
   it('keeps a resolved refusal code and records a fixed response message in its request span', async () => {

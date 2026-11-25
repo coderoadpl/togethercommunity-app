@@ -43,7 +43,7 @@ describe('organization Stripe repository', () => {
       test: async () => { throw new Error('unused'); },
     };
     const repository = createOrganizationStripeRepository(database.db);
-    const deps = { organizationStripe: repository, payment, secretCrypto: crypto, ids: { nextId: () => `${org}-id-${++next}` }, clock: { nowIso: () => at }, appBaseUrl: 'https://platform.example.test' };
+    const deps = { organizationStripe: repository, payment, secretCrypto: crypto, ids: { nextId: () => `${org}-id-${++next}` }, clock: { nowIso: () => at }, appBaseUrl: 'https://platform.example.test', logger: { error: vi.fn() } };
     const ctx: OrganizationCtx = { identity: { userId: `${org}-owner`, email: 'owner@example.test', emailVerified: true }, membership: { organizationId: org, role: 'owner', organizationStatus: 'active' } };
     const configure = (mode: StripeMode = 'live') => configureOrganizationStripe(ctx, { organizationId: org, mode, restrictedKey: `rk_${mode}_private_1234` }, deps);
     const inherit = async (mode: StripeMode = 'live') => {

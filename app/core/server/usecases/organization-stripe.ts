@@ -19,6 +19,7 @@ export interface OrganizationStripeDeps {
   clock: Clock;
   ids: IdGenerator;
   appBaseUrl: string;
+  logger: { error(message: string): void };
 }
 
 const providerFailure = () => integrationUnavailable('Organization Stripe operation failed');
@@ -96,7 +97,19 @@ export const configureOrganizationStripe = async (
   const webhookUrl = `${origin}/api/webhooks/stripe-organization/${encodeURIComponent(organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
   const registered = await safeProvider(() => register({ organizationId, mode, restrictedKey, webhookUrl }));
   if (!registered.ok) return registered;
-  const cleanup = () => safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId: registered.value.webhookEndpointId }));
+  const cleanup = async (): Promise<Result<void, AppError>> => {
+    try {
+      const committed = await deps.organizationStripe.readMode(organizationId, mode);
+      if (committed.endpoint?.endpointId === registered.value.webhookEndpointId) return ok(undefined);
+      const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId: registered.value.webhookEndpointId }));
+      if (removed.ok && removed.value.deleted) return ok(undefined);
+    } catch {
+      deps.logger.error('[organization-stripe] cleanup-state-unavailable');
+      return err(integrationUnavailable('Organization Stripe configuration cleanup could not be confirmed'));
+    }
+    deps.logger.error('[organization-stripe] cleanup-incomplete');
+    return err(integrationUnavailable('Organization Stripe configuration cleanup is incomplete'));
+  };
   let saved;
   try {
     const audit = auditOf(octx, deps, 'stripe.credential_configured', { mode, keyPreview: mask(restrictedKey), rotated: current.endpoint !== null });
@@ -111,12 +124,13 @@ export const configureOrganizationStripe = async (
       audit,
     });
   } catch {
-    await cleanup();
+    const cleaned = await cleanup();
+    if (!cleaned.ok) return cleaned;
     throw new Error('Organization Stripe configuration could not be saved');
   }
   if (saved.status !== 'configured') {
-    await cleanup();
-    return err(writeRefusal(saved));
+    const cleaned = await cleanup();
+    return cleaned.ok ? err(writeRefusal(saved)) : cleaned;
   }
   const cleanupKey = oldKey?.ok && stripeModeFromKey(oldKey.value) === mode ? oldKey.value : restrictedKey;
   if (current.endpoint !== null) {

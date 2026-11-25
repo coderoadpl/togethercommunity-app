@@ -55,7 +55,7 @@ const harness = () => {
     verifyWebhookEvent: async () => { throw new Error('unused'); },
     test: async () => { throw new Error('unused'); },
   };
-  const deps = { organizationStripe: repository, payment, secretCrypto: crypto, clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` }, appBaseUrl: 'https://platform.example.test/base' };
+  const deps = { organizationStripe: repository, payment, secretCrypto: crypto, clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` }, appBaseUrl: 'https://platform.example.test/base', logger: { error: vi.fn() } };
   return { deps, repository, audit, states, state, probe, register, remove, check };
 };
 
@@ -158,6 +158,44 @@ describe('organization Stripe configuration', () => {
     await expect(configureOrganizationStripe(owner, input, h.deps)).rejects.toThrow('Organization Stripe configuration could not be saved');
     expect(h.remove).toHaveBeenCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey, webhookEndpointId: endpointId });
     expect(h.audit).toEqual([]);
+  });
+
+  it('keeps a committed endpoint when its transaction acknowledgement is lost', async () => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_committed', webhookSecret: 'whsec_committed', apiVersion: '2025-09-30.clover' }));
+    const configure = h.repository.configure;
+    h.repository.configure = async (org, value) => { await configure(org, value); throw new Error('Lost commit acknowledgement'); };
+    await expect(configureOrganizationStripe(owner, input, h.deps)).rejects.toThrow('Organization Stripe configuration could not be saved');
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_committed');
+    expect(h.remove).not.toHaveBeenCalled();
+  });
+
+  it.each(['refused', 'result-error', 'thrown'] as const)('reports incomplete compensation with a fixed marker when deletion is %s', async (failure) => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_uncommitted', webhookSecret: 'whsec_uncommitted', apiVersion: '2025-09-30.clover' }));
+    h.repository.configure = async () => ({ status: 'configuration_changed' });
+    if (failure === 'refused') h.remove.mockResolvedValue(ok({ deleted: false }));
+    else if (failure === 'result-error') h.deps.payment.deleteOrganizationWebhookEndpoint = async () => err(integrationUnavailable(secret));
+    else h.remove.mockRejectedValue(new Error(secret));
+    const result = await configureOrganizationStripe(owner, input, h.deps);
+    expect(result).toEqual({ ok: false, error: { code: 'integration_unavailable', message: 'Organization Stripe configuration cleanup is incomplete' } });
+    expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] cleanup-incomplete');
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe(endpointId);
+    if (failure !== 'result-error') expect(h.remove).toHaveBeenCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey, webhookEndpointId: 'we_uncommitted' });
+    expectNoSecrets(result);
+  });
+
+  it('does not delete an endpoint when the committed state cannot be read back', async () => {
+    const h = harness();
+    h.repository.configure = async () => {
+      h.repository.readMode = async () => { throw new Error(secret); };
+      throw new Error(secret);
+    };
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toEqual({ ok: false, error: { code: 'integration_unavailable', message: 'Organization Stripe configuration cleanup could not be confirmed' } });
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] cleanup-state-unavailable');
   });
 
   it.each(['configuration_changed', 'organization_suspended', 'organization_owner_required', 'provider_account_mismatch'] as const)('cleans up when the locked transaction refuses %s', async (status) => {

@@ -112,6 +112,19 @@ describe('organization Stripe configuration', () => {
     expect(h.audit).toEqual([]);
   });
 
+  it('reports missing invoice read as a validation failure before registration', async () => {
+    const h = harness();
+    h.deps.payment.probeOrganizationStripePermissions = async () => ok([
+      { resource: 'Webhook Endpoints', permission: 'write', status: 'ok' },
+      { resource: 'Invoices', permission: 'read', status: 'missing' },
+    ]);
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toEqual({
+      ok: false, error: { code: 'validation', message: 'The restricted key does not have the required permissions', details: { reason: 'stripe_permissions_missing' } },
+    });
+    expect(h.register).not.toHaveBeenCalled();
+    expect(h.audit).toEqual([]);
+  });
+
   it.each([false, true])('checks account identity only when inherited=%s', async (inherited) => {
     const h = harness();
     await configureOrganizationStripe(owner, input, h.deps);
@@ -122,6 +135,18 @@ describe('organization Stripe configuration', () => {
     expect(h.check).toHaveBeenCalledTimes(inherited ? 1 : 0);
     expect(h.register).toHaveBeenCalledTimes(inherited ? 1 : 2);
     if (inherited) expect(result).toMatchObject({ error: { details: { reason: 'provider_account_mismatch' } } });
+  });
+
+  it('reports an unavailable account proof without mistaking it for an account mismatch', async () => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.states.set('org-1:live', { ...h.state('org-1', 'live'), inherited: true });
+    h.deps.payment.checkOrganizationWebhookEndpoint = async () => err(integrationUnavailable(secret));
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toEqual({
+      ok: false, error: { code: 'integration_unavailable', message: 'Organization Stripe operation failed' },
+    });
+    expect(h.register).toHaveBeenCalledTimes(1);
+    expect(h.remove).not.toHaveBeenCalled();
   });
 
   it('rotates a proven account and removes the old endpoint using its old key', async () => {
@@ -160,15 +185,44 @@ describe('organization Stripe configuration', () => {
     expect(h.audit).toEqual([]);
   });
 
-  it('keeps a committed endpoint when its transaction acknowledgement is lost', async () => {
+  it('completes a committed rotation when its transaction acknowledgement is lost', async () => {
     const h = harness();
     await configureOrganizationStripe(owner, input, h.deps);
     h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_committed', webhookSecret: 'whsec_committed', apiVersion: '2025-09-30.clover' }));
     const configure = h.repository.configure;
     h.repository.configure = async (org, value) => { await configure(org, value); throw new Error('Lost commit acknowledgement'); };
-    await expect(configureOrganizationStripe(owner, input, h.deps)).rejects.toThrow('Organization Stripe configuration could not be saved');
+    const list = vi.fn<NonNullable<PaymentProvider['listOrganizationWebhookEndpoints']>>(async () =>
+      ok([{ webhookEndpointId: 'we_orphan', createdAt: '2026-11-25T11:00:00.000Z' }]));
+    h.deps.payment.listOrganizationWebhookEndpoints = list;
+    const replacement = { ...input, restrictedKey: 'rk_live_replacement_5678' };
+    expect(await configureOrganizationStripe(owner, replacement, h.deps)).toEqual({
+      ok: true, value: { mode: 'live', maskedKeyPreview: '••••5678', endpointConfigured: true, apiVersion: '2025-09-30.clover', updatedAt: at },
+    });
     expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_committed');
-    expect(h.remove).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(h.remove).toHaveBeenCalledBefore(list);
+    expect(h.remove.mock.calls).toEqual([
+      [{ ...input, webhookEndpointId: endpointId }],
+      [{ ...replacement, webhookEndpointId: 'we_orphan' }],
+    ]);
+  });
+
+  it.each(['refused', 'result-error', 'thrown'] as const)('keeps a committed rotation successful when old endpoint cleanup is %s', async (failure) => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    const remove = vi.fn<NonNullable<PaymentProvider['deleteOrganizationWebhookEndpoint']>>(async () => {
+      if (failure === 'thrown') throw new Error(`${secret} ${endpointId}`);
+      return failure === 'refused' ? ok({ deleted: false }) : err(integrationUnavailable(secret));
+    });
+    h.deps.payment.deleteOrganizationWebhookEndpoint = remove;
+    const result = await configureOrganizationStripe(owner, { ...input, restrictedKey: 'rk_live_replacement_5678' }, h.deps);
+    expect(result).toEqual({
+      ok: true, value: { mode: 'live', maskedKeyPreview: '••••5678', endpointConfigured: true, apiVersion: '2025-09-30.clover', updatedAt: at },
+    });
+    expect(remove).toHaveBeenCalledExactlyOnceWith({ ...input, webhookEndpointId: endpointId });
+    expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] old-endpoint-cleanup-incomplete');
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_rotated');
   });
 
   it.each(['refused', 'result-error', 'thrown'] as const)('reports incomplete compensation with a fixed marker when deletion is %s', async (failure) => {

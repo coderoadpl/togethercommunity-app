@@ -142,6 +142,18 @@ describe('organization Stripe provider operations', () => {
     await expect(api.checkOrganizationWebhookEndpoint(input)).resolves.toEqual({ ok: true, value: { accessible: false } });
   });
 
+  it('reports a definitely absent endpoint as inaccessible', async () => {
+    const api = harness(() => json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404));
+    expect(await api.checkOrganizationWebhookEndpoint(input)).toEqual({ ok: true, value: { accessible: false } });
+  });
+
+  it('returns a fixed account proof failure on a network error', async () => {
+    const api = harness(() => { throw new Error('Connection lost'); });
+    expect(await api.checkOrganizationWebhookEndpoint(input)).toEqual({
+      ok: false, error: { code: 'validation', message: 'Stripe rejected organization webhook proof' },
+    });
+  });
+
   it('removes a newly created organization endpoint when the provider returns no signing secret', async () => {
     const api = harness(() => json({ ...endpoint, secret: '' }));
     expect((await api.configureOrganizationWebhook({ ...input, webhookUrl })).ok).toBe(false);
@@ -162,7 +174,7 @@ describe('organization Stripe provider operations', () => {
       await api.checkOrganizationWebhookEndpoint(input),
     ];
     for (const value of [restrictedKey, endpoint.secret, webhookEndpointId]) expect(JSON.stringify(answers)).not.toContain(value);
-    expect(answers[2]).toEqual({ ok: true, value: { accessible: false } });
+    expect(answers[2]).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe rejected organization webhook proof' } });
   });
 
   it.each(['rk_live_other', 'invalid-key', 'sk_test_unrestricted'])('rejects invalid or mismatched restricted key %s before any provider request', async (key) => {
@@ -188,7 +200,15 @@ describe('organization Stripe provider operations', () => {
       if (path.startsWith('/v1/refunds/')) return json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404);
       return json({ object: 'list', data: [], has_more: false });
     });
-    expect(await api.probeOrganizationStripePermissions({ ...input, origin: 'https://platform.example.test' })).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe invoice read permission probe failed' } });
+    expect(await api.probeOrganizationStripePermissions({ ...input, origin: 'https://platform.example.test' })).toEqual({ ok: true, value: [
+      { resource: 'Webhook Endpoints', permission: 'write', status: 'ok' },
+      { resource: 'Subscriptions', permission: 'read', status: 'ok' },
+      { resource: 'Coupons', permission: 'write', status: 'ok' },
+      { resource: 'Promotion Codes', permission: 'write', status: 'ok' },
+      { resource: 'Checkout Sessions', permission: 'write', status: 'ok' },
+      { resource: 'Charges and Refunds', permission: 'write', status: 'ok' },
+      { resource: 'Invoices', permission: 'read', status: 'missing' },
+    ] });
     const invoiceRequests = api.requests.filter((request) => new URL(request.url).pathname === '/v1/invoices');
     expect(invoiceRequests).toHaveLength(1);
     expect(invoiceRequests[0]?.method).toBe('GET');

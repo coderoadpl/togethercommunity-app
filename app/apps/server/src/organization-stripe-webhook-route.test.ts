@@ -111,6 +111,16 @@ describe('organization Stripe webhook route', () => {
     expect(t.findOwners).not.toHaveBeenCalled();
   });
 
+  it('returns the workspace webhook not-found response for a resolved suspended workspace without writes', async () => {
+    const t = setup();
+    const findById = vi.spyOn(t.deps.tenants, 'findById').mockResolvedValue({ ...legacyTenant, status: 'suspended' });
+    expect(await t.deliver(checkout(undefined, false), testSecret, 'test')).toEqual({
+      status: 404, body: { ok: false, error: { code: 'not_found', message: 'Not found' } },
+    });
+    expect(findById).toHaveBeenCalledExactlyOnceWith(legacyTenant.id);
+    t.untouched();
+  });
+
   it('ignores conflicting signed metadata rather than falling back to a stored owner', async () => {
     const t = setup();
     t.findOwners.mockResolvedValue([legacyTenant.id]);

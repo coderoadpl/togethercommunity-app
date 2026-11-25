@@ -119,7 +119,8 @@ export const configureOrganizationStripe = async (
     if (current.endpoint !== null) {
       const webhookEndpointId = current.endpoint.endpointId;
       const proof = await safeProvider(() => check({ organizationId, restrictedKey, mode, webhookEndpointId }));
-      sameAccountProven = proof.ok && proof.value.accessible;
+      if (!proof.ok) return proof;
+      sameAccountProven = proof.value.accessible;
     }
     if (!sameAccountProven) return err(writeRefusal({ status: 'provider_account_mismatch' }));
   }
@@ -127,12 +128,12 @@ export const configureOrganizationStripe = async (
   const webhookUrl = `${origin}/api/webhooks/stripe-organization/${encodeURIComponent(organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
   const registered = await safeProvider(() => register({ organizationId, mode, restrictedKey, webhookUrl }));
   if (!registered.ok) return registered;
-  const cleanup = async (): Promise<Result<void, AppError>> => {
+  const cleanup = async (): Promise<Result<'committed' | 'removed', AppError>> => {
     try {
       const committed = await deps.organizationStripe.readMode(organizationId, mode);
-      if (committed.endpoint?.endpointId === registered.value.webhookEndpointId) return ok(undefined);
+      if (committed.endpoint?.endpointId === registered.value.webhookEndpointId) return ok('committed');
       const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId: registered.value.webhookEndpointId }));
-      if (removed.ok && removed.value.deleted) return ok(undefined);
+      if (removed.ok && removed.value.deleted) return ok('removed');
     } catch {
       deps.logger.error('[organization-stripe] cleanup-state-unavailable');
       return err(integrationUnavailable('Organization Stripe configuration cleanup could not be confirmed'));
@@ -156,7 +157,8 @@ export const configureOrganizationStripe = async (
   } catch {
     const cleaned = await cleanup();
     if (!cleaned.ok) return cleaned;
-    throw new Error('Organization Stripe configuration could not be saved');
+    if (cleaned.value !== 'committed') throw new Error('Organization Stripe configuration could not be saved');
+    saved = { status: 'configured' };
   }
   if (saved.status !== 'configured') {
     const cleaned = await cleanup();
@@ -165,7 +167,8 @@ export const configureOrganizationStripe = async (
   const cleanupKey = oldKey?.ok && stripeModeFromKey(oldKey.value) === mode ? oldKey.value : restrictedKey;
   if (current.endpoint !== null) {
     const webhookEndpointId = current.endpoint.endpointId;
-    await safeProvider(() => remove({ organizationId, mode, restrictedKey: cleanupKey, webhookEndpointId }));
+    const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey: cleanupKey, webhookEndpointId }));
+    if (!removed.ok || !removed.value.deleted) deps.logger.error('[organization-stripe] old-endpoint-cleanup-incomplete');
   }
   await sweepOrphanedEndpoints(deps, { organizationId, mode, restrictedKey });
   return ok(statusOf(mode, await deps.organizationStripe.readMode(organizationId, mode)));

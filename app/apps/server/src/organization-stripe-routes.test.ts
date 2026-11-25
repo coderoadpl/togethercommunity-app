@@ -1,3 +1,4 @@
+import { SpanStatusCode } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -112,16 +113,25 @@ describe('organization Stripe HTTP routes', () => {
     });
     expect(configured.status).toBe(200);
     expect(rejected.status).toBeGreaterThanOrEqual(400);
+    await tracer.forceFlush();
+    exporter.reset();
+    const uncommittedEndpoint = 'we_uncommitted_private_endpoint';
     const failed = await request('owner', 'POST', path, { mode: 'live', restrictedKey: key }, {}, {
-      organizationStripe: { ...deps.organizationStripe, configure: async () => { throw new Error(`${key} ${secret} ${endpoint}`); } },
+      organizationStripe: { ...deps.organizationStripe, configure: async () => { throw new Error(`${key} ${secret} ${uncommittedEndpoint}`); } },
+      payment: { ...deps.payment, configureOrganizationWebhook: async () => ok({ webhookEndpointId: uncommittedEndpoint, webhookSecret: secret, apiVersion: '2025-09-30.clover' }) },
     });
     expect(failed.status).toBe(500);
     await tracer.forceFlush();
-    expect(exporter.getFinishedSpans().length).toBeGreaterThan(0);
-    noSecrets([await configured.json(), await rejected.json(), await failed.json(), logs,
+    const span = exporter.getFinishedSpans().find((entry) => entry.name === 'POST /api/organizations/:organizationId/stripe');
+    expect(span?.attributes['http.response.status_code']).toBe(500);
+    expect(span?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(span?.events.some((event) => event.name === 'exception')).toBe(true);
+    const inspected = [await configured.json(), await rejected.json(), await failed.json(), logs,
       await database.db.select().from(organizationAuditEvents),
-      exporter.getFinishedSpans().map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })),
-    ]);
+      { attributes: span?.attributes, events: span?.events, status: span?.status },
+    ];
+    noSecrets(inspected);
+    expect(JSON.stringify(inspected)).not.toContain(uncommittedEndpoint);
     expect((await request('owner', 'DELETE', `${path}/live`)).status).toBe(200);
   });
 

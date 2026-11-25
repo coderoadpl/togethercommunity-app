@@ -1255,7 +1255,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     mode: StripeMode;
     origin: string;
-  }): Promise<Result<StripePermissionCheck[], AppError>>;
+  }): Promise<Result<Array<StripePermissionCheck | { resource: 'Invoices'; permission: 'read'; status: 'missing' }>, AppError>>;
   configureOrganizationWebhook?(input: {
     organizationId: string;
     restrictedKey: string;

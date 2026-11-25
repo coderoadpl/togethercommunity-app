@@ -2,7 +2,7 @@ import type { Language, OrderChangeFeed, StripeMode } from '#core/domain/index.j
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import type { StripeProbePermissionsInput } from '#core/domain/index.js';
+import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -511,6 +511,11 @@ const failedAt = (source: Exclude<ApiFailureSource, 'client'>, error: AppError):
 // A failure the client makes up while reading an answer shares the `internal` code with the server's own internal error; only the source tells them apart.
 export const apiFailureSource = (error: AppError): ApiFailureSource => failureSources.get(error) ?? 'client';
 
+const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
+  const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
+  return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
+};
+
 const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   options: ApiClientOptions,
   method: M,
@@ -582,7 +587,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
   if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
-    ? { code: envelope.data.error.code, message: 'Request failed' }
+    ? redactOrganizationStripeError(envelope.data.error)
     : envelope.data.error));
 
   const data = outputSchema.safeParse(envelope.data.data);

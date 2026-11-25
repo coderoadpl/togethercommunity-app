@@ -9,6 +9,10 @@ export const organizationStripeConfigureInputSchema = z.object({
 
 export type OrganizationStripeConfigureInput = z.infer<typeof organizationStripeConfigureInputSchema>;
 
+export const organizationStripeErrorDetailsSchema = z.object({
+  reason: z.enum(['configuration_changed', 'provider_account_mismatch', 'config_inherited', 'stripe_permissions_missing']),
+});
+
 export const organizationStripeEndpointSchema = z.object({
   organizationId: z.string().min(1),
   mode: stripeModeSchema,

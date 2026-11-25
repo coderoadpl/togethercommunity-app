@@ -39,8 +39,8 @@ const harness = (secrets: SecretValueSource) => {
       : init?.method === 'POST' ? status : init?.method === 'DELETE' ? { removed: true } : { modes: [status] };
     return Response.json({ ok: true, data });
   });
-  const run = async (args: string[]) => {
-    process.argv = ['node', 'together', '--json', '--api-url', 'https://platform.example.test', 'org', 'stripe', ...args];
+  const run = async (args: string[], json = true) => {
+    process.argv = ['node', 'together', ...(json ? ['--json'] : []), '--api-url', 'https://platform.example.test', 'org', 'stripe', ...args];
     vi.resetModules();
     await import('./main.js');
   };
@@ -63,6 +63,26 @@ describe('organization Stripe CLI', () => {
     expect(h.calls.at(-1)).toMatchObject({ method: 'GET', url: 'https://platform.example.test/api/organizations/org-1/stripe' });
     await h.run(['remove', '--org', 'holding', '--mode', 'test']);
     expect(h.calls.at(-1)).toMatchObject({ method: 'DELETE', url: 'https://platform.example.test/api/organizations/org-1/stripe/test' });
+  });
+
+  it.each([false, true])('shows the allow-listed error reason without printing raw provider details (JSON=%s)', async (json) => {
+    const h = harness(source({}));
+    const configuredFetch = runtime.fetch.getMockImplementation();
+    if (configuredFetch === undefined) throw new Error('Expected a fetch mock');
+    runtime.fetch.mockImplementation(async (url, init) => init?.method === 'DELETE'
+      ? Response.json({ ok: false, error: { code: 'conflict', message: key, details: { reason: 'config_inherited', other: key } } }, { status: 409 })
+      : configuredFetch(url, init));
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await h.run(['remove', '--org', 'holding', '--mode', 'test'], json);
+    if (json) {
+      expect(h.output).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+        ok: false, error: { code: 'conflict', message: 'Request failed', details: { reason: 'config_inherited' } },
+      }, null, 2));
+      expect(stderr).not.toHaveBeenCalled();
+    } else {
+      expect(stderr).toHaveBeenCalledExactlyOnceWith('error(conflict): Request failed (config_inherited)');
+      expect(h.output).not.toHaveBeenCalled();
+    }
   });
 
   it('rejects an invalid mode and an empty key without calling configuration', async () => {

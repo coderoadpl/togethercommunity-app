@@ -35,6 +35,27 @@ describe('organization Stripe typed client', () => {
     expect(JSON.stringify(results)).not.toContain(organizationId);
   });
 
+  it.each([
+    { code: 'conflict', reason: 'configuration_changed', status: 409 },
+    { code: 'conflict', reason: 'provider_account_mismatch', status: 409 },
+    { code: 'conflict', reason: 'config_inherited', status: 409 },
+    { code: 'validation', reason: 'stripe_permissions_missing', status: 400 },
+    { code: 'validation', reason: 'private-diagnostic', status: 400, unlisted: true },
+  ])('keeps only the server code and an allow-listed reason for $reason', async ({ code, reason, status, unlisted }) => {
+    const api = createApiClient({ baseUrl: 'https://platform.example.test', fetchImpl: async () => Response.json({
+      ok: false, error: { code, message: 'private diagnostic', details: { reason, other: 'private diagnostic' } },
+    }, { status }) });
+    const organizationId = 'org-1';
+    const results = [
+      await api.configureOrganizationStripe({ organizationId, mode: 'test', restrictedKey: 'rk_test_private_1234' }),
+      await api.getOrganizationStripeStatus({ organizationId }),
+      await api.removeOrganizationStripeMode({ organizationId, mode: 'test' }),
+    ];
+    expect(results).toEqual(Array.from({ length: 3 }, () => ({
+      ok: false, error: { code, message: 'Request failed', ...(unlisted === true ? {} : { details: { reason } }) },
+    })));
+  });
+
   it('rejects unexpected fields and redacts transport and server error details', async () => {
     const secret = 'rk_test_private_1234';
     const extra = createApiClient({ baseUrl: 'https://platform.example.test', fetchImpl: async () => Response.json({ ok: true, data: { ...status, secret } }) });

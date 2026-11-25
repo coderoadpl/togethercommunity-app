@@ -1,5 +1,5 @@
 import {
-  appError, err, integrationUnavailable, internal, ok, stripeModeFromKey, validation,
+  appError, err, integrationUnavailable, internal, notFound, ok, stripeModeFromKey, validation,
   type AppError, type Result, type StripeMode,
 } from '#core/domain/index.js';
 
@@ -95,7 +95,8 @@ export const routeOrganizationStripeWebhook = async (
   const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps.organizationStripeWebhook);
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);
-  if (tenant === null || tenant.status !== 'active') return ignored;
+  if (tenant === null) return ignored;
+  if (tenant.status !== 'active') return err(notFound());
   const verified = await verify(deps.payment, {
     ...input, tenantId, credentialSource, webhookSecret: inspected.secret,
     validateInvoiceTenant: (event) => validateStripeInvoiceTenant(tenantId, { ...event, mode }, deps),

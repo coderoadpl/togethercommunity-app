@@ -1,13 +1,10 @@
-import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
+import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { production779b7198Audit, production779b7198Secret } from '#core/domain/organization-stripe-rollback-fixture.js';
 
-import { ok, type StripeMode } from '#core/domain/index.js';
+import { ok } from '#core/domain/index.js';
 import type { OrganizationCtx } from '#core/server/context.js';
-import type { PaymentProvider, SecretCrypto, TenantSecretRepository } from '#core/server/ports.js';
-import { configureOrganizationStripe } from '#core/server/usecases/organization-stripe.js';
+import type { PaymentProvider } from '#core/server/ports.js';
+import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
@@ -15,20 +12,38 @@ import { createTenantSecretRepository } from './repositories.js';
 import * as schema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
-const production779b7198PaymentConfig = async (
-  tenantId: string, deps: { tenantSecrets: TenantSecretRepository; secretCrypto?: SecretCrypto }, mode: StripeMode = 'live',
-) => {
-  const [key, webhookSecret] = await Promise.all([
-    deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey'),
-    deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret'),
-  ]);
-  if (key === null || webhookSecret === null) return ok({ stripeConfigured: false });
-  const decrypted = deps.secretCrypto?.decrypt(key);
-  const stripeModeFromKey = (value: string) => value.startsWith('rk_test_') ? 'test' : value.startsWith('rk_live_') ? 'live' : null;
-  const stripeKeyModeConflicts = (value: string) => { const detected = stripeModeFromKey(value); return detected !== null && detected !== mode; };
-  const conflicts = decrypted !== undefined && decrypted.ok && stripeKeyModeConflicts(decrypted.value);
-  return ok({ stripeConfigured: !conflicts });
+const production779b7198SecretKeys = [
+  'stripe.restrictedKey', 'stripe.testRestrictedKey', 'ifirma.invoiceApiKey', 'ifirma.username',
+  'ksef.token', 'ksef.contextNip', 'ksef.test.token', 'ksef.test.contextNip', 'ses.accessKeyId',
+  'ses.secretAccessKey', 'ses.region', 'smtp.host', 'smtp.port', 'smtp.user', 'smtp.password',
+  'smtp.secure', 'resend.apiKey', 'shipx.organizationId', 'shipx.token', 'telemetry.mongodb',
+] as const;
+const production779b7198AuditKinds = [
+  'organization.created', 'organization.updated', 'member.added', 'member.role_changed', 'member.removed',
+  'workspace.created', 'workspace.linked', 'workspace.unlinked', 'config_source.changed', 'secret.set', 'secret.deleted',
+  'stripe.credential_configured', 'invoicing.series_cutover', 'api_key.created', 'api_key.revoked',
+] as const;
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const text = (value: unknown): value is string => typeof value === 'string';
+const nonEmpty = (value: unknown): boolean => text(value) && value.length > 0;
+const nullableId = (value: unknown): boolean => value === null || nonEmpty(value);
+const listed = (values: readonly string[], value: unknown): boolean => values.some((item) => item === value);
+const utcDateTime = (value: unknown): boolean => {
+  if (!text(value) || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?Z$/.test(value)) return false;
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) && time.toISOString().slice(0, 10) === value.slice(0, 10);
 };
+const auditValue = (value: unknown): boolean => value === null || text(value) || typeof value === 'boolean' ||
+  (typeof value === 'number' && !Number.isNaN(value)) || (Array.isArray(value) && value.every(text));
+
+const production779b7198SecretParses = (row: unknown): boolean => record(row) && nonEmpty(row['id']) && nonEmpty(row['organizationId']) &&
+  listed(production779b7198SecretKeys, row['key']) && [row['ciphertext'], row['iv'], row['authTag'], row['maskedPreview']].every(text) &&
+  utcDateTime(row['updatedAt']);
+const production779b7198AuditParses = (row: unknown): boolean => record(row) && nonEmpty(row['id']) && nonEmpty(row['organizationId']) &&
+  listed(production779b7198AuditKinds, row['kind']) && nonEmpty(row['actorUserId']) && nonEmpty(row['actorEmail']) &&
+  [row['actorKeyId'], row['subjectTenantId'], row['subjectUserId']].every(nullableId) &&
+  record(row['data']) && Object.values(row['data']).every(auditValue) && utcDateTime(row['at']);
 const at = '2026-11-25T12:00:00.000Z';
 const crypto = createSecretCrypto(Buffer.alloc(32, 26).toString('base64'));
 
@@ -42,7 +57,7 @@ describe('organization Stripe rollback to production 779b7198', () => {
   });
   afterAll(async () => { await database?.close(); });
 
-  it('reads the real configuration producer with the production validators, ignores endpoint storage and fails closed for an inheriting workspace without own rows', async () => {
+  it('produces compatible organization secret and audit rows without storing workspace payment credentials', async () => {
     let next = 0;
     const payment: PaymentProvider = {
       probeOrganizationStripePermissions: async () => ok([{ resource: 'Webhook Endpoints', permission: 'write', status: 'ok' }]),
@@ -52,41 +67,39 @@ describe('organization Stripe rollback to production 779b7198', () => {
       cancelSubscription: async () => { throw new Error('unused'); }, verifyWebhookEvent: async () => { throw new Error('unused'); }, test: async () => { throw new Error('unused'); },
     };
     const ctx: OrganizationCtx = { identity: { userId: 'owner', email: 'owner@example.test', emailVerified: true }, membership: { organizationId: 'org-1', role: 'owner', organizationStatus: 'active' } };
+    const db = database.db;
+    const deps = {
+      organizationStripe: createOrganizationStripeRepository(db), payment, secretCrypto: crypto,
+      clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` }, appBaseUrl: 'https://platform.example.test', logger: { error: () => undefined },
+    };
     for (const mode of ['live', 'test'] as const) {
-      expect(await configureOrganizationStripe(ctx, { organizationId: 'org-1', mode, restrictedKey: `rk_${mode}_private_value` }, {
-        organizationStripe: createOrganizationStripeRepository(database.db), payment, secretCrypto: crypto,
-        clock: { nowIso: () => at }, ids: { nextId: () => `id-${++next}` }, appBaseUrl: 'https://platform.example.test', logger: { error: () => undefined },
-      })).toMatchObject({ ok: true });
-      await database.db.insert(schema.tenantConfigSources).values({ tenantId: 'acme', configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
+      expect(await configureOrganizationStripe(ctx, { organizationId: 'org-1', mode, restrictedKey: `rk_${mode}_private_value` }, deps)).toMatchObject({ ok: true });
+      await db.insert(schema.tenantConfigSources).values({ tenantId: 'acme', configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
     }
-    expect(await database.db.select().from(schema.organizationStripeEndpoints)).toHaveLength(2);
-    const queries: { sql: string; params: unknown[] }[] = [];
-    const pool = new pg.Pool({ connectionString: database.url });
-    try {
-      const db = drizzle(pool, { schema, logger: { logQuery: (sql, params) => { queries.push({ sql, params }); } } });
-      const secrets = await db.select().from(schema.organizationSecrets).where(eq(schema.organizationSecrets.organizationId, 'org-1'));
-      const audits = await db.select().from(schema.organizationAuditEvents).where(eq(schema.organizationAuditEvents.organizationId, 'org-1'));
-      expect(secrets).toHaveLength(2);
-      expect(audits).toHaveLength(2);
-      for (const row of secrets) expect(production779b7198Secret.safeParse(row).success).toBe(true);
-      for (const row of audits) expect(production779b7198Audit.safeParse(row).success).toBe(true);
-      expect(secrets.map((row) => row.key).sort()).toEqual(['stripe.restrictedKey', 'stripe.testRestrictedKey']);
-      expect(audits.every((row) => row.kind === 'stripe.credential_configured')).toBe(true);
-      for (const mode of ['live', 'test'] as const) {
-        queries.length = 0;
-        expect(await production779b7198PaymentConfig('acme', {
-          tenantSecrets: createTenantSecretRepository(db), secretCrypto: crypto,
-        }, mode)).toEqual(ok({ stripeConfigured: false }));
-        const keys = mode === 'live' ? ['stripe.restrictedKey', 'stripe.webhookSecret'] : ['stripe.testRestrictedKey', 'stripe.testWebhookSecret'];
-        expect(queries).toHaveLength(2);
-        expect(queries.map((query) => query.params)).toEqual(keys.map((key) => ['acme', key, 1]));
-        for (const query of queries) {
-          expect(query.sql).toContain('from "tenant_secrets"');
-          expect(query.sql).toContain('"tenant_id" = $1');
-          expect(query.sql).toContain('"key" = $2');
-          expect(query.sql).not.toContain('organization_stripe_endpoints');
-        }
-      }
-    } finally { await pool.end(); }
+    expect(await db.select().from(schema.organizationStripeEndpoints)).toHaveLength(2);
+    const secrets = await db.select().from(schema.organizationSecrets).where(eq(schema.organizationSecrets.organizationId, 'org-1'));
+    const orgAudits = () => db.select().from(schema.organizationAuditEvents).where(eq(schema.organizationAuditEvents.organizationId, 'org-1'));
+    const audits = await orgAudits();
+    expect(secrets).toHaveLength(2);
+    expect(audits).toHaveLength(2);
+    for (const row of secrets) expect(production779b7198SecretParses(row)).toBe(true);
+    for (const row of audits) expect(production779b7198AuditParses(row)).toBe(true);
+    expect(secrets.map((row) => row.key).sort()).toEqual(['stripe.restrictedKey', 'stripe.testRestrictedKey']);
+    expect(audits.every((row) => row.kind === 'stripe.credential_configured')).toBe(true);
+    const sources = await db.select().from(schema.tenantConfigSources).where(eq(schema.tenantConfigSources.tenantId, 'acme'));
+    expect(sources).toHaveLength(2);
+    const tenantSecrets = createTenantSecretRepository(db);
+    for (const { tenantId, source, configGroup } of sources) {
+      expect(source).toBe('organization');
+      const keys = configGroup === 'payments_live' ? ['stripe.restrictedKey', 'stripe.webhookSecret'] as const : ['stripe.testRestrictedKey', 'stripe.testWebhookSecret'] as const;
+      for (const key of keys) expect(await tenantSecrets.findByKey(tenantId, key)).toBeNull();
+    }
+
+    await db.delete(schema.tenantConfigSources).where(and(eq(schema.tenantConfigSources.tenantId, 'acme'), eq(schema.tenantConfigSources.configGroup, 'payments_test')));
+    expect(await removeOrganizationStripeMode(ctx, { organizationId: 'org-1', mode: 'test' }, deps)).toEqual(ok({ removed: true }));
+    const deletions = (await orgAudits()).filter((row) => row.kind === 'secret.deleted');
+    expect(deletions).toHaveLength(1);
+    expect(production779b7198AuditParses(deletions[0])).toBe(true);
+    expect(deletions[0]?.data).toEqual({ key: 'stripe.testRestrictedKey', group: 'payments_test' });
   });
 });

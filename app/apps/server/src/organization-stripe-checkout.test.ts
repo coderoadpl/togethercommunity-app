@@ -85,14 +85,36 @@ describe('organization checkout and webhook end to end', () => {
     expect(await deps.tenantSecrets.listByTenant('acme')).toEqual([]);
   });
 
+  it('keeps a resolved refusal code and records a fixed response message in its request span', async () => {
+    exporter.reset();
+    const sentinel = 'private-product-sentinel';
+    const response = await deliver(buildApp(deps), JSON.stringify({
+      id: 'evt_refused', type: 'checkout.session.completed', livemode: true,
+      data: { object: { id: 'cs_refused', metadata: { tenantId: 'acme', productId: sentinel },
+        customer: 'cus_buyer', customer_email: 'buyer@example.test', payment_status: 'paid',
+        payment_intent: 'pi_refused', amount_total: 4900, currency: 'pln' } },
+    }));
+    const body: unknown = await response.json();
+    expect(response.status).toBe(404);
+    expect(body).toEqual({ ok: false, error: { code: 'not_found', message: 'Organization webhook refused: not_found' } });
+    expect(await deps.paymentEventRejections.listUnresolved('acme', 10)).toEqual(expect.arrayContaining([expect.objectContaining({ eventId: 'evt_refused' })]));
+    await tracer.forceFlush();
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'POST /api/webhooks/stripe-organization/:organizationId', status: { code: 2, message: 'Organization webhook refused: not_found' } })]));
+    expect(JSON.stringify({ body, spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) })).not.toContain(sentinel);
+  });
+
   it('redacts provider verification failures in HTTP, logs and actual tracing output', async () => {
+    exporter.reset();
     const app = buildApp({ ...deps, payment: { ...deps.payment, verifyWebhookEvent: async () => { throw new Error(`${key} ${secret} ${endpoint}`); } } });
     const response = await deliver(app, '{}');
     const body: unknown = await response.json();
     expect(response.status).toBe(400);
     expect(body).toMatchObject({ ok: false });
     await tracer.forceFlush();
-    const output = JSON.stringify({ body, logs, spans: exporter.getFinishedSpans().map((span) => ({ attributes: span.attributes, events: span.events })) });
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'POST /api/webhooks/stripe-organization/:organizationId', status: { code: 2, message: 'Organization webhook signature verification failed' } })]));
+    const output = JSON.stringify({ body, logs, spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) });
     for (const value of [key, secret, endpoint]) expect(output).not.toContain(value);
   });
 });

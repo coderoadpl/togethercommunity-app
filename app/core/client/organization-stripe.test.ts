@@ -22,6 +22,19 @@ describe('organization Stripe typed client', () => {
     ]);
   });
 
+  it.each(['not-json', '{}', '{"ok":true,"data":{}}'])('redacts every malformed response for all three operations: %s', async (body) => {
+    const organizationId = 'private-organization-sentinel';
+    const api = createApiClient({ baseUrl: 'https://platform.example.test', fetchImpl: async () => new Response(body) });
+    const results = [
+      await api.configureOrganizationStripe({ organizationId, mode: 'test', restrictedKey: 'rk_test_private_1234' }),
+      await api.getOrganizationStripeStatus({ organizationId }),
+      await api.removeOrganizationStripeMode({ organizationId, mode: 'test' }),
+    ];
+    expect(results).toHaveLength(3);
+    for (const result of results) expect(result).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(JSON.stringify(results)).not.toContain(organizationId);
+  });
+
   it('rejects unexpected fields and redacts transport and server error details', async () => {
     const secret = 'rk_test_private_1234';
     const extra = createApiClient({ baseUrl: 'https://platform.example.test', fetchImpl: async () => Response.json({ ok: true, data: { ...status, secret } }) });

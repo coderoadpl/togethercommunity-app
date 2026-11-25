@@ -1,5 +1,5 @@
 import {
-  err, integrationUnavailable, internal, notFound, ok, stripeModeFromKey, validation,
+  appError, err, integrationUnavailable, internal, ok, stripeModeFromKey, validation,
   type AppError, type Result, type StripeMode,
 } from '#core/domain/index.js';
 
@@ -68,10 +68,11 @@ export const routeOrganizationStripeWebhook = async (
   deps: OrganizationStripeWebhookDeps,
 ): Promise<Result<{ received: true; processed: boolean }, AppError>> => {
   const { organizationId, mode } = input;
+  const verificationFailed = () => err(validation('Organization webhook signature verification failed'));
   const state = await deps.organizationStripe.readMode(organizationId, mode);
-  if (state.endpoint === null || state.key === null) return err(notFound());
+  if (state.endpoint === null || state.key === null) return verificationFailed();
   const key = deps.secretCrypto.decrypt(state.key);
-  if (!key.ok || stripeModeFromKey(key.value) !== mode) return err(integrationUnavailable('Organization payment credentials unavailable'));
+  if (!key.ok || stripeModeFromKey(key.value) !== mode) return verificationFailed();
   const secrets: string[] = [];
   const current = deps.secretCrypto.decrypt(state.endpoint);
   if (current.ok) secrets.push(current.value);
@@ -81,14 +82,14 @@ export const routeOrganizationStripeWebhook = async (
     const previous = deps.secretCrypto.decrypt({ ciphertext: endpoint.previousCiphertext, iv: endpoint.previousIv, authTag: endpoint.previousAuthTag });
     if (previous.ok) secrets.push(previous.value);
   }
-  if (secrets.length === 0) return err(integrationUnavailable('Organization webhook credentials unavailable'));
+  if (secrets.length === 0) return verificationFailed();
   const credentialSource = { kind: 'organization' as const, restrictedKey: key.value };
   let inspected: { event: PaymentWebhookEvent; secret: string } | null = null;
   for (const webhookSecret of secrets) {
     const result = await verify(deps.payment, { ...input, tenantId: null, credentialSource, webhookSecret });
     if (result.ok) { inspected = { event: result.value, secret: webhookSecret }; break; }
   }
-  if (inspected === null) return err(validation('Organization webhook signature verification failed'));
+  if (inspected === null) return verificationFailed();
   const ignored = ok({ received: true as const, processed: false });
   if (inspected.event.livemode !== (mode === 'live')) return ignored;
   const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps.organizationStripeWebhook);
@@ -114,5 +115,6 @@ export const routeOrganizationStripeWebhook = async (
     throw new Error('Organization webhook processing failed');
   });
   await recordStripeWebhookOutcome(tenant, event, fulfilled, deps);
-  return fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed }) : fulfilled;
+  return fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed })
+    : err(appError(fulfilled.error.code, `Organization webhook refused: ${fulfilled.error.code}`));
 };

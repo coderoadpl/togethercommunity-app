@@ -569,16 +569,17 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
+  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return err(internal(`Non-JSON response from ${path} (HTTP ${response.status})`));
+    return err(internal(`Non-JSON response from ${diagnosticPath} (HTTP ${response.status})`));
   }
 
   const envelope = looseEnvelopeSchema.safeParse(payload);
   if (!envelope.success) {
-    return err(internal(`Response from ${path} does not match the contract envelope`));
+    return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
   if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
     ? { code: envelope.data.error.code, message: 'Request failed' }
@@ -586,7 +587,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
-    return err(internal(`Response data from ${path} does not match the contract`));
+    return err(internal(`Response data from ${diagnosticPath} does not match the contract`));
   }
   return ok(data.data);
 };

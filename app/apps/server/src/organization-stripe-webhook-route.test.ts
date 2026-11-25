@@ -149,6 +149,28 @@ describe('organization Stripe webhook route', () => {
     expect(t.isInheriting).toHaveBeenCalledWith(legacyTenant.id, 'org-1', 'live');
   });
 
+  it('returns the same public failure for every unauthenticated slot and signature failure', async () => {
+    const wrongSignature = setup();
+    const expected = await wrongSignature.deliver(checkout(), 'whsec_wrong');
+    expect(expected.status).toBe(400);
+    const unknown = setup();
+    expect(await unknown.deliver(checkout(), current, 'live', 'missing')).toEqual(expected);
+    for (const failure of ['missing-key', 'missing-endpoint', 'unreadable-key', 'unreadable-secret', 'wrong-mode'] as const) {
+      const t = setup();
+      if (t.state.key === null || t.state.endpoint === null) throw new Error('Missing fixture');
+      if (failure === 'missing-key') t.state.key = null;
+      if (failure === 'missing-endpoint') t.state.endpoint = null;
+      if (failure === 'unreadable-key') t.state.key.ciphertext = 'unreadable';
+      if (failure === 'wrong-mode') Object.assign(t.state.key, crypto.encrypt('rk_test_wrong_slot'));
+      if (failure === 'unreadable-secret') {
+        t.state.endpoint.ciphertext = 'unreadable';
+        t.state.endpoint.previousExpiresAt = null;
+      }
+      expect(await t.deliver(), failure).toEqual(expected);
+      t.untouched();
+    }
+  });
+
   it('accepts the previous secret before expiry', async () => {
     const t = setup();
     expect(await t.deliver(checkout(), previous)).toMatchObject({ status: 200, body: { data: { processed: true } } });

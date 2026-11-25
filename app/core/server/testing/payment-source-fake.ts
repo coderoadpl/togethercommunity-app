@@ -1,8 +1,11 @@
 import type {
-  PaymentSourceReader, TenantSecretResolver, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository, WorkspaceTenantSecretResolver,
+  EffectiveTenantConfigReader, PaymentSourceReader, TenantSecretResolver, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository,
+  WorkspaceTenantSecretResolver,
 } from '../ports.js';
 
 export const workspaceOnlyPaymentSource: PaymentSourceReader = { read: async () => ({ source: 'workspace' }) };
+
+export const workspaceOnlyConfigSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'> = { findInheritedSecret: async () => ({ source: 'workspace' }) };
 
 const unlinkedMode: WorkspacePaymentModeSnapshot = {
   source: 'workspace',
@@ -11,7 +14,8 @@ const unlinkedMode: WorkspacePaymentModeSnapshot = {
 };
 
 export const unlinkedWorkspacePaymentSources: WorkspacePaymentSourceRepository = {
-  read: async () => ({ organization: null, modes: { live: unlinkedMode, test: unlinkedMode } }),
+  read: async () => ({ workspaceSlug: null, organization: null, modes: { live: unlinkedMode, test: unlinkedMode } }),
+  readInOrganization: async () => null,
   change: async (_tenantId, input) => ({ status: input.source === 'workspace' ? 'unchanged' : 'not_in_organization' }),
 };
 

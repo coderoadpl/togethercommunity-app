@@ -33,7 +33,7 @@ import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
-import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
+import { workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent } from '../ports.js';
 import { m2mEnroll } from './m2m-enroll.js';
@@ -3117,7 +3117,7 @@ it('renews and cancels an adopted subscription without Together checkout metadat
       price: { id: 'price_existing', amountCents: price.amountCents, currency: price.currency, interval: 'month', intervalCount: 1 } }) },
     subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) => operation({ ...h.deps, customerOwners: { claimStripeCustomer: async () => 'this-workspace' },
       members: { ...h.deps.members, findByIdForShare: (tenantId, memberId) => h.deps.members.findById(tenantId, memberId) },
-      memberEvents: { append: async () => undefined } }) },
+      memberEvents: { append: async () => undefined }, configSources: workspaceOnlyConfigSources }) },
   });
   expect(adopted.ok).toBe(true);
   if (!adopted.ok) throw new Error('Adoption failed');

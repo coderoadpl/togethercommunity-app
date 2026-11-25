@@ -149,7 +149,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
-import { unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import { unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -640,7 +640,8 @@ const deps = (input: {
     },
     subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) =>
       operation({ ...appDeps, customerOwners: { claimStripeCustomer: async () => 'this-workspace' },
-        members: { ...appDeps.members, findByIdForShare: (tenantId, memberId) => appDeps.members.findById(tenantId, memberId) } }) },
+        members: { ...appDeps.members, findByIdForShare: (tenantId, memberId) => appDeps.members.findById(tenantId, memberId) },
+        configSources: workspaceOnlyConfigSources }) },
     paymentTransaction: {
       run: async (operation) =>
         operation({

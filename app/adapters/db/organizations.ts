@@ -365,7 +365,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: input.organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
     return { status: 'linked', workspace: checked.workspace } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   unlink: async (tenantId, input) => db.transaction(async (tx) => {
     if ((await lockOrganization(tx, input.organizationId))?.status === 'suspended') return organizationSuspended;
     const locked = await lockWorkspace(tx, tenantId);
@@ -385,7 +385,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: input.organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
     return { status: 'unlinked', workspace: locked.workspace } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   unlinkAsWorkspaceOwner: async (tenantId, input) => db.transaction(async (tx) => {
     const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
     const lockedOrganizationId = read?.organizationId ?? null;
@@ -403,7 +403,7 @@ export const createOrganizationWorkspaceRepository = (db: Db): OrganizationWorks
     await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId });
     await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, reason: organizationId });
     return { status: 'unlinked', workspace, organizationId } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   list: async (organizationId) => (await db.select(workspaceColumns).from(tenants)
     .where(eq(tenants.organizationId, organizationId))
     .orderBy(asc(tenants.slug)))

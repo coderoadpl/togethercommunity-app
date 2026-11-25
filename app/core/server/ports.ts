@@ -1274,6 +1274,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     mode: StripeMode;
     webhookEndpointId: string;
+    webhookUrl: string;
   }): Promise<Result<{ accessible: boolean }, AppError>>;
   deleteOrganizationWebhookEndpoint?(input: {
     organizationId: string;
@@ -3018,7 +3019,6 @@ export interface StoredSecretEnvelope {
   authTag: string;
 }
 
-/** The stored rows a same-account proof and a fresh-workspace decision rely on, compared again inside the switch transaction. */
 export interface WorkspacePaymentEvidence {
   organizationKey: StoredSecretEnvelope | null;
   organizationEndpoint: (StoredSecretEnvelope & { endpointId: string }) | null;
@@ -3034,6 +3034,7 @@ export interface WorkspacePaymentModeSnapshot {
 }
 
 export interface WorkspacePaymentSnapshot {
+  workspaceSlug: string | null;
   organization: { id: string; slug: string; name: string } | null;
   modes: Readonly<Record<StripeMode, WorkspacePaymentModeSnapshot>>;
 }
@@ -3051,20 +3052,17 @@ export interface WorkspacePaymentSourceChange {
   organizationId: string | null;
   mode: StripeMode;
   source: PaymentSourceChoice;
+  expectedSource: PaymentSourceChoice;
   actor: { side: 'organization' | 'workspace'; userId: string };
   expected: WorkspacePaymentEvidence;
   sameAccountProven: boolean;
-  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId'>;
-  tenantAudit: Omit<TenantAuditEventInput, 'tenantId'>;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
 }
 
-/**
- * `read` returns both modes from one snapshot. `change` makes no provider call: it re-reads the link, takes the
- * organization payment slot lock, then the organization row and the workspace row, rechecks authority and the
- * expected evidence, decides, and writes the source row with both audit rows in the same transaction.
- */
 export interface WorkspacePaymentSourceRepository {
   read(tenantId: string): Promise<WorkspacePaymentSnapshot>;
+  readInOrganization(tenantId: string, organizationId: string): Promise<WorkspacePaymentSnapshot | null>;
   change(tenantId: string, input: WorkspacePaymentSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspacePaymentSourceRefusal>;
 }
 
@@ -3208,6 +3206,7 @@ export interface SubscriptionAdoptionRepositories {
   grants: Pick<ProductGrantRepository, 'findGrant' | 'createGrant' | 'setGrantWindow'>;
   memberEvents: Pick<MemberEventRepository, 'append'>;
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
+  configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'>;
 }
 
 export interface SubscriptionAdoptionTransaction {

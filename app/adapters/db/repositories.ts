@@ -4182,8 +4182,8 @@ const WORKSPACE_STRIPE_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
   'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId',
 ]);
 
-// A payment source switch locks the workspace row before it compares these rows, so a credential write either
-// commits before that comparison or waits until the switch has committed.
+// A payment source switch locks the workspace row before it compares these rows, so a credential write or deletion
+// either commits before that comparison or waits until the switch has committed.
 const shareWorkspaceRow = async (tx: Db, tenantId: string): Promise<void> => {
   await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
 };
@@ -4272,11 +4272,15 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
     });
   },
   delete: async (tenantId, key) => {
-    const rows = await db
+    const remove = async (executor: Db) => (await executor
       .delete(tenantSecrets)
       .where(and(eq(tenantSecrets.tenantId, tenantId), eq(tenantSecrets.key, key)))
-      .returning({ id: tenantSecrets.id });
-    return rows.length > 0;
+      .returning({ id: tenantSecrets.id })).length > 0;
+    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(key)) return remove(db);
+    return db.transaction(async (tx) => {
+      await shareWorkspaceRow(tx, tenantId);
+      return remove(tx);
+    });
   },
 });
 
@@ -4288,13 +4292,15 @@ export const createTenantSecretScan = (db: Db): TenantSecretScanPort => ({
         .from(tenantSecrets)
         .orderBy(asc(tenantSecrets.tenantId), asc(tenantSecrets.key))
     ).map(parseSecret),
-  deleteById: async (id) => {
-    const rows = await db
+  deleteById: async (id) => db.transaction(async (tx) => {
+    const [stored] = await tx.select({ tenantId: tenantSecrets.tenantId, key: tenantSecrets.key }).from(tenantSecrets).where(eq(tenantSecrets.id, id));
+    if (stored !== undefined && WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
+    const rows = await tx
       .delete(tenantSecrets)
       .where(eq(tenantSecrets.id, id))
       .returning({ id: tenantSecrets.id });
     return rows.length > 0;
-  },
+  }),
 });
 
 export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentEventRepository => {

@@ -6,7 +6,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { StripeWebhookOwnershipReader, SubscriptionAdoptionRepositories } from '../ports.js';
-import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
+import { workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 import { m2mAdoptStripeSubscription, m2mListStripeSubscriptions, type StripeSubscriptionAdoptionDeps } from './stripe-subscription-adoption.js';
 
 const now = '1998-07-01T00:00:00.000Z';
@@ -62,6 +62,7 @@ const harness = (published = true) => {
         return grant;
       } },
     memberEvents: { append: async (_tenantId, event) => { events.push(event); } },
+    configSources: workspaceOnlyConfigSources,
   };
   let sequence = 0;
   const retrieve = vi.fn(async () => ok(remote));

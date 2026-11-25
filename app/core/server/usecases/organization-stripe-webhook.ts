@@ -42,7 +42,7 @@ const resolveTenant = async (
 ): Promise<string | null> => {
   const metadataIds = [...new Set([
     ...(event.tenantIds ?? []), event.checkoutSession?.metadata.tenantId,
-  ].filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  ].filter((id): id is string => typeof id === 'string'))];
   if (metadataIds.length > 0) {
     const tenantId = metadataIds[0];
     return metadataIds.length === 1 && tenantId !== undefined && await reader.isInheriting(tenantId, organizationId, mode)

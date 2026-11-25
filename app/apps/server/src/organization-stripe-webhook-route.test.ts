@@ -120,6 +120,19 @@ describe('organization Stripe webhook route', () => {
     expect(t.findOwners).not.toHaveBeenCalled();
   });
 
+  it.each(['expanded payment', 'nested list', 'empty workspace id'])('checks all signed metadata including %s', async (location) => {
+    const t = setup();
+    const body = checkout();
+    const extra = location === 'expanded payment'
+      ? { payment_intent: { id: 'pi_paid', metadata: { tenantId: 'other' } } }
+      : location === 'nested list'
+        ? { lines: { data: [{ metadata: { tenantId: 'other' } }] } }
+        : { metadata: { ...body.data.object.metadata, tenantId: '' } };
+    expect(await t.deliver({ ...body, data: { object: { ...body.data.object, ...extra } } })).toEqual(ignored);
+    t.untouched();
+    expect(t.findOwners).not.toHaveBeenCalled();
+  });
+
   it.each([{ owners: [] }, { owners: [legacyTenant.id, 'other'] }])('ignores zero or ambiguous eligible stored owners: $owners', async ({ owners }) => {
     const t = setup();
     t.findOwners.mockResolvedValue(owners);

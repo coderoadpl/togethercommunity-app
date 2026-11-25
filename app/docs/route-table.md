@@ -78,7 +78,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /marketing/forms/:slug/thanks` | public | read | Generic signup acknowledgement without recipient information |
 | `OPTIONS /api/public/marketing/forms/:slug/submit` | public | read | Form-specific allow-listed JSON submission preflight |
 | `POST /api/public/marketing/forms/:slug/submit` | public | mutating | Rate-limited public signup recording contacts, consent evidence and confirmation mail requests |
-| `POST /api/webhooks/stripe-organization/:organizationId` | public | mutating | Organization Stripe payment webhook |
+| `POST /api/webhooks/stripe-organization/:organizationId` | public | mutating | Stripe payment webhook |
 | `POST /api/webhooks/stripe/:tenantId` | public | mutating | Stripe payment webhook |
 | `POST /api/internal/tenants/provision` | self-authenticating | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | read | operator tenant readiness |

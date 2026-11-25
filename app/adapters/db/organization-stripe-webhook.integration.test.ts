@@ -70,6 +70,15 @@ describe('organization webhook ownership and endpoint readiness', () => {
     expect(await reader.findOwners('org-a', 'live', {})).toEqual([]);
   });
 
+  it('reports endpoint readiness independently of key presence in the same mode', async () => {
+    await database.db.insert(organizationStripeEndpoints).values({
+      organizationId: 'org-b', mode: 'test', endpointId: 'we_org_b_test', ...crypto.encrypt('whsec_test'),
+      apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'owner',
+    });
+    expect(await createPaymentSourceReader(database.db, crypto).read('b', 'test'))
+      .toEqual({ source: 'organization', keyPresent: false, keyMode: null, webhookReady: true });
+  });
+
   it('reports readiness only for a readable current endpoint of this organization and mode', async () => {
     const reader = createPaymentSourceReader(database.db, crypto);
     expect(await reader.read('a', 'live')).toEqual({ source: 'organization', keyPresent: true, keyMode: 'live', webhookReady: true });

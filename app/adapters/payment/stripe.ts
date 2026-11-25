@@ -31,6 +31,7 @@ import {
   stripeDisputeObjectSchema,
   stripeInvoiceObjectSchema,
   stripeWebhookOwnershipSchema,
+  organizationStripeMetadataTenantIds,
   stripeSubscriptionObjectSchema,
   validation,
   stripeKeyModeConflicts,
@@ -911,7 +912,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const ownership = stripeWebhookOwnershipSchema.safeParse(event.data.object);
       if (!ownership.success) return err(validation('Stripe event ownership metadata is invalid'));
       const objectOwnership = ownership.data;
-      const tenantIds = [
+      const tenantIds = input.credentialSource?.kind === 'organization'
+        ? organizationStripeMetadataTenantIds(event.data.object)
+        : [
         objectOwnership.metadata?.tenantId,
         typeof objectOwnership.customer === 'object' ? objectOwnership.customer?.metadata?.tenantId : null,
         typeof objectOwnership.subscription === 'object' ? objectOwnership.subscription?.metadata?.tenantId : null,

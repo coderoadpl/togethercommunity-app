@@ -40,3 +40,23 @@ export type OrganizationStripeModeStatus = z.infer<typeof organizationStripeMode
 export const organizationStripeStatusSchema = z.object({
   modes: z.array(organizationStripeModeStatusSchema),
 }).strict();
+
+const metadataContainerSchema = z.record(z.string(), z.unknown());
+
+export const organizationStripeMetadataTenantIds = (object: unknown): string[] => {
+  const pending: unknown[] = [object];
+  const ids = new Set<string>();
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      for (const nested of value) pending.push(nested);
+      continue;
+    }
+    const container = metadataContainerSchema.safeParse(value);
+    if (!container.success) continue;
+    const metadata = metadataContainerSchema.safeParse(container.data['metadata']);
+    if (metadata.success && typeof metadata.data['tenantId'] === 'string') ids.add(metadata.data['tenantId']);
+    for (const nested of Object.values(container.data)) pending.push(nested);
+  }
+  return [...ids];
+};

@@ -2927,7 +2927,7 @@ export interface OrganizationSecretRepository {
   delete(
     organizationId: string,
     input: { key: OrganizationSecretKey; group: ConfigGroup; audit: OrganizationSecretAuditInput },
-  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | OrganizationSuspended>;
+  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | { status: 'stripe_endpoint_configured' } | OrganizationSuspended>;
 }
 
 export interface OrganizationStripeModeState {

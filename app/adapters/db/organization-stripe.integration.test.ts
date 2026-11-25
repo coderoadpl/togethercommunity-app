@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ok, type StripeMode } from '#core/domain/index.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
+import { deleteOrganizationSecret, setOrganizationSecret } from '#core/server/usecases/organization-secrets.js';
 import type { OrganizationCtx } from '#core/server/context.js';
 import type { OrganizationStripeRepository, PaymentProvider } from '#core/server/ports.js';
 
@@ -10,6 +11,7 @@ import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { tenantConfigSources, tenantSecrets, tenants } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizations } from './organization-schema.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
+import { createOrganizationSecretRepository } from './organizations.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -65,6 +67,7 @@ describe('organization Stripe repository', () => {
     expect(test.endpoint?.mode).toBe('test');
     expect(foreign.endpoint?.organizationId).toBe(b.org);
     expect(await a.repository.readMode('missing', 'live')).toEqual({ key: null, endpoint: null, inherited: false });
+    await a.inherit();
     await a.configure();
     const rotated = await a.repository.readMode(a.org, 'live');
     expect(rotated.endpoint?.previousCiphertext).toBe(live.endpoint?.ciphertext);
@@ -75,6 +78,34 @@ describe('organization Stripe repository', () => {
     expect(await a.repository.readMode(a.org, 'test')).toEqual(test);
     expect(await a.repository.readMode(b.org, 'live')).toEqual(foreign);
     expect(a.removed).toEqual([live.endpoint?.endpointId]);
+  });
+
+  it.each(['live', 'test'] as const)('requires dedicated removal for a configured %s slot but preserves key-only deletion', async (mode) => {
+    const h = await harness();
+    const deps = { ...h.deps, organizationSecrets: createOrganizationSecretRepository(database.db) };
+    const key = mode === 'live' ? 'stripe.restrictedKey' as const : 'stripe.testRestrictedKey' as const;
+    const input = { organizationId: h.org, key };
+    expect(await setOrganizationSecret(h.ctx, { ...input, value: `rk_${mode}_private_1234` }, deps)).toMatchObject({ ok: true });
+    expect(await deleteOrganizationSecret(h.ctx, input, deps)).toEqual({ ok: true, value: { key } });
+    await h.configure(mode);
+    const before = await h.repository.readMode(h.org, mode);
+    const auditBefore = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
+    expect(await deleteOrganizationSecret(h.ctx, input, deps)).toEqual({ ok: false, error: { code: 'conflict', message: 'Use the dedicated organization Stripe mode removal before deleting this key' } });
+    expect(await h.repository.readMode(h.org, mode)).toEqual(before);
+    expect(await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org))).toEqual(auditBefore);
+    expect(h.removed).toEqual([]);
+  });
+
+  it('clears every previous-secret column when account continuity was not proven', async () => {
+    const h = await harness();
+    await h.configure();
+    const initial = await h.repository.readMode(h.org, 'live');
+    await h.configure();
+    await h.inherit();
+    const rotated = await h.repository.readMode(h.org, 'live');
+    expect(rotated.endpoint?.endpointId).not.toBe(initial.endpoint?.endpointId);
+    expect(rotated.endpoint).toMatchObject({ previousCiphertext: null, previousIv: null, previousAuthTag: null, previousExpiresAt: null });
+    expect(rotated.inherited).toBe(true);
   });
 
   it('refuses removal only for workspaces linked to this organization that inherit this mode', async () => {

@@ -63,12 +63,13 @@ export const createOrganizationStripeRepository = (db: Db): OrganizationStripeRe
       target: [organizationSecrets.organizationId, organizationSecrets.key],
       set: { ciphertext: key.ciphertext, iv: key.iv, authTag: key.authTag, maskedPreview: key.maskedPreview, updatedAt: key.updatedAt },
     });
+    const previous = input.sameAccountProven ? current.endpoint : null;
     const endpoint = {
       ...input.endpoint, organizationId, mode: input.mode,
-      previousCiphertext: current.endpoint?.ciphertext ?? null,
-      previousIv: current.endpoint?.iv ?? null,
-      previousAuthTag: current.endpoint?.authTag ?? null,
-      previousExpiresAt: current.endpoint === null ? null : new Date(Date.parse(input.endpoint.updatedAt) + 24 * 60 * 60 * 1000).toISOString(),
+      previousCiphertext: previous?.ciphertext ?? null,
+      previousIv: previous?.iv ?? null,
+      previousAuthTag: previous?.authTag ?? null,
+      previousExpiresAt: previous === null ? null : new Date(Date.parse(input.endpoint.updatedAt) + 24 * 60 * 60 * 1000).toISOString(),
     };
     await tx.insert(organizationStripeEndpoints).values(endpoint).onConflictDoUpdate({
       target: [organizationStripeEndpoints.organizationId, organizationStripeEndpoints.mode], set: endpoint,

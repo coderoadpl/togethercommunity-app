@@ -70,13 +70,26 @@ describe('organization webhook ownership and endpoint readiness', () => {
     expect(await reader.findOwners('org-a', 'live', {})).toEqual([]);
   });
 
-  it('reports endpoint readiness independently of key presence in the same mode', async () => {
+  it('requires a usable key before reporting endpoint readiness in the same mode', async () => {
     await database.db.insert(organizationStripeEndpoints).values({
       organizationId: 'org-b', mode: 'test', endpointId: 'we_org_b_test', ...crypto.encrypt('whsec_test'),
       apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'owner',
     });
     expect(await createPaymentSourceReader(database.db, crypto).read('b', 'test'))
-      .toEqual({ source: 'organization', keyPresent: false, keyMode: null, webhookReady: true });
+      .toEqual({ source: 'organization', keyPresent: false, keyMode: null, webhookReady: false });
+  });
+
+  it.each(['unreadable', 'wrong-mode', 'invalid-prefix'])('refuses readiness for a %s key even with a readable endpoint', async (failure) => {
+    const organizationId = `org-${failure}`;
+    const tenantId = `tenant-${failure}`;
+    await database.db.insert(organizations).values({ id: organizationId, slug: organizationId, name: organizationId, createdAt: at, updatedAt: at });
+    await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId, createdAt: at });
+    await database.db.insert(tenantConfigSources).values({ tenantId, configGroup: 'payments_live', source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
+    const key = crypto.encrypt(failure === 'wrong-mode' ? 'rk_test_wrong_mode' : 'invalid-key');
+    if (failure === 'unreadable') key.ciphertext = 'unreadable';
+    await database.db.insert(organizationSecrets).values({ id: `${organizationId}-key`, organizationId, key: 'stripe.restrictedKey', ...key, maskedPreview: '••••', updatedAt: at });
+    await database.db.insert(organizationStripeEndpoints).values({ organizationId, mode: 'live', endpointId: `we_${failure}`, ...crypto.encrypt('whsec_current'), apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'owner' });
+    expect(await createPaymentSourceReader(database.db, crypto).read(tenantId, 'live')).toMatchObject({ source: 'organization', keyPresent: true, webhookReady: false });
   });
 
   it('reports readiness only for a readable current endpoint of this organization and mode', async () => {

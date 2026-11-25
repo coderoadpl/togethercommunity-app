@@ -27,11 +27,12 @@ export const createPaymentSourceReader = (db: Db, crypto: Pick<SecretCrypto, 'de
         .where(and(eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, `payments_${mode}`), eq(tenantConfigSources.source, 'organization')))
         .limit(1);
       const endpoint = organizationStripeEndpointSchema.safeParse(row?.endpoint);
+      const keyMode = key.value === null ? null : keyModeOf(key.value);
       return {
         source: 'organization',
         keyPresent: key.value !== null,
-        webhookReady: endpoint.success && crypto.decrypt(endpoint.data).ok,
-        keyMode: key.value === null ? null : keyModeOf(key.value),
+        webhookReady: keyMode === mode && endpoint.success && crypto.decrypt(endpoint.data).ok,
+        keyMode,
       };
     },
   };

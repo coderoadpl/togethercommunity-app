@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
@@ -117,7 +118,7 @@ describe('workspace payment source routes', () => {
       tenant: 'acme', body: { name: 'Integration reader', scopes: ['shop:integrations:read'], expiresAt: '2026-12-01T00:00:00.000Z' },
     });
     expect(created.status).toBe(200);
-    const { secret } = envelopeSchema(apiKeysShopManagementCreateOutputSchema).parse(await created.json()).data;
+    const { secret } = z.object({ ok: z.literal(true), data: apiKeysShopManagementCreateOutputSchema }).parse(await created.json()).data;
     const keyHeaders = { 'x-api-key': secret };
     expect((await request(null, 'GET', SHOP_INTEGRATION_ROUTES.listSecrets.path, { tenant: 'acme', headers: keyHeaders })).status).toBe(200);
     const before = await stored();

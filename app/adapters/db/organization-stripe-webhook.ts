@@ -13,7 +13,7 @@ const scope = (organizationId: string, mode: StripeMode) => and(
 );
 
 export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStripeWebhookReader => ({
-  isInheriting: async (organizationId, tenantId, mode) => {
+  isInheriting: async (tenantId, organizationId, mode) => {
     const rows = await db.select({ id: tenants.id }).from(tenants)
       .innerJoin(tenantConfigSources, eq(tenantConfigSources.tenantId, tenants.id))
       .where(and(scope(organizationId, mode), eq(tenants.id, tenantId))).limit(1);

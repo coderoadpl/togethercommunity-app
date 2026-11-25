@@ -22,7 +22,7 @@ const setup = () => {
   const authorizations: Array<string | null> = [];
   const resolve = vi.fn(async () => ok('rk_live_workspace'));
   const provider = createStripePaymentProvider({
-    resolver: { resolve }, workspaceResolver: { resolve },
+    resolver: { resolve }, workspaceResolver: { scope: 'workspace', resolve },
     clientFactory: (key) => new Stripe(key, {
       maxNetworkRetries: 0,
       httpClient: Stripe.createFetchHttpClient(async (input: string | URL | Request, init?: RequestInit) => {

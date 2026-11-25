@@ -596,9 +596,31 @@ rows and writes `secret.deleted`. The other mode and every workspace's own
 credentials remain unchanged. Suspended organizations keep reads but refuse
 both writes. All three routes require a session, never a key.
 
-Configuration storage does not yet enable organization webhook delivery or
-payment readiness. The organization payment reader still reports
-`webhookReady: false`; no command here writes a workspace source row.
+The organization webhook verifies the raw body with the current signing secret,
+or the previous secret strictly before its 24-hour expiry. Live and test use
+separate key and endpoint slots. A signed event must match the slot's mode.
+Every workspace id found in signed metadata must name the same workspace,
+linked to this organization and inheriting that mode's payment group. Without
+workspace metadata, stored orders, subscriptions and customer ownership may
+identify exactly one eligible workspace. Zero or multiple eligible owners, or
+ineligible or conflicting metadata, receive `200` with `processed: false` and
+write nothing for a workspace.
+
+A resolved event passes through the existing workspace fulfillment, ownership,
+mode, duplicate and refusal-recording rules. Invoice enrichment uses the
+organization's explicit key, never a workspace key. Signature and ownership
+inspection performs no provider lookup. The organization route records a test
+last-event timestamp only on the resolved workspace. Suspension of an
+organization does not stop delivery; an inactive workspace is not processed.
+No command here writes a workspace source row.
+
+A rollback to production `779b7198` leaves the additive endpoint table unused.
+Its organization secret and audit validators accept the existing keys and audit
+kinds written by configuration. That release has no organization webhook route;
+an inheriting workspace without its own payment rows reports not configured.
+Workspaces retaining their own rows do not have that fail-closed guarantee.
+Coordinate a rollback before enabling inherited payments; it does not preserve
+organization webhook fulfillment.
 
 ## Workspaces linked to an organization
 
@@ -611,8 +633,8 @@ the workspace's own, exactly as for an unlinked workspace.
 
 The server readers below first look up which source is in force for the
 workspace and mode. That lookup reads the source row, joined to the workspace's
-linked organization, and, for the organization source, the organization's key;
-it never reads the workspace's own secrets.
+linked organization, and, for the organization source, the organization's key
+and the mode's endpoint envelope; it never reads the workspace's own secrets.
 
 - Checkout: public product and cart checkout, sales-link checkout, direct sales
   links and staff test checkout.
@@ -627,13 +649,13 @@ workspace's stored rows, as before, and the payment fields of the setup
 checklist, the operator readiness answer and the masked list come from the one
 list of rows that answer loaded.
 
-**Organization source**: the payment provider would use the organization's key
-for that mode, but organization webhook delivery and its readiness lookup are
-not enabled yet, so no checkout can be started for the mode. Checkout, the public payment configuration, the
-onboarding step and the setup checklist report the mode as not configured, also
-when the workspace still holds its own key and signing secret. Operator
-readiness does not count the inherited slot; when only one group is inherited
-it can still be ready through the other slot. The masked list answers a key
+**Organization source**: the provider uses the organization's key for that
+mode. `webhookReady` is true exactly when the current endpoint row exists for
+that organization and mode, passes its schema and decrypts successfully. A
+readable, matching-mode key and a ready endpoint enable checkout and the
+corresponding readiness answers. Missing or unreadable configuration stays
+unconfigured even when the workspace retains its own key and signing secret;
+there is no fallback. Each mode is independent. The masked list answers a key
 mode, not a configured flag: while the live group is inherited, its Stripe mode
 is the mode of the organization's key. Local simulated payments mark the
 onboarding step done only for the workspace source. A suspended organization
@@ -653,7 +675,7 @@ user's member row or refresh a member's e-mail address. An invalid selection or
 a product out of stock is answered first, with its own error. A direct sales
 link checks its link, products and legal settings first and refuses at its
 readiness check, before any checkout record or provider call.
-`startCheckoutSession` refuses an inherited mode at its own start as well.
+`startCheckoutSession` also refuses an unready inherited mode at its own start.
 
 The changed payment answers gain no field: none of them carries the source, the
 organization's key, its preview or an organization identifier. There is no

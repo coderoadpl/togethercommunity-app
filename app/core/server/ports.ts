@@ -1239,7 +1239,7 @@ export interface StripeWebhookOwnershipReader {
 }
 
 export interface OrganizationStripeWebhookReader {
-  isInheriting(organizationId: string, tenantId: string, mode: StripeMode): Promise<boolean>;
+  isInheriting(tenantId: string, organizationId: string, mode: StripeMode): Promise<boolean>;
   findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
 }
 

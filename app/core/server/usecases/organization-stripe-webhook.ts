@@ -16,7 +16,7 @@ export interface OrganizationStripeWebhookDeps extends StripeWebhookDeps {
   payment: PaymentProvider;
   paymentEventRejections: PaymentEventRejectionRepository;
   secretCrypto: SecretCrypto;
-  tenants: Pick<TenantRepository, 'findById' | 'findSettings'>;
+  tenants: TenantRepository;
   tenantSecrets: TenantSecretRepository;
 }
 
@@ -45,7 +45,7 @@ const resolveTenant = async (
   ].filter((id): id is string => typeof id === 'string' && id.length > 0))];
   if (metadataIds.length > 0) {
     const tenantId = metadataIds[0];
-    return metadataIds.length === 1 && tenantId !== undefined && await reader.isInheriting(organizationId, tenantId, mode)
+    return metadataIds.length === 1 && tenantId !== undefined && await reader.isInheriting(tenantId, organizationId, mode)
       ? tenantId : null;
   }
   const owners = await reader.findOwners(organizationId, mode, providerIds(event));
@@ -101,7 +101,7 @@ export const routeOrganizationStripeWebhook = async (
   });
   if (!verified.ok) return verified;
   const event: PaymentWebhookEvent = { ...verified.value, mode };
-  if (!await deps.organizationStripeWebhook.isInheriting(organizationId, tenantId, mode)) return ignored;
+  if (!await deps.organizationStripeWebhook.isInheriting(tenantId, organizationId, mode)) return ignored;
   if (mode === 'test' && event.livemode === false) {
     const now = deps.clock.nowIso();
     await deps.tenantSecrets.upsert(tenantId, {

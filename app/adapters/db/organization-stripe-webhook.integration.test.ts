@@ -47,9 +47,9 @@ describe('organization webhook ownership and endpoint readiness', () => {
 
   it('requires the workspace link and the inherited group on the requested organization and mode', async () => {
     const reader = createOrganizationStripeWebhookReader(database.db);
-    expect(await reader.isInheriting('org-a', 'a', 'live')).toBe(true);
-    for (const tenantId of ['b', 'own', 'unlinked', 'missing']) expect(await reader.isInheriting('org-a', tenantId, 'live')).toBe(false);
-    expect(await reader.isInheriting('org-b', 'a', 'live')).toBe(false);
+    expect(await reader.isInheriting('a', 'org-a', 'live')).toBe(true);
+    for (const tenantId of ['b', 'own', 'unlinked', 'missing']) expect(await reader.isInheriting(tenantId, 'org-a', 'live')).toBe(false);
+    expect(await reader.isInheriting('a', 'org-b', 'live')).toBe(false);
   });
 
   it.each(['paymentIntent', 'subscription', 'customer', 'legacy-customer'])('bounds %s ownership to this organization and inheriting workspaces', async (kind) => {

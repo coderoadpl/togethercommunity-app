@@ -592,8 +592,18 @@ Rotation requires a same-account proof while any linked workspace inherits
 the mode, and the transaction checks both the endpoint snapshot and inheritance
 again. Removal is refused for an inherited mode. These operations do not write
 workspace secrets, select a source, or change workspace webhook verification.
-See [payments](payments.md#organization-stripe-configuration) for configuration
-and the current delivery boundary.
+The organization webhook is authorized by its signing secret, not a session or
+application key. Signature verification precedes workspace resolution and any
+provider lookup. All signed workspace ids must agree and identify a linked
+workspace inheriting the selected mode. With no workspace metadata, stored
+ownership is restricted to this organization's inheriting workspaces and must
+identify exactly one. An unresolved event is acknowledged without workspace
+writes. The current secret and the unexpired previous secret are accepted;
+live and test slots remain separate. Resolved events retain the existing
+workspace ownership and duplicate checks. Invoice lookups use the explicit
+organization key, while the workspace webhook retains its own key and secret.
+See [payments](payments.md#organization-stripe-configuration) for configuration,
+readiness and the rollback boundary.
 
 ## Tenant API keys
 

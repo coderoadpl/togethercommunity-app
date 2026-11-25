@@ -1,11 +1,11 @@
 import { Hono } from 'hono';
-import Stripe from 'stripe';
+import { signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
 import { ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
-import type { PaymentEventRejectionRepository } from '#core/server/ports.js';
+import type { OrganizationStripeWebhookReader, PaymentEventRejectionRepository } from '#core/server/ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createOrganizationStripeFake } from '#core/server/testing/organization-stripe-fake.js';
 import type { OrganizationStripeWebhookDeps } from '#core/server/usecases/organization-stripe-webhook.js';
@@ -21,7 +21,6 @@ const testSecret = 'whsec_test_organization';
 const restrictedKey = 'rk_live_organization_private';
 const endpointId = 'we_organization_private';
 const crypto = createSecretCrypto(Buffer.alloc(32, 17).toString('base64'));
-const signer = new Stripe('sk_test_unused');
 const checkout = (metadata: Record<string, string> = { tenantId: legacyTenant.id, productId: 'course-1' }, livemode = true) => ({
   id: 'evt_paid', type: 'checkout.session.completed', livemode,
   data: { object: { id: 'cs_paid', object: 'checkout.session', metadata, customer: 'cus_buyer', customer_email: 'buyer@example.test',
@@ -45,8 +44,8 @@ const setup = () => {
   state.endpoint.previousIv = old.iv;
   state.endpoint.previousAuthTag = old.authTag;
   state.endpoint.previousExpiresAt = '2026-11-26T12:00:00.000Z';
-  const isInheriting = vi.fn(async (organizationId: string, tenantId: string, _mode: StripeMode) => organizationId === 'org-1' && tenantId === legacyTenant.id);
-  const findOwners = vi.fn(async (_organizationId: string, _mode: StripeMode, _ids: unknown): Promise<string[]> => []);
+  const isInheriting = vi.fn<OrganizationStripeWebhookReader['isInheriting']>(async (tenantId, organizationId) => organizationId === 'org-1' && tenantId === legacyTenant.id);
+  const findOwners = vi.fn<OrganizationStripeWebhookReader['findOwners']>(async () => []);
   const rejections: PaymentEventRejection[] = [];
   const record: PaymentEventRejectionRepository['record'] = vi.fn(async (tenantId, input) => {
     const { seenAt, ...rest } = input;
@@ -56,11 +55,12 @@ const setup = () => {
   });
   const provider = createStripePaymentProvider({
     resolver: { resolve: async () => { throw new Error('Effective resolver must not be used'); } },
-    workspaceResolver: { resolve: async () => { throw new Error('Workspace resolver must not be used'); } },
+    workspaceResolver: { scope: 'workspace', resolve: async () => { throw new Error('Workspace resolver must not be used'); } },
     clientFactory: () => { throw new Error('Unexpected provider request'); },
   });
   const claim = vi.spyOn(h.webhookDeps.processedPaymentEvents, 'claim');
   const upsert = vi.fn(h.checkoutDeps.tenantSecrets.upsert);
+  if (h.checkoutDeps.tenants === undefined) throw new Error('Missing tenant repository');
   const deps: OrganizationStripeWebhookDeps = {
     ...h.webhookDeps, tenants: h.checkoutDeps.tenants, payment: provider,
     organizationStripe: organization.repository, organizationStripeWebhook: { isInheriting, findOwners },
@@ -72,7 +72,7 @@ const setup = () => {
   const deliver = async (body: unknown = checkout(), secret = current, mode: StripeMode = 'live', org = 'org-1') => {
     const payload = JSON.stringify(body);
     const response = await app.request(`http://localhost/api/webhooks/stripe-organization/${org}${mode === 'test' ? '?mode=test' : ''}`, {
-      method: 'POST', body: payload, headers: { 'stripe-signature': signer.webhooks.generateTestHeaderString({ payload, secret }) },
+      method: 'POST', body: payload, headers: { 'stripe-signature': signStripeFixture(payload, secret) },
     });
     return { status: response.status, body: await response.json() };
   };
@@ -97,7 +97,7 @@ describe('organization Stripe webhook route', () => {
     expect(await t.deliver()).toEqual(ignored);
     const payloadRaw = JSON.stringify(checkout());
     const mapped = await t.provider.verifyWebhookEvent({ tenantId: legacyTenant.id, mode: 'live', payloadRaw, webhookSecret: current,
-      signatureHeader: signer.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: current }) });
+      signatureHeader: signStripeFixture(payloadRaw, current) });
     if (!mapped.ok) throw new Error('Expected mapped event');
     expect(await fulfillStripeWebhook(legacyTenant, { ...mapped.value, mode: 'live' }, t.h.webhookDeps)).toEqual(ok({ processed: false }));
     expect(t.h.orders).toHaveLength(1);
@@ -133,7 +133,7 @@ describe('organization Stripe webhook route', () => {
     expect(await t.deliver({ id: 'evt_subscription', type: 'customer.subscription.deleted', livemode: true,
       data: { object: { id: 'sub_existing', customer: 'cus_buyer', status: 'canceled', cancel_at_period_end: false } } })).toEqual(ignored);
     expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' });
-    expect(t.isInheriting).toHaveBeenCalledWith('org-1', legacyTenant.id, 'live');
+    expect(t.isInheriting).toHaveBeenCalledWith(legacyTenant.id, 'org-1', 'live');
   });
 
   it('accepts the previous secret before expiry', async () => {
@@ -159,6 +159,26 @@ describe('organization Stripe webhook route', () => {
   it.each(['live', 'test'] as const)('ignores an event from the other mode on the %s slot', async (mode) => {
     const t = setup();
     expect(await t.deliver(checkout(undefined, mode === 'test'), mode === 'test' ? testSecret : current, mode)).toEqual(ignored);
+    t.untouched();
+  });
+
+  it('accepts the test slot and records its timestamp only for the resolved workspace', async () => {
+    const t = setup();
+    expect(await t.deliver(checkout(undefined, false), testSecret, 'test')).toEqual(ignored);
+    expect(t.upsert).toHaveBeenCalledOnce();
+    expect(t.upsert).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({ tenantId: legacyTenant.id, key: 'stripe.testLastEventAt' }));
+    expect(t.h.orders).toEqual([]);
+  });
+
+  it('does not accept this organization secret on another configured organization', async () => {
+    const t = setup();
+    if (t.state.endpoint === null || t.state.key === null) throw new Error('Missing configuration');
+    t.organization.states.set('org-2:live', {
+      key: { ...t.state.key, organizationId: 'org-2' }, inherited: false,
+      endpoint: { ...t.state.endpoint, organizationId: 'org-2', ...crypto.encrypt('whsec_org2'),
+        previousCiphertext: null, previousIv: null, previousAuthTag: null, previousExpiresAt: null },
+    });
+    expect(await t.deliver(checkout(), current, 'live', 'org-2')).toMatchObject({ status: 400 });
     t.untouched();
   });
 

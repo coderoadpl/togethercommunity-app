@@ -157,7 +157,7 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
       if (!event.success) return err(validation('Webhook payload does not match the Stripe event shape'));
       const object = event.data.data.object;
       const type = event.data.type;
-      if (CHECKOUT_SESSION_EVENT_TYPES.has(type) && object.payment_intent != null && object.amount_total != null) {
+      if (input.tenantId !== null && CHECKOUT_SESSION_EVENT_TYPES.has(type) && object.payment_intent != null && object.amount_total != null) {
         noteCharge(input.tenantId, object.payment_intent, object.amount_total);
       }
       const epochToIso = (seconds: number | null | undefined): string | null =>

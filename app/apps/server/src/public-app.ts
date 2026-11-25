@@ -4,6 +4,7 @@ import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, sal
 import { getCookie, deleteCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
+import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
 import { type Context, type Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
@@ -992,6 +993,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
 
   registerPublicMarketingRoutes(app, deps);
   registerPublicMarketingSignupRoutes(app, deps);
+
+  registerOrganizationStripeWebhookRoute(app, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
 
   app.post(STRIPE_WEBHOOK_PATH_PATTERN, async (c) => {
     const tenantId = c.req.param('tenantId');

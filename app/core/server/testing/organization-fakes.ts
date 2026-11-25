@@ -285,7 +285,10 @@ export const createOrganizationFakes = (
   };
 
   return {
-    repositories: { organizations, organizationMembers, organizationAudit, organizationWorkspaces, organizationSecrets, tenantConfigSources, organizationStripe: createOrganizationStripeFake().repository },
+    repositories: { organizations, organizationMembers, organizationAudit, organizationWorkspaces, organizationSecrets, tenantConfigSources,
+      organizationStripe: createOrganizationStripeFake().repository,
+      organizationStripeWebhook: { isInheriting: async () => false, findOwners: async () => [] },
+    },
     authPort,
     organizationRows,
     memberRows,

@@ -299,6 +299,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
   ]),
   ...classify('signature', [
     API_ROUTES.stripeWebhook,
+    API_ROUTES.organizationStripeWebhook,
     { method: 'POST', path: '/api/webhooks/ses/:webhookToken' },
   ]),
   ...classify('token', [

@@ -1363,13 +1363,18 @@ export interface PaymentProvider {
     deadlineAt?: number;
   }): Promise<Result<ProviderRefund[], AppError>>;
   verifyWebhookEvent(input: {
-    tenantId: string;
     mode: 'live' | 'test';
     payloadRaw: string;
     signatureHeader: string;
     webhookSecret: string;
     validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
-  }): Promise<Result<PaymentWebhookEvent, AppError>>;
+  } & ({
+    tenantId: string;
+    credentialSource?: { kind: 'workspace' } | { kind: 'organization'; restrictedKey: string };
+  } | {
+    tenantId: null;
+    credentialSource: { kind: 'organization'; restrictedKey: string };
+  })): Promise<Result<PaymentWebhookEvent, AppError>>;
   test(input: {
     tenantId: string;
     appBaseUrl: string;

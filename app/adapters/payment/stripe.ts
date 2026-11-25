@@ -918,7 +918,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         objectOwnership.subscription_details?.metadata?.tenantId,
         objectOwnership.parent?.subscription_details?.metadata?.tenantId,
       ].filter((id): id is string => typeof id === 'string' && id.length > 0);
-      const tenantCheck = validateStripeWebhookTenant(input.tenantId, { tenantIds, checkoutSession: null });
+      const tenantCheck = input.tenantId === null ? 'owned' :
+        validateStripeWebhookTenant(input.tenantId, { tenantIds, checkoutSession: null });
       const customerId = typeof objectOwnership.customer === 'string' ? objectOwnership.customer : objectOwnership.customer?.id;
       const tenantMetadata = {
         ...(tenantIds.length === 0 ? {} : { tenantIds }),
@@ -954,9 +955,10 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
             if (ownershipCheck.value === 'unknown') return ok({ ...mappedInvoice, invoice: null, ...tenantMetadata, livemode: event.livemode });
           }
           let payments = invoice.data.payments;
-          if ((payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
-            // Events verified here arrived at the workspace's own endpoint, so they come from its own account even while its payments are inherited.
-            const paymentClient = await clientFor(input.tenantId, input.mode, config.workspaceResolver);
+          if (input.tenantId !== null && (payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
+            const paymentClient = input.credentialSource?.kind === 'organization'
+              ? ok(createClient(input.credentialSource.restrictedKey))
+              : await clientFor(input.tenantId, input.mode, config.workspaceResolver);
             if (!paymentClient.ok) return paymentClient;
             const retrieved = stripeInvoiceObjectSchema.parse(await paymentClient.value.invoices.retrieve(
               invoice.data.id,

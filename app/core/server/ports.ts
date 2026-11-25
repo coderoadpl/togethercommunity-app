@@ -1244,6 +1244,30 @@ export interface StripeTermsCollection {
 }
 
 export interface PaymentProvider {
+  probeOrganizationStripePermissions?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    origin: string;
+  }): Promise<Result<StripePermissionCheck[], AppError>>;
+  configureOrganizationWebhook?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookUrl: string;
+  }): Promise<Result<{ webhookEndpointId: string; webhookSecret: string; apiVersion: string }, AppError>>;
+  checkOrganizationWebhookEndpoint?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ accessible: boolean }, AppError>>;
+  deleteOrganizationWebhookEndpoint?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ deleted: boolean }, AppError>>;
   probeStripePermissions?(input: {
     tenantId: string;
     mode: StripeMode;

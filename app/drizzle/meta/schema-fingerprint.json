@@ -1,6 +1,6 @@
 {
-  "hash": "9e2afabee961fed23c7fcd10c496065791034c18cba4952f4637258b0d0fcff2",
-  "shortId": "9e2afabee961",
+  "hash": "f0b2230e9db826161a55018b91d68cc9eba4ed2227cdfe6518a77ab8b9d52b3e",
+  "shortId": "f0b2230e9db8",
   "schema": {
     "constraints": [
       {
@@ -27,6 +27,11 @@
         "definition": "CHECK ((((kind = 'upload'::text) = (copied_from_asset_id IS NULL)) AND ((copied_from_product_id IS NULL) = (copied_from_asset_id IS NULL)) AND ((copied_from_asset_id IS NULL) = (copied_from_version IS NULL))))",
         "name": "change_proposal_download_uploads_shape_check",
         "table": "change_proposal_download_uploads"
+      },
+      {
+        "definition": "CHECK ((((previous_ciphertext IS NULL) AND (previous_iv IS NULL) AND (previous_auth_tag IS NULL) AND (previous_expires_at IS NULL)) OR ((previous_ciphertext IS NOT NULL) AND (previous_iv IS NOT NULL) AND (previous_auth_tag IS NOT NULL) AND (previous_expires_at IS NOT NULL))))",
+        "name": "organization_stripe_endpoints_previous_secret_check",
+        "table": "organization_stripe_endpoints"
       },
       {
         "definition": "CHECK ((((status = 'failed'::text) AND (failure_code IS NOT NULL)) OR ((status <> 'failed'::text) AND (failure_code IS NULL) AND (failure_message IS NULL))))",
@@ -565,6 +570,11 @@
       },
       {
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
+        "name": "organization_stripe_endpoints_mode_check",
+        "table": "organization_stripe_endpoints"
+      },
+      {
+        "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
         "name": "product_grants_mode_check",
         "table": "product_grants"
       },
@@ -1012,6 +1022,11 @@
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
         "name": "organization_secrets_organization_id_fkey",
         "table": "organization_secrets"
+      },
+      {
+        "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
+        "name": "organization_stripe_endpoints_organization_id_fkey",
+        "table": "organization_stripe_endpoints"
       },
       {
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT",
@@ -2527,6 +2542,11 @@
         "definition": "PRIMARY KEY (order_id)",
         "name": "meta_capi_outbox_pkey",
         "table": "meta_capi_outbox"
+      },
+      {
+        "definition": "PRIMARY KEY (organization_id, mode)",
+        "name": "organization_stripe_endpoints_organization_id_mode_pk",
+        "table": "organization_stripe_endpoints"
       },
       {
         "definition": "PRIMARY KEY (provider, customer_id)",
@@ -12793,6 +12813,115 @@
           }
         ],
         "name": "change_proposal_download_deletions"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "api_version",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "auth_tag",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "ciphertext",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "endpoint_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "iv",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "mode",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "organization_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_auth_tag",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_ciphertext",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_expires_at",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_iv",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_by_user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "organization_stripe_endpoints"
       },
       {
         "columns": [

@@ -17,6 +17,7 @@ describe('0161 organizations core migration', () => {
         DROP TABLE tenant_config_sources;
         DROP TABLE organization_secrets;
         DROP TABLE provider_customer_owners;
+        DROP TABLE organization_stripe_endpoints;
         DROP TABLE organization_audit_events;
         DROP TABLE organization_members;
         ALTER TABLE tenants DROP COLUMN organization_id;

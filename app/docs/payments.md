@@ -881,10 +881,11 @@ sources`) also shows the source of each group.
 
 An event of a payment object is delivered to the endpoints of the Stripe account
 that owns the object, and refunds and cancellations of that object need a key of
-that account. A switch therefore never leaves a payment object on an account
-whose key and endpoint the workspace no longer uses: it is allowed only when the
-workspace has no payment object of that mode, or when both configurations are
-proven to be the same account.
+that account. To avoid leaving a payment object on an account the workspace no
+longer uses, a switch is allowed only when the workspace has no recorded payment
+object of that mode or when both configurations are proven to be the same
+account. The fresh switch cannot account for the in-flight checkout described
+under [Known limitations](#known-limitations).
 
 **To the organization** needs the organization's key of that mode to decrypt as
 a key of that mode and its current endpoint row to parse and decrypt (the rule
@@ -935,12 +936,12 @@ on the same account: it first configures its own Stripe on that account with
 `stripe configure`, which stays allowed while it inherits, and then switches
 back.
 
-A provider that cannot be reached, refuses for permission or answers in an
-unexpected way during the proof is answered `integration_unavailable`, never as
-another account. Any other failure of the proof is not caught by the switch: it
-reaches the server's error seam as an internal error and nothing is written.
-`provider_account_mismatch` is answered only when a proof was made and
-definitely failed.
+An unreachable provider, a provider error other than the classified missing
+endpoint, or a malformed successful response to the proof yields
+`integration_unavailable`. A well-formed response that fails a proof condition,
+or a classified missing endpoint, yields `provider_account_mismatch`. A failure
+that escapes the proof adapter reaches the server's error seam as an internal
+error. None of these answers writes a source or an audit row.
 
 ### Protocol
 
@@ -953,11 +954,12 @@ answers `conflict` with `configuration_changed`), locks the organization row,
 then the workspace row (the order link and unlink use), and checks that the link
 is still the one read, the organization owner's role and the suspension (on the
 organization side) or the direct owner grant (on the workspace side). When the
-requested source is already in force it answers `{ "changed": false }`.
-Otherwise it compares the source in force with the source the request's
-snapshot showed, and the stored encrypted envelopes of the organization key, the
-organization endpoint, the workspace key, the workspace signing secret and the
-workspace endpoint id with those the decision was made on; any difference
+requested source is already in force it answers `{ "changed": false }` before
+comparing the source or credentials against the snapshot. Otherwise it compares
+the source in force with the source the request's snapshot showed, and the
+stored encrypted envelopes of the organization key, the organization endpoint,
+the workspace key, the workspace signing secret and the workspace endpoint id
+with those the decision was made on; any difference
 answers `conflict` with `configuration_changed`. A request whose snapshot showed
 the requested source in force made no proof and no readiness check, so it never
 reaches the decision. A decision without a proof that finds an own credential of
@@ -978,9 +980,9 @@ refused. Every transaction that creates, replaces or deletes a workspace Stripe
 credential row (the workspace's `stripe configure`, the shop management
 configuration, the generic secret write and deletion, the row deletion of
 `stripe test-mode remove` and the staging secret sanitizer) takes the workspace
-row for share first, so it either commits before the switch compares those rows
-or waits until the switch has committed. Those flows make the same provider
-calls and give the same answers as before.
+row for share at explicit read committed before changing a credential. The
+credential statements, provider calls and answers are the same; the credential
+operations now wait for a switch that holds the workspace row.
 
 ### Subscription adoption
 
@@ -988,11 +990,13 @@ Listing and claiming subscriptions for adoption, in Studio and through
 `/api/m2m/subscriptions/*` keys, are refused with `conflict` and the reason
 `config_inherited` while the workspace's live mode is inherited, before any
 provider call. The check is repeated after the provider call, before either its
-answer or its error is returned. A claim checks once more inside its write
-transaction, which first takes the workspace row for share and runs at read
-committed, so a switch that committed before the claim's writes is seen there
-and the claim writes nothing: no customer claim, subscription, price or grant.
-Every other workspace adopts as before.
+answer or its error is returned. The claim runs at read committed. It takes the
+workspace, subscription and customer advisory locks in that order, then writes
+its changes, taking any product lock (such as when importing a price) before
+the final workspace row lock. It takes that row for share and rechecks the live
+source before committing. If it finds inheritance, it rolls back the whole
+claim and returns `config_inherited`; no customer claim, subscription, price or
+grant commits. Every other workspace adopts as before.
 
 ### What is not built
 
@@ -1026,9 +1030,15 @@ to three days in live mode and three times over a few hours in a sandbox,
 according to Stripe's [webhook documentation](https://docs.stripe.com/webhooks)).
 Before such a retreat every inheriting workspace is switched back, which needs
 its own configuration on the same account, or the retreat is not made. A
-same-account workspace keeps receiving its events through its own endpoint in
+same-account workspace can process events addressed to its own endpoint in
 every release while that endpoint stays enabled and its stored signing secret
 is that endpoint's.
+
+Switching back does not replay deliveries that previously failed at the
+organization's endpoint. Before switching back for either kind of retreat,
+check the provider's delivery log for that organization endpoint and resend
+its outstanding deliveries while the workspace still inherits. If any remain
+outstanding, do not retreat.
 
 ### Known limitations
 

@@ -7,7 +7,7 @@ import type { OrganizationCtx } from '#core/server/context.js';
 import type { OrganizationStripeRepository, PaymentProvider } from '#core/server/ports.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
-import { tenantConfigSources, tenants } from './app-schema.js';
+import { tenantConfigSources, tenantSecrets, tenants } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizations } from './organization-schema.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -25,7 +25,7 @@ describe('organization Stripe repository', () => {
   const harness = async () => {
     const org = `org-${++sequence}`;
     await database.db.insert(organizations).values({ id: org, slug: org, name: org, createdAt: at, updatedAt: at });
-    await database.db.insert(organizationMembers).values({ id: `${org}-member`, organizationId: org, userId: 'owner', role: 'owner', createdAt: at, createdByUserId: 'operator' });
+    await database.db.insert(organizationMembers).values({ id: `${org}-member`, organizationId: org, userId: `${org}-owner`, role: 'owner', createdAt: at, createdByUserId: 'operator' });
     let next = 0;
     const removed: string[] = [];
     const payment: PaymentProvider = {
@@ -41,7 +41,7 @@ describe('organization Stripe repository', () => {
     };
     const repository = createOrganizationStripeRepository(database.db);
     const deps = { organizationStripe: repository, payment, secretCrypto: crypto, ids: { nextId: () => `${org}-id-${++next}` }, clock: { nowIso: () => at }, appBaseUrl: 'https://platform.example.test' };
-    const ctx: OrganizationCtx = { identity: { userId: 'owner', email: 'owner@example.test', emailVerified: true }, membership: { organizationId: org, role: 'owner', organizationStatus: 'active' } };
+    const ctx: OrganizationCtx = { identity: { userId: `${org}-owner`, email: 'owner@example.test', emailVerified: true }, membership: { organizationId: org, role: 'owner', organizationStatus: 'active' } };
     const configure = (mode: StripeMode = 'live') => configureOrganizationStripe(ctx, { organizationId: org, mode, restrictedKey: `rk_${mode}_private_1234` }, deps);
     const inherit = async (mode: StripeMode = 'live') => {
       const tenantId = `${org}-${mode}`;
@@ -150,6 +150,41 @@ describe('organization Stripe repository', () => {
     expect(results.filter((result) => result.ok)).toHaveLength(1);
     expect(results.filter((result) => !result.ok)).toMatchObject([{ error: { details: { reason: 'configuration_changed' } } }]);
     expect(h.removed).toHaveLength(2);
+  });
+
+  it('rechecks organization ownership on every write even when called with another organization snapshot', async () => {
+    const a = await harness();
+    const b = await harness();
+    await b.configure();
+    const before = await b.repository.readMode(b.org, 'live');
+    const configure = a.repository.configure;
+    a.repository.configure = async (org, input) => {
+      expect(await b.repository.configure(b.org, input)).toEqual({ status: 'organization_owner_required' });
+      const removeEndpoint = vi.fn(async () => ok(undefined));
+      expect(await b.repository.remove(b.org, { mode: 'live', actorUserId: input.actorUserId, audit: input.audit, removeEndpoint }))
+        .toEqual({ status: 'organization_owner_required' });
+      expect(removeEndpoint).not.toHaveBeenCalled();
+      return configure(org, input);
+    };
+    expect(await a.configure()).toMatchObject({ ok: true });
+    expect(await b.repository.readMode(b.org, 'live')).toEqual(before);
+  });
+
+  it('preserves workspace secrets, source rows and the other organization during configuration and removal', async () => {
+    const a = await harness();
+    const b = await harness();
+    const tenantId = await a.inherit('test');
+    const key = { id: `${tenantId}-key`, tenantId, key: 'stripe.restrictedKey' as const, ...crypto.encrypt('rk_live_workspace_key'), maskedPreview: '••••_key', updatedAt: at };
+    await database.db.insert(tenantSecrets).values(key);
+    const sources = await database.db.select().from(tenantConfigSources);
+    const secrets = await database.db.select().from(tenantSecrets);
+    await b.configure();
+    const foreign = await a.repository.readMode(b.org, 'live');
+    await a.configure();
+    expect(await removeOrganizationStripeMode(a.ctx, { organizationId: a.org, mode: 'live' }, a.deps)).toMatchObject({ ok: true });
+    expect(await database.db.select().from(tenantConfigSources)).toEqual(sources);
+    expect(await database.db.select().from(tenantSecrets)).toEqual(secrets);
+    expect(await a.repository.readMode(b.org, 'live')).toEqual(foreign);
   });
 
   it('does not delete stored values or audit after provider removal refusal', async () => {

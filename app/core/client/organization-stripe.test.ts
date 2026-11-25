@@ -8,6 +8,7 @@ describe('organization Stripe typed client', () => {
   it('uses the configuration, status and removal contracts with encoded organization ids', async () => {
     const calls: { url: string; method: string | undefined; body: unknown }[] = [];
     const api = createApiClient({ baseUrl: 'https://platform.example.test', fetchImpl: async (url, init) => {
+      expect(init?.redirect).toBe('error');
       calls.push({ url: String(url), method: init?.method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
       return Response.json({ ok: true, data: init?.method === 'POST' ? status : init?.method === 'DELETE' ? { removed: true } : { modes: [status] } });
     } });

@@ -1,28 +1,50 @@
-import { Command } from 'commander';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createApiClient } from '#core/client/index.js';
-import { ok } from '#core/domain/index.js';
-import { registerOrganizationCommands, type SecretValueSource } from './organization-commands.js';
+import type * as ClientModule from '#core/client/index.js';
+import type * as ConfigModule from './config.js';
+import type * as OrganizationCommands from './organization-commands.js';
+import type { SecretValueSource } from './organization-commands.js';
 
+const runtime = vi.hoisted(() => {
+  const secrets: SecretValueSource = { env: {}, stdin: { isTTY: false, async *[Symbol.asyncIterator]() { yield ''; } } };
+  return { fetch: vi.fn<typeof fetch>(), secrets };
+});
+vi.mock('#core/client/index.js', async (original) => {
+  const actual = await original<typeof ClientModule>();
+  return { ...actual, createApiClient: (options: Parameters<typeof actual.createApiClient>[0]) => actual.createApiClient({ ...options, fetchImpl: runtime.fetch }) };
+});
+vi.mock('./config.js', async (original) => ({
+  ...await original<typeof ConfigModule>(),
+  loadConfig: () => ({ currentOrigin: 'https://platform.example.test', profiles: { 'https://platform.example.test': { token: 'test-session', tenant: null } } }),
+}));
+vi.mock('./organization-commands.js', async (original) => {
+  const actual = await original<typeof OrganizationCommands>();
+  return { ...actual, registerOrganizationCommands: (...args: Parameters<typeof actual.registerOrganizationCommands>) => actual.registerOrganizationCommands(args[0], args[1], runtime.secrets) };
+});
+
+const originalArgv = process.argv;
 const key = 'rk_test_private_1234';
 const status = { mode: 'test', maskedKeyPreview: '••••1234', endpointConfigured: true, apiVersion: '2025-09-30.clover', updatedAt: '2026-11-25T12:00:00.000Z' };
 const source = (env: Record<string, string>, text = ''): SecretValueSource => ({ env, stdin: { isTTY: false, async *[Symbol.asyncIterator]() { yield text; } } });
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = 0; });
+afterEach(() => { vi.restoreAllMocks(); process.argv = originalArgv; process.exitCode = 0; });
 
 const harness = (secrets: SecretValueSource) => {
+  runtime.secrets = secrets;
   const output = vi.spyOn(console, 'log').mockImplementation(() => {});
   const calls: { method: string | undefined; url: string; body: unknown }[] = [];
-  const api = createApiClient({ baseUrl: 'https://platform.example.test', fetchImpl: async (url, init) => {
+  runtime.fetch.mockImplementation(async (url, init) => {
     calls.push({ method: init?.method, url: String(url), body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
     const data = String(url).endsWith('/api/organizations')
       ? { organizations: [{ id: 'org-1', slug: 'holding', name: 'Holding', role: 'owner', status: 'active' }] }
       : init?.method === 'POST' ? status : init?.method === 'DELETE' ? { removed: true } : { modes: [status] };
     return Response.json({ ok: true, data });
-  } });
-  const program = new Command().option('--json').exitOverride();
-  registerOrganizationCommands(program, () => ok({ api, json: true }), secrets);
-  return { output, calls, run: (args: string[]) => program.parseAsync(['--json', 'org', 'stripe', ...args], { from: 'user' }) };
+  });
+  const run = async (args: string[]) => {
+    process.argv = ['node', 'together', '--json', '--api-url', 'https://platform.example.test', 'org', 'stripe', ...args];
+    vi.resetModules();
+    await import('./main.js');
+  };
+  return { output, calls, run };
 };
 
 describe('organization Stripe CLI', () => {

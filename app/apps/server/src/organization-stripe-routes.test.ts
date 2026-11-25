@@ -1,6 +1,5 @@
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
@@ -36,11 +35,13 @@ beforeAll(async () => {
     checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
     deleteOrganizationWebhookEndpoint: async () => ok({ deleted: true }),
   };
-  await database.db.insert(organizations).values(['org-1', 'org-2'].map((id) => ({ id, slug: id, name: id, createdAt: at, updatedAt: at })));
+  await database.db.insert(organizations).values(['org-1', 'org-2', 'org-suspended'].map((id) => ({ id, slug: id, name: id, status: id === 'org-suspended' ? 'suspended' : 'active', createdAt: at, updatedAt: at })));
   await database.db.insert(organizationMembers).values([
     { id: 'member-owner', organizationId: 'org-1', userId: 'owner', role: 'owner', createdAt: at, createdByUserId: 'operator' },
     { id: 'member-admin', organizationId: 'org-1', userId: 'admin', role: 'admin', createdAt: at, createdByUserId: 'owner' },
     { id: 'member-other', organizationId: 'org-2', userId: 'other', role: 'owner', createdAt: at, createdByUserId: 'operator' },
+    { id: 'suspended-owner', organizationId: 'org-suspended', userId: 'owner', role: 'owner', createdAt: at, createdByUserId: 'operator' },
+    { id: 'suspended-admin', organizationId: 'org-suspended', userId: 'admin', role: 'admin', createdAt: at, createdByUserId: 'owner' },
   ]);
 });
 afterAll(async () => { await tracer.shutdown(); await database?.close(); });
@@ -83,13 +84,12 @@ describe('organization Stripe HTTP routes', () => {
   });
 
   it('refuses writes during suspension while preserving status reads', async () => {
-    await database.db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org-1'));
+    const suspendedPath = '/api/organizations/org-suspended/stripe';
     const before = registrations;
-    expect((await request('owner', 'POST', path, { mode: 'live', restrictedKey: key })).status).toBe(403);
-    expect((await request('owner', 'DELETE', `${path}/live`)).status).toBe(403);
-    expect((await request('admin')).status).toBe(200);
+    expect((await request('owner', 'POST', suspendedPath, { mode: 'live', restrictedKey: key })).status).toBe(403);
+    expect((await request('owner', 'DELETE', `${suspendedPath}/live`)).status).toBe(403);
+    expect((await request('admin', 'GET', suspendedPath)).status).toBe(200);
     expect(registrations).toBe(before);
-    await database.db.update(organizations).set({ status: 'active' }).where(eq(organizations.id, 'org-1'));
   });
 
   it('rejects invalid payloads and mode parameters without echoing values', async () => {

@@ -25,14 +25,12 @@ const eventually = async <T>(read: () => Promise<T>, ready: (observed: T) => boo
   return observed;
 };
 
-const stripeShapedSession = async (db: pg.Client, tenantId: string, url: URL) => {
+const readCheckoutSnapshot = async (db: pg.Client, tenantId: string, url: URL) => {
   assert.equal(url.origin, 'https://fake.checkout.local', 'checkout should use the fake payment provider');
-  const sessionId = `cs_live_${randomUUID().replaceAll('-', '')}`;
-  // The buyer status endpoint only accepts Stripe-shaped session IDs.
+  const sessionId = url.pathname.slice(1);
   const { rows: [snapshot], rowCount } = await db.query<{ id: string }>(
-    `update checkout_snapshots set provider_session_id = $1
-     where tenant_id = $2 and provider_session_id = $3 returning id`,
-    [sessionId, tenantId, url.pathname.slice(1)],
+    'select id from checkout_snapshots where tenant_id = $1 and provider_session_id = $2',
+    [tenantId, sessionId],
   );
   assert(rowCount === 1 && snapshot !== undefined, 'the fake checkout should have one persisted snapshot');
   return { sessionId, snapshotId: snapshot.id };
@@ -77,7 +75,7 @@ export const verifySoldOutRefund = async ({
       const { url } = value(await buyer.createCheckoutSession({
         productId: product.id, priceId: price.id, email, language: 'en', termsAccepted: true,
       }), `start checkout for ${email}`);
-      return { email, ...await stripeShapedSession(db, tenant.id, new URL(url)) };
+      return { email, ...await readCheckoutSnapshot(db, tenant.id, new URL(url)) };
     };
     const pay = async (checkout: Awaited<ReturnType<typeof startCheckout>>) => {
       const paymentIntentId = `pi_${randomUUID()}`;
@@ -99,11 +97,21 @@ export const verifySoldOutRefund = async ({
     };
 
     const late = await startCheckout('refund-late@together.dev');
+    assert.equal(value(await buyer.publicCheckoutSessionStatus(late.sessionId), 'read pending buyer checkout').status, 'pending');
     await checkStock(staff, product.id, 1, 1);
+    const reservationKey = [tenant.id, product.id, late.snapshotId];
+    const { rows: [hold], rowCount } = await db.query<{ durationSeconds: number }>(
+      `select extract(epoch from (expires_at - created_at))::double precision as "durationSeconds"
+       from stock_reservations
+       where tenant_id = $1 and product_id = $2 and checkout_snapshot_id = $3 and status = 'active'`,
+      reservationKey,
+    );
+    assert(rowCount === 1 && hold !== undefined, 'the late buyer should have one active hold');
+    assert.equal(hold.durationSeconds, 36 * 60, 'the late buyer hold should last 36 minutes from creation');
     const expired = await db.query(
       `update stock_reservations set expires_at = now() - interval '1 second'
        where tenant_id = $1 and product_id = $2 and checkout_snapshot_id = $3 and status = 'active'`,
-      [tenant.id, product.id, late.snapshotId],
+      reservationKey,
     );
     assert.equal(expired.rowCount, 1, 'the late buyer should have one active hold to expire');
     await eventually(async () => value(await staff.getProductStock(product.id), 'read expired hold').stock,

@@ -200,6 +200,7 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   assert(health.status === 'ok' && health.database === 'up', 'health should report ok/up');
   steps += 1;
 
+  const alfaEmail = 'alfa@together.dev';
   const alfaRegister = expectOk(
     await cli(
       [
@@ -207,7 +208,7 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
         '--name',
         'Alfa Creator',
         '--email',
-        'alfa@together.dev',
+        alfaEmail,
         '--password',
         passwordFixture('Demo1234!'),
       ],
@@ -1006,11 +1007,17 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   steps += 1;
 
   const soldOutStartedAt = Date.now();
+  const verifiedSoldOutStaff = expectOk(
+    await cli(['--tenant', alfaTenant.tenant.slug, 'login-magic', '--email', alfaEmail], alfaHome),
+    'sold-out refund staff sign-in',
+    authSchema,
+  );
+  assert(verifiedSoldOutStaff.token !== null, 'sold-out refund staff should receive a verified session token');
   await verifySoldOutRefund({
     baseUrl: url,
     databaseUrl: verifyDatabaseUrl,
     tenant: alfaTenant.tenant,
-    staffToken: alfaRegister.token,
+    staffToken: verifiedSoldOutStaff.token,
     courseId: alfaCourse.id,
     deliverSignedWebhook: async (secret, event) => expectOk(await cli([
       'stripe', 'deliver-webhook', '--tenant-id', alfaTenant.tenant.id,
@@ -1049,7 +1056,9 @@ try {
       WEB_DIST_DIR: webDistDir,
       SIMULATED_PAYMENTS: 'true',
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
+      NODE_ENV: 'development',
       PAYMENT_PROVIDER: 'fake',
+      SECURE_COOKIES: 'false',
       EMAIL_PROVIDER: 'dev',
     },
   });

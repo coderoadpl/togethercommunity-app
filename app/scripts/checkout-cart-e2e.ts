@@ -8,7 +8,7 @@ import { API_PATHS } from '#core/contract/index.js';
 
 import { CHECKOUT_RETURN_POLLING_DEADLINE_MS } from '../apps/web/src/features/checkout/return-polling.js';
 import { en } from '../apps/web/src/i18n/en.js';
-import { fillStudioBuyer, formatPln, waitForText } from './checkout-e2e-helpers.js';
+import { fillStudioBuyer, formatPln, waitForDisabled, waitForText } from './checkout-e2e-helpers.js';
 
 const tenantId = 'tenant-studio';
 const buyerEmail = 'cart-buyer@example.test';
@@ -145,7 +145,7 @@ export const runCartCheckout = async (page: Page, webBaseUrl: string, databaseUr
 
   await page.goto(`${cartUrl}?lines=${cartLines(8)}`);
   await waitForText(quantity, String(initialStock), 'cart did not clamp a physical quantity to its available stock');
-  assert.ok(await increment.isDisabled(), 'cart allowed another tracked unit at the stock cap');
+  await waitForDisabled(page, increment, 'cart allowed another tracked unit at the stock cap');
   await page.getByText(en.checkout.cartStockLowered({ count: initialStock }), { exact: true }).waitFor({ state: 'visible' });
 
   await page.goto(`${cartUrl}?lines=${cartLines(initialQuantity)}`);

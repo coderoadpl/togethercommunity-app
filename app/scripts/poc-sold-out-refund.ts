@@ -5,7 +5,7 @@ import pg from 'pg';
 
 import { createApiClient, type ApiClient } from '#core/client/index.js';
 import { TENANT_HEADER } from '#core/contract/index.js';
-import type { AppError, Result } from '#core/domain/index.js';
+import { STOCK_RESERVATION_MINUTES, type AppError, type Result } from '#core/domain/index.js';
 
 import { delay } from './server-harness.js';
 
@@ -120,7 +120,7 @@ export const verifySoldOutRefund = async ({
       reservationKey,
     );
     assert(rowCount === 1 && hold !== undefined, 'the late buyer should have one active hold');
-    assert.equal(hold.durationSeconds, 36 * 60, 'the late buyer hold should last 36 minutes from creation');
+    assert.equal(hold.durationSeconds, STOCK_RESERVATION_MINUTES * 60, 'the late buyer hold should last the configured duration from creation');
     const expired = await db.query(
       `update stock_reservations set expires_at = now() - interval '1 second'
        where tenant_id = $1 and product_id = $2 and checkout_snapshot_id = $3 and status = 'active'`,

@@ -22,7 +22,7 @@ export type StockReservationStatus = (typeof STOCK_RESERVATION_STATUSES)[number]
 const STOCK_RETURN_REASON = 'returned';
 
 const STOCK_CHECKOUT_SESSION_MINUTES = 31;
-const STOCK_RESERVATION_MINUTES = 36;
+export const STOCK_RESERVATION_MINUTES = 36;
 export const STOCK_SWEEP_BATCH_SIZE = 100;
 
 export const MAX_STOCK_QUANTITY = 1_000_000;

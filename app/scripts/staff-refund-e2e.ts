@@ -40,6 +40,7 @@ type Mode = 'live' | 'test';
 
 const partialCents = 1250;
 const buyerEmail = 'staff-refund-buyer@together.dev';
+const paymentSecretKeys = ['stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.testRestrictedKey', 'stripe.testWebhookSecret'];
 const webhookSecrets = { live: 'whsec_staff_refund_live_fixture', test: 'whsec_staff_refund_test_fixture' };
 const decimal = (cents: number): string => (cents / 100).toFixed(2);
 
@@ -49,7 +50,7 @@ const expectResponse = async <S extends z.ZodTypeAny>(response: Response, label:
   return schema.parse(result.data);
 };
 
-export const runStaffRefundScenario = async ({ url, databaseUrl, tenant, productId, price, staff, buyer, anonymous, expectOk, expectError }: RefundScenario): Promise<void> => {
+const exerciseStaffRefundScenario = async ({ url, tenant, productId, price, staff, buyer, anonymous, expectOk, expectError }: RefundScenario, db: pg.Client): Promise<void> => {
   const { id: priceId, amountCents: paidCents } = price;
   const headers = { authorization: `Bearer ${staff.token}`, [TENANT_HEADER]: tenant.slug, origin: url };
   const staffApi = createApiClient({ baseUrl: url, headers: () => headers, refuseRedirects: true });
@@ -170,16 +171,27 @@ export const runStaffRefundScenario = async ({ url, databaseUrl, tenant, product
   await deliverChargeRefunded(test, paidCents);
   await expectOrder(test.orderId, 'refunded', paidCents, 1);
 
-  const outbox = new pg.Client({ connectionString: databaseUrl });
-  await outbox.connect();
+  const { rows } = await db.query<{ id: string; recipient: string }>(
+    `select id, "to" as recipient from email_outbox where tenant_id = $1 and id = any($2::text[]) order by id`,
+    [tenant.id, [partialId, fullId, testId].map((id) => `order-refund-issued:${id}`)],
+  );
+  deepStrictEqual(rows, [partialId, fullId].sort().map((id) => ({ id: `order-refund-issued:${id}`, recipient: buyerEmail })),
+    'staff refund: buyer outbox must contain both live refund notices and no test-mode refund notice');
+};
+
+export const runStaffRefundScenario = async (scenario: RefundScenario): Promise<void> => {
+  const db = new pg.Client({ connectionString: scenario.databaseUrl });
+  await db.connect();
   try {
-    const { rows } = await outbox.query<{ id: string; recipient: string }>(
-      `select id, "to" as recipient from email_outbox where tenant_id = $1 and id = any($2::text[]) order by id`,
-      [tenant.id, [partialId, fullId, testId].map((id) => `order-refund-issued:${id}`)],
-    );
-    deepStrictEqual(rows, [partialId, fullId].sort().map((id) => ({ id: `order-refund-issued:${id}`, recipient: buyerEmail })),
-      'staff refund: buyer outbox must contain both live refund notices and no test-mode refund notice');
+    const secretScope = [scenario.tenant.id, paymentSecretKeys];
+    const { rowCount } = await db.query('select 1 from tenant_secrets where tenant_id = $1 and key = any($2::text[])', secretScope);
+    equal(rowCount, 0, 'staff refund scenario requires a tenant without existing payment secrets');
+    try {
+      await exerciseStaffRefundScenario(scenario, db);
+    } finally {
+      await db.query('delete from tenant_secrets where tenant_id = $1 and key = any($2::text[])', secretScope);
+    }
   } finally {
-    await outbox.end();
+    await db.end();
   }
 };

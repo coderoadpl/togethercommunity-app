@@ -18,6 +18,14 @@ export const waitForText = async (locator: Locator, expected: string, message: s
   }
 };
 
+export const waitForDisabled = async (page: Page, locator: Locator, message: string): Promise<void> => {
+  try {
+    await locator.and(page.locator(':disabled')).waitFor({ state: 'visible', timeout: 15_000 });
+  } catch (cause) {
+    throw new Error(message, { cause });
+  }
+};
+
 export const fillCheckoutEmail = (page: Page, email: string): Promise<void> =>
   page.getByLabel(en.checkout.emailLabel, { exact: true }).fill(email);
 

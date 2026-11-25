@@ -4,12 +4,12 @@ import pg from 'pg';
 import type { Page } from 'playwright-core';
 import { z } from 'zod';
 
-import { FAKE_PICKUP_POINT_CODES } from '#adapters/shipx/fake.js';
+import { FAKE_PICKUP_POINT_CODES, FAKE_PICKUP_POINTS } from '#adapters/shipx/fake.js';
 import { API_PATHS } from '#core/contract/index.js';
-import { orderShippingSchema, type OrderShipping, type ShippingRate } from '#core/domain/index.js';
+import { orderShippingSchema, SIMULATED_SHIPPING_DETAILS, type OrderShipping, type ShippingRate } from '#core/domain/index.js';
 
 import { en } from '../apps/web/src/i18n/en.js';
-import { fillStudioBuyer, formatPln, waitForText } from './checkout-e2e-helpers.js';
+import { fillStudioBuyer, formatPln, waitForDisabled, waitForText } from './checkout-e2e-helpers.js';
 
 const tenantId = 'tenant-studio';
 const productId = 'c275eb77-cc40-46d4-9a4f-b3eb4b11778f';
@@ -81,7 +81,7 @@ const checkoutByCourier = async (page: Page, url: string): Promise<void> => {
   const pay = page.getByTestId('checkout-pay-cta');
   const total = page.getByTestId('checkout-summary-total');
   await waitForText(total, formatPln(productCents), 'checkout added a delivery fee before a rate was selected');
-  assert.ok(await pay.isDisabled(), 'physical checkout allowed payment without selecting delivery');
+  await waitForDisabled(page, pay, 'physical checkout allowed payment without selecting delivery');
   await waitForText(page.getByTestId('checkout-pay-reason'), en.checkout.payBlockedDelivery,
     'checkout did not explain why payment requires a delivery choice');
 
@@ -104,11 +104,15 @@ const checkoutByLocker = async (page: Page, url: string): Promise<void> => {
   };
 
   await useKnownLocker();
-  await check.getByText('Main Street 1, 00-001 Warsaw', { exact: true }).waitFor({ state: 'visible' });
+  const operatingLocker = FAKE_PICKUP_POINTS[FAKE_PICKUP_POINT_CODES.operating];
+  assert(operatingLocker?.kind === 'found' && operatingLocker.point.address !== null, 'operating fake locker should have an address');
+  const { line1, line2 } = operatingLocker.point.address;
+  const lockerAddress = [line1, line2].filter(Boolean).join(', ');
+  await check.getByText(lockerAddress, { exact: true }).waitFor({ state: 'visible' });
   await code.fill(FAKE_PICKUP_POINT_CODES.notFound.toLowerCase());
   await code.blur();
   await check.getByText(en.shipping.lockerRejected.not_found, { exact: true }).waitFor({ state: 'visible' });
-  assert.ok(await page.getByTestId('checkout-pay-cta').isDisabled(), 'checkout allowed payment with an unknown parcel locker');
+  await waitForDisabled(page, page.getByTestId('checkout-pay-cta'), 'checkout allowed payment with an unknown parcel locker');
   await useKnownLocker();
   await buy(page);
 };
@@ -124,9 +128,9 @@ export const runDeliveryCheckout = async (page: Page, webBaseUrl: string, databa
   try {
     await checkoutByCourier(page, url);
     const courierShipping = await assertDeliveryOrder(client, courierBuyer, courier);
-    assert.deepEqual(courierShipping.address, {
-      name: 'Simulated Buyer', line1: 'Example Street 1', line2: null, postalCode: '00-001', city: 'Warsaw', country: 'PL',
-    }, 'courier order did not retain the simulated shipping address');
+    const { name, address: { line1, line2, postalCode, city, country } } = SIMULATED_SHIPPING_DETAILS;
+    assert.deepEqual(courierShipping.address, { name, line1, line2, postalCode, city, country },
+      'courier order did not retain the simulated shipping address');
     assert.equal(courierShipping.pickupPoint, null, 'courier order unexpectedly retained a pickup point');
 
     await checkoutByLocker(page, url);

@@ -577,8 +577,9 @@ application, tenant and shop management keys do not authorize them. The
 `organization:secret:write` capability grants configuration and removal only
 to organization owners. `organization:secret:read` grants masked status to
 owners and admins. Suspension blocks writes without blocking reads. Each
-write locks the organization and rechecks the actor's owner membership and
-the organization's status inside its database transaction.
+write takes the lock of its organization and mode, then locks the organization
+and rechecks the actor's owner membership and the organization's status inside
+its database transaction.
 
 Keys use the existing organization secret keys and encryption envelope.
 Endpoint signing secrets use that envelope in a separate table, with one

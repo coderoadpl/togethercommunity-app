@@ -74,6 +74,7 @@ export const killServer = async (child: ChildProcess): Promise<void> => {
 };
 
 export interface BootServerOptions {
+  appDir?: string;
   port: number;
   healthUrl: string;
   env: NodeJS.ProcessEnv;
@@ -91,6 +92,7 @@ export const readServerOutput = (child: ChildProcess): string =>
   serverLogs.get(child)?.output ?? '';
 
 export const bootServer = async ({
+  appDir = rootDir,
   port,
   healthUrl,
   env,
@@ -98,8 +100,8 @@ export const bootServer = async ({
   entry = 'apps/server/src/entry.node.ts',
 }: BootServerOptions): Promise<ChildProcess> => {
   if (!(await portIsFree(port))) throw new Error(`Port ${String(port)} is already occupied`);
-  const child = spawn(tsxBin, [entry], {
-    cwd: rootDir,
+  const child = spawn(join(appDir, 'node_modules', '.bin', 'tsx'), [entry], {
+    cwd: appDir,
     detached: true,
     env: { ...process.env, ...env, PORT: String(port) },
   });

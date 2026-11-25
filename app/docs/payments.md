@@ -580,9 +580,12 @@ returns `conflict`; a registration that cannot be saved is cleaned up.
 While a linked workspace inherits the mode, the submitted key must retrieve
 the currently stored endpoint before rotation. Without an inheriting workspace,
 that same-account check is not required. After commit, the flow attempts to
-remove the old endpoint with its old key. A failed old-endpoint cleanup does
-not undo the stored new configuration. Avoid rotating while a paid event is
-awaiting fulfillment; the previous secret does not preserve the old endpoint.
+remove the old endpoint with its old key, or the replacement key when the old
+key is unavailable. Cleanup checks the endpoint's organization and mode and
+refuses workspace endpoints. A missing or unreadable old key does not prevent
+storing a replacement. A failed old-endpoint cleanup does not undo the stored
+new configuration. Avoid rotating while a paid event is awaiting fulfillment;
+the previous secret does not preserve the old endpoint.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

@@ -93,7 +93,6 @@ export const configureOrganizationStripe = async (
     if (!sameAccountProven) return err(writeRefusal({ status: 'provider_account_mismatch' }));
   }
   const oldKey = current.endpoint !== null && current.key !== null ? deps.secretCrypto.decrypt(current.key) : null;
-  if (current.endpoint !== null && (oldKey === null || !oldKey.ok || stripeModeFromKey(oldKey.value) !== mode)) return err(providerFailure());
   const webhookUrl = `${origin}/api/webhooks/stripe-organization/${encodeURIComponent(organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
   const registered = await safeProvider(() => register({ organizationId, mode, restrictedKey, webhookUrl }));
   if (!registered.ok) return registered;
@@ -119,10 +118,10 @@ export const configureOrganizationStripe = async (
     await cleanup();
     return err(writeRefusal(saved));
   }
-  if (current.endpoint !== null && oldKey?.ok) {
+  const cleanupKey = oldKey?.ok && stripeModeFromKey(oldKey.value) === mode ? oldKey.value : restrictedKey;
+  if (current.endpoint !== null) {
     const webhookEndpointId = current.endpoint.endpointId;
-    const previousKey = oldKey.value;
-    await safeProvider(() => remove({ organizationId, mode, restrictedKey: previousKey, webhookEndpointId }));
+    await safeProvider(() => remove({ organizationId, mode, restrictedKey: cleanupKey, webhookEndpointId }));
   }
   return ok(statusOf(mode, await deps.organizationStripe.readMode(organizationId, mode)));
 };

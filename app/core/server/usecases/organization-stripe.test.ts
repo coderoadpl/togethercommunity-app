@@ -134,6 +134,21 @@ describe('organization Stripe configuration', () => {
     expect(h.audit[1]?.data).toEqual({ mode: 'live', keyPreview: '••••5678', rotated: true });
   });
 
+  it.each([
+    { inherited: false, missing: true }, { inherited: false, missing: false },
+    { inherited: true, missing: true }, { inherited: true, missing: false },
+  ])('restores a missing or unreadable key without needing it for registration: %j', async ({ inherited, missing }) => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    const state = h.state('org-1', 'live');
+    h.states.set('org-1:live', { ...state, inherited, key: missing ? null : state.key });
+    h.deps.secretCrypto = { ...crypto, decrypt: () => err(integrationUnavailable('Stored key is unreadable')) };
+    expect(await configureOrganizationStripe(owner, { ...input, restrictedKey: 'rk_live_replacement_5678' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.check).toHaveBeenCalledTimes(inherited ? 1 : 0);
+    expect(h.remove).toHaveBeenCalledTimes(1);
+    expect(h.remove).toHaveBeenCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey: 'rk_live_replacement_5678', webhookEndpointId: endpointId });
+  });
+
   it('cleans up a newly registered endpoint when the transaction throws and sanitizes the exception', async () => {
     const h = harness();
     h.repository.configure = async () => { throw new Error(`${restrictedKey} ${secret} ${endpointId}`); };

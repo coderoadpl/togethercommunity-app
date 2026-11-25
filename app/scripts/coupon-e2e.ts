@@ -1,4 +1,3 @@
-import type { ChildProcess } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -9,6 +8,7 @@ import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 
 import { en } from '../apps/web/src/i18n/en.js';
 import { prepareCartCheckout, runCartCheckout } from './checkout-cart-e2e.js';
+import { prepareDeliveryCheckout, runDeliveryCheckout } from './checkout-delivery-e2e.js';
 import { fillCheckoutEmail, formatPln, waitForText, withCheckoutPage } from './checkout-e2e-helpers.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import {
@@ -126,21 +126,15 @@ const runCouponCheckout = async (page: Page, webBaseUrl: string): Promise<void> 
   await waitForText(couponFinal, finalLabel, 'coupon query parameter did not auto-apply');
 };
 
-const startedAt = Date.now();
-let server: ChildProcess | null = null;
-let browser: Browser | null = null;
-try {
-  console.log('coupon-e2e: preparing isolated database...');
-  await setupDatabase(baseDatabaseUrl);
-  await migrateAndSeed(e2eDatabaseUrl);
-  await prepareCartCheckout(e2eDatabaseUrl);
-  console.log('coupon-e2e: building the web SPA...');
-  await buildWeb();
+const withCheckoutServer = async (
+  simulatedPayments: boolean,
+  flow: (webBaseUrl: string) => Promise<void>,
+): Promise<void> => {
   const port = await ephemeralPort();
   const connectUrl = `http://127.0.0.1:${port}`;
   const webBaseUrl = `http://studio.localhost:${port}`;
-  console.log(`coupon-e2e: booting server on port ${port}...`);
-  server = await bootServer({
+  console.log(`coupon-e2e: booting server on port ${port} (simulated payments: ${String(simulatedPayments)})...`);
+  const server = await bootServer({
     port,
     healthUrl: `${connectUrl}/api/health`,
     env: {
@@ -149,19 +143,42 @@ try {
       APP_BASE_DOMAIN: 'localhost',
       WEB_DIST_DIR: 'dist/web',
       PAYMENT_PROVIDER: 'fake',
-      SIMULATED_PAYMENTS: 'false',
+      SIMULATED_PAYMENTS: String(simulatedPayments),
     },
   });
+  try {
+    await flow(webBaseUrl);
+  } finally {
+    await killServer(server);
+  }
+};
 
-  browser = await chromium.launch(
+const startedAt = Date.now();
+let browser: Browser | null = null;
+try {
+  console.log('coupon-e2e: preparing isolated database...');
+  await setupDatabase(baseDatabaseUrl);
+  await migrateAndSeed(e2eDatabaseUrl);
+  await prepareCartCheckout(e2eDatabaseUrl);
+  await prepareDeliveryCheckout(e2eDatabaseUrl);
+  console.log('coupon-e2e: building the web SPA...');
+  await buildWeb();
+  const checkoutBrowser = await chromium.launch(
     chromeExecutablePath
       ? { executablePath: chromeExecutablePath, headless: true }
       : { channel: 'chrome', headless: true },
   );
-  console.log('coupon-e2e: coupon checkout...');
-  await withCheckoutPage(browser, (page) => runCouponCheckout(page, webBaseUrl));
-  console.log('coupon-e2e: cart checkout...');
-  await withCheckoutPage(browser, (page) => runCartCheckout(page, webBaseUrl, e2eDatabaseUrl));
+  browser = checkoutBrowser;
+  await withCheckoutServer(false, async (webBaseUrl) => {
+    console.log('coupon-e2e: coupon checkout...');
+    await withCheckoutPage(checkoutBrowser, (page) => runCouponCheckout(page, webBaseUrl));
+    console.log('coupon-e2e: cart checkout...');
+    await withCheckoutPage(checkoutBrowser, (page) => runCartCheckout(page, webBaseUrl, e2eDatabaseUrl));
+  });
+  await withCheckoutServer(true, async (webBaseUrl) => {
+    console.log('coupon-e2e: delivery checkout...');
+    await withCheckoutPage(checkoutBrowser, (page) => runDeliveryCheckout(page, webBaseUrl, e2eDatabaseUrl));
+  });
 
   console.log(`\ncoupon-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 } catch (error) {
@@ -169,7 +186,6 @@ try {
   console.error(`\ncoupon-e2e: FAIL\n${message}`);
   process.exitCode = 1;
 } finally {
-  if (server) await killServer(server);
   rmSync(webDistDir, { recursive: true, force: true });
   if (browser) await browser.close();
   await dropDatabase(baseDatabaseUrl);

@@ -1,10 +1,9 @@
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, processedPaymentEvents, products, productPrices, tenants, tenantSecrets,
+  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -207,14 +206,14 @@ describe('simulated payment history', () => {
     expect((await simulate(API_PATHS.devSubscriptionSimulateCycle, { subscriptionId })).status).toBe(200);
     expect((await simulate(API_PATHS.devSubscriptionSimulateFailure, { subscriptionId })).status).toBe(200);
     expect((await simulate(API_PATHS.devSimulatePurchase, { email: 'coupon-buyer@example.test', productId: productOf('simulated'), priceId: 'price-simulated', couponCode: 'SIMULATED' })).status).toBe(200);
-    const events = await database.db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, 'simulated'));
+    const events = await database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, 'simulated') });
     expect(events.map((event) => event.id)).toEqual(expect.arrayContaining([expect.stringMatching(/^sim_evt_/), expect.stringMatching(/^event_simulated_/)]));
-    expect(await database.db.query.couponCheckoutSessions.findMany({ where: (row, { eq: same }) => same(row.tenantId, 'simulated') }))
+    expect(await database.db.query.couponCheckoutSessions.findMany({ where: (row, { eq }) => eq(row.tenantId, 'simulated') }))
       .toEqual([expect.objectContaining({ providerSessionId: expect.stringMatching(/^simulated_/) })]);
 
     expect(await switchSource('simulated', 'organization')).toEqual({ status: 409, body: { ok: false,
       error: { code: 'conflict', message: expect.any(String), details: { reason: 'provider_objects_present' } } } });
-    await database.db.delete(checkoutSnapshots).where(eq(checkoutSnapshots.tenantId, 'simulated'));
+    await database.db.delete(checkoutSnapshots);
     expect(await switchSource('simulated', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
   });
 });

@@ -79,7 +79,7 @@ describe('organization Stripe rollback to production 779b7198', () => {
         }, mode)).toEqual(ok({ stripeConfigured: false }));
         const keys = mode === 'live' ? ['stripe.restrictedKey', 'stripe.webhookSecret'] : ['stripe.testRestrictedKey', 'stripe.testWebhookSecret'];
         expect(queries).toHaveLength(2);
-        expect(queries.map((query) => query.params)).toEqual(keys.map((key) => ['acme', key]));
+        expect(queries.map((query) => query.params)).toEqual(keys.map((key) => ['acme', key, 1]));
         for (const query of queries) {
           expect(query.sql).toContain('from "tenant_secrets"');
           expect(query.sql).toContain('"tenant_id" = $1');

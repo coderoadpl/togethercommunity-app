@@ -512,9 +512,13 @@ named environment variable or stdin, never from an argument. Status returns
 and `updatedAt`; configuration returns that view for the selected mode.
 Neither response includes the key, signing secret or endpoint id.
 
-Configuration probes the submitted key before registration. A rotation while a
-workspace inherits the mode requires access to the stored endpoint with the
-new key; otherwise it returns `conflict`. Removal also returns `conflict` while
-any linked workspace inherits that mode. Configuration never selects a payment
-source for a workspace. See [organization payment configuration](payments.md#organization-stripe-configuration)
+Configuration probes the submitted key before registration. The CLI shows
+`stripe_permissions_missing` on a missing permission, `configuration_changed`
+when a concurrent write changes the configuration, `provider_account_mismatch`
+when same-account proof cannot match the stored endpoint, and `config_inherited`
+when removal is refused because a workspace inherits the mode. An unavailable
+proof returns `integration_unavailable`, not an account mismatch. Reason tokens
+are printed on stderr in human mode and in `error.details.reason` in JSON mode.
+Configuration never selects a payment source for a workspace. See
+[organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.

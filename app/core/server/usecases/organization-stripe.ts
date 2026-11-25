@@ -141,7 +141,7 @@ export const configureOrganizationStripe = async (
     deps.logger.error('[organization-stripe] cleanup-incomplete');
     return err(integrationUnavailable('Organization Stripe configuration cleanup is incomplete'));
   };
-  let saved;
+  let saved: Awaited<ReturnType<OrganizationStripeRepository['configure']>>;
   try {
     const audit = auditOf(octx, deps, 'stripe.credential_configured', { mode, keyPreview: mask(restrictedKey), rotated: current.endpoint !== null });
     saved = await deps.organizationStripe.configure(organizationId, {

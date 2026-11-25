@@ -6,6 +6,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { StripeWebhookOwnershipReader, SubscriptionAdoptionRepositories } from '../ports.js';
+import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 import { m2mAdoptStripeSubscription, m2mListStripeSubscriptions, type StripeSubscriptionAdoptionDeps } from './stripe-subscription-adoption.js';
 
 const now = '1998-07-01T00:00:00.000Z';
@@ -73,7 +74,7 @@ const harness = (published = true) => {
         && subscription.providerSubscriptionId === ids.subscription)),
   };
   const deps: StripeSubscriptionAdoptionDeps = {
-    payment: { retrieveStripeSubscription: retrieve }, clock: { nowIso: () => now }, ids: { nextId: () => `id-${++sequence}` },
+    payment: { retrieveStripeSubscription: retrieve }, paymentSource: workspaceOnlyPaymentSource, clock: { nowIso: () => now }, ids: { nextId: () => `id-${++sequence}` },
     stripeWebhookOwnership: ownership,
     subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) => operation({ ...repositories, stripeWebhookOwnership: ownership }) },
   };
@@ -85,7 +86,7 @@ const harness = (published = true) => {
   const listAccount = vi.fn(async () => ok({ subscriptions: [{ id: remote.id, status: remote.status,
     providerPriceId: remote.price.id, customerId: remote.customerId, metadataTenantId: remote.metadataTenantId }], nextCursor: null }));
   const listFor = (tenantId: string) => m2mListStripeSubscriptions(tenantId, {},
-    { payment: { listStripeSubscriptions: listAccount }, subscriptions: adoptedIds, stripeWebhookOwnership: ownership });
+    { payment: { listStripeSubscriptions: listAccount }, paymentSource: workspaceOnlyPaymentSource, subscriptions: adoptedIds, stripeWebhookOwnership: ownership });
   return { deps, remote, prices, subscriptions, grants, events, member, memberB, customerOwners, repositories, retrieve, adoptedIds, ownership, listFor };
 };
 
@@ -247,7 +248,7 @@ describe('Stripe subscription adoption', () => {
     const list = vi.fn(async () => ok({ subscriptions: [{ id: input.subscriptionId, status: 'active', providerPriceId: 'price_existing',
       customerId: 'cus_existing', metadataTenantId: null }], nextCursor: input.subscriptionId }));
     const result = await m2mListStripeSubscriptions('t1', { status: 'active', unadopted: true },
-      { payment: { listStripeSubscriptions: list }, subscriptions: h.adoptedIds, stripeWebhookOwnership: h.ownership });
+      { payment: { listStripeSubscriptions: list }, paymentSource: workspaceOnlyPaymentSource, subscriptions: h.adoptedIds, stripeWebhookOwnership: h.ownership });
     expect(result).toEqual(ok({ subscriptions: [], nextCursor: input.subscriptionId }));
     expect(list).toHaveBeenCalledWith('t1', { status: 'active', unadopted: true });
   });
@@ -365,7 +366,7 @@ describe('Stripe subscriptions in an account shared by two workspaces', () => {
       { id: 'sub_foreign', status: 'active', providerPriceId: null, customerId: 'cus_foreign', metadataTenantId: 't1' },
     ], nextCursor: 'sub_foreign' }));
     expect(await m2mListStripeSubscriptions(tenantB, {},
-      { payment: { listStripeSubscriptions: list }, subscriptions: h.adoptedIds, stripeWebhookOwnership: h.ownership }))
+      { payment: { listStripeSubscriptions: list }, paymentSource: workspaceOnlyPaymentSource, subscriptions: h.adoptedIds, stripeWebhookOwnership: h.ownership }))
       .toEqual(ok({ subscriptions: [], nextCursor: 'sub_foreign' }));
     expect(h.ownership.hasForeignOwner).not.toHaveBeenCalled();
   });

@@ -171,6 +171,15 @@ export const stripeWebhookPayloadSchema = z.object({
   created: z.number().int().nullable().optional(),
 });
 
+export const stripeWebhookEndpointProofSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  url: z.string(),
+  enabled_events: z.array(z.string()),
+  livemode: z.boolean(),
+  metadata: z.record(z.string(), z.string()),
+});
+
 const stripeTenantMetadataSchema = z.object({
   metadata: z.object({ tenantId: z.string().nullish() }).nullish(),
 });

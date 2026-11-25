@@ -2,7 +2,6 @@ import { attributionFromMetadata, attributionMetadata } from '#core/domain/index
 import { checkoutProductIdsMetadata } from './metadata.js';
 import Stripe from 'stripe';
 import { randomInt } from 'node:crypto';
-import { z } from 'zod';
 
 import {
   adoptionRefusal,
@@ -31,6 +30,7 @@ import {
   stripeChargeObjectSchema,
   stripeDisputeObjectSchema,
   stripeInvoiceObjectSchema,
+  stripeWebhookEndpointProofSchema,
   stripeWebhookOwnershipSchema,
   organizationStripeMetadataTenantIds,
   stripeSubscriptionObjectSchema,
@@ -91,15 +91,6 @@ export interface StripePaymentProviderConfig {
 export const STRIPE_WEBHOOK_EVENTS = STRIPE_WEBHOOK_EVENT_TYPES satisfies readonly Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 
 export const STRIPE_WEBHOOK_API_VERSION: Stripe.LatestApiVersion = '2025-09-30.clover';
-
-const workspaceWebhookEndpointProofSchema = z.object({
-  id: z.string(),
-  status: z.string(),
-  url: z.string(),
-  enabled_events: z.array(z.string()),
-  livemode: z.boolean(),
-  metadata: z.record(z.string(), z.string()),
-});
 
 const workspaceWebhookProofUnavailable = () => err(validation('Stripe rejected workspace webhook proof'));
 
@@ -697,7 +688,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     checkWorkspaceWebhookEndpoint: async (input) => {
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
       try {
-        const parsed = workspaceWebhookEndpointProofSchema.safeParse(
+        const parsed = stripeWebhookEndpointProofSchema.safeParse(
           await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId),
         );
         if (!parsed.success) return workspaceWebhookProofUnavailable();

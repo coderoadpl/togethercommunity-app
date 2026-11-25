@@ -652,10 +652,10 @@ list of rows that answer loaded.
 **Organization source**: the provider uses the organization's key for that
 mode. `webhookReady` is true exactly when the current endpoint row exists for
 that organization and mode, passes its schema and decrypts successfully. A
-readable, matching-mode key and a ready endpoint enable checkout and the
-corresponding readiness answers. Missing or unreadable configuration stays
-unconfigured even when the workspace retains its own key and signing secret;
-there is no fallback. Each mode is independent. The masked list answers a key
+stored key and a ready endpoint enable the corresponding readiness answers;
+checkout also rejects a key whose recognized prefix names the other mode.
+An absent key or an absent or unreadable endpoint stays unconfigured even when
+the workspace retains its own key and signing secret; there is no fallback. Each mode is independent. The masked list answers a key
 mode, not a configured flag: while the live group is inherited, its Stripe mode
 is the mode of the organization's key. Local simulated payments mark the
 onboarding step done only for the workspace source. A suspended organization

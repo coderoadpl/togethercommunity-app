@@ -1,12 +1,15 @@
-import type { ChildProcess } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import pg from 'pg';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 
+import { en } from '../apps/web/src/i18n/en.js';
+import { prepareCartCheckout, runCartCheckout } from './checkout-cart-e2e.js';
+import { prepareDeliveryCheckout, runDeliveryCheckout } from './checkout-delivery-e2e.js';
+import { fillCheckoutEmail, formatPln, waitForText, withCheckoutPage } from './checkout-e2e-helpers.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import {
   bootServer,
@@ -69,40 +72,7 @@ const buildWeb = async (): Promise<void> => {
   assert(build.code === 0, `Web build failed:\n${build.stdout}${build.stderr}`);
 };
 
-const startedAt = Date.now();
-let server: ChildProcess | null = null;
-let browser: Browser | null = null;
-try {
-  console.log('coupon-e2e: preparing isolated database...');
-  await setupDatabase(baseDatabaseUrl);
-  await migrateAndSeed(e2eDatabaseUrl);
-  console.log('coupon-e2e: building the web SPA...');
-  await buildWeb();
-  const port = await ephemeralPort();
-  const connectUrl = `http://127.0.0.1:${port}`;
-  const webBaseUrl = `http://studio.localhost:${port}`;
-  console.log(`coupon-e2e: booting server on port ${port}...`);
-  server = await bootServer({
-    port,
-    healthUrl: `${connectUrl}/api/health`,
-    env: {
-      DATABASE_URL: e2eDatabaseUrl,
-      APP_BASE_URL: webBaseUrl,
-      APP_BASE_DOMAIN: 'localhost',
-      WEB_DIST_DIR: 'dist/web',
-    },
-  });
-
-  browser = await chromium.launch(
-    chromeExecutablePath
-      ? { executablePath: chromeExecutablePath, headless: true }
-      : { channel: 'chrome', headless: true },
-  );
-  const context = await browser.newContext();
-  await context.addInitScript(() => {
-    window.localStorage.setItem('together-language', 'en');
-  });
-  const page = await context.newPage();
+const runCouponCheckout = async (page: Page, webBaseUrl: string): Promise<void> => {
   await page.goto(`${webBaseUrl}/checkout/product-studio-course-101`, {
     waitUntil: 'networkidle',
   });
@@ -133,32 +103,82 @@ try {
   await page.getByTestId('checkout-coupon-input').fill('PARTNER20');
   await page.getByTestId('checkout-coupon-apply').click();
   await page.getByTestId('checkout-coupon-breakdown').waitFor({ state: 'visible', timeout: 15000 });
-  assert(
-    (await page.getByTestId('checkout-coupon-final').textContent())?.includes('159.20') === true,
-    'valid coupon did not render the 159.20 final price',
-  );
-  assert(
-    (await page.getByTestId('checkout-coupon-breakdown').textContent())?.includes('39.80') === true,
-    'valid coupon did not render the 39.80 discount',
-  );
-  assert(
-    (await page.getByTestId('checkout-summary-total').textContent())?.includes('159.20') === true,
-    'the order summary row did not show the discounted total',
-  );
-  assert(
-    await page.getByTestId('checkout-pay-cta').isVisible(),
-    'discounted checkout did not keep the payment affordance visible',
-  );
+  const finalPrice = formatPln(15_920);
+  const discount = formatPln(3_980);
+  const couponFinal = page.getByTestId('checkout-coupon-final');
+  const finalLabel = en.checkout.couponAfterDiscount({ price: finalPrice });
+  await waitForText(couponFinal, finalLabel, 'valid coupon did not render the 159.20 final price');
+  await page.getByTestId('checkout-coupon-breakdown')
+    .getByText(en.checkout.couponDiscount({ price: discount }), { exact: true })
+    .waitFor({ state: 'visible', timeout: 15_000 });
+  await waitForText(page.getByTestId('checkout-summary-total'), finalPrice, 'the order summary row did not show the discounted total');
+  const pay = page.getByTestId('checkout-pay-cta');
+  assert(await pay.isVisible(), 'discounted checkout did not keep the payment affordance visible');
+  await waitForText(page.getByRole('alert').filter({ hasText: en.checkout.paymentUnavailable }),
+    en.checkout.paymentUnavailable, 'discounted checkout did not report that payments were unavailable');
+  assert(await pay.isDisabled(), 'discounted checkout allowed payment without a configured method');
 
   await page.goto(`${webBaseUrl}/checkout/product-studio-course-101?code=PARTNER20`, {
     waitUntil: 'networkidle',
   });
-  await page.locator('#checkout-email').fill('buyer@together.dev');
+  await fillCheckoutEmail(page, 'buyer@together.dev');
   await page.getByTestId('checkout-coupon-breakdown').waitFor({ state: 'visible', timeout: 15000 });
-  assert(
-    (await page.getByTestId('checkout-coupon-final').textContent())?.includes('159.20') === true,
-    'coupon query parameter did not auto-apply',
+  await waitForText(couponFinal, finalLabel, 'coupon query parameter did not auto-apply');
+};
+
+const withCheckoutServer = async (
+  simulatedPayments: boolean,
+  flow: (webBaseUrl: string) => Promise<void>,
+): Promise<void> => {
+  const port = await ephemeralPort();
+  const connectUrl = `http://127.0.0.1:${port}`;
+  const webBaseUrl = `http://studio.localhost:${port}`;
+  console.log(`coupon-e2e: booting server on port ${port} (simulated payments: ${String(simulatedPayments)})...`);
+  const server = await bootServer({
+    port,
+    healthUrl: `${connectUrl}/api/health`,
+    env: {
+      DATABASE_URL: e2eDatabaseUrl,
+      APP_BASE_URL: webBaseUrl,
+      APP_BASE_DOMAIN: 'localhost',
+      WEB_DIST_DIR: 'dist/web',
+      PAYMENT_PROVIDER: 'fake',
+      SIMULATED_PAYMENTS: String(simulatedPayments),
+    },
+  });
+  try {
+    await flow(webBaseUrl);
+  } finally {
+    await killServer(server);
+  }
+};
+
+const startedAt = Date.now();
+let browser: Browser | null = null;
+try {
+  console.log('coupon-e2e: preparing isolated database...');
+  await setupDatabase(baseDatabaseUrl);
+  await migrateAndSeed(e2eDatabaseUrl);
+  await prepareCartCheckout(e2eDatabaseUrl);
+  await prepareDeliveryCheckout(e2eDatabaseUrl);
+  console.log('coupon-e2e: building the web SPA...');
+  await buildWeb();
+  const checkoutBrowser = await chromium.launch(
+    chromeExecutablePath
+      ? { executablePath: chromeExecutablePath, headless: true }
+      : { channel: 'chrome', headless: true },
   );
+  browser = checkoutBrowser;
+  await withCheckoutServer(false, async (webBaseUrl) => {
+    console.log('coupon-e2e: coupon checkout...');
+    await withCheckoutPage(checkoutBrowser, (page) => runCouponCheckout(page, webBaseUrl));
+    console.log('coupon-e2e: cart checkout...');
+    await withCheckoutPage(checkoutBrowser, (page) => runCartCheckout(page, webBaseUrl, e2eDatabaseUrl));
+  });
+  await withCheckoutServer(true, async (webBaseUrl) => {
+    console.log('coupon-e2e: delivery checkout...');
+    await withCheckoutPage(checkoutBrowser, (page) => runDeliveryCheckout(page, webBaseUrl, e2eDatabaseUrl));
+  });
 
   console.log(`\ncoupon-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 } catch (error) {
@@ -166,7 +186,6 @@ try {
   console.error(`\ncoupon-e2e: FAIL\n${message}`);
   process.exitCode = 1;
 } finally {
-  if (server) await killServer(server);
   rmSync(webDistDir, { recursive: true, force: true });
   if (browser) await browser.close();
   await dropDatabase(baseDatabaseUrl);

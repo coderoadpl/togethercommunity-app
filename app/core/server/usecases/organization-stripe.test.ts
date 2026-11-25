@@ -50,6 +50,7 @@ const harness = () => {
   };
   const repository: OrganizationStripeRepository = {
     readMode: vi.fn(async (org, mode) => state(org, mode)),
+    loadSlot: vi.fn(async (org, mode) => ({ status: 'loaded', state: state(org, mode) })),
     configure: vi.fn<OrganizationStripeRepository['configure']>(async (org, config) => underSlot(org, config.mode, async () => {
       const current = state(org, config.mode);
       if (!sameSnapshot(current.endpoint, config.expectedEndpoint)) return { status: 'configuration_changed' };
@@ -61,10 +62,12 @@ const harness = () => {
       audit.push(config.audit);
       return { status: 'configured', state: written };
     })),
-    reconcileConfiguration: vi.fn<OrganizationStripeRepository['reconcileConfiguration']>(async (org, config) => underSlot(org, config.mode, async () =>
-      audit.some((entry) => entry.id === config.auditId)
-        ? { status: 'committed', state: state(org, config.mode) }
-        : { status: 'rolled_back', endpointRemoved: await config.removeEndpoint() })),
+    reconcileConfiguration: vi.fn<OrganizationStripeRepository['reconcileConfiguration']>(async (org, config) => underSlot(org, config.mode, async () => {
+      const current = state(org, config.mode);
+      return audit.some((entry) => entry.id === config.auditId) && (current.endpoint?.endpointId ?? null) !== config.replacedEndpointId
+        ? { status: 'committed', state: current }
+        : { status: 'rolled_back', endpointRemoved: await config.removeEndpoint() };
+    })),
     sweep: vi.fn<OrganizationStripeRepository['sweep']>(async (org, config) => underSlot(org, config.mode, async () =>
       ({ status: 'swept', complete: await config.removeOrphans(state(org, config.mode)) }))),
     remove: vi.fn<OrganizationStripeRepository['remove']>(async (org, config) => underSlot(org, config.mode, async () => {
@@ -356,6 +359,32 @@ describe('organization Stripe configuration', () => {
     expect(remove).toHaveBeenCalledExactlyOnceWith({ ...input, webhookEndpointId: endpointId });
     expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] old-endpoint-cleanup-incomplete');
     expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_rotated');
+  });
+
+  it('skips the replaced endpoint and writes the old-endpoint marker when the locked step cannot take the slot', async () => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    h.repository.sweep = async () => ({ status: 'busy' });
+    expect(await configureOrganizationStripe(owner, { ...input, restrictedKey: 'rk_live_replacement_5678' }, h.deps)).toEqual(configuredStatus('••••5678'));
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] old-endpoint-cleanup-incomplete');
+  });
+
+  it('decides the replaced endpoint on the row read under the slot and never deletes it while that row names it', async () => {
+    const h = harness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    const replaced = h.state('org-1', 'live');
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    const read = vi.fn();
+    h.repository.sweep = async (_org, config) => {
+      read();
+      return { status: 'swept', complete: await config.removeOrphans(replaced) };
+    };
+    expect(await configureOrganizationStripe(owner, { ...input, restrictedKey: 'rk_live_replacement_5678' }, h.deps)).toEqual(configuredStatus('••••5678'));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
   });
 
   it.each(['refused', 'result-error', 'thrown'] as const)('reports an incomplete rollback cleanup with a fixed marker when deletion is %s', async (failure) => {

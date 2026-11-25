@@ -2948,14 +2948,12 @@ export type OrganizationStripeWriteRefusal =
   | { status: 'provider_account_mismatch' }
   | { status: 'config_inherited' };
 
-/**
- * Every write, reconciliation and sweep of one organization and mode holds that slot's transaction-scoped lock,
- * taken with a bounded wait before the organization row lock, and runs on one connection.
- * A slot lock that cannot be taken in time answers configuration_changed or busy.
- */
+export type OrganizationStripeSlot = { status: 'loaded'; state: OrganizationStripeModeState } | { status: 'unreadable' };
+
+// A provider deletion cannot be rolled back, so it is decided on the connection holding the slot lock, after the previous holder settled.
 export interface OrganizationStripeRepository {
   readMode(organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState>;
-  /** Calls register only after every check passed, and answers the state it wrote. */
+  loadSlot(organizationId: string, mode: StripeMode): Promise<OrganizationStripeSlot>;
   configure(organizationId: string, input: {
     mode: StripeMode;
     actorUserId: string;
@@ -2965,10 +2963,10 @@ export interface OrganizationStripeRepository {
     audit: Omit<OrganizationAuditEvent, 'organizationId'>;
     register: () => Promise<Result<OrganizationStripeEndpoint, AppError>>;
   }): Promise<{ status: 'configured'; state: OrganizationStripeModeState } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
-  /** Settles a configuration whose outcome is unknown by its audit id; calls removeEndpoint only when it did not commit. */
   reconcileConfiguration(organizationId: string, input: {
     mode: StripeMode;
     auditId: string;
+    replacedEndpointId: string | null;
     removeEndpoint: () => Promise<boolean>;
   }): Promise<{ status: 'committed'; state: OrganizationStripeModeState } | { status: 'rolled_back'; endpointRemoved: boolean } | { status: 'busy' }>;
   sweep(organizationId: string, input: {

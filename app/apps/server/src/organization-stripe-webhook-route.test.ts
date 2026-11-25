@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
-import { memberSubscriptionSchema, ok, organizationStripeEndpointSchema, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
+import { err, internal, memberSubscriptionSchema, ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
 import type { OrganizationStripeWebhookReader, PaymentEventRejectionRepository } from '#core/server/ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createOrganizationStripeFake } from '#core/server/testing/organization-stripe-fake.js';
@@ -13,6 +13,7 @@ import { fulfillStripeWebhook } from '#core/server/usecases/stripe-webhook.js';
 
 import type { AppVars } from './app-vars.js';
 import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
+import { respond } from './respond.js';
 
 const at = '2026-11-25T12:00:00.000Z';
 const current = 'whsec_current_organization';
@@ -68,6 +69,11 @@ const setup = () => {
     paymentEventRejections: { record, resolve: vi.fn(async () => undefined), listUnresolved: async () => rejections },
   };
   const app = new Hono<AppVars>();
+  const seamFailures: unknown[] = [];
+  app.onError((error) => {
+    seamFailures.push(error);
+    return respond(err(internal()));
+  });
   registerOrganizationStripeWebhookRoute(app, deps);
   const deliver = async (body: unknown = checkout(), secret = current, mode: StripeMode = 'live', org = 'org-1') => {
     const payload = JSON.stringify(body);
@@ -84,7 +90,7 @@ const setup = () => {
     expect(h.errors).toEqual([]);
     expect(h.warnings).toEqual([]);
   };
-  return { h, organization, state, isInheriting, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider };
+  return { h, organization, state, isInheriting, findOwners, claim, upsert, deps, deliver, untouched, rejections, provider, seamFailures };
 };
 const ignored = { status: 200, body: { ok: true, data: { received: true, processed: false } } };
 
@@ -191,20 +197,28 @@ describe('organization Stripe webhook route', () => {
     }
   });
 
-  it('gives a stored slot that cannot be loaded the same public failure and one fixed marker', async () => {
+  it('gives a stored slot that cannot be parsed the same public failure and one fixed marker', async () => {
     const expected = await setup().deliver(checkout(), 'whsec_wrong');
     const t = setup();
-    const { endpoint } = t.state;
-    t.organization.repository.readMode = async () => ({
-      key: null, inherited: true,
-      endpoint: organizationStripeEndpointSchema.parse({ ...endpoint, updatedAt: `not-a-timestamp ${current} ${restrictedKey}` }),
-    });
+    t.organization.repository.loadSlot = async () => ({ status: 'unreadable' });
     const answer = await t.deliver();
     expect(answer).toEqual(expected);
     expect(t.h.errors).toEqual(['[organization-stripe-webhook] slot-unreadable']);
+    expect(t.seamFailures).toEqual([]);
     t.h.errors.length = 0;
     t.untouched();
     expect(JSON.stringify(answer)).not.toMatch(/whsec_|rk_live_/);
+  });
+
+  it('passes an unavailable database to the error seam as an infrastructure failure, not a signature failure', async () => {
+    const t = setup();
+    t.organization.repository.loadSlot = async () => { throw new Error(`database unavailable ${restrictedKey}`); };
+    const answer = await t.deliver();
+    expect(answer).toEqual({ status: 500, body: { ok: false, error: { code: 'internal', message: 'Internal error' } } });
+    expect(t.seamFailures).toHaveLength(1);
+    expect(t.h.errors).toEqual([]);
+    t.untouched();
+    expect(JSON.stringify([answer, String(t.seamFailures[0])])).not.toContain(restrictedKey);
   });
 
   it('accepts the previous secret before expiry', async () => {

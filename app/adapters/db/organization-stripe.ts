@@ -5,7 +5,7 @@ import {
   organizationStripeEndpointSchema,
   type StripeMode,
 } from '#core/domain/index.js';
-import type { OrganizationStripeRepository, OrganizationStripeModeState } from '#core/server/ports.js';
+import type { OrganizationStripeModeState, OrganizationStripeRepository, OrganizationStripeSlot } from '#core/server/ports.js';
 
 import { tenantConfigSources, tenants } from './app-schema.js';
 import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
@@ -20,7 +20,7 @@ const keyScope = (organizationId: string, mode: StripeMode) => and(
   eq(organizationSecrets.organizationId, organizationId), eq(organizationSecrets.key, keyFor(mode)),
 );
 
-const readMode = async (db: Db, organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState> => {
+const readRows = async (db: Db, organizationId: string, mode: StripeMode) => {
   const [configuration] = await db.select({ key: organizationSecrets, endpoint: organizationStripeEndpoints }).from(organizations)
     .leftJoin(organizationSecrets, and(eq(organizationSecrets.organizationId, organizations.id), eq(organizationSecrets.key, keyFor(mode))))
     .leftJoin(organizationStripeEndpoints, and(eq(organizationStripeEndpoints.organizationId, organizations.id), eq(organizationStripeEndpoints.mode, mode)))
@@ -29,11 +29,24 @@ const readMode = async (db: Db, organizationId: string, mode: StripeMode): Promi
     .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
     .where(and(eq(tenants.organizationId, organizationId), eq(tenantConfigSources.configGroup, `payments_${mode}`),
       eq(tenantConfigSources.source, 'organization'))).limit(1);
+  return { key: configuration?.key ?? null, endpoint: configuration?.endpoint ?? null, inherited: inheriting.length > 0 };
+};
+
+const readMode = async (db: Db, organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState> => {
+  const rows = await readRows(db, organizationId, mode);
   return {
-    key: configuration?.key == null ? null : organizationSecretSchema.parse(configuration.key),
-    endpoint: configuration?.endpoint == null ? null : organizationStripeEndpointSchema.parse(configuration.endpoint),
-    inherited: inheriting.length > 0,
+    key: rows.key === null ? null : organizationSecretSchema.parse(rows.key),
+    endpoint: rows.endpoint === null ? null : organizationStripeEndpointSchema.parse(rows.endpoint),
+    inherited: rows.inherited,
   };
+};
+
+const loadSlot = async (db: Db, organizationId: string, mode: StripeMode): Promise<OrganizationStripeSlot> => {
+  const rows = await readRows(db, organizationId, mode);
+  const key = rows.key === null ? null : organizationSecretSchema.safeParse(rows.key);
+  const endpoint = rows.endpoint === null ? null : organizationStripeEndpointSchema.safeParse(rows.endpoint);
+  if (key?.success === false || endpoint?.success === false) return { status: 'unreadable' };
+  return { status: 'loaded', state: { key: key?.data ?? null, endpoint: endpoint?.data ?? null, inherited: rows.inherited } };
 };
 
 const lockOwner = async (tx: Db, organizationId: string, actorUserId: string) => {
@@ -51,10 +64,12 @@ export const createOrganizationStripeRepository = (db: Db, options: { lockWaitMs
   const waits = { lockWaitMs: lockWaitMs(options.lockWaitMs), lockWaitAfterMs: null };
   const lockSlot = (tx: Db, organizationId: string, mode: StripeMode) =>
     boundedAdvisoryLock(tx, `organization-stripe-slot:${organizationId}:${mode}`, waits);
+  const underSlot = <T>(work: (tx: Db) => Promise<T>) => db.transaction(work, { isolationLevel: 'read committed' });
 
   return {
     readMode: (organizationId, mode) => readMode(db, organizationId, mode),
-    configure: (organizationId, input) => db.transaction(async (tx) => {
+    loadSlot: (organizationId, mode) => loadSlot(db, organizationId, mode),
+    configure: (organizationId, input) => underSlot(async (tx) => {
       if (!await lockSlot(tx, organizationId, input.mode)) return { status: 'configuration_changed' } as const;
       const access = await lockOwner(tx, organizationId, input.actorUserId);
       if (access.status !== 'allowed') return access;
@@ -86,18 +101,20 @@ export const createOrganizationStripeRepository = (db: Db, options: { lockWaitMs
       await tx.insert(organizationAuditEvents).values({ ...input.audit, organizationId });
       return { status: 'configured', state: await readMode(tx, organizationId, input.mode) } as const;
     }),
-    reconcileConfiguration: (organizationId, input) => db.transaction(async (tx) => {
+    reconcileConfiguration: (organizationId, input) => underSlot(async (tx) => {
       if (!await lockSlot(tx, organizationId, input.mode)) return { status: 'busy' } as const;
       const [audit] = await tx.select({ id: organizationAuditEvents.id }).from(organizationAuditEvents)
         .where(and(eq(organizationAuditEvents.id, input.auditId), eq(organizationAuditEvents.organizationId, organizationId)));
-      if (audit !== undefined) return { status: 'committed', state: await readMode(tx, organizationId, input.mode) } as const;
+      const state = await readMode(tx, organizationId, input.mode);
+      const unchanged = input.replacedEndpointId === null ? state.endpoint === null : state.endpoint?.endpointId === input.replacedEndpointId;
+      if (audit !== undefined && !unchanged) return { status: 'committed', state } as const;
       return { status: 'rolled_back', endpointRemoved: await input.removeEndpoint() } as const;
     }),
-    sweep: (organizationId, input) => db.transaction(async (tx) => {
+    sweep: (organizationId, input) => underSlot(async (tx) => {
       if (!await lockSlot(tx, organizationId, input.mode)) return { status: 'busy' } as const;
       return { status: 'swept', complete: await input.removeOrphans(await readMode(tx, organizationId, input.mode)) } as const;
     }),
-    remove: (organizationId, input) => db.transaction(async (tx) => {
+    remove: (organizationId, input) => underSlot(async (tx) => {
       if (!await lockSlot(tx, organizationId, input.mode)) return { status: 'configuration_changed' } as const;
       const access = await lockOwner(tx, organizationId, input.actorUserId);
       if (access.status !== 'allowed') return access;

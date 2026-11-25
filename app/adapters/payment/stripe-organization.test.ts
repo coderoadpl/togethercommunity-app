@@ -320,6 +320,7 @@ describe('organization Stripe endpoint listing', () => {
     const answer = await removeOrganizationStripeMode(ctx, { organizationId, mode: 'test' }, {
       organizationStripe: {
         readMode: async () => state,
+        loadSlot: async () => ({ status: 'loaded', state }),
         configure: async () => { throw new Error('unused'); },
         reconcileConfiguration: async () => { throw new Error('unused'); },
         sweep: async (_org, value) => ({ status: 'swept', complete: await value.removeOrphans(state) }),

@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -6,14 +7,16 @@ import { ok, type StripeMode } from '#core/domain/index.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 import { deleteOrganizationSecret } from '#core/server/usecases/organization-secrets.js';
 import type { OrganizationCtx } from '#core/server/context.js';
-import type { PaymentProvider } from '#core/server/ports.js';
+import type { OrganizationStripeRepository, PaymentProvider } from '#core/server/ports.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createRecordedStripeProvider } from '../payment/stripe-testing.js';
 import { tenantConfigSources, tenantSecrets, tenants } from './app-schema.js';
+import type { Db } from './client.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationSecretRepository } from './organizations.js';
+import * as dbSchema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -27,12 +30,29 @@ const deferred = () => {
 
 describe('organization Stripe repository', () => {
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
+  let repeatableRead: { database: Awaited<ReturnType<typeof createTestDatabase>>; pool: pg.Pool; db: Db };
   let sequence = 0;
-  beforeAll(async () => { database = await createTestDatabase('together_orgstripe_configuration_test', databaseUrl); });
-  afterAll(async () => { await database?.close(); });
+  beforeAll(async () => {
+    database = await createTestDatabase('together_orgstripe_configuration_test', databaseUrl);
+    const repeatableDatabase = await createTestDatabase('together_orgstripe_repeatable_read_test', databaseUrl);
+    const admin = new pg.Client({ connectionString: repeatableDatabase.url });
+    await admin.connect();
+    const name = new URL(repeatableDatabase.url).pathname.slice(1);
+    await admin.query(`ALTER DATABASE ${pg.escapeIdentifier(name)} SET default_transaction_isolation = 'repeatable read'`);
+    await admin.end();
+    const pool = new pg.Pool({ connectionString: repeatableDatabase.url });
+    repeatableRead = { database: repeatableDatabase, pool, db: drizzle(pool, { schema: dbSchema }) };
+  });
+  afterAll(async () => {
+    await repeatableRead?.pool.end();
+    await repeatableRead?.database.close();
+    await database?.close();
+  });
+  const defaultTarget = () => ({ db: database.db, url: database.url });
+  const repeatableReadTarget = () => ({ db: repeatableRead.db, url: repeatableRead.database.url });
 
-  const advisoryLocks = async (granted: boolean): Promise<number> => {
-    const observer = new pg.Client({ connectionString: database.url });
+  const advisoryLocks = async (granted: boolean, url = database.url): Promise<number> => {
+    const observer = new pg.Client({ connectionString: url });
     await observer.connect();
     try {
       const counted = await observer.query<{ count: number }>(
@@ -44,14 +64,14 @@ describe('organization Stripe repository', () => {
       await observer.end();
     }
   };
-  const untilAdvisoryWaiter = async () => {
-    await vi.waitFor(async () => { expect(await advisoryLocks(false)).toBeGreaterThan(0); }, { timeout: 4_000, interval: 20 });
+  const untilAdvisoryWaiter = async (url = database.url) => {
+    await vi.waitFor(async () => { expect(await advisoryLocks(false, url)).toBeGreaterThan(0); }, { timeout: 4_000, interval: 20 });
   };
 
-  const harness = async () => {
+  const harness = async (target: { db: Db; url: string } = defaultTarget()) => {
     const org = `org-${++sequence}`;
-    await database.db.insert(organizations).values({ id: org, slug: org, name: org, createdAt: at, updatedAt: at });
-    await database.db.insert(organizationMembers).values({ id: `${org}-member`, organizationId: org, userId: `${org}-owner`, role: 'owner', createdAt: at, createdByUserId: 'operator' });
+    await target.db.insert(organizations).values({ id: org, slug: org, name: org, createdAt: at, updatedAt: at });
+    await target.db.insert(organizationMembers).values({ id: `${org}-member`, organizationId: org, userId: `${org}-owner`, role: 'owner', createdAt: at, createdByUserId: 'operator' });
     let next = 0;
     let now = at;
     const removed: string[] = [];
@@ -73,15 +93,15 @@ describe('organization Stripe repository', () => {
       verifyWebhookEvent: async () => { throw new Error('unused'); },
       test: async () => { throw new Error('unused'); },
     };
-    const repository = createOrganizationStripeRepository(database.db);
+    const repository = createOrganizationStripeRepository(target.db);
     const deps = { organizationStripe: repository, payment, secretCrypto: crypto, ids: { nextId: () => `${org}-id-${++next}` }, clock: { nowIso: () => now }, appBaseUrl: 'https://platform.example.test', logger: { error: vi.fn() } };
     const ctx: OrganizationCtx = { identity: { userId: `${org}-owner`, email: 'owner@example.test', emailVerified: true }, membership: { organizationId: org, role: 'owner', organizationStatus: 'active' } };
     const configure = (mode: StripeMode = 'live', overrides: Partial<typeof deps> = {}) =>
       configureOrganizationStripe(ctx, { organizationId: org, mode, restrictedKey: `rk_${mode}_private_1234` }, { ...deps, ...overrides });
     const inherit = async (mode: StripeMode = 'live') => {
       const tenantId = `${org}-${mode}`;
-      await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: org, createdAt: at });
-      await database.db.insert(tenantConfigSources).values({ tenantId, configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
+      await target.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: org, createdAt: at });
+      await target.db.insert(tenantConfigSources).values({ tenantId, configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
       return tenantId;
     };
     const holdNextRegistration = () => {
@@ -104,7 +124,8 @@ describe('organization Stripe repository', () => {
         .map(([webhookEndpointId, createdAt]) => ({ webhookEndpointId, createdAt })));
     };
     const advanceMinutes = (minutes: number) => { now = new Date(Date.parse(now) + minutes * 60 * 1000).toISOString(); };
-    return { org, ctx, deps, configure, inherit, removed, registered, created, repository, holdNextRegistration, listCreated, advanceMinutes };
+    const waiter = () => untilAdvisoryWaiter(target.url);
+    return { org, ctx, deps, configure, inherit, removed, registered, created, repository, holdNextRegistration, listCreated, advanceMinutes, waiter, target };
   };
 
   it('isolates each organization and mode, encrypts both generations and expires the previous secret in 24 hours', async () => {
@@ -243,7 +264,7 @@ describe('organization Stripe repository', () => {
     expect(h.removed).toEqual([]);
   });
 
-  it('rolls back key, endpoint and audit together and deletes the registered endpoint while holding the slot lock', async () => {
+  it.each(['another organization', 'this organization'] as const)('rolls back key, endpoint and audit together when the audit id already belongs to %s and deletes the registered endpoint while holding the slot lock', async (owner) => {
     const h = await harness();
     const other = await harness();
     await h.configure();
@@ -259,7 +280,8 @@ describe('organization Stripe repository', () => {
       heldDuringDeletion.push(await advisoryLocks(true));
       return remove(input);
     };
-    h.deps.ids.nextId = () => foreignAudit.id;
+    const collidingId = owner === 'this organization' ? audit.id : foreignAudit.id;
+    h.deps.ids.nextId = () => collidingId;
     await expect(h.configure()).rejects.toThrow(/^Organization Stripe configuration could not be saved$/);
     expect(await h.repository.readMode(h.org, 'live')).toEqual(initial);
     expect(h.registered).toHaveLength(2);
@@ -270,8 +292,10 @@ describe('organization Stripe repository', () => {
     expect(JSON.stringify(audits)).not.toMatch(/rk_live_|whsec_|we_org/);
   });
 
-  it('waits for a save that is still committing when the caller sees an error and keeps its endpoint', async () => {
-    const h = await harness();
+  it('waits for a save that is still committing under a repeatable read default and keeps its endpoint', async () => {
+    const h = await harness(repeatableReadTarget());
+    const isolation = await repeatableRead.pool.query<{ transaction_isolation: string }>('show transaction_isolation');
+    expect(isolation.rows[0]?.transaction_isolation).toBe('repeatable read');
     await h.configure();
     const initial = await h.repository.readMode(h.org, 'live');
     const registered = deferred();
@@ -289,13 +313,47 @@ describe('organization Stripe repository', () => {
       throw new Error('Connection lost while the commit was outstanding');
     };
     const result = h.configure();
-    await untilAdvisoryWaiter();
+    await h.waiter();
     expect(h.removed).toEqual([]);
     commit.resolve();
     expect(await result).toMatchObject({ ok: true, value: { endpointConfigured: true } });
     await pending;
     expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(h.registered[1]);
     expect(h.removed).toEqual([initial.endpoint?.endpointId]);
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('reports a first configuration as committed when another configuration replaced it before the reconciliation', async () => {
+    const h = await harness();
+    const configure = h.repository.configure;
+    h.repository.configure = async (org, input) => {
+      const saved = await configure(org, input);
+      expect(saved).toMatchObject({ status: 'configured' });
+      expect(await h.configure('live', { organizationStripe: createOrganizationStripeRepository(database.db) })).toMatchObject({ ok: true });
+      throw new Error('Lost commit acknowledgement');
+    };
+    expect(await h.configure()).toMatchObject({ ok: true, value: { endpointConfigured: true } });
+    expect(h.registered).toHaveLength(2);
+    expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(h.registered[1]);
+    expect(h.removed).toEqual([h.registered[0]]);
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('deletes the endpoint a committed rotation replaced while holding the slot lock', async () => {
+    const h = await harness();
+    await h.configure();
+    const initial = await h.repository.readMode(h.org, 'live');
+    const heldDuringDeletion: number[] = [];
+    const remove = h.deps.payment.deleteOrganizationWebhookEndpoint;
+    if (remove === undefined) throw new Error('Missing organization cleanup');
+    h.deps.payment.deleteOrganizationWebhookEndpoint = async (input) => {
+      heldDuringDeletion.push(await advisoryLocks(true));
+      return remove(input);
+    };
+    expect(await h.configure()).toMatchObject({ ok: true });
+    expect(h.removed).toEqual([initial.endpoint?.endpointId]);
+    expect(heldDuringDeletion).toEqual([1]);
+    expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(h.registered[1]);
     expect(h.deps.logger.error).not.toHaveBeenCalled();
   });
 
@@ -332,6 +390,30 @@ describe('organization Stripe repository', () => {
     expect(await first).toMatchObject({ ok: true });
   });
 
+  it('refuses the owner of another organization in both write transactions before any provider callback', async () => {
+    const a = await harness();
+    const b = await harness();
+    await b.configure();
+    const before = await b.repository.readMode(b.org, 'live');
+    const auditBefore = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, b.org));
+    const audit = { id: `${a.org}-foreign-audit`, kind: 'stripe.credential_configured' as const, actorUserId: `${a.org}-owner`, actorEmail: 'owner@example.test',
+      actorKeyId: null, subjectTenantId: null, subjectUserId: null, at, data: {} };
+    const register = vi.fn<Parameters<OrganizationStripeRepository['configure']>[1]['register']>(async () => { throw new Error('unexpected registration'); });
+    expect(await b.repository.configure(b.org, {
+      mode: 'live', actorUserId: `${a.org}-owner`, expectedEndpoint: before.endpoint, sameAccountProven: false,
+      key: { id: `${a.org}-foreign-key`, key: 'stripe.restrictedKey', ...crypto.encrypt('rk_live_private_5678'), maskedPreview: '••••5678', updatedAt: at },
+      audit, register,
+    })).toEqual({ status: 'organization_owner_required' });
+    const removeEndpoint = vi.fn(async () => ok(undefined));
+    expect(await b.repository.remove(b.org, { mode: 'live', actorUserId: `${a.org}-owner`, audit, removeEndpoint }))
+      .toEqual({ status: 'organization_owner_required' });
+    expect(register).not.toHaveBeenCalled();
+    expect(removeEndpoint).not.toHaveBeenCalled();
+    expect(await b.repository.readMode(b.org, 'live')).toEqual(before);
+    expect(await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, b.org))).toEqual(auditBefore);
+    expect(b.removed).toEqual([]);
+  });
+
   it('lets another organization proceed and another mode wait only for the organization row, not for the slot', async () => {
     const a = await harness();
     const b = await harness();
@@ -350,8 +432,8 @@ describe('organization Stripe repository', () => {
     expect(await otherMode).toMatchObject({ ok: true, value: { mode: 'test', endpointConfigured: true } });
   });
 
-  it.each(['waits for', 'skips behind'] as const)('keeps the endpoint of a configuration in flight past the grace period when an earlier sweep %s it', async (outcome) => {
-    const h = await harness();
+  it.each(['waits for', 'skips behind'] as const)('keeps the endpoint of a configuration in flight past the grace period under a repeatable read default when an earlier sweep %s it', async (outcome) => {
+    const h = await harness(repeatableReadTarget());
     h.listCreated();
     const list = h.deps.payment.listOrganizationWebhookEndpoints;
     if (list === undefined) throw new Error('Missing listing');
@@ -363,7 +445,7 @@ describe('organization Stripe repository', () => {
       await listing.promise;
       return list(input);
     };
-    const earlierRepository = outcome === 'waits for' ? h.repository : createOrganizationStripeRepository(database.db, { lockWaitMs: 100 });
+    const earlierRepository = outcome === 'waits for' ? h.repository : createOrganizationStripeRepository(h.target.db, { lockWaitMs: 100 });
     const earlier = h.configure('live', { organizationStripe: earlierRepository });
     await listed.promise;
     const held = h.holdNextRegistration();
@@ -373,7 +455,7 @@ describe('organization Stripe repository', () => {
     h.advanceMinutes(16);
     listing.resolve();
     if (outcome === 'waits for') {
-      await untilAdvisoryWaiter();
+      await h.waiter();
       held.release();
       expect(await earlier).toMatchObject({ ok: true });
     } else {
@@ -410,6 +492,7 @@ describe('organization Stripe repository', () => {
     await database.db.update(organizationStripeEndpoints).set({ updatedAt: 'not-a-timestamp' })
       .where(and(eq(organizationStripeEndpoints.organizationId, h.org), eq(organizationStripeEndpoints.mode, 'live')));
     await expect(h.repository.readMode(h.org, 'live')).rejects.toThrow();
+    expect(await h.repository.loadSlot(h.org, 'live')).toEqual({ status: 'unreadable' });
     await expect(h.configure()).rejects.toThrow();
     await expect(removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).rejects.toThrow();
     expect(h.registered).toHaveLength(1);

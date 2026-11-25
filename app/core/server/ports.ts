@@ -1274,6 +1274,11 @@ export interface PaymentProvider {
     mode: StripeMode;
     webhookEndpointId: string;
   }): Promise<Result<{ deleted: boolean }, AppError>>;
+  listOrganizationWebhookEndpoints?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+  }): Promise<Result<Array<{ webhookEndpointId: string; createdAt: string }>, AppError>>;
   probeStripePermissions?(input: {
     tenantId: string;
     mode: StripeMode;

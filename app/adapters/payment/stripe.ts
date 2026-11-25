@@ -446,6 +446,8 @@ const webhookSlotOf = (webhookUrl: string): string | null => {
 
 const REFUND_LIST_LIMIT = 100;
 const REFUND_LIST_MAX_PAGES = 10;
+const ORGANIZATION_ENDPOINT_LIST_LIMIT = 100;
+const ORGANIZATION_ENDPOINT_LIST_MAX_PAGES = 100;
 const REFUND_LIST_INCOMPLETE = 'refund_list_incomplete';
 const REFUND_REQUEST_OPTIONS = { timeout: REFUND_REQUEST_TIMEOUT_MS, maxNetworkRetries: REFUND_REQUEST_MAX_NETWORK_RETRIES } as const;
 
@@ -608,13 +610,16 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       return ok(checks);
   };
 
+  const organizationEndpointOwned = (endpoint: Stripe.WebhookEndpoint, input: {
+    organizationId: string;
+    mode: 'live' | 'test';
+  }): boolean => endpoint.metadata.organizationId === input.organizationId &&
+    endpoint.metadata.tenantId === undefined && endpoint.livemode === (input.mode === 'live');
   const organizationEndpointMatches = (endpoint: Stripe.WebhookEndpoint, input: {
     organizationId: string;
     mode: 'live' | 'test';
     webhookEndpointId: string;
-  }): boolean => endpoint.id === input.webhookEndpointId &&
-    endpoint.metadata.organizationId === input.organizationId &&
-    endpoint.metadata.tenantId === undefined && endpoint.livemode === (input.mode === 'live');
+  }): boolean => endpoint.id === input.webhookEndpointId && organizationEndpointOwned(endpoint, input);
 
   return {
     probeStripePermissions: async (input) => {
@@ -680,6 +685,31 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           return ok({ deleted: true });
         }
         return err(validation('Stripe rejected organization webhook cleanup'));
+      }
+    },
+    listOrganizationWebhookEndpoints: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      try {
+        const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
+        const owned: Array<{ webhookEndpointId: string; createdAt: string }> = [];
+        let startingAfter: string | undefined;
+        for (let pageCount = 0; pageCount < ORGANIZATION_ENDPOINT_LIST_MAX_PAGES; pageCount += 1) {
+          const page = await webhookEndpoints.list({
+            limit: ORGANIZATION_ENDPOINT_LIST_LIMIT,
+            ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
+          });
+          for (const endpoint of page.data) {
+            if (organizationEndpointOwned(endpoint, input)) {
+              owned.push({ webhookEndpointId: endpoint.id, createdAt: new Date(endpoint.created * 1000).toISOString() });
+            }
+          }
+          if (!page.has_more) return ok(owned);
+          startingAfter = page.data.at(-1)?.id;
+          if (startingAfter === undefined) break;
+        }
+        return err(validation('Stripe organization webhook listing is incomplete'));
+      } catch {
+        return err(validation('Stripe rejected organization webhook listing'));
       }
     },
     retrieveStripeSubscription: async (tenantId, subscriptionId) => {

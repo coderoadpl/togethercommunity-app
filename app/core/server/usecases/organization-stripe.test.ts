@@ -237,3 +237,170 @@ describe('organization Stripe configuration', () => {
     expectNoSecrets(await configureOrganizationStripe(owner, input, h.deps));
   });
 });
+
+const minutesBefore = (minutes: number) => new Date(Date.parse(at) - minutes * 60 * 1000).toISOString();
+const sweepHarness = () => {
+  const h = harness();
+  const provider = new Map<string, string>();
+  let registered = 0;
+  h.register.mockImplementation(async () => {
+    const webhookEndpointId = `we_registered_${String(++registered)}`;
+    provider.set(webhookEndpointId, at);
+    return ok({ webhookEndpointId, webhookSecret: `whsec_registered_${String(registered)}`, apiVersion: '2025-09-30.clover' });
+  });
+  const remove = vi.fn<NonNullable<PaymentProvider['deleteOrganizationWebhookEndpoint']>>(async ({ webhookEndpointId }) => {
+    provider.delete(webhookEndpointId);
+    return ok({ deleted: true });
+  });
+  const list = vi.fn<NonNullable<PaymentProvider['listOrganizationWebhookEndpoints']>>(async () => ok(
+    [...provider].map(([webhookEndpointId, createdAt]) => ({ webhookEndpointId, createdAt })),
+  ));
+  h.deps.payment.deleteOrganizationWebhookEndpoint = remove;
+  h.deps.payment.listOrganizationWebhookEndpoints = list;
+  const deletionRequested = (webhookEndpointId: string) => remove.mock.calls.some(([call]) => call.webhookEndpointId === webhookEndpointId);
+  return { ...h, remove, provider, list, deletionRequested };
+};
+
+describe('organization Stripe orphan sweep', () => {
+  it('deletes an aged orphan at the next configuration and keeps the current and the recent endpoints', async () => {
+    const h = sweepHarness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.provider.set('we_orphan_aged', minutesBefore(15));
+    h.provider.set('we_orphan_recent', minutesBefore(14.99));
+    const result = await configureOrganizationStripe(owner, input, h.deps);
+    expect(result).toEqual({ ok: true, value: { mode: 'live', maskedKeyPreview: '••••1234', endpointConfigured: true, apiVersion: '2025-09-30.clover', updatedAt: at } });
+    expect(h.list).toHaveBeenLastCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey });
+    expect(h.deletionRequested('we_orphan_aged')).toBe(true);
+    expect(h.deletionRequested('we_orphan_recent')).toBe(false);
+    expect(h.deletionRequested('we_registered_2')).toBe(false);
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_registered_2');
+    expect([...h.provider.keys()].sort()).toEqual(['we_orphan_recent', 'we_registered_2']);
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps the endpoint the stored row names even when it is older than the grace period', async () => {
+    const h = sweepHarness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockImplementation(async () => {
+      h.provider.set('we_current_aged', minutesBefore(60));
+      return ok({ webhookEndpointId: 'we_current_aged', webhookSecret: 'whsec_current_aged', apiVersion: '2025-09-30.clover' });
+    });
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toMatchObject({ ok: true });
+    expect(h.deletionRequested('we_current_aged')).toBe(false);
+    expect(h.provider.has('we_current_aged')).toBe(true);
+  });
+
+  it('never deletes the endpoint of a concurrent configuration that registered and has not committed', async () => {
+    const h = sweepHarness();
+    const committed = h.repository.configure;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    h.repository.configure = async (org, value) => {
+      calls += 1;
+      if (calls === 1) await gate;
+      return committed(org, value);
+    };
+    const first = configureOrganizationStripe(owner, input, h.deps);
+    await vi.waitFor(() => { expect(h.provider.has('we_registered_1')).toBe(true); });
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toMatchObject({ ok: true });
+    expect(h.list).toHaveBeenCalledTimes(1);
+    expect(h.deletionRequested('we_registered_1')).toBe(false);
+    expect(h.provider.has('we_registered_1')).toBe(true);
+    release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_registered_1');
+    expect(h.deletionRequested('we_registered_1')).toBe(false);
+  });
+
+  it('deletes every aged endpoint of the mode after a removal has committed, with the removed key', async () => {
+    const h = sweepHarness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.provider.set('we_orphan_aged', minutesBefore(30));
+    h.provider.set('we_orphan_recent', minutesBefore(1));
+    const listedBeforeCommit = vi.fn();
+    const removeTransaction = h.repository.remove;
+    h.repository.remove = async (org, value) => {
+      const answer = await removeTransaction(org, value);
+      listedBeforeCommit(h.list.mock.calls.length);
+      return answer;
+    };
+    expect(await removeOrganizationStripeMode(owner, input, h.deps)).toEqual({ ok: true, value: { removed: true } });
+    expect(listedBeforeCommit).toHaveBeenCalledWith(1);
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(h.list).toHaveBeenLastCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey });
+    expect(h.deletionRequested('we_orphan_aged')).toBe(true);
+    expect([...h.provider.keys()]).toEqual(['we_orphan_recent']);
+    expect(h.state('org-1', 'live')).toEqual({ key: null, endpoint: null, inherited: false });
+  });
+
+  it('does not sweep after a refused removal', async () => {
+    const h = sweepHarness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.provider.set('we_orphan_aged', minutesBefore(30));
+    h.states.set('org-1:live', { ...h.state('org-1', 'live'), inherited: true });
+    expect(await removeOrganizationStripeMode(owner, input, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.list).toHaveBeenCalledTimes(1);
+    expect(h.provider.has('we_orphan_aged')).toBe(true);
+  });
+
+  it('does not sweep after a refused configuration', async () => {
+    const h = sweepHarness();
+    h.provider.set('we_orphan_aged', minutesBefore(30));
+    h.repository.configure = async () => ({ status: 'configuration_changed' });
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.list).not.toHaveBeenCalled();
+    expect(h.provider.has('we_orphan_aged')).toBe(true);
+  });
+
+  const sensitive = 'rk_live_private_value_1234 whsec_private_value we_private_endpoint we_orphan_aged';
+  it.each([
+    ['listing returns an error', (h: ReturnType<typeof sweepHarness>) => { h.list.mockResolvedValue(err(integrationUnavailable(sensitive))); }],
+    ['listing throws', (h: ReturnType<typeof sweepHarness>) => { h.list.mockRejectedValue(new Error(sensitive)); }],
+    ['deletion returns an error', (h: ReturnType<typeof sweepHarness>) => { h.remove.mockImplementation(async () => err(integrationUnavailable(sensitive))); }],
+    ['deletion throws', (h: ReturnType<typeof sweepHarness>) => { h.remove.mockRejectedValue(new Error(sensitive)); }],
+    ['deletion is refused', (h: ReturnType<typeof sweepHarness>) => { h.remove.mockResolvedValue(ok({ deleted: false })); }],
+    ['the committed row cannot be read', (h: ReturnType<typeof sweepHarness>) => {
+      const read = h.repository.readMode;
+      let reads = 0;
+      h.repository.readMode = async (org, mode) => {
+        reads += 1;
+        if (reads === 2) throw new Error(sensitive);
+        return read(org, mode);
+      };
+    }],
+  ] as const)('keeps a committed configuration and its answer when the %s and writes one fixed marker', async (_label, fail) => {
+    const h = sweepHarness();
+    h.provider.set('we_orphan_aged', minutesBefore(30));
+    fail(h);
+    const result = await configureOrganizationStripe(owner, input, h.deps);
+    expect(result).toEqual({ ok: true, value: { mode: 'live', maskedKeyPreview: '••••1234', endpointConfigured: true, apiVersion: '2025-09-30.clover', updatedAt: at } });
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_registered_1');
+    expect(h.audit).toMatchObject([{ kind: 'stripe.credential_configured' }]);
+    expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] sweep-incomplete');
+    const trace = JSON.stringify([result, h.audit, vi.mocked(h.deps.logger.error).mock.calls]);
+    for (const value of [restrictedKey, secret, endpointId, 'we_orphan_aged', 'we_registered_1', 'whsec_registered_1']) expect(trace).not.toContain(value);
+  });
+
+  it.each([
+    ['listing fails', (h: ReturnType<typeof sweepHarness>) => { h.list.mockRejectedValue(new Error(sensitive)); }],
+    ['deletion fails', (h: ReturnType<typeof sweepHarness>) => {
+      h.remove.mockImplementation(async ({ webhookEndpointId }) => {
+        if (webhookEndpointId === 'we_orphan_aged') throw new Error(sensitive);
+        h.provider.delete(webhookEndpointId);
+        return ok({ deleted: true });
+      });
+    }],
+  ] as const)('keeps a committed removal and its answer when the sweep %s', async (_label, fail) => {
+    const h = sweepHarness();
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.provider.set('we_orphan_aged', minutesBefore(30));
+    fail(h);
+    const result = await removeOrganizationStripeMode(owner, input, h.deps);
+    expect(result).toEqual({ ok: true, value: { removed: true } });
+    expect(h.state('org-1', 'live')).toEqual({ key: null, endpoint: null, inherited: false });
+    expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[organization-stripe] sweep-incomplete');
+    const trace = JSON.stringify([result, h.audit, vi.mocked(h.deps.logger.error).mock.calls]);
+    for (const value of [restrictedKey, secret, 'we_orphan_aged', 'we_registered_1']) expect(trace).not.toContain(value);
+  });
+});

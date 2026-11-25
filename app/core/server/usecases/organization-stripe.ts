@@ -55,6 +55,36 @@ const writeRefusal = (result: OrganizationStripeWriteRefusal): AppError => {
   }
 };
 
+const ORPHAN_SWEEP_GRACE_MS = 15 * 60 * 1000;
+const SWEEP_INCOMPLETE_MARKER = '[organization-stripe] sweep-incomplete';
+
+const sweepOrphanedEndpoints = async (
+  deps: Pick<OrganizationStripeDeps, 'organizationStripe' | 'payment' | 'clock' | 'logger'>,
+  input: { organizationId: string; mode: StripeMode; restrictedKey: string },
+): Promise<void> => {
+  const { listOrganizationWebhookEndpoints: list, deleteOrganizationWebhookEndpoint: remove } = deps.payment;
+  if (list === undefined || remove === undefined) return;
+  try {
+    const listed = await safeProvider(() => list(input));
+    if (!listed.ok) {
+      deps.logger.error(SWEEP_INCOMPLETE_MARKER);
+      return;
+    }
+    const committed = await deps.organizationStripe.readMode(input.organizationId, input.mode);
+    const now = Date.parse(deps.clock.nowIso());
+    const orphans = listed.value.filter((endpoint) => endpoint.webhookEndpointId !== committed.endpoint?.endpointId
+      && now - Date.parse(endpoint.createdAt) >= ORPHAN_SWEEP_GRACE_MS);
+    let complete = true;
+    for (const { webhookEndpointId } of orphans) {
+      const removed = await safeProvider(() => remove({ ...input, webhookEndpointId }));
+      if (!removed.ok || !removed.value.deleted) complete = false;
+    }
+    if (!complete) deps.logger.error(SWEEP_INCOMPLETE_MARKER);
+  } catch {
+    deps.logger.error(SWEEP_INCOMPLETE_MARKER);
+  }
+};
+
 export const getOrganizationStripeStatus = async (
   octx: OrganizationCtx, input: { organizationId: string }, deps: Pick<OrganizationStripeDeps, 'organizationStripe'>,
 ): Promise<Result<{ modes: OrganizationStripeModeStatus[] }, AppError>> => {
@@ -137,6 +167,7 @@ export const configureOrganizationStripe = async (
     const webhookEndpointId = current.endpoint.endpointId;
     await safeProvider(() => remove({ organizationId, mode, restrictedKey: cleanupKey, webhookEndpointId }));
   }
+  await sweepOrphanedEndpoints(deps, { organizationId, mode, restrictedKey });
   return ok(statusOf(mode, await deps.organizationStripe.readMode(organizationId, mode)));
 };
 
@@ -149,19 +180,25 @@ export const removeOrganizationStripeMode = async (
   if (!parsed.success) return err(validation('Invalid organization Stripe mode'));
   const mode = parsed.data;
   const { organizationId } = access.value;
+  const removedKey: { value: string | null } = { value: null };
   const result = await deps.organizationStripe.remove(organizationId, {
     mode, actorUserId: octx.identity.userId,
     audit: auditOf(octx, deps, 'secret.deleted', { key: keyFor(mode), group: `payments_${mode}` }),
     removeEndpoint: async (state) => {
+      const key = state.key === null ? null : deps.secretCrypto.decrypt(state.key);
+      const restrictedKey = key?.ok && stripeModeFromKey(key.value) === mode ? key.value : null;
+      removedKey.value = restrictedKey;
       if (state.endpoint === null) return ok(undefined);
       const remove = deps.payment.deleteOrganizationWebhookEndpoint;
-      if (state.key === null || remove === undefined) return err(providerFailure());
-      const key = deps.secretCrypto.decrypt(state.key);
-      if (!key.ok || stripeModeFromKey(key.value) !== mode) return err(providerFailure());
-      const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey: key.value, webhookEndpointId: state.endpoint?.endpointId ?? '' }));
+      if (restrictedKey === null || remove === undefined) return err(providerFailure());
+      const webhookEndpointId = state.endpoint.endpointId;
+      const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId }));
       return removed.ok && removed.value.deleted ? ok(undefined) : err(providerFailure());
     },
   });
   if (result.status === 'provider_failed') return err(providerFailure());
-  return result.status === 'removed' ? ok({ removed: true }) : err(writeRefusal(result));
+  if (result.status !== 'removed') return err(writeRefusal(result));
+  const sweepKey = removedKey.value;
+  if (sweepKey !== null) await sweepOrphanedEndpoints(deps, { organizationId, mode, restrictedKey: sweepKey });
+  return ok({ removed: true });
 };

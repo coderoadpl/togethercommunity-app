@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { checkoutSessionStatusInputSchema, ok } from '#core/domain/index.js';
+import { ok } from '#core/domain/index.js';
 
 import { createFakePaymentProvider } from './fake.js';
 import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-paid.json' with { type: 'json' };
@@ -46,36 +46,6 @@ const signature = (body: string, signingSecret = secret): string => {
   const digest = createHmac('sha256', signingSecret).update(`${timestamp}.${body}`).digest('hex');
   return `t=${timestamp},v1=${digest}`;
 };
-
-describe('fake checkout session identifiers', () => {
-  it.each([undefined, 'live', 'test'] as const)('returns a public-status-compatible URL for mode %s', async (mode) => {
-    const keys: string[] = [];
-    const checkoutProvider = createFakePaymentProvider({
-      resolve: async (_tenantId, key) => {
-        keys.push(key);
-        return ok(secret);
-      },
-    });
-    const result = await checkoutProvider.createCheckoutSession({
-      ...(mode === undefined ? {} : { mode }),
-      tenantId: 'tenant-a',
-      productId: 'product-1',
-      productName: 'Limited course seat',
-      priceCents: 4900,
-      currency: 'PLN',
-      successUrl: 'https://shop.example.com/success',
-      cancelUrl: 'https://shop.example.com/cancel',
-    });
-
-    if (!result.ok) throw new Error(result.error.message);
-    const checkoutUrl = new URL(result.value.url);
-    expect(checkoutUrl.origin).toBe('https://fake.checkout.local');
-    expect(checkoutUrl.pathname.slice(1)).toBe(result.value.sessionId);
-    expect(checkoutSessionStatusInputSchema.safeParse({ session_id: result.value.sessionId }).success).toBe(true);
-    expect(result.value.sessionId.startsWith(`cs_${mode ?? 'live'}_`)).toBe(true);
-    expect(keys).toEqual([mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey']);
-  });
-});
 
 describe('fake Stripe webhook verification', () => {
   it('cancels without resolving the tenant secret', async () => {

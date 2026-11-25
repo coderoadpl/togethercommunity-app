@@ -135,7 +135,7 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
     createCheckoutSession: async (input) => {
       const key = await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey');
       if (!key.ok) return key;
-      const sessionId = `cs_${input.mode ?? 'live'}_${randomUUID().replaceAll('-', '')}`;
+      const sessionId = `cs_fake_${randomUUID()}`;
       return ok({ url: `https://fake.checkout.local/${sessionId}`, sessionId });
     },
     expireCheckoutSession: async (input) => {

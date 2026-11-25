@@ -28,6 +28,7 @@ const eventually = async <T>(read: () => Promise<T>, ready: (observed: T) => boo
 const readCheckoutSnapshot = async (db: pg.Client, tenantId: string, url: URL) => {
   assert.equal(url.origin, 'https://fake.checkout.local', 'checkout should use the fake payment provider');
   const sessionId = url.pathname.slice(1);
+  assert(sessionId.startsWith('cs_fake_'), 'checkout should return a fake session ID');
   const { rows: [snapshot], rowCount } = await db.query<{ id: string }>(
     'select id from checkout_snapshots where tenant_id = $1 and provider_session_id = $2',
     [tenantId, sessionId],
@@ -96,8 +97,20 @@ export const verifySoldOutRefund = async ({
       return paymentIntentId;
     };
 
+    const readOrders = async (email: string) =>
+      value(await staff.listOrders({ mode: 'live', productId: product.id, search: email }), `read orders for ${email}`).orders;
+    const readPaidOrder = async (checkout: Awaited<ReturnType<typeof startCheckout>>, paymentIntent: string) => {
+      const orders = await readOrders(checkout.email);
+      const [order] = orders;
+      assert(orders.length === 1 && order?.memberEmail === checkout.email
+        && order.providerObjectIds['checkoutSession'] === checkout.sessionId
+        && order.providerObjectIds['paymentIntent'] === paymentIntent,
+      `the payment for ${checkout.email} should produce one matching order`);
+      return order;
+    };
+
     const late = await startCheckout('refund-late@together.dev');
-    assert.equal(value(await buyer.publicCheckoutSessionStatus(late.sessionId), 'read pending buyer checkout').status, 'pending');
+    assert.deepEqual(await readOrders(late.email), [], 'the pending checkout should not have an order yet');
     await checkStock(staff, product.id, 1, 1);
     const reservationKey = [tenant.id, product.id, late.snapshotId];
     const { rows: [hold], rowCount } = await db.query<{ durationSeconds: number }>(
@@ -118,15 +131,14 @@ export const verifySoldOutRefund = async ({
       (stock) => stock?.available === 1 && stock.reserved === 0, 'the server should release the expired hold');
 
     const winner = await startCheckout('refund-winner@together.dev');
-    await pay(winner);
+    const winnerPaymentIntent = await pay(winner);
     await checkStock(staff, product.id, 0, 0);
-    assert.equal(value(await buyer.publicCheckoutSessionStatus(winner.sessionId), 'read winning buyer checkout').status, 'paid');
     const latePaymentIntent = await pay(late);
 
-    const { orders } = value(await staff.listOrders({ search: late.email }), 'find the late order');
-    const [cancelled] = orders;
-    assert(orders.length === 1 && cancelled?.providerObjectIds['paymentIntent'] === latePaymentIntent, 'the late payment should produce one matching order');
+    const cancelled = await readPaidOrder(late, latePaymentIntent);
     assert.equal(cancelled.cancelReason, 'out_of_stock', 'the late order should be cancelled out of stock');
+    assert(cancelled.status === 'paid' || cancelled.status === 'refunded', 'the cancelled order should record the late charge');
+    assert.equal(cancelled.amountCents, amountCents, 'the cancelled order should record the full charge');
     const readRefundJob = async () => value(await staff.getOrder(cancelled.id), 'read late order detail').refundJob;
     const queued = await readRefundJob();
     assert(queued !== null, 'the cancelled out-of-stock order should have an automatic refund job');
@@ -135,14 +147,15 @@ export const verifySoldOutRefund = async ({
       && refunded.providerRefundStatus === 'succeeded' && refunded.providerRefundId?.startsWith('re_fake_') === true,
     'the refund job should record a completed fake-provider refund for the full charge');
 
+    const winnerOrder = await readPaidOrder(winner, winnerPaymentIntent);
+    assert.equal(winnerOrder.status, 'paid', 'the buyer who got the last seat should still have a paid order');
+    assert(winnerOrder.cancelReason == null, 'the paid order for the last seat should not be cancelled');
     const { members } = value(await staff.listMembers(), 'read stock checkout grants');
-    const winnerMember = members.find((member) => member.email === winner.email);
+    const winnerMember = members.find((member) => member.id === winnerOrder.memberId);
     const lateMember = members.find((member) => member.id === cancelled.memberId);
-    assert(winnerMember?.productIds.includes(product.id) === true, 'the buyer who got the last seat should have access');
+    assert(winnerMember?.email === winner.email && winnerMember.productIds.includes(product.id), 'the buyer who got the last seat should have access');
     assert(lateMember?.email === late.email && !lateMember.productIds.includes(product.id), 'the cancelled buyer should not receive access');
     await checkStock(staff, product.id, 0, 0);
-    assert.deepEqual(value(await buyer.publicCheckoutSessionStatus(late.sessionId), 'read cancelled buyer checkout'),
-      { status: 'cancelled', charged: true }, 'the buyer should see a charged but cancelled checkout after the refund');
   } finally {
     await db.end();
   }

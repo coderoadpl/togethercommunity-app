@@ -72,7 +72,7 @@ export const runStaffRefundScenario = async ({ url, databaseUrl, tenant, product
   const completePurchase = async (mode: Mode, email: string, checkoutUrl: string) => {
     const session = new URL(checkoutUrl);
     const sessionId = session.pathname.slice(1);
-    assert(session.hostname === 'fake.checkout.local' && (sessionId.startsWith('cs_fake_') || sessionId.startsWith(`cs_${mode}_`)), `${mode} purchase should use the fake provider`);
+    assert(session.hostname === 'fake.checkout.local' && sessionId.startsWith('cs_fake_'), `${mode} purchase should use the fake provider`);
     const paymentIntent = `pi_${sessionId}`;
     await deliver(mode, sessionId, 'checkout.session.completed', {
       id: sessionId, payment_intent: paymentIntent, payment_status: 'paid', amount_total: paidCents,

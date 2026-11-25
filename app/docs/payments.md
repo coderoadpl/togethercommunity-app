@@ -584,7 +584,23 @@ returns `conflict` when compensation succeeds. After an uncertain or refused
 save, compensation rereads the committed slot and preserves a registered endpoint
 that the slot selected. Otherwise it attempts guarded deletion. An unsuccessful
 deletion or unavailable read-back returns a fixed cleanup error and logs a fixed
-marker. This does not provide a later sweep or guarantee eventual cleanup.
+marker.
+
+After a configuration or a removal has committed, outside its transaction and
+without the organization lock, a sweep lists every page of the account's
+webhook endpoints with the key of that operation and deletes, through the same
+guarded removal, each endpoint that carries this organization id in its
+metadata, no workspace id, and the mode's live or test flag, unless the stored
+row names it as current or the provider reports it created less than 15
+minutes ago. Registration happens before the locked transaction, so the grace
+period keeps the endpoint of a concurrent configuration that has registered but
+not yet committed. The sweep is best effort: a failed listing, read-back or
+deletion logs the fixed marker `[organization-stripe] sweep-incomplete` and
+leaves the committed operation and its answer unchanged. An endpoint left by a
+failed compensation or a failed old-endpoint cleanup therefore stays until the
+next configuration or removal of that mode that runs at least 15 minutes after
+its creation and reaches the provider. An endpoint in another provider account
+than the key of that later operation is not listed.
 
 While a linked workspace inherits the mode, the submitted key must retrieve
 the currently stored endpoint before rotation. Without an inheriting workspace,
@@ -604,8 +620,11 @@ mode, removes the endpoint at the provider, then deletes that mode's stored
 rows and writes `secret.deleted`. An already empty mode succeeds without an
 audit row. A definite provider `404` / `resource_missing` invalid-request answer
 counts as already removed, so removal can be retried after a local transaction
-failure; permission and network failures do not count as absence. No removal
-intent is stored, and readiness does not check provider-side endpoint existence.
+failure; permission and network failures do not count as absence. After the
+removal commits, the sweep above runs with the removed key when it decrypts as
+a key of that mode; no endpoint is current then, so every aged endpoint of this
+organization and mode goes. No removal intent is stored, and
+readiness does not check provider-side endpoint existence.
 Generic organization secret deletion refuses a Stripe key while its mode has an
 endpoint row and directs the caller to this dedicated removal. Key-only slots
 keep their earlier deletion behavior. The other mode and every workspace's own

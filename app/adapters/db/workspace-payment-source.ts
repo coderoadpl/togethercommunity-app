@@ -1,0 +1,177 @@
+import { and, eq, exists, inArray, isNotNull, isNull, like, notLike, or, sql } from 'drizzle-orm';
+
+import { organizationStripeEndpointSchema, paymentGroupOfStripeMode, type StripeMode } from '#core/domain/index.js';
+import type {
+  StoredSecretEnvelope,
+  WorkspacePaymentEvidence,
+  WorkspacePaymentModeSnapshot,
+  WorkspacePaymentSourceRepository,
+} from '#core/server/ports.js';
+
+import { lockWaitMs } from './bounded-advisory-lock.js';
+import type { Db } from './client.js';
+import { lockOrganizationStripeSlot } from './organization-stripe.js';
+import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
+import {
+  checkoutConsentCaptures,
+  checkoutSnapshots,
+  couponCheckoutSessions,
+  coupons,
+  memberEvents,
+  members,
+  memberSubscriptions,
+  orders,
+  organizationAuditEvents,
+  organizationSecrets,
+  organizationStripeEndpoints,
+  organizations,
+  paymentEventRejections,
+  processedPaymentEvents,
+  productPrices,
+  providerCustomerOwners,
+  tenantAuditEvents,
+  tenantConfigSources,
+  tenantSecrets,
+  tenants,
+} from './schema.js';
+
+const WORKSPACE_KEYS = {
+  live: { key: 'stripe.restrictedKey', webhookSecret: 'stripe.webhookSecret', endpointId: 'stripe.webhookEndpointId' },
+  test: { key: 'stripe.testRestrictedKey', webhookSecret: 'stripe.testWebhookSecret', endpointId: 'stripe.testWebhookEndpointId' },
+} as const;
+
+const ORGANIZATION_KEY = { live: 'stripe.restrictedKey', test: 'stripe.testRestrictedKey' } as const;
+
+const envelopeOf = (row: StoredSecretEnvelope | undefined): StoredSecretEnvelope | null =>
+  row === undefined ? null : { ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag };
+
+const sourceRow = (tenantId: string, mode: StripeMode) => and(
+  eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, paymentGroupOfStripeMode(mode)),
+);
+
+const readMode = async (db: Db, tenantId: string, organizationId: string | null, mode: StripeMode): Promise<WorkspacePaymentModeSnapshot> => {
+  const keys = WORKSPACE_KEYS[mode];
+  const own = await db.select({ key: tenantSecrets.key, ciphertext: tenantSecrets.ciphertext, iv: tenantSecrets.iv, authTag: tenantSecrets.authTag })
+    .from(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [keys.key, keys.webhookSecret, keys.endpointId])));
+  const [source] = await db.select({ source: tenantConfigSources.source }).from(tenantConfigSources).where(sourceRow(tenantId, mode));
+  const [organizationKey] = organizationId === null ? [] : await db
+    .select({ ciphertext: organizationSecrets.ciphertext, iv: organizationSecrets.iv, authTag: organizationSecrets.authTag })
+    .from(organizationSecrets)
+    .where(and(eq(organizationSecrets.organizationId, organizationId), eq(organizationSecrets.key, ORGANIZATION_KEY[mode])));
+  const [endpoint] = organizationId === null ? [] : await db.select().from(organizationStripeEndpoints)
+    .where(and(eq(organizationStripeEndpoints.organizationId, organizationId), eq(organizationStripeEndpoints.mode, mode)));
+  const ownRow = (key: string) => envelopeOf(own.find((row) => row.key === key));
+  return {
+    source: source === undefined ? 'workspace' : 'organization',
+    organizationEndpointReadable: organizationStripeEndpointSchema.safeParse(endpoint).success,
+    evidence: {
+      organizationKey: envelopeOf(organizationKey),
+      organizationEndpoint: endpoint === undefined ? null
+        : { endpointId: endpoint.endpointId, ciphertext: endpoint.ciphertext, iv: endpoint.iv, authTag: endpoint.authTag },
+      workspaceKey: ownRow(keys.key),
+      workspaceWebhookSecret: ownRow(keys.webhookSecret),
+      workspaceEndpointId: ownRow(keys.endpointId),
+    },
+  };
+};
+
+const sameEnvelope = (left: StoredSecretEnvelope | null, right: StoredSecretEnvelope | null): boolean =>
+  left === null || right === null
+    ? left === right
+    : left.ciphertext === right.ciphertext && left.iv === right.iv && left.authTag === right.authTag;
+
+const sameEvidence = (left: WorkspacePaymentEvidence, right: WorkspacePaymentEvidence): boolean =>
+  sameEnvelope(left.organizationKey, right.organizationKey)
+  && sameEnvelope(left.organizationEndpoint, right.organizationEndpoint)
+  && left.organizationEndpoint?.endpointId === right.organizationEndpoint?.endpointId
+  && sameEnvelope(left.workspaceKey, right.workspaceKey)
+  && sameEnvelope(left.workspaceWebhookSecret, right.workspaceWebhookSecret)
+  && sameEnvelope(left.workspaceEndpointId, right.workspaceEndpointId);
+
+// A reference whose mode cannot be proven counts for both modes, and a checkout snapshot counts before its session is
+// attached: counting either for neither mode could leave a payment on an account the workspace no longer uses.
+const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode): Promise<boolean> => {
+  const one = { one: sql`1` };
+  const live = mode === 'live';
+  const [row] = await db.select({
+    present: sql<boolean>`${or(
+      exists(db.select(one).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.provider, 'stripe'), eq(orders.mode, mode)))),
+      exists(db.select(one).from(memberSubscriptions).where(and(eq(memberSubscriptions.tenantId, tenantId),
+        eq(memberSubscriptions.provider, 'stripe'), eq(memberSubscriptions.mode, mode)))),
+      exists(db.select(one).from(productPrices).where(and(eq(productPrices.tenantId, tenantId), isNotNull(productPrices.providerPriceId)))),
+      exists(db.select(one).from(coupons).where(and(eq(coupons.tenantId, tenantId),
+        or(isNotNull(coupons.stripeCouponId), isNotNull(coupons.stripePromotionCodeId))))),
+      exists(db.select(one).from(couponCheckoutSessions).where(and(eq(couponCheckoutSessions.tenantId, tenantId),
+        isNotNull(couponCheckoutSessions.providerSessionId)))),
+      exists(db.select(one).from(providerCustomerOwners).where(and(eq(providerCustomerOwners.tenantId, tenantId),
+        eq(providerCustomerOwners.provider, 'stripe')))),
+      exists(db.select(one).from(members).where(and(eq(members.tenantId, tenantId),
+        sql`coalesce(${members.externalCustomerIds}->>'stripe', '') <> ''`))),
+      exists(db.select(one).from(checkoutSnapshots).where(and(eq(checkoutSnapshots.tenantId, tenantId),
+        or(eq(checkoutSnapshots.mode, mode), isNull(checkoutSnapshots.mode))))),
+      exists(db.select(one).from(processedPaymentEvents).where(and(eq(processedPaymentEvents.tenantId, tenantId),
+        live ? notLike(processedPaymentEvents.id, 'test:%') : like(processedPaymentEvents.id, 'test:%')))),
+      exists(db.select(one).from(checkoutConsentCaptures).where(and(eq(checkoutConsentCaptures.tenantId, tenantId),
+        like(checkoutConsentCaptures.id, 'stripe:%')))),
+      live ? exists(db.select(one).from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenantId))) : sql`false`,
+      live ? exists(db.select(one).from(memberEvents).where(and(eq(memberEvents.tenantId, tenantId),
+        eq(memberEvents.type, 'subscription-adopted')))) : sql`false`,
+    )}`,
+  }).from(tenants).where(eq(tenants.id, tenantId));
+  return row?.present !== false;
+};
+
+export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWaitMs?: number } = {}): WorkspacePaymentSourceRepository => {
+  const waitMs = lockWaitMs(options.lockWaitMs);
+  return {
+    read: (tenantId) => db.transaction(async (tx) => {
+      const [workspace] = await tx.select({ id: organizations.id, slug: organizations.slug, name: organizations.name })
+        .from(tenants).innerJoin(organizations, eq(organizations.id, tenants.organizationId)).where(eq(tenants.id, tenantId));
+      const organizationId = workspace?.id ?? null;
+      return {
+        organization: workspace ?? null,
+        modes: { live: await readMode(tx, tenantId, organizationId, 'live'), test: await readMode(tx, tenantId, organizationId, 'test') },
+      };
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' }),
+    change: (tenantId, input) => db.transaction(async (tx) => {
+      const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
+      const linked = read?.organizationId ?? null;
+      if (input.actor.side === 'organization' && (linked === null || linked !== input.organizationId)) return { status: 'not_in_organization' } as const;
+      if (linked !== input.organizationId) return { status: 'configuration_changed' } as const;
+      if (linked !== null) {
+        if (!await lockOrganizationStripeSlot(tx, linked, input.mode, waitMs)) return { status: 'configuration_changed' } as const;
+        const [organization] = await tx.select({ status: organizations.status }).from(organizations)
+          .where(eq(organizations.id, linked)).for('no key update');
+        if (input.actor.side === 'organization') {
+          if (organization?.status === 'suspended') return { status: 'organization_suspended' } as const;
+          if (!await holdsOrganizationOwnership(tx, linked, input.actor.userId)) return { status: 'organization_owner_required' } as const;
+        }
+      }
+      const [workspace] = await tx.select({ organizationId: tenants.organizationId }).from(tenants)
+        .where(eq(tenants.id, tenantId)).for('no key update');
+      if (workspace === undefined || workspace.organizationId !== linked) return { status: 'configuration_changed' } as const;
+      if (input.actor.side === 'workspace' && !await holdsDirectOwnerGrant(tx, tenantId, input.actor.userId)) {
+        return { status: 'workspace_owner_required' } as const;
+      }
+      const current = await readMode(tx, tenantId, linked, input.mode);
+      if (current.source === input.source) return { status: 'unchanged' } as const;
+      if (linked === null || !sameEvidence(current.evidence, input.expected)) return { status: 'configuration_changed' } as const;
+      if (input.source === 'organization') {
+        if (!input.sameAccountProven) {
+          if (current.evidence.workspaceKey !== null) return { status: 'provider_account_mismatch' } as const;
+          if (await providerObjectsPresent(tx, tenantId, input.mode)) return { status: 'provider_objects_present' } as const;
+        }
+        await tx.insert(tenantConfigSources).values({
+          tenantId, configGroup: paymentGroupOfStripeMode(input.mode), source: 'organization',
+          updatedAt: input.organizationAudit.at, updatedByUserId: input.actor.userId,
+        });
+      } else {
+        if (!input.sameAccountProven) return { status: 'provider_account_mismatch' } as const;
+        await tx.delete(tenantConfigSources).where(sourceRow(tenantId, input.mode));
+      }
+      await tx.insert(organizationAuditEvents).values({ ...input.organizationAudit, organizationId: linked });
+      await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId });
+      return { status: 'changed' } as const;
+    }, { isolationLevel: 'read committed' }),
+  };
+};

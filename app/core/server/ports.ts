@@ -1,5 +1,6 @@
 import type {
   OrganizationStripeEndpoint,
+  PaymentSourceChoice,
   StorageListInput,
   StorageListPage,
   StorageReferenceInventory,
@@ -1264,6 +1265,12 @@ export interface PaymentProvider {
   }): Promise<Result<{ webhookEndpointId: string; webhookSecret: string; apiVersion: string }, AppError>>;
   checkOrganizationWebhookEndpoint?(input: {
     organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ accessible: boolean }, AppError>>;
+  checkWorkspaceWebhookEndpoint?(input: {
+    tenantId: string;
     restrictedKey: string;
     mode: StripeMode;
     webhookEndpointId: string;
@@ -3003,6 +3010,62 @@ export type PaymentSource = { source: 'workspace' } | OrganizationPaymentConfig;
 
 export interface PaymentSourceReader {
   read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
+}
+
+export interface StoredSecretEnvelope {
+  ciphertext: string;
+  iv: string;
+  authTag: string;
+}
+
+/** The stored rows a same-account proof and a fresh-workspace decision rely on, compared again inside the switch transaction. */
+export interface WorkspacePaymentEvidence {
+  organizationKey: StoredSecretEnvelope | null;
+  organizationEndpoint: (StoredSecretEnvelope & { endpointId: string }) | null;
+  workspaceKey: StoredSecretEnvelope | null;
+  workspaceWebhookSecret: StoredSecretEnvelope | null;
+  workspaceEndpointId: StoredSecretEnvelope | null;
+}
+
+export interface WorkspacePaymentModeSnapshot {
+  source: PaymentSourceChoice;
+  organizationEndpointReadable: boolean;
+  evidence: WorkspacePaymentEvidence;
+}
+
+export interface WorkspacePaymentSnapshot {
+  organization: { id: string; slug: string; name: string } | null;
+  modes: Readonly<Record<StripeMode, WorkspacePaymentModeSnapshot>>;
+}
+
+export type WorkspacePaymentSourceRefusal =
+  | { status: 'configuration_changed' }
+  | { status: 'not_in_organization' }
+  | { status: 'organization_owner_required' }
+  | { status: 'workspace_owner_required' }
+  | { status: 'provider_objects_present' }
+  | { status: 'provider_account_mismatch' }
+  | OrganizationSuspended;
+
+export interface WorkspacePaymentSourceChange {
+  organizationId: string | null;
+  mode: StripeMode;
+  source: PaymentSourceChoice;
+  actor: { side: 'organization' | 'workspace'; userId: string };
+  expected: WorkspacePaymentEvidence;
+  sameAccountProven: boolean;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId'>;
+}
+
+/**
+ * `read` returns both modes from one snapshot. `change` makes no provider call: it re-reads the link, takes the
+ * organization payment slot lock, then the organization row and the workspace row, rechecks authority and the
+ * expected evidence, decides, and writes the source row with both audit rows in the same transaction.
+ */
+export interface WorkspacePaymentSourceRepository {
+  read(tenantId: string): Promise<WorkspacePaymentSnapshot>;
+  change(tenantId: string, input: WorkspacePaymentSourceChange): Promise<{ status: 'changed' } | { status: 'unchanged' } | WorkspacePaymentSourceRefusal>;
 }
 
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;

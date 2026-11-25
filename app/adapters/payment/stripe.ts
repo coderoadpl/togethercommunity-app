@@ -476,7 +476,7 @@ const REFUND_PROBE_CHECK = { resource: 'Charges and Refunds', permission: 'write
 const refundProbePermissionMissing = (failure: { code?: string | undefined; message?: string | undefined }): boolean =>
   failure.code === 'more_permissions_required' || stripePermissionMissing({ code: failure.code, message: failure.message });
 
-const organizationEndpointMissing = (cause: unknown): boolean =>
+const webhookEndpointMissing = (cause: unknown): boolean =>
   cause instanceof Stripe.errors.StripeInvalidRequestError && cause.statusCode === 404 && cause.code === 'resource_missing';
 
 const probeRefundPermission = async (client: Stripe, metadata: Record<string, string>): Promise<StripePermissionCheck> => {
@@ -677,9 +677,21 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
         return ok({ accessible: organizationEndpointMatches(endpoint, input) });
       } catch (cause) {
-        return organizationEndpointMissing(cause)
+        return webhookEndpointMissing(cause)
           ? ok({ accessible: false })
           : err(validation('Stripe rejected organization webhook proof'));
+      }
+    },
+    checkWorkspaceWebhookEndpoint: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      try {
+        const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
+        return ok({ accessible: endpoint.id === input.webhookEndpointId && endpoint.metadata.tenantId === input.tenantId
+          && endpoint.metadata.organizationId === undefined && endpoint.livemode === (input.mode === 'live') });
+      } catch (cause) {
+        return webhookEndpointMissing(cause)
+          ? ok({ accessible: false })
+          : err(validation('Stripe rejected workspace webhook proof'));
       }
     },
     deleteOrganizationWebhookEndpoint: async (input) => {
@@ -689,7 +701,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         endpoint = await webhookEndpoints.retrieve(input.webhookEndpointId);
       } catch (cause) {
-        return organizationEndpointMissing(cause)
+        return webhookEndpointMissing(cause)
           ? ok({ deleted: true, absent: true })
           : err(validation('Stripe rejected organization webhook cleanup'));
       }
@@ -698,7 +710,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await webhookEndpoints.del(input.webhookEndpointId);
         return ok({ deleted: true });
       } catch (cause) {
-        return organizationEndpointMissing(cause) ? ok({ deleted: true }) : err(validation('Stripe rejected organization webhook cleanup'));
+        return webhookEndpointMissing(cause) ? ok({ deleted: true }) : err(validation('Stripe rejected organization webhook cleanup'));
       }
     },
     listOrganizationWebhookEndpoints: async (input) => {

@@ -13,6 +13,7 @@ export const CAPABILITIES = [
   'tenant:secret:read',
   'tenant:secret:write',
   'tenant:organization:unlink',
+  'tenant:config-source:write',
   'tenant:onboarding:read',
   'tenant:onboarding:write',
   'terms:accept',
@@ -178,6 +179,7 @@ const VERIFIED_EMAIL_CAPABILITIES: readonly Capability[] = [
   'platform:data:reset',
   'proposal:decide',
   'order:refund',
+  'tenant:config-source:write',
 ];
 
 export const requiresVerifiedEmail = (capability: Capability): boolean =>
@@ -296,6 +298,7 @@ const ownerOnlyCapabilities = [
   'tenant:settings:write',
   'tenant:secret:write',
   'tenant:organization:unlink',
+  'tenant:config-source:write',
   'api-key:write',
   'integration:test',
   'proposal:read',

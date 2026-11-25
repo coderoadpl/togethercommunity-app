@@ -321,14 +321,14 @@ const lockWorkspace = async (tx: Db, tenantId: string) => {
   return { organizationId, workspace: organizationWorkspaceSchema.parse(workspace) };
 };
 
-const holdsDirectOwnerGrant = async (tx: Db, tenantId: string, userId: string) => (await tx.select({ id: tenantAdmins.id })
+export const holdsDirectOwnerGrant = async (tx: Db, tenantId: string, userId: string) => (await tx.select({ id: tenantAdmins.id })
   .from(tenantAdmins).where(and(
     eq(tenantAdmins.tenantId, tenantId),
     eq(tenantAdmins.userId, userId),
     eq(tenantAdmins.role, 'owner'),
   )).for('share')).length === 1;
 
-const holdsOrganizationOwnership = async (tx: Db, organizationId: string, userId: string) => (await tx
+export const holdsOrganizationOwnership = async (tx: Db, organizationId: string, userId: string) => (await tx
   .select({ id: organizationMembers.id }).from(organizationMembers).where(and(
     eq(organizationMembers.organizationId, organizationId),
     eq(organizationMembers.userId, userId),

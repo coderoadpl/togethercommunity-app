@@ -61,6 +61,7 @@ export * from './checkout-appearance.js';
 export * from './tenant-creation.js';
 export * from './organization.js';
 export * from './organization-stripe.js';
+export * from './workspace-payment-source.js';
 export * from './support.js';
 export * from './consent.js';
 export * from './tenant-secret.js';

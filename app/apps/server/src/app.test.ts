@@ -149,7 +149,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
-import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import { unlinkedWorkspacePaymentSources, withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -255,6 +255,7 @@ const deps = (input: {
   const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
+    workspacePaymentSources: unlinkedWorkspacePaymentSources,
     telemetry: { recordAppError: vi.fn() },
     auth: {
       handler: async () => new Response(null, { status: 404 }),

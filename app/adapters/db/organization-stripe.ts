@@ -20,15 +20,17 @@ const keyScope = (organizationId: string, mode: StripeMode) => and(
 );
 
 const readMode = async (db: Db, organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState> => {
-  const [key] = await db.select().from(organizationSecrets).where(keyScope(organizationId, mode));
-  const [endpoint] = await db.select().from(organizationStripeEndpoints).where(endpointScope(organizationId, mode));
+  const [configuration] = await db.select({ key: organizationSecrets, endpoint: organizationStripeEndpoints }).from(organizations)
+    .leftJoin(organizationSecrets, and(eq(organizationSecrets.organizationId, organizations.id), eq(organizationSecrets.key, keyFor(mode))))
+    .leftJoin(organizationStripeEndpoints, and(eq(organizationStripeEndpoints.organizationId, organizations.id), eq(organizationStripeEndpoints.mode, mode)))
+    .where(eq(organizations.id, organizationId));
   const inheriting = await db.select({ tenantId: tenantConfigSources.tenantId }).from(tenantConfigSources)
     .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
     .where(and(eq(tenants.organizationId, organizationId), eq(tenantConfigSources.configGroup, `payments_${mode}`),
       eq(tenantConfigSources.source, 'organization'))).limit(1);
   return {
-    key: key === undefined ? null : organizationSecretSchema.parse(key),
-    endpoint: endpoint === undefined ? null : organizationStripeEndpointSchema.parse(endpoint),
+    key: configuration?.key == null ? null : organizationSecretSchema.parse(configuration.key),
+    endpoint: configuration?.endpoint == null ? null : organizationStripeEndpointSchema.parse(configuration.endpoint),
     inherited: inheriting.length > 0,
   };
 };

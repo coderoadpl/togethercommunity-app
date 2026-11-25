@@ -518,7 +518,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -539,7 +539,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       headers,
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
-      ...(!refuseRedirects && headers[SCHEDULER_OPERATOR_SECRET_HEADER] === undefined
+      ...(!refuseRedirects && raw?.redactResponseErrors !== true && headers[SCHEDULER_OPERATOR_SECRET_HEADER] === undefined
         ? {}
         : { redirect: 'error' as const }),
       signal: signal ?? null,
@@ -580,7 +580,9 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   if (!envelope.success) {
     return err(internal(`Response from ${path} does not match the contract envelope`));
   }
-  if (!envelope.data.ok) return err(failedAt('server', envelope.data.error));
+  if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
+    ? { code: envelope.data.error.code, message: 'Request failed' }
+    : envelope.data.error));
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
@@ -690,15 +692,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
   configureOrganizationStripe: (input: { organizationId: string } & OrganizationStripeConfigureInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationStripeConfigure.method,
       API_ROUTES.organizationStripeConfigure.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
-      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { redactErrors: true }),
+      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { headers: {}, redactErrors: true, redactResponseErrors: true }),
   getOrganizationStripeStatus: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationStripeStatus.method,
       API_ROUTES.organizationStripeStatus.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
-      organizationStripeStatusSchema, undefined, signal, { redactErrors: true }),
+      organizationStripeStatusSchema, undefined, signal, { headers: {}, redactErrors: true, redactResponseErrors: true }),
   removeOrganizationStripeMode: (input: { organizationId: string; mode: StripeMode }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationStripeRemove.method,
       API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
-      organizationStripeRemoveOutputSchema, undefined, signal, { redactErrors: true }),
+      organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactErrors: true, redactResponseErrors: true }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),

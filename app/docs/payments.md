@@ -555,6 +555,48 @@ not mark fulfillment complete; a later delivery can process after checkout has
 created the subscription. Checkout completion remains responsible for the initial
 order and enrollment.
 
+## Organization Stripe configuration
+
+An organization owner can configure one Stripe endpoint per organization and
+mode through `org stripe configure` or
+`POST /api/organizations/:organizationId/stripe`. The restricted key is checked
+for the selected mode and probed before registration. The destination uses the
+origin of `APP_BASE_URL`, not a workspace host:
+`/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
+Registration uses the workspace flow's event list and pinned API version.
+It does not remove workspace endpoints.
+
+The organization key is encrypted in `organization_secrets` under
+`stripe.restrictedKey` or `stripe.testRestrictedKey`. The endpoint id and
+API version are stored in `organization_stripe_endpoints`, alongside the
+encrypted signing secret. A rotation keeps the previous encrypted secret
+with an expiry 24 hours after the new configuration timestamp. Saving the key,
+endpoint and `stripe.credential_configured` audit row is one transaction. The
+audit records only the mode, masked key preview and whether this is a rotation.
+The transaction locks the organization and rechecks ownership, suspension,
+the endpoint snapshot and inheritance. A concurrent configuration change
+returns `conflict`; a registration that cannot be saved is cleaned up.
+
+While a linked workspace inherits the mode, the submitted key must retrieve
+the currently stored endpoint before rotation. Without an inheriting workspace,
+that same-account check is not required. After commit, the flow attempts to
+remove the old endpoint with its old key. A failed old-endpoint cleanup does
+not undo the stored new configuration. Avoid rotating while a paid event is
+awaiting fulfillment; the previous secret does not preserve the old endpoint.
+
+`GET /api/organizations/:organizationId/stripe` is readable by organization
+owners and admins and returns masked status for both modes. Only owners may
+call `DELETE /api/organizations/:organizationId/stripe/:mode`. Removal locks
+the organization, refuses while any linked workspace inherits the selected
+mode, removes the endpoint at the provider, then deletes that mode's stored
+rows and writes `secret.deleted`. The other mode and every workspace's own
+credentials remain unchanged. Suspended organizations keep reads but refuse
+both writes. All three routes require a session, never a key.
+
+Configuration storage does not yet enable organization webhook delivery or
+payment readiness. The organization payment reader still reports
+`webhookReady: false`; no command here writes a workspace source row.
+
 ## Workspaces linked to an organization
 
 A workspace linked to an organization takes the payment configuration of a mode
@@ -583,8 +625,8 @@ checklist, the operator readiness answer and the masked list come from the one
 list of rows that answer loaded.
 
 **Organization source**: the payment provider would use the organization's key
-for that mode, but no organization webhook endpoint exists yet, so no checkout
-can be started for the mode. Checkout, the public payment configuration, the
+for that mode, but organization webhook delivery and its readiness lookup are
+not enabled yet, so no checkout can be started for the mode. Checkout, the public payment configuration, the
 onboarding step and the setup checklist report the mode as not configured, also
 when the workspace still holds its own key and signing secret. Operator
 readiness does not count the inherited slot; when only one group is inherited

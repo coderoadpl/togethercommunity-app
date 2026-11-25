@@ -570,6 +570,31 @@ holds an `organization:*` capability.
   removing or demoting an organization member, a direct owner of each linked
   workspace should review those settings.
 
+## Organization Stripe credentials
+
+The organization's Stripe configuration routes require a member's session;
+application, tenant and shop management keys do not authorize them. The
+`organization:secret:write` capability grants configuration and removal only
+to organization owners. `organization:secret:read` grants masked status to
+owners and admins. Suspension blocks writes without blocking reads. Each
+write locks the organization and rechecks the actor's owner membership and
+the organization's status inside its database transaction.
+
+Keys use the existing organization secret keys and encryption envelope.
+Endpoint signing secrets use that envelope in a separate table, with one
+organization-and-mode slot and an expiring previous-secret envelope. Responses
+expose only a masked key preview, endpoint presence, API version and timestamp.
+Neither a signing secret nor an endpoint id is part of the wire view, logs or
+audit. `stripe.credential_configured` records the mode, masked preview and
+rotation flag; removal uses the existing `secret.deleted` kind.
+
+Rotation requires a same-account proof while any linked workspace inherits
+the mode, and the transaction checks both the endpoint snapshot and inheritance
+again. Removal is refused for an inherited mode. These operations do not write
+workspace secrets, select a source, or change workspace webhook verification.
+See [payments](payments.md#organization-stripe-configuration) for configuration
+and the current delivery boundary.
+
 ## Tenant API keys
 
 The `report:read` scope grants only the `report:read` capability through the

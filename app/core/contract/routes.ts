@@ -2825,6 +2825,9 @@ export const API_PATHS = {
   organizationWorkspaceUnlink: API_ROUTES.organizationWorkspaceUnlink.path,
   organizationWorkspaceSources: API_ROUTES.organizationWorkspaceSources.path,
   tenantOrganizationUnlink: API_ROUTES.tenantOrganizationUnlink.path,
+  organizationStripeConfigure: API_ROUTES.organizationStripeConfigure.path,
+  organizationStripeStatus: API_ROUTES.organizationStripeStatus.path,
+  organizationStripeRemove: API_ROUTES.organizationStripeRemove.path,
   organizationSecrets: API_ROUTES.organizationSecrets.path,
   organizationSecretDelete: API_ROUTES.organizationSecretDelete.path,
 } as const;

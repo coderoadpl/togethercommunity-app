@@ -484,12 +484,37 @@ pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
 The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-It refuses the Stripe keys and the telemetry connection, and no command or
-route stores an organization's Stripe key yet; webhook secrets, endpoint ids,
+It refuses the Stripe keys and the telemetry connection. Stripe keys use the
+dedicated organization flow below; workspace webhook secrets and endpoint ids,
 storage, video and Meta conversions credentials stay per workspace. Each
-refusal is a `validation` error.
+generic-setter refusal is a `validation` error.
 Deleting a secret is a `conflict` while a workspace of the organization takes
 that key's group from the organization. Each change is recorded as `secret.set`
 or `secret.deleted` with the key name and its configuration group, never any
 character of the value. A masked preview shows the last four characters only
 for a value of at least twelve characters; a shorter value shows only the mask.
+
+### Organization Stripe configuration
+
+```bash
+pnpm --silent run cli --json org stripe configure --org holding --mode live --value-env ORG_STRIPE_KEY
+pnpm --silent run cli --json org stripe configure --org holding --mode test < stripe-test-key.txt
+pnpm --silent run cli --json org stripe status --org holding
+pnpm --silent run cli --json org stripe remove --org holding --mode test
+```
+
+These commands require a session, never an API key. Only an organization owner
+can configure or remove a mode; owners and admins can read status. Suspension
+refuses writes but keeps status readable. Both write commands require an
+explicit `--mode live|test`; configuration reads the restricted key from the
+named environment variable or stdin, never from an argument. Status returns
+`modes`, each with `mode`, `maskedKeyPreview`, `endpointConfigured`, `apiVersion`
+and `updatedAt`; configuration returns that view for the selected mode.
+Neither response includes the key, signing secret or endpoint id.
+
+Configuration probes the submitted key before registration. A rotation while a
+workspace inherits the mode requires access to the stored endpoint with the
+new key; otherwise it returns `conflict`. Removal also returns `conflict` while
+any linked workspace inherits that mode. Configuration never selects a payment
+source for a workspace. See [organization payment configuration](payments.md#organization-stripe-configuration)
+for storage, rotation and the current delivery boundary.

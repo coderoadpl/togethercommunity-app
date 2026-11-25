@@ -34,7 +34,7 @@ The staging use-cases of `key-download-files.ts` authorize through the same-file
 
 The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.
 
-Closed capability count: 145. Route rows: 571. Exported `Ctx` use-case rows: 426.
+Closed capability count: 145. Route rows: 574. Exported `Ctx` use-case rows: 429.
 
 ## Human-readable diff
 
@@ -365,6 +365,9 @@ no changes
 | `POST /api/organizations/:organizationId/workspaces/unlink` | organization:workspace:link | organization-owner | organization-owner | yes | identity middleware + use-case guard |
 | `POST /api/tenant/organization/unlink` | tenant:organization:unlink | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/organizations/:organizationId/workspaces/:tenantId/sources` | organization:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | identity middleware + use-case guard |
+| `POST /api/organizations/:organizationId/stripe` | organization:secret:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
+| `GET /api/organizations/:organizationId/stripe` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | identity middleware + use-case guard |
+| `DELETE /api/organizations/:organizationId/stripe/:mode` | organization:secret:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
 | `POST /api/marketing/consent-definitions` | marketing:consent-definition:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/consent-definitions/:id` | marketing:consent-definition:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/consent-definitions/update` | marketing:consent-definition:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -924,6 +927,9 @@ no changes
 | `organization-secrets.ts#listOrganizationSecrets` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organization-secrets.ts organization authorization call |
 | `organization-secrets.ts#setOrganizationSecret` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-secrets.ts organization authorization call |
 | `organization-secrets.ts#deleteOrganizationSecret` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-secrets.ts organization authorization call |
+| `organization-stripe.ts#getOrganizationStripeStatus` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organization-stripe.ts organization authorization call |
+| `organization-stripe.ts#configureOrganizationStripe` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-stripe.ts organization authorization call |
+| `organization-stripe.ts#removeOrganizationStripeMode` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-stripe.ts organization authorization call |
 | `organization-workspaces.ts#listOrganizationWorkspaces` | organization:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organization-workspaces.ts organization authorization call |
 | `organization-workspaces.ts#linkOrganizationWorkspace` | organization:workspace:link | organization-owner | organization-owner | yes | core/server/usecases/organization-workspaces.ts organization authorization call |
 | `organization-workspaces.ts#unlinkOrganizationWorkspace` | organization:workspace:link | organization-owner | organization-owner | yes | core/server/usecases/organization-workspaces.ts organization authorization call |
@@ -1053,14 +1059,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 
 | Kind | Location | Expression |
 |---|---|---|
-| api-key | `apps/server/src/internal-app.ts:34` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:219` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1321` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1323` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1345` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1359` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1890` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1890` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:35` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:220` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1322` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1324` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1346` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1360` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1892` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1892` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:45` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |

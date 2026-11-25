@@ -25,13 +25,13 @@ const harness = () => {
   const state = (org: string, mode: StripeMode) => states.get(`${org}:${mode}`) ?? { key: null, endpoint: null, inherited: false };
   const repository: OrganizationStripeRepository = {
     readMode: vi.fn(async (org, mode) => state(org, mode)),
-    configure: vi.fn(async (org, config) => {
+    configure: vi.fn<OrganizationStripeRepository['configure']>(async (org, config) => {
       const previous = state(org, config.mode);
       states.set(`${org}:${config.mode}`, { key: { ...config.key, organizationId: org }, endpoint: config.endpoint, inherited: previous.inherited });
       audit.push(config.audit);
       return { status: 'configured' };
     }),
-    remove: vi.fn(async (org, config) => {
+    remove: vi.fn<OrganizationStripeRepository['remove']>(async (org, config) => {
       const current = state(org, config.mode);
       if (current.inherited) return { status: 'config_inherited' };
       const result = await config.removeEndpoint(current);

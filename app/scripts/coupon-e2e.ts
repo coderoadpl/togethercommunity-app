@@ -7,7 +7,9 @@ import { chromium, type Browser } from 'playwright-core';
 
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 
+import { prepareCartCheckout, runCartCheckout } from './checkout-cart-e2e.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
+import { restrictBrowserToLocalRequests } from './purchase-welcome-e2e.js';
 import {
   bootServer,
   ephemeralPort,
@@ -76,6 +78,7 @@ try {
   console.log('coupon-e2e: preparing isolated database...');
   await setupDatabase(baseDatabaseUrl);
   await migrateAndSeed(e2eDatabaseUrl);
+  await prepareCartCheckout(e2eDatabaseUrl);
   console.log('coupon-e2e: building the web SPA...');
   await buildWeb();
   const port = await ephemeralPort();
@@ -99,6 +102,7 @@ try {
       : { channel: 'chrome', headless: true },
   );
   const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
   await context.addInitScript(() => {
     window.localStorage.setItem('together-language', 'en');
   });
@@ -159,6 +163,8 @@ try {
     (await page.getByTestId('checkout-coupon-final').textContent())?.includes('159.20') === true,
     'coupon query parameter did not auto-apply',
   );
+
+  await runCartCheckout(page, webBaseUrl, e2eDatabaseUrl);
 
   console.log(`\ncoupon-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 } catch (error) {

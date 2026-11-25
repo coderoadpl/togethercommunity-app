@@ -1,49 +1,89 @@
-import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
+import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
+import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
+import { createTenantSecretRepository } from '#adapters/db/repositories.js';
+import * as schema from '#adapters/db/schema.js';
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { ok } from '#core/domain/index.js';
 import type { OrganizationCtx } from '#core/server/context.js';
 import type { PaymentProvider } from '#core/server/ports.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 
-import { createSecretCrypto } from '../crypto/secret-crypto.js';
-import { createOrganizationStripeRepository } from './organization-stripe.js';
-import { createTenantSecretRepository } from './repositories.js';
-import * as schema from './schema.js';
-import { createTestDatabase } from './test-database-name.js';
+// Literal copies of what the production release (779b7198) parses when it reads organization secret and audit rows; importing the current schemas would prove nothing.
+const previousRelease = (() => {
+  const organizationAuditEventKindSchema = z.enum([
+    'organization.created',
+    'organization.updated',
+    'member.added',
+    'member.role_changed',
+    'member.removed',
+    'workspace.created',
+    'workspace.linked',
+    'workspace.unlinked',
+    'config_source.changed',
+    'secret.set',
+    'secret.deleted',
+    'stripe.credential_configured',
+    'invoicing.series_cutover',
+    'api_key.created',
+    'api_key.revoked',
+  ]);
+  const auditDataValueSchema = z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(z.string()),
+  ]);
+  const organizationAuditEventSchema = z.object({
+    id: z.string().min(1),
+    organizationId: z.string().min(1),
+    kind: organizationAuditEventKindSchema,
+    actorUserId: z.string().min(1),
+    actorEmail: z.string().min(1),
+    actorKeyId: z.string().min(1).nullable(),
+    subjectTenantId: z.string().min(1).nullable(),
+    subjectUserId: z.string().min(1).nullable(),
+    data: z.record(z.string(), auditDataValueSchema),
+    at: z.string().datetime(),
+  });
+  const organizationSecretKeySchema = z.enum([
+    'stripe.restrictedKey',
+    'stripe.testRestrictedKey',
+    'ifirma.invoiceApiKey',
+    'ifirma.username',
+    'ksef.token',
+    'ksef.contextNip',
+    'ksef.test.token',
+    'ksef.test.contextNip',
+    'ses.accessKeyId',
+    'ses.secretAccessKey',
+    'ses.region',
+    'smtp.host',
+    'smtp.port',
+    'smtp.user',
+    'smtp.password',
+    'smtp.secure',
+    'resend.apiKey',
+    'shipx.organizationId',
+    'shipx.token',
+    'telemetry.mongodb',
+  ]);
+  const organizationSecretSchema = z.object({
+    id: z.string().min(1),
+    organizationId: z.string().min(1),
+    key: organizationSecretKeySchema,
+    ciphertext: z.string(),
+    iv: z.string(),
+    authTag: z.string(),
+    maskedPreview: z.string(),
+    updatedAt: z.string().datetime(),
+  });
+  return { organizationAuditEventSchema, organizationSecretSchema };
+})();
 
-const production779b7198SecretKeys = [
-  'stripe.restrictedKey', 'stripe.testRestrictedKey', 'ifirma.invoiceApiKey', 'ifirma.username',
-  'ksef.token', 'ksef.contextNip', 'ksef.test.token', 'ksef.test.contextNip', 'ses.accessKeyId',
-  'ses.secretAccessKey', 'ses.region', 'smtp.host', 'smtp.port', 'smtp.user', 'smtp.password',
-  'smtp.secure', 'resend.apiKey', 'shipx.organizationId', 'shipx.token', 'telemetry.mongodb',
-] as const;
-const production779b7198AuditKinds = [
-  'organization.created', 'organization.updated', 'member.added', 'member.role_changed', 'member.removed',
-  'workspace.created', 'workspace.linked', 'workspace.unlinked', 'config_source.changed', 'secret.set', 'secret.deleted',
-  'stripe.credential_configured', 'invoicing.series_cutover', 'api_key.created', 'api_key.revoked',
-] as const;
-
-const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const text = (value: unknown): value is string => typeof value === 'string';
-const nonEmpty = (value: unknown): boolean => text(value) && value.length > 0;
-const nullableId = (value: unknown): boolean => value === null || nonEmpty(value);
-const listed = (values: readonly string[], value: unknown): boolean => values.some((item) => item === value);
-const utcDateTime = (value: unknown): boolean => {
-  if (!text(value) || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?Z$/.test(value)) return false;
-  const time = new Date(value);
-  return Number.isFinite(time.getTime()) && time.toISOString().slice(0, 10) === value.slice(0, 10);
-};
-const auditValue = (value: unknown): boolean => value === null || text(value) || typeof value === 'boolean' ||
-  (typeof value === 'number' && !Number.isNaN(value)) || (Array.isArray(value) && value.every(text));
-
-const production779b7198SecretParses = (row: unknown): boolean => record(row) && nonEmpty(row['id']) && nonEmpty(row['organizationId']) &&
-  listed(production779b7198SecretKeys, row['key']) && [row['ciphertext'], row['iv'], row['authTag'], row['maskedPreview']].every(text) &&
-  utcDateTime(row['updatedAt']);
-const production779b7198AuditParses = (row: unknown): boolean => record(row) && nonEmpty(row['id']) && nonEmpty(row['organizationId']) &&
-  listed(production779b7198AuditKinds, row['kind']) && nonEmpty(row['actorUserId']) && nonEmpty(row['actorEmail']) &&
-  [row['actorKeyId'], row['subjectTenantId'], row['subjectUserId']].every(nullableId) &&
-  record(row['data']) && Object.values(row['data']).every(auditValue) && utcDateTime(row['at']);
 const at = '2026-11-25T12:00:00.000Z';
 const crypto = createSecretCrypto(Buffer.alloc(32, 26).toString('base64'));
 
@@ -57,7 +97,17 @@ describe('organization Stripe rollback to production 779b7198', () => {
   });
   afterAll(async () => { await database?.close(); });
 
-  it('produces compatible organization secret and audit rows without storing workspace payment credentials', async () => {
+  it('rejects a row the previous release cannot read, so the comparison below can fail', () => {
+    expect(previousRelease.organizationSecretSchema.safeParse({
+      id: 'secret', organizationId: 'org-1', key: 'stripe.webhookSecret', ciphertext: '', iv: '', authTag: '', maskedPreview: '', updatedAt: at,
+    }).success).toBe(false);
+    expect(previousRelease.organizationAuditEventSchema.safeParse({
+      id: 'audit', organizationId: 'org-1', kind: 'stripe.endpoint_configured', actorUserId: 'owner', actorEmail: 'owner@example.test',
+      actorKeyId: null, subjectTenantId: null, subjectUserId: null, data: {}, at,
+    }).success).toBe(false);
+  });
+
+  it('produces organization secret and audit rows the previous release parses, without storing workspace payment credentials', async () => {
     let next = 0;
     const payment: PaymentProvider = {
       probeOrganizationStripePermissions: async () => ok([{ resource: 'Webhook Endpoints', permission: 'write', status: 'ok' }]),
@@ -77,16 +127,16 @@ describe('organization Stripe rollback to production 779b7198', () => {
       await db.insert(schema.tenantConfigSources).values({ tenantId: 'acme', configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
     }
     expect(await db.select().from(schema.organizationStripeEndpoints)).toHaveLength(2);
-    const secrets = await db.select().from(schema.organizationSecrets).where(eq(schema.organizationSecrets.organizationId, 'org-1'));
-    const orgAudits = () => db.select().from(schema.organizationAuditEvents).where(eq(schema.organizationAuditEvents.organizationId, 'org-1'));
+    const secrets = (await db.select().from(schema.organizationSecrets)).filter((row) => row.organizationId === 'org-1');
+    const orgAudits = async () => (await db.select().from(schema.organizationAuditEvents)).filter((row) => row.organizationId === 'org-1');
     const audits = await orgAudits();
     expect(secrets).toHaveLength(2);
     expect(audits).toHaveLength(2);
-    for (const row of secrets) expect(production779b7198SecretParses(row)).toBe(true);
-    for (const row of audits) expect(production779b7198AuditParses(row)).toBe(true);
+    for (const row of secrets) expect(previousRelease.organizationSecretSchema.safeParse(row).success).toBe(true);
+    for (const row of audits) expect(previousRelease.organizationAuditEventSchema.safeParse(row).success).toBe(true);
     expect(secrets.map((row) => row.key).sort()).toEqual(['stripe.restrictedKey', 'stripe.testRestrictedKey']);
     expect(audits.every((row) => row.kind === 'stripe.credential_configured')).toBe(true);
-    const sources = await db.select().from(schema.tenantConfigSources).where(eq(schema.tenantConfigSources.tenantId, 'acme'));
+    const sources = (await db.select().from(schema.tenantConfigSources)).filter((row) => row.tenantId === 'acme');
     expect(sources).toHaveLength(2);
     const tenantSecrets = createTenantSecretRepository(db);
     for (const { tenantId, source, configGroup } of sources) {
@@ -95,11 +145,11 @@ describe('organization Stripe rollback to production 779b7198', () => {
       for (const key of keys) expect(await tenantSecrets.findByKey(tenantId, key)).toBeNull();
     }
 
-    await db.delete(schema.tenantConfigSources).where(and(eq(schema.tenantConfigSources.tenantId, 'acme'), eq(schema.tenantConfigSources.configGroup, 'payments_test')));
+    await db.delete(schema.tenantConfigSources);
     expect(await removeOrganizationStripeMode(ctx, { organizationId: 'org-1', mode: 'test' }, deps)).toEqual(ok({ removed: true }));
     const deletions = (await orgAudits()).filter((row) => row.kind === 'secret.deleted');
     expect(deletions).toHaveLength(1);
-    expect(production779b7198AuditParses(deletions[0])).toBe(true);
+    expect(previousRelease.organizationAuditEventSchema.safeParse(deletions[0]).success).toBe(true);
     expect(deletions[0]?.data).toEqual({ key: 'stripe.testRestrictedKey', group: 'payments_test' });
   });
 });

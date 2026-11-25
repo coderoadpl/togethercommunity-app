@@ -24,7 +24,7 @@ describe('organization Stripe endpoint storage', () => {
   });
   afterAll(async () => { await database?.close(); });
 
-  it('stores one encrypted endpoint per organization and mode with the tenant secret envelope', async () => {
+  it('keeps one endpoint row per organization and mode and round-trips an envelope written into it', async () => {
     const plaintext = 'whsec_current_endpoint_storage_fixture';
     const values = [stored('organization-a', 'live'), stored('organization-a', 'test', plaintext), stored('organization-b', 'live')];
     await database.db.insert(organizationStripeEndpoints).values(values);
@@ -38,7 +38,7 @@ describe('organization Stripe endpoint storage', () => {
     await expect(database.db.insert(organizationStripeEndpoints).values(stored('organization-a', 'test'))).rejects.toThrow();
   });
 
-  it('keeps a complete encrypted previous envelope and expiry together', async () => {
+  it('accepts the previous envelope columns only together and round-trips an envelope written into them', async () => {
     const plaintext = 'whsec_previous_endpoint_storage_fixture';
     const previous = crypto.encrypt(plaintext);
     const scope = and(eq(organizationStripeEndpoints.organizationId, 'organization-a'), eq(organizationStripeEndpoints.mode, 'live'));

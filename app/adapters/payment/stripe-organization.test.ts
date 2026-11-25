@@ -1,7 +1,11 @@
 import Stripe from 'stripe';
 import { describe, expect, it } from 'vitest';
 
+import { ok } from '#core/domain/index.js';
+import type { OrganizationCtx } from '#core/server/context.js';
+import type { OrganizationStripeModeState } from '#core/server/ports.js';
 import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
+import { removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 
 import { createStripePaymentProvider, STRIPE_WEBHOOK_API_VERSION, STRIPE_WEBHOOK_EVENTS } from './stripe.js';
 
@@ -34,12 +38,12 @@ const harness = (respond: (request: Request) => Response | Promise<Response>) =>
     }),
   }));
   const { configureWebhook, configureOrganizationWebhook, checkOrganizationWebhookEndpoint,
-    deleteOrganizationWebhookEndpoint, probeOrganizationStripePermissions } = provider;
+    deleteOrganizationWebhookEndpoint, probeOrganizationStripePermissions, listOrganizationWebhookEndpoints } = provider;
   if (configureWebhook === undefined || configureOrganizationWebhook === undefined ||
     checkOrganizationWebhookEndpoint === undefined || deleteOrganizationWebhookEndpoint === undefined ||
-    probeOrganizationStripePermissions === undefined) throw new Error('Stripe organization methods missing');
-  return { requests, configureWebhook, configureOrganizationWebhook, checkOrganizationWebhookEndpoint,
-    deleteOrganizationWebhookEndpoint, probeOrganizationStripePermissions };
+    probeOrganizationStripePermissions === undefined || listOrganizationWebhookEndpoints === undefined) throw new Error('Stripe organization methods missing');
+  return { provider, requests, configureWebhook, configureOrganizationWebhook, checkOrganizationWebhookEndpoint,
+    deleteOrganizationWebhookEndpoint, probeOrganizationStripePermissions, listOrganizationWebhookEndpoints };
 };
 
 describe('organization Stripe provider operations', () => {
@@ -215,5 +219,100 @@ describe('organization Stripe provider operations', () => {
     expect(marked).toHaveLength(4);
     expect(marked.every((body) => body.get('metadata[organizationId]') === organizationId && !body.has('metadata[tenantId]'))).toBe(true);
     for (const value of [restrictedKey, endpoint.secret, webhookEndpointId]) expect(JSON.stringify(result)).not.toContain(value);
+  });
+});
+
+const now = '2026-11-25T12:00:00.000Z';
+const createdMinutesBefore = (minutes: number) => Math.floor(Date.parse(now) / 1000) - minutes * 60;
+const listed = (id: string, overrides: Record<string, unknown> = {}) => ({
+  ...endpoint, id, secret: undefined, created: createdMinutesBefore(30), ...overrides,
+});
+const firstPage = [
+  listed('we_owned_first'),
+  listed('we_workspace', { metadata: { tenantId: 'tenant-a' } }),
+  listed('we_mixed', { metadata: { organizationId, tenantId: 'tenant-a' } }),
+  listed('we_other_organization', { metadata: { organizationId: 'organization-b' } }),
+  listed('we_other_mode', { livemode: true }),
+  listed('we_unmarked', { metadata: {} }),
+];
+const secondPage = [listed('we_owned_recent', { created: createdMinutesBefore(5) }), listed('we_owned_second')];
+const pagedList = (request: Request) => {
+  const startingAfter = new URL(request.url).searchParams.get('starting_after');
+  return startingAfter === null
+    ? json({ object: 'list', url: '/v1/webhook_endpoints', has_more: true, data: firstPage })
+    : json({ object: 'list', url: '/v1/webhook_endpoints', has_more: false, data: secondPage });
+};
+
+describe('organization Stripe endpoint listing', () => {
+  it('follows every page and returns only endpoints owned by this organization and mode, without a workspace id', async () => {
+    const api = harness(pagedList);
+    expect(await api.listOrganizationWebhookEndpoints(input)).toEqual({ ok: true, value: [
+      { webhookEndpointId: 'we_owned_first', createdAt: '2026-11-25T11:30:00.000Z' },
+      { webhookEndpointId: 'we_owned_recent', createdAt: '2026-11-25T11:55:00.000Z' },
+      { webhookEndpointId: 'we_owned_second', createdAt: '2026-11-25T11:30:00.000Z' },
+    ] });
+    expect(api.requests.map((request) => [request.method, new URL(request.url).pathname, new URL(request.url).searchParams.get('limit'), new URL(request.url).searchParams.get('starting_after')]))
+      .toEqual([['GET', '/v1/webhook_endpoints', '100', null], ['GET', '/v1/webhook_endpoints', '100', 'we_unmarked']]);
+    expect(api.requests.every((request) => request.headers.get('authorization') === `Bearer ${restrictedKey}`)).toBe(true);
+  });
+
+  it('fails without provider diagnostics when a page cannot be read', async () => {
+    const api = harness((request) => new URL(request.url).searchParams.get('starting_after') === null
+      ? json({ object: 'list', has_more: true, data: firstPage })
+      : json({ error: { type: 'invalid_request_error', message: `${restrictedKey} ${endpoint.secret} ${webhookEndpointId}` } }, 403));
+    const answer = await api.listOrganizationWebhookEndpoints(input);
+    expect(answer).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe rejected organization webhook listing' } });
+    for (const value of [restrictedKey, endpoint.secret, webhookEndpointId, 'we_owned_first']) expect(JSON.stringify(answer)).not.toContain(value);
+  });
+
+  it('fails when the provider announces more endpoints without a page cursor', async () => {
+    const api = harness(() => json({ object: 'list', has_more: true, data: [] }));
+    expect(await api.listOrganizationWebhookEndpoints(input)).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe organization webhook listing is incomplete' } });
+  });
+
+  it.each(['rk_live_other', 'invalid-key'])('rejects a mismatched key %s before listing', async (key) => {
+    const api = harness(() => { throw new Error('Unexpected request'); });
+    expect((await api.listOrganizationWebhookEndpoints({ ...input, restrictedKey: key })).ok).toBe(false);
+    expect(api.requests).toEqual([]);
+  });
+
+  it('deletes, after a committed removal, only aged endpoints of this organization and mode across pages', async () => {
+    const api = harness((request) => {
+      const path = new URL(request.url).pathname;
+      if (request.method === 'GET' && path === '/v1/webhook_endpoints') return pagedList(request);
+      const id = path.split('/').at(-1) ?? '';
+      const stored = [...firstPage, ...secondPage].find((candidate) => candidate.id === id);
+      if (stored === undefined) return json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404);
+      return json(request.method === 'DELETE' ? { id, object: 'webhook_endpoint', deleted: true } : stored);
+    });
+    const state: OrganizationStripeModeState = {
+      key: { id: 'secret-1', organizationId, key: 'stripe.testRestrictedKey', ciphertext: restrictedKey, iv: 'iv', authTag: 'tag', maskedPreview: '••••vate', updatedAt: now },
+      endpoint: null, inherited: false,
+    };
+    const errors: string[] = [];
+    const ctx: OrganizationCtx = {
+      identity: { userId: 'owner', email: 'owner@example.test', emailVerified: true },
+      membership: { organizationId, role: 'owner', organizationStatus: 'active' },
+    };
+    const answer = await removeOrganizationStripeMode(ctx, { organizationId, mode: 'test' }, {
+      organizationStripe: {
+        readMode: async () => state,
+        configure: async () => { throw new Error('unused'); },
+        remove: async (_org, value) => {
+          const removed = await value.removeEndpoint(state);
+          if (!removed.ok) return { status: 'provider_failed', error: removed.error };
+          state.key = null;
+          return { status: 'removed' };
+        },
+      },
+      payment: api.provider,
+      secretCrypto: { encrypt: () => { throw new Error('unused'); }, decrypt: (envelope) => ok(envelope.ciphertext) },
+      clock: { nowIso: () => now }, ids: { nextId: () => 'id-1' }, appBaseUrl: 'https://platform.example.test',
+      logger: { error: (message) => { errors.push(message); } },
+    });
+    expect(answer).toEqual({ ok: true, value: { removed: true } });
+    expect(api.requests.filter((request) => request.method === 'DELETE').map((request) => new URL(request.url).pathname))
+      .toEqual(['/v1/webhook_endpoints/we_owned_first', '/v1/webhook_endpoints/we_owned_second']);
+    expect(errors).toEqual([]);
   });
 });

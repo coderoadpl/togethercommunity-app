@@ -107,6 +107,7 @@ describe('organization Stripe HTTP routes', () => {
   });
 
   it('keeps secrets out of responses, errors, audit rows, logs and request spans', async () => {
+    exporter.reset();
     const configured = await request('owner', 'POST', path, { mode: 'live', restrictedKey: key });
     const rejected = await request('owner', 'POST', path, { mode: 'live', restrictedKey: key }, {}, {
       payment: { ...deps.payment, probeOrganizationStripePermissions: async () => { throw new Error(`${key} ${secret} ${endpoint}`); } },
@@ -114,6 +115,7 @@ describe('organization Stripe HTTP routes', () => {
     expect(configured.status).toBe(200);
     expect(rejected.status).toBeGreaterThanOrEqual(400);
     await tracer.forceFlush();
+    const earlierSpans = [...exporter.getFinishedSpans()];
     exporter.reset();
     const uncommittedEndpoint = 'we_uncommitted_private_endpoint';
     const failed = await request('owner', 'POST', path, { mode: 'live', restrictedKey: key }, {}, {
@@ -122,13 +124,14 @@ describe('organization Stripe HTTP routes', () => {
     });
     expect(failed.status).toBe(500);
     await tracer.forceFlush();
-    const span = exporter.getFinishedSpans().find((entry) => entry.name === 'POST /api/organizations/:organizationId/stripe');
+    const failureSpans = exporter.getFinishedSpans();
+    const span = failureSpans.find((entry) => entry.name === 'POST /api/organizations/:organizationId/stripe');
     expect(span?.attributes['http.response.status_code']).toBe(500);
     expect(span?.status.code).toBe(SpanStatusCode.ERROR);
     expect(span?.events.some((event) => event.name === 'exception')).toBe(true);
     const inspected = [await configured.json(), await rejected.json(), await failed.json(), logs,
       await database.db.select().from(organizationAuditEvents),
-      { attributes: span?.attributes, events: span?.events, status: span?.status },
+      [...earlierSpans, ...failureSpans].map(({ name, attributes, events, status }) => ({ name, attributes, events, status })),
     ];
     noSecrets(inspected);
     expect(JSON.stringify(inspected)).not.toContain(uncommittedEndpoint);

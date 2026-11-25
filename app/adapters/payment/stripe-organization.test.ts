@@ -97,11 +97,14 @@ describe('organization Stripe provider operations', () => {
     expect(api.requests.every((request) => request.headers.get('authorization') === `Bearer ${restrictedKey}`)).toBe(true);
   });
 
-  it.each(['GET', 'DELETE'])('accepts definite absence during %s as already removed', async (method) => {
+  it.each([
+    { method: 'GET', value: { deleted: true, absent: true } },
+    { method: 'DELETE', value: { deleted: true } },
+  ])('accepts definite absence during $method as already removed and tells absence in the queried account apart', async ({ method, value }) => {
     const api = harness((request) => request.method === method
       ? json({ error: { type: 'invalid_request_error', code: 'resource_missing', message: 'Missing endpoint' } }, 404)
       : json(endpoint));
-    expect(await api.deleteOrganizationWebhookEndpoint(input)).toEqual({ ok: true, value: { deleted: true } });
+    expect(await api.deleteOrganizationWebhookEndpoint(input)).toEqual({ ok: true, value });
     expect(api.requests.map((request) => request.method)).toEqual(method === 'GET' ? ['GET'] : ['GET', 'DELETE']);
   });
 
@@ -318,6 +321,8 @@ describe('organization Stripe endpoint listing', () => {
       organizationStripe: {
         readMode: async () => state,
         configure: async () => { throw new Error('unused'); },
+        reconcileConfiguration: async () => { throw new Error('unused'); },
+        sweep: async (_org, value) => ({ status: 'swept', complete: await value.removeOrphans(state) }),
         remove: async (_org, value) => {
           const removed = await value.removeEndpoint(state);
           if (!removed.ok) return { status: 'provider_failed', error: removed.error };

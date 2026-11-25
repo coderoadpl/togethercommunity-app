@@ -119,7 +119,10 @@ describe('organization Stripe HTTP routes', () => {
     exporter.reset();
     const uncommittedEndpoint = 'we_uncommitted_private_endpoint';
     const failed = await request('owner', 'POST', path, { mode: 'live', restrictedKey: key }, {}, {
-      organizationStripe: { ...deps.organizationStripe, configure: async () => { throw new Error(`${key} ${secret} ${uncommittedEndpoint}`); } },
+      organizationStripe: { ...deps.organizationStripe, configure: async (_organizationId, input) => {
+        await input.register();
+        throw new Error(`${key} ${secret} ${uncommittedEndpoint}`);
+      } },
       payment: { ...deps.payment, configureOrganizationWebhook: async () => ok({ webhookEndpointId: uncommittedEndpoint, webhookSecret: secret, apiVersion: '2025-09-30.clover' }) },
     });
     expect(failed.status).toBe(500);
@@ -166,7 +169,9 @@ describe('organization Stripe HTTP routes', () => {
     expect(logs.slice(logged)).toEqual(['[organization-stripe] sweep-incomplete', '[organization-stripe] sweep-incomplete']);
     await tracer.forceFlush();
     const spans = exporter.getFinishedSpans();
-    expect(spans.length).toBeGreaterThan(0);
+    const routeSpans = (name: string) => spans.filter((span) => span.name === name);
+    expect(routeSpans('POST /api/organizations/:organizationId/stripe').map((span) => span.attributes['http.response.status_code'])).toEqual([200]);
+    expect(routeSpans('DELETE /api/organizations/:organizationId/stripe/:mode').map((span) => span.attributes['http.response.status_code'])).toEqual([200]);
     const trace = JSON.stringify([configuredBody, removedBody, logs,
       await database.db.select().from(organizationAuditEvents),
       spans.map((span) => ({ name: span.name, attributes: span.attributes, events: span.events, status: span.status })),

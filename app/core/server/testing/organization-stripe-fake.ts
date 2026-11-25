@@ -8,13 +8,23 @@ export const createOrganizationStripeFake = () => {
     readMode: async (organizationId, mode) => states.get(`${organizationId}:${mode}`) ?? { key: null, endpoint: null, inherited: false },
     configure: async (organizationId, input) => {
       const current = await repository.readMode(organizationId, input.mode);
-      states.set(`${organizationId}:${input.mode}`, {
+      if (current.endpoint?.endpointId !== input.expectedEndpoint?.endpointId) return { status: 'configuration_changed' };
+      const registered = await input.register();
+      if (!registered.ok) return { status: 'provider_failed', error: registered.error };
+      const state = {
         key: { ...input.key, organizationId },
-        endpoint: { ...input.endpoint, organizationId }, inherited: current.inherited,
-      });
+        endpoint: { ...registered.value, organizationId }, inherited: current.inherited,
+      };
+      states.set(`${organizationId}:${input.mode}`, state);
       audits.push({ ...input.audit, organizationId });
-      return { status: 'configured' };
+      return { status: 'configured', state };
     },
+    reconcileConfiguration: async (organizationId, input) => audits.some((audit) => audit.id === input.auditId)
+      ? { status: 'committed', state: await repository.readMode(organizationId, input.mode) }
+      : { status: 'rolled_back', endpointRemoved: await input.removeEndpoint() },
+    sweep: async (organizationId, input) => ({
+      status: 'swept', complete: await input.removeOrphans(await repository.readMode(organizationId, input.mode)),
+    }),
     remove: async (organizationId, input) => {
       const current = await repository.readMode(organizationId, input.mode);
       if (current.inherited) return { status: 'config_inherited' };

@@ -70,19 +70,47 @@ const sweepOrphanedEndpoints = async (
       deps.logger.error(SWEEP_INCOMPLETE_MARKER);
       return;
     }
-    const committed = await deps.organizationStripe.readMode(input.organizationId, input.mode);
-    const now = Date.parse(deps.clock.nowIso());
-    const orphans = listed.value.filter((endpoint) => endpoint.webhookEndpointId !== committed.endpoint?.endpointId
-      && now - Date.parse(endpoint.createdAt) >= ORPHAN_SWEEP_GRACE_MS);
-    let complete = true;
-    for (const { webhookEndpointId } of orphans) {
-      const removed = await safeProvider(() => remove({ ...input, webhookEndpointId }));
-      if (!removed.ok || !removed.value.deleted) complete = false;
-    }
-    if (!complete) deps.logger.error(SWEEP_INCOMPLETE_MARKER);
+    const swept = await deps.organizationStripe.sweep(input.organizationId, {
+      mode: input.mode,
+      removeOrphans: async (committed) => {
+        const now = Date.parse(deps.clock.nowIso());
+        const orphans = listed.value.filter((endpoint) => endpoint.webhookEndpointId !== committed.endpoint?.endpointId
+          && now - Date.parse(endpoint.createdAt) >= ORPHAN_SWEEP_GRACE_MS);
+        let complete = true;
+        for (const { webhookEndpointId } of orphans) {
+          const removed = await safeProvider(() => remove({ ...input, webhookEndpointId }));
+          if (!removed.ok || !removed.value.deleted) complete = false;
+        }
+        return complete;
+      },
+    });
+    if (swept.status === 'swept' && !swept.complete) deps.logger.error(SWEEP_INCOMPLETE_MARKER);
   } catch {
     deps.logger.error(SWEEP_INCOMPLETE_MARKER);
   }
+};
+
+const SAVE_FAILED = 'Organization Stripe configuration could not be saved';
+
+const reconcileConfiguration = async (
+  deps: Pick<OrganizationStripeDeps, 'organizationStripe' | 'logger'>,
+  input: { organizationId: string; mode: StripeMode; auditId: string },
+  removeEndpoint: () => Promise<boolean>,
+): Promise<Result<OrganizationStripeModeState, AppError>> => {
+  let reconciled: Awaited<ReturnType<OrganizationStripeRepository['reconcileConfiguration']>>;
+  try {
+    reconciled = await deps.organizationStripe.reconcileConfiguration(input.organizationId, { mode: input.mode, auditId: input.auditId, removeEndpoint });
+  } catch {
+    reconciled = { status: 'busy' };
+  }
+  if (reconciled.status === 'committed') return ok(reconciled.state);
+  if (reconciled.status === 'busy') {
+    deps.logger.error('[organization-stripe] cleanup-state-unavailable');
+    return err(integrationUnavailable('Organization Stripe configuration cleanup could not be confirmed'));
+  }
+  if (reconciled.endpointRemoved) throw new Error(SAVE_FAILED);
+  deps.logger.error('[organization-stripe] cleanup-incomplete');
+  return err(integrationUnavailable('Organization Stripe configuration cleanup is incomplete'));
 };
 
 export const getOrganizationStripeStatus = async (
@@ -125,53 +153,48 @@ export const configureOrganizationStripe = async (
     if (!sameAccountProven) return err(writeRefusal({ status: 'provider_account_mismatch' }));
   }
   const oldKey = current.endpoint !== null && current.key !== null ? deps.secretCrypto.decrypt(current.key) : null;
+  const oldRestrictedKey = oldKey?.ok && stripeModeFromKey(oldKey.value) === mode ? oldKey.value : null;
   const webhookUrl = `${origin}/api/webhooks/stripe-organization/${encodeURIComponent(organizationId)}${mode === 'test' ? '?mode=test' : ''}`;
-  const registered = await safeProvider(() => register({ organizationId, mode, restrictedKey, webhookUrl }));
-  if (!registered.ok) return registered;
-  const cleanup = async (): Promise<Result<'committed' | 'removed', AppError>> => {
-    try {
-      const committed = await deps.organizationStripe.readMode(organizationId, mode);
-      if (committed.endpoint?.endpointId === registered.value.webhookEndpointId) return ok('committed');
-      const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId: registered.value.webhookEndpointId }));
-      if (removed.ok && removed.value.deleted) return ok('removed');
-    } catch {
-      deps.logger.error('[organization-stripe] cleanup-state-unavailable');
-      return err(integrationUnavailable('Organization Stripe configuration cleanup could not be confirmed'));
-    }
-    deps.logger.error('[organization-stripe] cleanup-incomplete');
-    return err(integrationUnavailable('Organization Stripe configuration cleanup is incomplete'));
-  };
-  let saved: Awaited<ReturnType<OrganizationStripeRepository['configure']>>;
+  const audit = auditOf(octx, deps, 'stripe.credential_configured', { mode, keyPreview: mask(restrictedKey), rotated: current.endpoint !== null });
+  const registration: { endpointId: string | null } = { endpointId: null };
+  let committed: OrganizationStripeModeState;
   try {
-    const audit = auditOf(octx, deps, 'stripe.credential_configured', { mode, keyPreview: mask(restrictedKey), rotated: current.endpoint !== null });
-    saved = await deps.organizationStripe.configure(organizationId, {
+    const saved = await deps.organizationStripe.configure(organizationId, {
       mode, actorUserId: octx.identity.userId, expectedEndpoint: current.endpoint, sameAccountProven,
       key: { id: deps.ids.nextId(), key: keyFor(mode), ...deps.secretCrypto.encrypt(restrictedKey), maskedPreview: mask(restrictedKey), updatedAt: audit.at },
-      endpoint: {
-        organizationId, mode, endpointId: registered.value.webhookEndpointId, ...deps.secretCrypto.encrypt(registered.value.webhookSecret),
-        previousCiphertext: null, previousIv: null, previousAuthTag: null, previousExpiresAt: null,
-        apiVersion: registered.value.apiVersion, updatedAt: audit.at, updatedByUserId: octx.identity.userId,
-      },
       audit,
+      register: async () => {
+        const registered = await safeProvider(() => register({ organizationId, mode, restrictedKey, webhookUrl }));
+        if (!registered.ok) return registered;
+        registration.endpointId = registered.value.webhookEndpointId;
+        return ok({
+          organizationId, mode, endpointId: registered.value.webhookEndpointId, ...deps.secretCrypto.encrypt(registered.value.webhookSecret),
+          previousCiphertext: null, previousIv: null, previousAuthTag: null, previousExpiresAt: null,
+          apiVersion: registered.value.apiVersion, updatedAt: audit.at, updatedByUserId: octx.identity.userId,
+        });
+      },
     });
+    if (saved.status === 'provider_failed') return err(providerFailure());
+    if (saved.status !== 'configured') return err(writeRefusal(saved));
+    committed = saved.state;
   } catch {
-    const cleaned = await cleanup();
-    if (!cleaned.ok) return cleaned;
-    if (cleaned.value !== 'committed') throw new Error('Organization Stripe configuration could not be saved');
-    saved = { status: 'configured' };
+    const webhookEndpointId = registration.endpointId;
+    if (webhookEndpointId === null) throw new Error(SAVE_FAILED);
+    const reconciled = await reconcileConfiguration(deps, { organizationId, mode, auditId: audit.id }, async () => {
+      const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId }));
+      return removed.ok && removed.value.deleted;
+    });
+    if (!reconciled.ok) return reconciled;
+    committed = reconciled.value;
   }
-  if (saved.status !== 'configured') {
-    const cleaned = await cleanup();
-    return cleaned.ok ? err(writeRefusal(saved)) : cleaned;
-  }
-  const cleanupKey = oldKey?.ok && stripeModeFromKey(oldKey.value) === mode ? oldKey.value : restrictedKey;
   if (current.endpoint !== null) {
     const webhookEndpointId = current.endpoint.endpointId;
-    const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey: cleanupKey, webhookEndpointId }));
-    if (!removed.ok || !removed.value.deleted) deps.logger.error('[organization-stripe] old-endpoint-cleanup-incomplete');
+    const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey: oldRestrictedKey ?? restrictedKey, webhookEndpointId }));
+    const absenceUnproven = removed.ok && removed.value.absent === true && oldRestrictedKey === null && !sameAccountProven;
+    if (!removed.ok || !removed.value.deleted || absenceUnproven) deps.logger.error('[organization-stripe] old-endpoint-cleanup-incomplete');
   }
   await sweepOrphanedEndpoints(deps, { organizationId, mode, restrictedKey });
-  return ok(statusOf(mode, await deps.organizationStripe.readMode(organizationId, mode)));
+  return ok(statusOf(mode, committed));
 };
 
 export const removeOrganizationStripeMode = async (

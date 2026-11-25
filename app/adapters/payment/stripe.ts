@@ -684,17 +684,21 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     },
     deleteOrganizationWebhookEndpoint: async (input) => {
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
+      let endpoint: Stripe.WebhookEndpoint;
       try {
-        const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
-        const endpoint = await webhookEndpoints.retrieve(input.webhookEndpointId);
-        if (!organizationEndpointMatches(endpoint, input)) return ok({ deleted: false });
+        endpoint = await webhookEndpoints.retrieve(input.webhookEndpointId);
+      } catch (cause) {
+        return organizationEndpointMissing(cause)
+          ? ok({ deleted: true, absent: true })
+          : err(validation('Stripe rejected organization webhook cleanup'));
+      }
+      if (!organizationEndpointMatches(endpoint, input)) return ok({ deleted: false });
+      try {
         await webhookEndpoints.del(input.webhookEndpointId);
         return ok({ deleted: true });
       } catch (cause) {
-        if (organizationEndpointMissing(cause)) {
-          return ok({ deleted: true });
-        }
-        return err(validation('Stripe rejected organization webhook cleanup'));
+        return organizationEndpointMissing(cause) ? ok({ deleted: true }) : err(validation('Stripe rejected organization webhook cleanup'));
       }
     },
     listOrganizationWebhookEndpoints: async (input) => {

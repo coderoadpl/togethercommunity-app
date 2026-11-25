@@ -1273,7 +1273,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     mode: StripeMode;
     webhookEndpointId: string;
-  }): Promise<Result<{ deleted: boolean }, AppError>>;
+  }): Promise<Result<{ deleted: boolean; absent?: true }, AppError>>;
   listOrganizationWebhookEndpoints?(input: {
     organizationId: string;
     restrictedKey: string;
@@ -2948,17 +2948,33 @@ export type OrganizationStripeWriteRefusal =
   | { status: 'provider_account_mismatch' }
   | { status: 'config_inherited' };
 
+/**
+ * Every write, reconciliation and sweep of one organization and mode holds that slot's transaction-scoped lock,
+ * taken with a bounded wait before the organization row lock, and runs on one connection.
+ * A slot lock that cannot be taken in time answers configuration_changed or busy.
+ */
 export interface OrganizationStripeRepository {
   readMode(organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState>;
+  /** Calls register only after every check passed, and answers the state it wrote. */
   configure(organizationId: string, input: {
     mode: StripeMode;
     actorUserId: string;
     expectedEndpoint: OrganizationStripeEndpoint | null;
     sameAccountProven: boolean;
     key: Omit<OrganizationSecret, 'organizationId'>;
-    endpoint: OrganizationStripeEndpoint;
     audit: Omit<OrganizationAuditEvent, 'organizationId'>;
-  }): Promise<{ status: 'configured' } | OrganizationStripeWriteRefusal>;
+    register: () => Promise<Result<OrganizationStripeEndpoint, AppError>>;
+  }): Promise<{ status: 'configured'; state: OrganizationStripeModeState } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
+  /** Settles a configuration whose outcome is unknown by its audit id; calls removeEndpoint only when it did not commit. */
+  reconcileConfiguration(organizationId: string, input: {
+    mode: StripeMode;
+    auditId: string;
+    removeEndpoint: () => Promise<boolean>;
+  }): Promise<{ status: 'committed'; state: OrganizationStripeModeState } | { status: 'rolled_back'; endpointRemoved: boolean } | { status: 'busy' }>;
+  sweep(organizationId: string, input: {
+    mode: StripeMode;
+    removeOrphans: (committed: OrganizationStripeModeState) => Promise<boolean>;
+  }): Promise<{ status: 'swept'; complete: boolean } | { status: 'busy' }>;
   remove(organizationId: string, input: {
     mode: StripeMode;
     actorUserId: string;

@@ -1,16 +1,17 @@
 import { and, eq } from 'drizzle-orm';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ok, type StripeMode } from '#core/domain/index.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 import { deleteOrganizationSecret } from '#core/server/usecases/organization-secrets.js';
 import type { OrganizationCtx } from '#core/server/context.js';
-import type { OrganizationStripeRepository, PaymentProvider } from '#core/server/ports.js';
+import type { PaymentProvider } from '#core/server/ports.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { createRecordedStripeProvider } from '../payment/stripe-testing.js';
 import { tenantConfigSources, tenantSecrets, tenants } from './app-schema.js';
-import { organizationAuditEvents, organizationMembers, organizationSecrets, organizations } from './organization-schema.js';
+import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationSecretRepository } from './organizations.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -18,6 +19,11 @@ import { createTestDatabase } from './test-database-name.js';
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const at = '2026-11-25T12:00:00.000Z';
 const crypto = createSecretCrypto(Buffer.alloc(32, 23).toString('base64'));
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
 
 describe('organization Stripe repository', () => {
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -25,15 +31,40 @@ describe('organization Stripe repository', () => {
   beforeAll(async () => { database = await createTestDatabase('together_orgstripe_configuration_test', databaseUrl); });
   afterAll(async () => { await database?.close(); });
 
+  const advisoryLocks = async (granted: boolean): Promise<number> => {
+    const observer = new pg.Client({ connectionString: database.url });
+    await observer.connect();
+    try {
+      const counted = await observer.query<{ count: number }>(
+        "select count(*)::int as count from pg_locks where locktype = 'advisory' and granted = $1 and database = (select oid from pg_database where datname = current_database())",
+        [granted],
+      );
+      return counted.rows[0]?.count ?? 0;
+    } finally {
+      await observer.end();
+    }
+  };
+  const untilAdvisoryWaiter = async () => {
+    await vi.waitFor(async () => { expect(await advisoryLocks(false)).toBeGreaterThan(0); }, { timeout: 4_000, interval: 20 });
+  };
+
   const harness = async () => {
     const org = `org-${++sequence}`;
     await database.db.insert(organizations).values({ id: org, slug: org, name: org, createdAt: at, updatedAt: at });
     await database.db.insert(organizationMembers).values({ id: `${org}-member`, organizationId: org, userId: `${org}-owner`, role: 'owner', createdAt: at, createdByUserId: 'operator' });
     let next = 0;
+    let now = at;
     const removed: string[] = [];
+    const registered: string[] = [];
+    const created = new Map<string, string>();
     const payment: PaymentProvider = {
       probeOrganizationStripePermissions: async () => ok([{ resource: 'Webhook Endpoints', permission: 'write', status: 'ok' }]),
-      configureOrganizationWebhook: async () => ok({ webhookEndpointId: `we_${org}_${++next}`, webhookSecret: `whsec_${org}_${next}`, apiVersion: '2025-09-30.clover' }),
+      configureOrganizationWebhook: async () => {
+        const webhookEndpointId = `we_${org}_${++next}`;
+        registered.push(webhookEndpointId);
+        created.set(webhookEndpointId, now);
+        return ok({ webhookEndpointId, webhookSecret: `whsec_${org}_${next}`, apiVersion: '2025-09-30.clover' });
+      },
       checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
       deleteOrganizationWebhookEndpoint: async (input) => { removed.push(input.webhookEndpointId); return ok({ deleted: true }); },
       createCheckoutSession: async () => { throw new Error('unused'); },
@@ -43,16 +74,37 @@ describe('organization Stripe repository', () => {
       test: async () => { throw new Error('unused'); },
     };
     const repository = createOrganizationStripeRepository(database.db);
-    const deps = { organizationStripe: repository, payment, secretCrypto: crypto, ids: { nextId: () => `${org}-id-${++next}` }, clock: { nowIso: () => at }, appBaseUrl: 'https://platform.example.test', logger: { error: vi.fn() } };
+    const deps = { organizationStripe: repository, payment, secretCrypto: crypto, ids: { nextId: () => `${org}-id-${++next}` }, clock: { nowIso: () => now }, appBaseUrl: 'https://platform.example.test', logger: { error: vi.fn() } };
     const ctx: OrganizationCtx = { identity: { userId: `${org}-owner`, email: 'owner@example.test', emailVerified: true }, membership: { organizationId: org, role: 'owner', organizationStatus: 'active' } };
-    const configure = (mode: StripeMode = 'live') => configureOrganizationStripe(ctx, { organizationId: org, mode, restrictedKey: `rk_${mode}_private_1234` }, deps);
+    const configure = (mode: StripeMode = 'live', overrides: Partial<typeof deps> = {}) =>
+      configureOrganizationStripe(ctx, { organizationId: org, mode, restrictedKey: `rk_${mode}_private_1234` }, { ...deps, ...overrides });
     const inherit = async (mode: StripeMode = 'live') => {
       const tenantId = `${org}-${mode}`;
       await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: org, createdAt: at });
       await database.db.insert(tenantConfigSources).values({ tenantId, configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
       return tenantId;
     };
-    return { org, ctx, deps, configure, inherit, removed, repository };
+    const holdNextRegistration = () => {
+      const register = payment.configureOrganizationWebhook;
+      if (register === undefined) throw new Error('Missing organization registration');
+      const entered = deferred();
+      const release = deferred();
+      payment.configureOrganizationWebhook = async (value) => {
+        payment.configureOrganizationWebhook = register;
+        const answer = await register(value);
+        entered.resolve();
+        await release.promise;
+        return answer;
+      };
+      return { entered: entered.promise, release: release.resolve };
+    };
+    const listCreated = () => {
+      payment.listOrganizationWebhookEndpoints = async () => ok([...created]
+        .filter(([webhookEndpointId]) => !removed.includes(webhookEndpointId))
+        .map(([webhookEndpointId, createdAt]) => ({ webhookEndpointId, createdAt })));
+    };
+    const advanceMinutes = (minutes: number) => { now = new Date(Date.parse(now) + minutes * 60 * 1000).toISOString(); };
+    return { org, ctx, deps, configure, inherit, removed, registered, created, repository, holdNextRegistration, listCreated, advanceMinutes };
   };
 
   it('isolates each organization and mode, encrypts both generations and expires the previous secret in 24 hours', async () => {
@@ -79,6 +131,30 @@ describe('organization Stripe repository', () => {
     expect(await a.repository.readMode(a.org, 'test')).toEqual(test);
     expect(await a.repository.readMode(b.org, 'live')).toEqual(foreign);
     expect(a.removed).toEqual([live.endpoint?.endpointId]);
+  });
+
+  it('persists no plaintext key or signing secret in any row the configuration and rotations write', async () => {
+    const h = await harness();
+    const plaintexts = ['rk_live_private_1234', 'rk_test_private_1234', 'whsec_'];
+    await h.configure();
+    await h.configure('test');
+    await h.configure();
+    await h.inherit();
+    await h.configure();
+    const live = await h.repository.readMode(h.org, 'live');
+    if (live.endpoint?.previousCiphertext == null || live.endpoint.previousIv === null || live.endpoint.previousAuthTag === null || live.key === null) {
+      throw new Error('Expected a proven rotation with a retained previous secret');
+    }
+    expect(crypto.decrypt(live.key)).toEqual({ ok: true, value: 'rk_live_private_1234' });
+    expect(crypto.decrypt(live.endpoint)).toMatchObject({ ok: true, value: expect.stringMatching(/^whsec_/) });
+    expect(crypto.decrypt({ ciphertext: live.endpoint.previousCiphertext, iv: live.endpoint.previousIv, authTag: live.endpoint.previousAuthTag }))
+      .toMatchObject({ ok: true, value: expect.stringMatching(/^whsec_/) });
+    const rows = JSON.stringify([
+      await database.db.select().from(organizationSecrets).where(eq(organizationSecrets.organizationId, h.org)),
+      await database.db.select().from(organizationStripeEndpoints).where(eq(organizationStripeEndpoints.organizationId, h.org)),
+      await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org)),
+    ]);
+    for (const plaintext of plaintexts) expect(rows).not.toContain(plaintext);
   });
 
   it.each(['live', 'test'] as const)('requires dedicated removal for a configured %s slot but preserves key-only deletion', async (mode) => {
@@ -126,35 +202,36 @@ describe('organization Stripe repository', () => {
     expect((await a.repository.readMode(a.org, 'live')).endpoint).not.toBeNull();
   });
 
-  it.each(['suspended', 'demoted'] as const)('rechecks %s ownership inside both write transactions', async (change) => {
+  it.each(['suspended', 'demoted'] as const)('rechecks %s ownership inside both write transactions without registering', async (change) => {
     const h = await harness();
     await h.configure();
     if (change === 'suspended') await database.db.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, h.org));
     else await database.db.update(organizationMembers).set({ role: 'admin' }).where(eq(organizationMembers.organizationId, h.org));
     expect(await h.configure()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(h.removed).toHaveLength(1);
+    expect(h.registered).toHaveLength(1);
+    expect(h.removed).toEqual([]);
     expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(h.removed).toHaveLength(1);
+    expect(h.removed).toEqual([]);
     expect((await h.repository.readMode(h.org, 'live')).endpoint).not.toBeNull();
   });
 
-  it('rolls back key, endpoint and audit together and removes the newly registered provider endpoint', async () => {
+  it('refuses a snapshot that changed after it was read without registering', async () => {
     const h = await harness();
     await h.configure();
-    const initial = await h.repository.readMode(h.org, 'live');
-    const [audit] = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
-    if (audit === undefined) throw new Error('Missing audit');
-    h.deps.ids.nextId = () => audit.id;
-    await expect(h.configure()).rejects.toThrow('Organization Stripe configuration could not be saved');
-    expect(await h.repository.readMode(h.org, 'live')).toEqual(initial);
-    expect(h.removed).toHaveLength(1);
-    expect(h.removed[0]).not.toBe(initial.endpoint?.endpointId);
-    const audits = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
-    expect(audits).toEqual([audit]);
-    expect(JSON.stringify(audits)).not.toMatch(/rk_live_|whsec_|we_org/);
+    const before = await h.repository.readMode(h.org, 'live');
+    const configure = h.repository.configure;
+    h.repository.configure = async (org, input) => {
+      await database.db.update(organizationStripeEndpoints).set({ updatedAt: '2026-11-25T12:30:00.000Z' })
+        .where(and(eq(organizationStripeEndpoints.organizationId, org), eq(organizationStripeEndpoints.mode, 'live')));
+      return configure(org, input);
+    };
+    expect(await h.configure()).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(h.registered).toHaveLength(1);
+    expect(h.removed).toEqual([]);
+    expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(before.endpoint?.endpointId);
   });
 
-  it('refuses an inherited mode added after the probe instead of committing an unproven rotation', async () => {
+  it('refuses an inherited mode added after the probe without registering', async () => {
     const h = await harness();
     await h.configure();
     const before = await h.repository.readMode(h.org, 'live');
@@ -162,44 +239,152 @@ describe('organization Stripe repository', () => {
     h.repository.configure = async (org, input) => { await h.inherit(); return configure(org, input); };
     expect(await h.configure()).toMatchObject({ ok: false, error: { details: { reason: 'provider_account_mismatch' } } });
     expect((await h.repository.readMode(h.org, 'live')).endpoint).toEqual(before.endpoint);
-    expect(h.removed).toHaveLength(1);
+    expect(h.registered).toHaveLength(1);
+    expect(h.removed).toEqual([]);
   });
 
-  it('serializes concurrent registrations so only one snapshot commits', async () => {
+  it('rolls back key, endpoint and audit together and deletes the registered endpoint while holding the slot lock', async () => {
+    const h = await harness();
+    const other = await harness();
+    await h.configure();
+    await other.configure();
+    const initial = await h.repository.readMode(h.org, 'live');
+    const [foreignAudit] = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, other.org));
+    const [audit] = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
+    if (audit === undefined || foreignAudit === undefined) throw new Error('Missing audit');
+    const heldDuringDeletion: number[] = [];
+    const remove = h.deps.payment.deleteOrganizationWebhookEndpoint;
+    if (remove === undefined) throw new Error('Missing organization cleanup');
+    h.deps.payment.deleteOrganizationWebhookEndpoint = async (input) => {
+      heldDuringDeletion.push(await advisoryLocks(true));
+      return remove(input);
+    };
+    h.deps.ids.nextId = () => foreignAudit.id;
+    await expect(h.configure()).rejects.toThrow(/^Organization Stripe configuration could not be saved$/);
+    expect(await h.repository.readMode(h.org, 'live')).toEqual(initial);
+    expect(h.registered).toHaveLength(2);
+    expect(h.removed).toEqual([h.registered[1]]);
+    expect(heldDuringDeletion).toEqual([1]);
+    const audits = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
+    expect(audits).toEqual([audit]);
+    expect(JSON.stringify(audits)).not.toMatch(/rk_live_|whsec_|we_org/);
+  });
+
+  it('waits for a save that is still committing when the caller sees an error and keeps its endpoint', async () => {
     const h = await harness();
     await h.configure();
+    const initial = await h.repository.readMode(h.org, 'live');
+    const registered = deferred();
+    const commit = deferred();
     const configure = h.repository.configure;
-    let release = () => {};
-    const ready = new Promise<void>((resolve) => { release = resolve; });
-    const inputs: Parameters<OrganizationStripeRepository['configure']>[1][] = [];
+    let pending: Promise<unknown> = Promise.resolve();
     h.repository.configure = async (org, input) => {
-      inputs.push(input);
-      if (inputs.length === 2) release();
-      await ready;
-      return configure(org, input);
+      pending = configure(org, { ...input, register: async () => {
+        const answer = await input.register();
+        registered.resolve();
+        await commit.promise;
+        return answer;
+      } });
+      await registered.promise;
+      throw new Error('Connection lost while the commit was outstanding');
     };
-    const results = await Promise.all([h.configure(), h.configure()]);
-    expect(results.filter((result) => result.ok)).toHaveLength(1);
-    expect(results.filter((result) => !result.ok)).toMatchObject([{ error: { details: { reason: 'configuration_changed' } } }]);
-    expect(h.removed).toHaveLength(2);
+    const result = h.configure();
+    await untilAdvisoryWaiter();
+    expect(h.removed).toEqual([]);
+    commit.resolve();
+    expect(await result).toMatchObject({ ok: true, value: { endpointConfigured: true } });
+    await pending;
+    expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(h.registered[1]);
+    expect(h.removed).toEqual([initial.endpoint?.endpointId]);
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
   });
 
-  it('rechecks organization ownership on every write even when called with another organization snapshot', async () => {
+  it('makes a second configuration of the same slot wait for the first and then answer by the snapshot rule', async () => {
+    const h = await harness();
+    await h.configure();
+    const held = h.holdNextRegistration();
+    const first = h.configure();
+    await held.entered;
+    const second = h.configure();
+    await untilAdvisoryWaiter();
+    expect(h.registered).toHaveLength(2);
+    held.release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await second).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(h.registered).toHaveLength(2);
+    expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(h.registered[1]);
+  });
+
+  it('answers the conflict when the bounded wait for the slot expires', async () => {
+    const h = await harness();
+    await h.configure();
+    const held = h.holdNextRegistration();
+    const first = h.configure();
+    await held.entered;
+    const quick = createOrganizationStripeRepository(database.db, { lockWaitMs: 100 });
+    expect(await h.configure('live', { organizationStripe: quick })).toEqual({
+      ok: false, error: { code: 'conflict', message: 'Organization Stripe configuration changed; retry the operation', details: { reason: 'configuration_changed' } },
+    });
+    expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, { ...h.deps, organizationStripe: quick }))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(h.registered).toHaveLength(2);
+    held.release();
+    expect(await first).toMatchObject({ ok: true });
+  });
+
+  it('lets another organization proceed and another mode wait only for the organization row, not for the slot', async () => {
     const a = await harness();
     const b = await harness();
-    await b.configure();
-    const before = await b.repository.readMode(b.org, 'live');
-    const configure = a.repository.configure;
-    a.repository.configure = async (org, input) => {
-      expect(await b.repository.configure(b.org, input)).toEqual({ status: 'organization_owner_required' });
-      const removeEndpoint = vi.fn(async () => ok(undefined));
-      expect(await b.repository.remove(b.org, { mode: 'live', actorUserId: input.actorUserId, audit: input.audit, removeEndpoint }))
-        .toEqual({ status: 'organization_owner_required' });
-      expect(removeEndpoint).not.toHaveBeenCalled();
-      return configure(org, input);
+    await a.configure();
+    const held = a.holdNextRegistration();
+    const first = a.configure();
+    await held.entered;
+    expect(await b.configure()).toMatchObject({ ok: true });
+    const quick = createOrganizationStripeRepository(database.db, { lockWaitMs: 100 });
+    let otherModeSettled = false;
+    const otherMode = a.configure('test', { organizationStripe: quick }).finally(() => { otherModeSettled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(otherModeSettled).toBe(false);
+    held.release();
+    expect(await first).toMatchObject({ ok: true });
+    expect(await otherMode).toMatchObject({ ok: true, value: { mode: 'test', endpointConfigured: true } });
+  });
+
+  it.each(['waits for', 'skips behind'] as const)('keeps the endpoint of a configuration in flight past the grace period when an earlier sweep %s it', async (outcome) => {
+    const h = await harness();
+    h.listCreated();
+    const list = h.deps.payment.listOrganizationWebhookEndpoints;
+    if (list === undefined) throw new Error('Missing listing');
+    const listed = deferred();
+    const listing = deferred();
+    h.deps.payment.listOrganizationWebhookEndpoints = async (input) => {
+      h.deps.payment.listOrganizationWebhookEndpoints = list;
+      listed.resolve();
+      await listing.promise;
+      return list(input);
     };
-    expect(await a.configure()).toMatchObject({ ok: true });
-    expect(await b.repository.readMode(b.org, 'live')).toEqual(before);
+    const earlierRepository = outcome === 'waits for' ? h.repository : createOrganizationStripeRepository(database.db, { lockWaitMs: 100 });
+    const earlier = h.configure('live', { organizationStripe: earlierRepository });
+    await listed.promise;
+    const held = h.holdNextRegistration();
+    const inFlight = h.configure();
+    await held.entered;
+    const inFlightEndpoint = h.registered[1];
+    h.advanceMinutes(16);
+    listing.resolve();
+    if (outcome === 'waits for') {
+      await untilAdvisoryWaiter();
+      held.release();
+      expect(await earlier).toMatchObject({ ok: true });
+    } else {
+      expect(await earlier).toMatchObject({ ok: true });
+      held.release();
+    }
+    expect(await inFlight).toMatchObject({ ok: true });
+    expect((await h.repository.readMode(h.org, 'live')).endpoint?.endpointId).toBe(inFlightEndpoint);
+    expect(h.removed).not.toContain(inFlightEndpoint);
+    expect(h.removed).toContain(h.registered[0]);
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
   });
 
   it('preserves workspace secrets, source rows and the other organization during configuration and removal', async () => {
@@ -217,6 +402,20 @@ describe('organization Stripe repository', () => {
     expect(await database.db.select().from(tenantConfigSources)).toEqual(sources);
     expect(await database.db.select().from(tenantSecrets)).toEqual(secrets);
     expect(await a.repository.readMode(b.org, 'live')).toEqual(foreign);
+  });
+
+  it('refuses to treat a malformed stored slot as an empty one in configuration and removal', async () => {
+    const h = await harness();
+    await h.configure();
+    await database.db.update(organizationStripeEndpoints).set({ updatedAt: 'not-a-timestamp' })
+      .where(and(eq(organizationStripeEndpoints.organizationId, h.org), eq(organizationStripeEndpoints.mode, 'live')));
+    await expect(h.repository.readMode(h.org, 'live')).rejects.toThrow();
+    await expect(h.configure()).rejects.toThrow();
+    await expect(removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).rejects.toThrow();
+    expect(h.registered).toHaveLength(1);
+    expect(h.removed).toEqual([]);
+    const [row] = await database.db.select().from(organizationStripeEndpoints).where(eq(organizationStripeEndpoints.organizationId, h.org));
+    expect(row?.endpointId).toBe(h.registered[0]);
   });
 
   it('completes removal and its audit on retry after the provider succeeded but the audit insert failed', async () => {
@@ -261,25 +460,15 @@ describe('organization Stripe repository', () => {
 
   it('sweeps aged orphans against the committed row after configuration and after removal', async () => {
     const h = await harness();
-    const provider = new Set<string>();
-    const register = h.deps.payment.configureOrganizationWebhook;
-    if (register === undefined) throw new Error('Missing organization registration');
-    h.deps.payment.configureOrganizationWebhook = async (value) => {
-      const registered = await register(value);
-      if (registered.ok) provider.add(registered.value.webhookEndpointId);
-      return registered;
-    };
-    h.deps.payment.listOrganizationWebhookEndpoints = async () => ok([...provider]
-      .filter((webhookEndpointId) => !h.removed.includes(webhookEndpointId))
-      .map((webhookEndpointId) => ({ webhookEndpointId, createdAt: '2026-11-25T11:00:00.000Z' })));
+    h.listCreated();
     await h.configure();
     const first = (await h.repository.readMode(h.org, 'live')).endpoint?.endpointId;
-    provider.add(`we_${h.org}_orphan_configure`);
+    h.created.set(`we_${h.org}_orphan_configure`, '2026-11-25T11:00:00.000Z');
     expect(await h.configure()).toMatchObject({ ok: true });
     const current = (await h.repository.readMode(h.org, 'live')).endpoint?.endpointId;
     if (first === undefined || current === undefined) throw new Error('Missing configuration');
     expect(h.removed).toEqual([first, `we_${h.org}_orphan_configure`]);
-    provider.add(`we_${h.org}_orphan_remove`);
+    h.created.set(`we_${h.org}_orphan_remove`, '2026-11-25T11:00:00.000Z');
     expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toEqual({ ok: true, value: { removed: true } });
     expect(h.removed).toEqual([first, `we_${h.org}_orphan_configure`, current, `we_${h.org}_orphan_remove`]);
     expect(h.deps.logger.error).not.toHaveBeenCalled();

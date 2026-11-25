@@ -166,14 +166,15 @@ describe('organization Stripe webhook route', () => {
     expect(await unknown.deliver(checkout(), current, 'live', 'missing')).toEqual(expected);
     for (const failure of ['missing-key', 'missing-endpoint', 'unreadable-key', 'unreadable-secret', 'wrong-mode'] as const) {
       const t = setup();
-      if (t.state.key === null || t.state.endpoint === null) throw new Error('Missing fixture');
+      const { key, endpoint } = t.state;
+      if (key === null || endpoint === null) throw new Error('Missing fixture');
       if (failure === 'missing-key') t.state.key = null;
       if (failure === 'missing-endpoint') t.state.endpoint = null;
-      if (failure === 'unreadable-key') t.state.key.ciphertext = 'unreadable';
-      if (failure === 'wrong-mode') Object.assign(t.state.key, crypto.encrypt('rk_test_wrong_slot'));
+      if (failure === 'unreadable-key') key.ciphertext = 'unreadable';
+      if (failure === 'wrong-mode') Object.assign(key, crypto.encrypt('rk_test_wrong_slot'));
       if (failure === 'unreadable-secret') {
-        t.state.endpoint.ciphertext = 'unreadable';
-        t.state.endpoint.previousExpiresAt = null;
+        endpoint.ciphertext = 'unreadable';
+        endpoint.previousExpiresAt = null;
       }
       expect(await t.deliver(), failure).toEqual(expected);
       t.untouched();

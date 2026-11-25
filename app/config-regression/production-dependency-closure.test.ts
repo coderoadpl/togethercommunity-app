@@ -22,7 +22,20 @@ const lockfileSchema = z.object({
   }).nullable()),
 });
 
-const exactToolingNames = new Set(['vitest', 'vite', 'jsdom', 'msw', 'typescript', 'typescript-eslint']);
+const exactToolingNames = new Set([
+  '@tanstack/eslint-plugin-query',
+  '@tanstack/react-query-devtools',
+  'chromatic',
+  'dependency-cruiser',
+  'jsdom',
+  'knip',
+  'msw',
+  'pixelmatch',
+  'typescript',
+  'typescript-eslint',
+  'vite',
+  'vitest',
+]);
 const toolingPrefix = /^(?:playwright|storybook|eslint|@(?:vitest|testing-library|playwright|storybook|eslint|typescript-eslint|vitejs)\/)/u;
 
 const snapshotIdOf = (name: string, reference: string): string => {
@@ -33,17 +46,21 @@ const snapshotIdOf = (name: string, reference: string): string => {
 const packageNameOf = (snapshotId: string): string =>
   snapshotId.slice(0, snapshotId.indexOf('@', snapshotId.startsWith('@') ? 1 : 0));
 
-it('keeps test and build tooling out of the production dependency closure', () => {
-  const path = join(import.meta.dirname, '..', 'pnpm-lock.yaml');
-  const { importers: { '.': app }, snapshots } = lockfileSchema.parse(parse(readFileSync(path, 'utf8')));
+const findProductionTooling = ({ importers: { '.': app }, snapshots }: z.infer<typeof lockfileSchema>): string[] => {
   const pathsBySnapshot = new Map<string, string>();
-  const offenders: string[] = [];
+  const offenders = new Set<string>();
 
-  const enqueue = (name: string, reference: string, parentPath: string): void => {
+  const enqueue = (name: string, reference: string, parentPath: string, parentName?: string): void => {
     const id = snapshotIdOf(name, reference);
+    const resolvedName = packageNameOf(id);
+    const step = resolvedName === name ? id : `${name} (${id})`;
+    const dependencyPath = `${parentPath} -> ${step}`;
+
+    if (parentName === 'pixelmatch' && resolvedName === 'pngjs') {
+      offenders.add(dependencyPath);
+    }
     if (!pathsBySnapshot.has(id)) {
-      const step = packageNameOf(id) === name ? id : `${name} (${id})`;
-      pathsBySnapshot.set(id, `${parentPath} -> ${step}`);
+      pathsBySnapshot.set(id, dependencyPath);
     }
   };
 
@@ -56,7 +73,7 @@ it('keeps test and build tooling out of the production dependency closure', () =
   for (const [id, dependencyPath] of pathsBySnapshot) {
     const name = packageNameOf(id);
     if (exactToolingNames.has(name) || toolingPrefix.test(name)) {
-      offenders.push(dependencyPath);
+      offenders.add(dependencyPath);
     }
 
     const snapshot = snapshots[id];
@@ -65,10 +82,40 @@ it('keeps test and build tooling out of the production dependency closure', () =
     }
     for (const group of [snapshot?.dependencies, snapshot?.optionalDependencies]) {
       for (const [dependency, reference] of Object.entries(group ?? {})) {
-        enqueue(dependency, reference, dependencyPath);
+        enqueue(dependency, reference, dependencyPath, name);
       }
     }
   }
 
+  return [...offenders];
+};
+
+it('keeps test and build tooling out of the production dependency closure', () => {
+  const path = join(import.meta.dirname, '..', 'pnpm-lock.yaml');
+  const lockfile = lockfileSchema.parse(parse(readFileSync(path, 'utf8')));
+  const offenders = findProductionTooling(lockfile);
+
   expect(offenders.length, `Production dependency closure contains test or build tooling:\n${offenders.join('\n')}`).toBe(0);
+});
+
+it('reports pixelmatch and its PNG dependency without rejecting shared PNG libraries', () => {
+  const runtimeDependencies = { qrcode: { version: '1.5.4' } };
+  const lockfile = {
+    lockfileVersion: '9.0',
+    importers: { '.': { dependencies: runtimeDependencies } },
+    snapshots: {
+      'qrcode@1.5.4': { dependencies: { pngjs: '7.0.0' } },
+      'pixelmatch@7.2.0': { dependencies: { pngjs: '7.0.0' } },
+      'pngjs@7.0.0': {},
+    },
+  } as const;
+
+  expect(findProductionTooling(lockfile)).toEqual([]);
+  expect(findProductionTooling({
+    ...lockfile,
+    importers: { '.': { dependencies: { ...runtimeDependencies, pixelmatch: { version: '7.2.0' } } } },
+  })).toEqual([
+    'app (.) -> pixelmatch@7.2.0',
+    'app (.) -> pixelmatch@7.2.0 -> pngjs@7.0.0',
+  ]);
 });

@@ -50,7 +50,7 @@ const harness = () => {
   };
   const repository: OrganizationStripeRepository = {
     readMode: vi.fn(async (org, mode) => state(org, mode)),
-    loadSlot: vi.fn(async (org, mode) => ({ status: 'loaded', state: state(org, mode) })),
+    loadSlot: vi.fn<OrganizationStripeRepository['loadSlot']>(async (org, mode) => ({ status: 'loaded', state: state(org, mode) })),
     configure: vi.fn<OrganizationStripeRepository['configure']>(async (org, config) => underSlot(org, config.mode, async () => {
       const current = state(org, config.mode);
       if (!sameSnapshot(current.endpoint, config.expectedEndpoint)) return { status: 'configuration_changed' };

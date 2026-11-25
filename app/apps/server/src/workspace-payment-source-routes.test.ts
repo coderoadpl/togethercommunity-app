@@ -177,8 +177,9 @@ describe('workspace payment source routes', () => {
   });
 
   it('keeps the existing organization source read in its shape', async () => {
-    const response = await request('org-admin', 'GET', API_PATHS.organizationWorkspaceSources.replace(':organizationId', 'org-1').replace(':tenantId', 'acme'));
+    const tenantId = 'inheriting-reader';
+    const response = await request('org-admin', 'GET', API_PATHS.organizationWorkspaceSources.replace(':organizationId', 'org-1').replace(':tenantId', tenantId));
     const parsed = envelopeSchema(organizationWorkspaceSourcesOutputSchema.strict()).parse(await response.json());
-    expect(parsed).toMatchObject({ ok: true, data: { workspace: { id: 'acme' }, sources: expect.arrayContaining([expect.objectContaining({ group: 'payments_live', source: 'organization' })]) } });
+    expect(parsed).toMatchObject({ ok: true, data: { workspace: { id: tenantId }, sources: expect.arrayContaining([expect.objectContaining({ group: 'payments_live', source: 'organization' })]) } });
   });
 });

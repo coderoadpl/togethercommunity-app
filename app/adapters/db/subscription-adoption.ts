@@ -33,17 +33,22 @@ export const createSubscriptionAdoptionTransaction = (db: Db): SubscriptionAdopt
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
-        // FOR SHARE conflicts with the row lock a payment source switch holds, so the source read below sees a switch that committed first.
-        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
         // Every adoption takes workspace, subscription, then customer locks in this order, so no two adoptions wait on each other in a cycle.
         await lockKey(tx, `subscription-adoption:${tenantId}`);
         await lockKey(tx, `stripe-subscription:${stripe.subscriptionId}`);
         await lockKey(tx, `stripe-customer:${stripe.customerId}`);
+        const configSources = createEffectiveTenantConfigReader(tx);
         const result = await operation({
           members: createAdoptionMemberRepository(tx), customerOwners: createProviderCustomerOwnerRepository(tx), products: createProductRepository(tx),
           prices: createProductPriceRepository(tx), subscriptions: createMemberSubscriptionRepository(tx),
           grants: createProductGrantRepository(tx), memberEvents: createMemberEventRepository(tx),
-          stripeWebhookOwnership: createStripeWebhookOwnershipReader(tx), configSources: createEffectiveTenantConfigReader(tx),
+          stripeWebhookOwnership: createStripeWebhookOwnershipReader(tx),
+          configSources: {
+            findInheritedSecret: async (workspaceId, key) => {
+              await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, workspaceId)).for('share');
+              return configSources.findInheritedSecret(workspaceId, key);
+            },
+          },
         });
         // Drizzle rolls back by throwing, so remember expected domain errors before aborting the transaction.
         if (!result.ok) { rejected = result; tx.rollback(); }

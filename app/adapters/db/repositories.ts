@@ -4239,12 +4239,13 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return write(tx);
-    });
+    }, { isolationLevel: 'read committed' });
   },
   upsertMany: async (tenantId, secrets) => {
     if (secrets.length === 0) return [];
+    const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
     return db.transaction(async (tx) => {
-      if (secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key))) await shareWorkspaceRow(tx, tenantId);
+      if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({
@@ -4269,7 +4270,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
         })
         .returning();
       return rows.map(parseSecret);
-    });
+    }, needsWorkspaceLock ? { isolationLevel: 'read committed' } : undefined);
   },
   delete: async (tenantId, key) => {
     const remove = async (executor: Db) => (await executor
@@ -4280,7 +4281,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return remove(tx);
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 
@@ -4300,7 +4301,7 @@ export const createTenantSecretScan = (db: Db): TenantSecretScanPort => ({
       .where(eq(tenantSecrets.id, id))
       .returning({ id: tenantSecrets.id });
     return rows.length > 0;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentEventRepository => {

@@ -2,6 +2,7 @@ import { attributionFromMetadata, attributionMetadata } from '#core/domain/index
 import { checkoutProductIdsMetadata } from './metadata.js';
 import Stripe from 'stripe';
 import { randomInt } from 'node:crypto';
+import { z } from 'zod';
 
 import {
   adoptionRefusal,
@@ -90,6 +91,17 @@ export interface StripePaymentProviderConfig {
 export const STRIPE_WEBHOOK_EVENTS = STRIPE_WEBHOOK_EVENT_TYPES satisfies readonly Stripe.WebhookEndpointCreateParams.EnabledEvent[];
 
 export const STRIPE_WEBHOOK_API_VERSION: Stripe.LatestApiVersion = '2025-09-30.clover';
+
+const workspaceWebhookEndpointProofSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  url: z.string(),
+  enabled_events: z.array(z.string()),
+  livemode: z.boolean(),
+  metadata: z.record(z.string(), z.string()),
+});
+
+const workspaceWebhookProofUnavailable = () => err(validation('Stripe rejected workspace webhook proof'));
 
 type CreateCheckoutSessionRequest = Parameters<PaymentProvider['createCheckoutSession']>[0];
 type EnsureCouponRequest = Parameters<NonNullable<PaymentProvider['ensureCouponPromotion']>>[0];
@@ -685,15 +697,19 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     checkWorkspaceWebhookEndpoint: async (input) => {
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
       try {
-        const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
-        return ok({ accessible: endpoint.id === input.webhookEndpointId && endpoint.metadata.tenantId === input.tenantId
-          && endpoint.metadata.organizationId === undefined && endpoint.livemode === (input.mode === 'live')
+        const parsed = workspaceWebhookEndpointProofSchema.safeParse(
+          await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId),
+        );
+        if (!parsed.success) return workspaceWebhookProofUnavailable();
+        const endpoint = parsed.data;
+        return ok({ accessible: endpoint.id === input.webhookEndpointId && endpoint.metadata['tenantId'] === input.tenantId
+          && endpoint.metadata['organizationId'] === undefined && endpoint.livemode === (input.mode === 'live')
           && endpoint.status === 'enabled' && endpoint.url === input.webhookUrl
           && STRIPE_WEBHOOK_EVENTS.every((type) => endpoint.enabled_events.includes(type)) });
       } catch (cause) {
         return webhookEndpointMissing(cause)
           ? ok({ accessible: false })
-          : err(validation('Stripe rejected workspace webhook proof'));
+          : workspaceWebhookProofUnavailable();
       }
     },
     deleteOrganizationWebhookEndpoint: async (input) => {

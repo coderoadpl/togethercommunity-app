@@ -63,6 +63,7 @@ describe('workspace webhook endpoint proof', () => {
   });
 
   it.each([
+    ['a successful answer without a status', () => json({ ...endpoint, status: undefined })],
     ['a permission failure', () => json({ error: { type: 'invalid_request_error', code: 'more_permissions_required', message: `private ${restrictedKey}` } }, 403)],
     ['another not found answer', () => json({ error: { type: 'invalid_request_error', code: 'other_error', message: 'private' } }, 404)],
     ['a network failure', () => { throw new Error(`Connection lost ${restrictedKey}`); }],

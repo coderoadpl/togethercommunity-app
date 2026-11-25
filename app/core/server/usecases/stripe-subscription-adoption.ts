@@ -228,10 +228,10 @@ export const m2mAdoptStripeSubscription = async (
   if (!await adoptableByTenant(tenantId, remote.value, deps.stripeWebhookOwnership)) return foreignOwnerRefusal();
   const stripe = { subscriptionId: remote.value.id, customerId: remote.value.customerId };
   return deps.subscriptionAdoptionTransaction.run(tenantId, stripe, async (repositories) => {
-    if (await liveModeInheritedInTransaction(tenantId, repositories)) return inheritedRefusal();
-    return await hasForeignOwner(tenantId, remote.value, repositories.stripeWebhookOwnership)
-      ? foreignOwnerRefusal()
-      : saveAdoption(tenantId, parsed.data, remote.value, { ...repositories, clock: deps.clock, ids: deps.ids });
+    if (await hasForeignOwner(tenantId, remote.value, repositories.stripeWebhookOwnership)) return foreignOwnerRefusal();
+    const result = await saveAdoption(tenantId, parsed.data, remote.value, { ...repositories, clock: deps.clock, ids: deps.ids });
+    if (!result.ok) return result;
+    return await liveModeInheritedInTransaction(tenantId, repositories) ? inheritedRefusal() : result;
   });
 };
 

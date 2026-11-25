@@ -20,15 +20,15 @@ const organizationSecret = 'whsec_organization_switch_private';
 const sharedKey = 'rk_live_shared_workspace_private';
 const sharedSecret = 'whsec_shared_workspace_private';
 const sharedEndpoint = 'we_shared_workspace_private';
-const sharedEndpointUrl = 'http://shared.localhost:48730/api/webhooks/stripe/shared';
+const restoringEndpoint = 'we_restoring_workspace_private';
 const calls: Array<{ authorization: string | null; method: string; path: string }> = [];
-const healthyEndpoint = { status: 'enabled', url: sharedEndpointUrl, enabled_events: [...STRIPE_WEBHOOK_EVENTS] };
-let endpointState: { status: string; url: string; enabled_events: string[] } = healthyEndpoint;
+const healthyEndpointFor = (tenantId: string) => ({ status: 'enabled', url: `http://${tenantId}.localhost:48730/api/webhooks/stripe/${tenantId}`, enabled_events: [...STRIPE_WEBHOOK_EVENTS] });
+let restoringEndpointState = healthyEndpointFor('restoring');
 const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 beforeAll(async () => {
@@ -50,7 +50,10 @@ beforeAll(async () => {
       calls.push({ authorization: request.headers.get('authorization'), method: request.method, path });
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } });
       if (request.method === 'GET' && path === `/v1/webhook_endpoints/${sharedEndpoint}`) {
-        return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, ...endpointState });
+        return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, ...healthyEndpointFor('shared') });
+      }
+      if (request.method === 'GET' && path === `/v1/webhook_endpoints/${restoringEndpoint}`) {
+        return json({ id: restoringEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'restoring' }, ...restoringEndpointState });
       }
       if (request.method === 'POST' && path === '/v1/checkout/sessions') {
         const metadata = Object.fromEntries([...new URLSearchParams(await request.text())]
@@ -68,7 +71,7 @@ beforeAll(async () => {
   await db.insert(organizationSecrets).values({ id: 'org-key', organizationId: 'org-1', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(organizationKey), maskedPreview: '••••vate', updatedAt: at });
   await db.insert(organizationStripeEndpoints).values({ organizationId: 'org-1', mode: 'live', endpointId: 'we_organization_switch', ...deps.secretCrypto.encrypt(organizationSecret),
     apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
-  for (const tenantId of ['fresh', 'shared', 'simulated']) {
+  for (const tenantId of ['fresh', 'shared', 'simulated', 'restoring']) {
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at });
     await db.insert(products).values({ id: productOf(tenantId), tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: 4900, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at });
     await db.insert(productPrices).values({ id: `price-${tenantId}`, tenantId, productId: productOf(tenantId), kind: 'one_time', amountCents: 4900, currency: 'PLN', active: true, createdAt: at });
@@ -76,11 +79,13 @@ beforeAll(async () => {
   await db.insert(productPrices).values({ id: 'price-simulated-monthly', tenantId: 'simulated', productId: productOf('simulated'), kind: 'recurring', interval: 'month',
     amountCents: 1900, currency: 'PLN', active: true, createdAt: at });
   await db.insert(coupons).values({ id: 'coupon-simulated', tenantId: 'simulated', code: 'SIMULATED', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
-  await db.insert(tenantSecrets).values([
-    { id: 'shared-key', tenantId: 'shared', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '••••vate', updatedAt: at },
-    { id: 'shared-secret', tenantId: 'shared', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '••••vate', updatedAt: at },
-    { id: 'shared-endpoint', tenantId: 'shared', key: 'stripe.webhookEndpointId', ...deps.secretCrypto.encrypt(sharedEndpoint), maskedPreview: '••••vate', updatedAt: at },
-  ]);
+  for (const [tenantId, endpoint] of [['shared', sharedEndpoint], ['restoring', restoringEndpoint]] as const) {
+    await db.insert(tenantSecrets).values([
+      { id: `${tenantId}-key`, tenantId, key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '••••vate', updatedAt: at },
+      { id: `${tenantId}-secret`, tenantId, key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '••••vate', updatedAt: at },
+      { id: `${tenantId}-endpoint`, tenantId, key: 'stripe.webhookEndpointId', ...deps.secretCrypto.encrypt(endpoint), maskedPreview: '••••vate', updatedAt: at },
+    ]);
+  }
 });
 afterAll(async () => { await database?.close(); });
 
@@ -163,30 +168,34 @@ describe('switching the payment source end to end', () => {
   });
 
   it('switches back only to an enabled endpoint addressed to the workspace, which then fulfils events of objects created while it inherited', async () => {
-    const before = (await ordersOf('shared')).length;
-    const whileRefused = await checkout('shared', 'refused-buyer@example.test');
+    const tenantId = 'restoring';
+    const healthyEndpoint = healthyEndpointFor(tenantId);
+    restoringEndpointState = healthyEndpoint;
+    expect(await switchSource(tenantId, 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    const before = (await ordersOf(tenantId)).length;
+    const whileRefused = await checkout(tenantId, 'refused-buyer@example.test');
     const unfit = [
       { ...healthyEndpoint, status: 'disabled' },
-      { ...healthyEndpoint, url: `${baseUrl}/api/webhooks/stripe/shared` },
+      { ...healthyEndpoint, url: `${baseUrl}/api/webhooks/stripe/${tenantId}` },
       { ...healthyEndpoint, enabled_events: healthyEndpoint.enabled_events.filter((type) => type !== 'checkout.session.completed') },
     ];
     for (const endpoint of unfit) {
-      endpointState = endpoint;
-      expect(await switchSource('shared', 'workspace')).toEqual({ status: 409, body: { ok: false,
+      restoringEndpointState = endpoint;
+      expect(await switchSource(tenantId, 'workspace')).toEqual({ status: 409, body: { ok: false,
         error: { code: 'conflict', message: expect.any(String), details: { reason: 'provider_account_mismatch' } } } });
-      expect(await sourcesOf('shared')).toEqual([expect.objectContaining({ configGroup: 'payments_live', source: 'organization' })]);
+      expect(await sourcesOf(tenantId)).toEqual([expect.objectContaining({ configGroup: 'payments_live', source: 'organization' })]);
     }
-    expect(await deliver('organization', 'shared', whileRefused)).toEqual(processed(true));
-    expect(await ordersOf('shared')).toHaveLength(before + 1);
+    expect(await deliver('organization', tenantId, whileRefused)).toEqual(processed(true));
+    expect(await ordersOf(tenantId)).toHaveLength(before + 1);
 
-    const whileInheriting = await checkout('shared', 'inheriting-buyer@example.test');
-    endpointState = healthyEndpoint;
-    expect(await switchSource('shared', 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
-    expect(await sourcesOf('shared')).toEqual([]);
-    expect(await deliver('organization', 'shared', whileInheriting)).toEqual(processed(false));
-    expect(await ordersOf('shared')).toHaveLength(before + 1);
-    expect(await deliver('workspace', 'shared', whileInheriting)).toEqual(processed(true));
-    expect(await ordersOf('shared')).toHaveLength(before + 2);
+    const whileInheriting = await checkout(tenantId, 'inheriting-buyer@example.test');
+    restoringEndpointState = healthyEndpoint;
+    expect(await switchSource(tenantId, 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await sourcesOf(tenantId)).toEqual([]);
+    expect(await deliver('organization', tenantId, whileInheriting)).toEqual(processed(false));
+    expect(await ordersOf(tenantId)).toHaveLength(before + 1);
+    expect(await deliver('workspace', tenantId, whileInheriting)).toEqual(processed(true));
+    expect(await ordersOf(tenantId)).toHaveLength(before + 2);
   });
 });
 

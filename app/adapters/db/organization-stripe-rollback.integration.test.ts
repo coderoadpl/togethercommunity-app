@@ -60,10 +60,10 @@ describe('organization Stripe rollback to production 779b7198', () => {
       await database.db.insert(schema.tenantConfigSources).values({ tenantId: 'acme', configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: 'owner' });
     }
     expect(await database.db.select().from(schema.organizationStripeEndpoints)).toHaveLength(2);
-    const queries: string[] = [];
+    const queries: { sql: string; params: unknown[] }[] = [];
     const pool = new pg.Pool({ connectionString: database.url });
     try {
-      const db = drizzle(pool, { schema, logger: { logQuery: (query) => { queries.push(query); } } });
+      const db = drizzle(pool, { schema, logger: { logQuery: (sql, params) => { queries.push({ sql, params }); } } });
       const secrets = await db.select().from(schema.organizationSecrets).where(eq(schema.organizationSecrets.organizationId, 'org-1'));
       const audits = await db.select().from(schema.organizationAuditEvents).where(eq(schema.organizationAuditEvents.organizationId, 'org-1'));
       expect(secrets).toHaveLength(2);
@@ -72,11 +72,21 @@ describe('organization Stripe rollback to production 779b7198', () => {
       for (const row of audits) expect(production779b7198Audit.safeParse(row).success).toBe(true);
       expect(secrets.map((row) => row.key).sort()).toEqual(['stripe.restrictedKey', 'stripe.testRestrictedKey']);
       expect(audits.every((row) => row.kind === 'stripe.credential_configured')).toBe(true);
-      for (const mode of ['live', 'test'] as const) expect(await production779b7198PaymentConfig('acme', {
-        tenantSecrets: createTenantSecretRepository(db), secretCrypto: crypto,
-      }, mode)).toEqual(ok({ stripeConfigured: false }));
-      expect(queries.length).toBeGreaterThan(0);
-      expect(queries.join('\n')).not.toContain('organization_stripe_endpoints');
+      for (const mode of ['live', 'test'] as const) {
+        queries.length = 0;
+        expect(await production779b7198PaymentConfig('acme', {
+          tenantSecrets: createTenantSecretRepository(db), secretCrypto: crypto,
+        }, mode)).toEqual(ok({ stripeConfigured: false }));
+        const keys = mode === 'live' ? ['stripe.restrictedKey', 'stripe.webhookSecret'] : ['stripe.testRestrictedKey', 'stripe.testWebhookSecret'];
+        expect(queries).toHaveLength(2);
+        expect(queries.map((query) => query.params)).toEqual(keys.map((key) => ['acme', key]));
+        for (const query of queries) {
+          expect(query.sql).toContain('from "tenant_secrets"');
+          expect(query.sql).toContain('"tenant_id" = $1');
+          expect(query.sql).toContain('"key" = $2');
+          expect(query.sql).not.toContain('organization_stripe_endpoints');
+        }
+      }
     } finally { await pool.end(); }
   });
 });

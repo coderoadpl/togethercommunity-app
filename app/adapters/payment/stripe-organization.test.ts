@@ -93,6 +93,28 @@ describe('organization Stripe provider operations', () => {
     expect(api.requests.every((request) => request.headers.get('authorization') === `Bearer ${restrictedKey}`)).toBe(true);
   });
 
+  it.each(['GET', 'DELETE'])('accepts definite absence during %s as already removed', async (method) => {
+    const api = harness((request) => request.method === method
+      ? json({ error: { type: 'invalid_request_error', code: 'resource_missing', message: 'Missing endpoint' } }, 404)
+      : json(endpoint));
+    expect(await api.deleteOrganizationWebhookEndpoint(input)).toEqual({ ok: true, value: { deleted: true } });
+    expect(api.requests.map((request) => request.method)).toEqual(method === 'GET' ? ['GET'] : ['GET', 'DELETE']);
+  });
+
+  it.each([
+    { status: 403, code: 'more_permissions_required' },
+    { status: 404, code: 'other_error' },
+    { status: 403, code: 'resource_missing' },
+  ])('does not mistake an unconfirmed provider failure for absence: %j', async ({ status, code }) => {
+    const api = harness(() => json({ error: { type: 'invalid_request_error', code, message: 'Private diagnostic' } }, status));
+    expect(await api.deleteOrganizationWebhookEndpoint(input)).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe rejected organization webhook cleanup' } });
+  });
+
+  it('does not mistake a network failure for absence', async () => {
+    const api = harness(() => { throw new Error('Connection lost'); });
+    expect(await api.deleteOrganizationWebhookEndpoint(input)).toMatchObject({ ok: false });
+  });
+
   it('does not delete an endpoint of the other mode', async () => {
     const api = harness(() => json({ ...endpoint, livemode: true }));
     await expect(api.deleteOrganizationWebhookEndpoint(input)).resolves.toEqual({ ok: true, value: { deleted: false } });
@@ -150,6 +172,23 @@ describe('organization Stripe provider operations', () => {
     ]);
     expect(answers.every((answer) => !answer.ok)).toBe(true);
     expect(api.requests).toEqual([]);
+  });
+
+  it('refuses an organization key without invoice_read after every other probe succeeds', async () => {
+    const api = harness((request) => {
+      const path = new URL(request.url).pathname;
+      if (path === '/v1/invoices') return json({ error: { type: 'invalid_request_error', code: 'more_permissions_required', message: 'Private diagnostic' } }, 403);
+      if (path === '/v1/coupons' && request.method === 'POST') return json({ id: 'coupon_probe' });
+      if (path === '/v1/promotion_codes' && request.method === 'POST') return json({ id: 'promo_probe' });
+      if (path === '/v1/checkout/sessions' && request.method === 'POST') return json({ id: 'cs_probe' });
+      if (path.startsWith('/v1/refunds/')) return json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404);
+      return json({ object: 'list', data: [], has_more: false });
+    });
+    expect(await api.probeOrganizationStripePermissions({ ...input, origin: 'https://platform.example.test' })).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe invoice read permission probe failed' } });
+    const invoiceRequests = api.requests.filter((request) => new URL(request.url).pathname === '/v1/invoices');
+    expect(invoiceRequests).toHaveLength(1);
+    expect(invoiceRequests[0]?.method).toBe('GET');
+    expect(new URL(invoiceRequests[0]?.url ?? '').searchParams.get('limit')).toBe('1');
   });
 
   it('probes the supplied key using organization metadata and hides raw provider diagnostics', async () => {

@@ -127,10 +127,13 @@ describe('organization Stripe configuration', () => {
   it('rotates a proven account and removes the old endpoint using its old key', async () => {
     const h = harness();
     await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated_endpoint', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
     h.states.set('org-1:live', { ...h.state('org-1', 'live'), inherited: true });
     expect(await configureOrganizationStripe(owner, { ...input, restrictedKey: 'rk_live_rotated_5678' }, h.deps)).toMatchObject({ ok: true });
     expect(h.check).toHaveBeenCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey: 'rk_live_rotated_5678', webhookEndpointId: endpointId });
     expect(h.remove).toHaveBeenCalledWith({ organizationId: 'org-1', mode: 'live', restrictedKey, webhookEndpointId: endpointId });
+    expect(h.remove).toHaveBeenCalledTimes(1);
+    expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_rotated_endpoint');
     expect(h.audit[1]?.data).toEqual({ mode: 'live', keyPreview: '••••5678', rotated: true });
   });
 

@@ -8,6 +8,7 @@ import type { OrganizationCtx } from '#core/server/context.js';
 import type { OrganizationStripeRepository, PaymentProvider } from '#core/server/ports.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
+import { createRecordedStripeProvider } from '../payment/stripe-testing.js';
 import { tenantConfigSources, tenantSecrets, tenants } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizations } from './organization-schema.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
@@ -216,6 +217,36 @@ describe('organization Stripe repository', () => {
     expect(await database.db.select().from(tenantConfigSources)).toEqual(sources);
     expect(await database.db.select().from(tenantSecrets)).toEqual(secrets);
     expect(await a.repository.readMode(b.org, 'live')).toEqual(foreign);
+  });
+
+  it('completes removal and its audit on retry after the provider succeeded but the audit insert failed', async () => {
+    const h = await harness();
+    await h.configure();
+    const before = await h.repository.readMode(h.org, 'live');
+    const [audit] = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
+    if (audit === undefined || before.endpoint === null) throw new Error('Missing configuration');
+    const endpointId = before.endpoint.endpointId;
+    let deleted = false;
+    const requests: string[] = [];
+    const resolve = async () => { throw new Error('Unexpected workspace resolution'); };
+    const provider = createRecordedStripeProvider({ resolver: { resolve }, workspaceResolver: { scope: 'workspace', resolve } }, async (request) => {
+      requests.push(request.method);
+      if (deleted) return Response.json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, { status: 404 });
+      if (request.method === 'DELETE') deleted = true;
+      return Response.json({ id: endpointId, livemode: true, metadata: { organizationId: h.org }, deleted });
+    });
+    if (provider.deleteOrganizationWebhookEndpoint === undefined) throw new Error('Missing organization cleanup');
+    h.deps.payment.deleteOrganizationWebhookEndpoint = provider.deleteOrganizationWebhookEndpoint;
+    const nextId = h.deps.ids.nextId;
+    h.deps.ids.nextId = () => audit.id;
+    await expect(removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).rejects.toThrow();
+    expect(deleted).toBe(true);
+    expect(await h.repository.readMode(h.org, 'live')).toEqual(before);
+    h.deps.ids.nextId = nextId;
+    expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toEqual({ ok: true, value: { removed: true } });
+    expect(requests).toEqual(['GET', 'DELETE', 'GET']);
+    expect(await h.repository.readMode(h.org, 'live')).toEqual({ key: null, endpoint: null, inherited: false });
+    expect(await database.db.select().from(organizationAuditEvents).where(and(eq(organizationAuditEvents.organizationId, h.org), eq(organizationAuditEvents.kind, 'secret.deleted')))).toHaveLength(1);
   });
 
   it('does not delete stored values or audit after provider removal refusal', async () => {

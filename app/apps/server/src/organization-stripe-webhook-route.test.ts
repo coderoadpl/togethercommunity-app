@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
-import { ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
+import { memberSubscriptionSchema, ok, type PaymentEventRejection, type StripeMode } from '#core/domain/index.js';
 import type { OrganizationStripeWebhookReader, PaymentEventRejectionRepository } from '#core/server/ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createOrganizationStripeFake } from '#core/server/testing/organization-stripe-fake.js';
@@ -143,10 +143,19 @@ describe('organization Stripe webhook route', () => {
   it('resolves a metadata-free event only through the organization and mode scoped owner reader', async () => {
     const t = setup();
     t.findOwners.mockResolvedValue([legacyTenant.id]);
-    expect(await t.deliver({ id: 'evt_subscription', type: 'customer.subscription.deleted', livemode: true,
-      data: { object: { id: 'sub_existing', customer: 'cus_buyer', status: 'canceled', cancel_at_period_end: false } } })).toEqual(ignored);
+    const stored = memberSubscriptionSchema.parse({ id: 'local-subscription', tenantId: legacyTenant.id,
+      memberId: 'member-buyer', productId: 'course-1', priceId: 'price-1', provider: 'stripe',
+      providerSubscriptionId: 'sub_existing', status: 'active', currentPeriodEnd: at, cancelAtPeriodEnd: false,
+      couponId: null, couponDiscountCents: 0, couponRecurringDuration: null, createdAt: at, updatedAt: at });
+    t.deps.subscriptions.findByProviderSubscriptionId = async (tenantId, subscriptionId) =>
+      tenantId === legacyTenant.id && subscriptionId === 'sub_existing' ? stored : null;
+    const update = vi.spyOn(t.deps.subscriptions, 'update');
+    expect(await t.deliver({ id: 'evt_subscription', type: 'customer.subscription.updated', livemode: true,
+      data: { object: { id: 'sub_existing', customer: 'cus_buyer', status: 'canceled', cancel_at_period_end: false } } }))
+      .toEqual({ status: 200, body: { ok: true, data: { received: true, processed: true } } });
     expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' });
     expect(t.isInheriting).toHaveBeenCalledWith(legacyTenant.id, 'org-1', 'live');
+    expect(update).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({ id: 'local-subscription', status: 'canceled' }));
   });
 
   it('returns the same public failure for every unauthenticated slot and signature failure', async () => {

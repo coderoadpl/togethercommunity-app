@@ -624,10 +624,16 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     },
     probeOrganizationStripePermissions: async (input) => {
       if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
-      const result = await probePermissions(createClient(input.restrictedKey), {
+      const client = createClient(input.restrictedKey);
+      const result = await probePermissions(client, {
         origin: input.origin, metadata: { organizationId: input.organizationId },
       });
       if (!result.ok) return err(validation('Stripe permission probe failed'));
+      try {
+        await client.invoices.list({ limit: 1 });
+      } catch {
+        return err(validation('Stripe invoice read permission probe failed'));
+      }
       return ok(result.value.map(({ resource, permission, status, reason }) => ({
         resource, permission, status, ...(reason === undefined ? {} : { reason }),
       })));
@@ -669,7 +675,10 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         if (!organizationEndpointMatches(endpoint, input)) return ok({ deleted: false });
         await webhookEndpoints.del(input.webhookEndpointId);
         return ok({ deleted: true });
-      } catch {
+      } catch (cause) {
+        if (cause instanceof Stripe.errors.StripeInvalidRequestError && cause.statusCode === 404 && cause.code === 'resource_missing') {
+          return ok({ deleted: true });
+        }
         return err(validation('Stripe rejected organization webhook cleanup'));
       }
     },

@@ -35,7 +35,7 @@ beforeAll(async () => {
     checkOrganizationWebhookEndpoint: async () => ok({ accessible: true }),
     deleteOrganizationWebhookEndpoint: async () => ok({ deleted: true }),
   };
-  await database.db.insert(organizations).values(['org-1', 'org-2', 'org-suspended'].map((id) => ({ id, slug: id, name: id, status: id === 'org-suspended' ? 'suspended' : 'active', createdAt: at, updatedAt: at })));
+  await database.db.insert(organizations).values(['org-1', 'org-2', 'org-suspended'].map((id) => ({ id, slug: id, name: id, status: id === 'org-suspended' ? 'suspended' as const : 'active' as const, createdAt: at, updatedAt: at })));
   await database.db.insert(organizationMembers).values([
     { id: 'member-owner', organizationId: 'org-1', userId: 'owner', role: 'owner', createdAt: at, createdByUserId: 'operator' },
     { id: 'member-admin', organizationId: 'org-1', userId: 'admin', role: 'admin', createdAt: at, createdByUserId: 'owner' },

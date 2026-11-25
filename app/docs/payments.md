@@ -583,7 +583,10 @@ masked key preview and whether this is a rotation.
 Each organization and mode is one slot with one transaction-scoped database
 lock. Configuration, the reconciliation of a failed save, the orphan sweep and
 removal each take that lock first, then, where they write, the organization
-row lock, and each runs in one transaction on one connection. The wait for the
+row lock, and each runs in one transaction on one connection. Each of these
+transactions starts at the read committed isolation level whatever the database
+or role default is, so every statement after the lock wait sees what the
+previous holder of the lock committed. The wait for the
 slot lock is bounded at 5 seconds. Configuration and removal that do
 not obtain it in time return `conflict` with `configuration_changed`.
 
@@ -597,38 +600,51 @@ wrote. A refused configuration therefore registers nothing. The organization
 row lock is held during the registration call, as it is during a removal, so
 other writes to that organization, including the other mode's configuration,
 wait for that one provider call. A second configuration of the same slot waits
-for the first and is then judged against its own snapshot; when the first
-committed, the second returns `conflict` with `configuration_changed`.
+for the first and is then judged against its own snapshot: when its snapshot was
+read before the first committed, it returns `conflict` with
+`configuration_changed`; a configuration that reads its snapshot after the first
+committed is not refused and can rotate the slot again.
 
 If the save throws after the provider endpoint was registered, configuration
 opens a new transaction, takes the slot lock, which waits for a transaction of
-that slot whose commit is still outstanding, and looks for the audit row with
-this operation's id. If the row exists, the configuration committed and
-succeeds with the slot status read in that transaction, even when a later
-operation has replaced it since. If it does not exist, the registered endpoint
+that slot whose commit is still outstanding, and reads the audit row with this
+operation's id in this organization and the slot's current endpoint. The
+configuration committed when that audit row exists and the current endpoint is
+no longer the one it set out to replace (for a first configuration: an endpoint
+exists). It then succeeds with the slot status read in that transaction, even
+when a later operation has replaced it since. Otherwise the registered endpoint
 is deleted through the guarded removal while the lock is held, and the request
-fails with an internal error. A failed deletion returns a fixed cleanup error and logs
-`[organization-stripe] cleanup-incomplete`. If the reconciliation itself cannot
-run, because the lock is not obtained in time or the database fails, nothing is
-deleted and configuration returns a fixed error and logs
-`[organization-stripe] cleanup-state-unavailable`. After a confirmed commit the
+fails with an internal error; a first configuration that a removal has already
+undone is answered this way too. A failed deletion returns a fixed cleanup error and logs
+`[organization-stripe] cleanup-incomplete`. If the lock is not obtained in time
+or the database fails before the reconciliation decides, nothing is deleted;
+configuration returns a fixed error and logs
+`[organization-stripe] cleanup-state-unavailable`. Once its provider deletion has
+started, a later failure of the reconciliation returns the same error and
+marker, and the deletion's outcome may be unknown. After a confirmed commit the
 answer comes from the confirmed write; no further database read can turn it
 into an error.
 
 After a configuration or a removal has committed, a sweep lists the account's
 webhook endpoints with the key of that operation, outside any transaction. The
-listing follows pages of 100 endpoints and stops after 100 pages, failing as an
-incomplete listing. Then, in one transaction, the sweep takes the slot lock,
-reads the committed row and deletes, through the same guarded removal, each
+listing follows pages of 100 endpoints; when more pages remain after the 100th,
+the listing fails as incomplete. Then, in one transaction, the sweep takes the
+slot lock and reads the committed row. After a rotation it first deletes the
+endpoint the rotation replaced, unless the committed row names that endpoint as
+current. It then deletes, through the same guarded removal, each
 listed endpoint that carries this organization id in its metadata, no
 workspace id, and the mode's live or test flag, unless the committed row names
 it as current or the provider reports it created less than 15 minutes ago.
-When the slot lock is not obtained in time, the sweep is skipped without a
-marker. An endpoint whose configuration can still commit exists only while that
+Every provider deletion for a slot therefore runs on the connection that holds
+its slot lock. When the slot lock is not obtained in time, the sweep is skipped
+and deletes nothing; it writes no sweep marker, and it logs
+`[organization-stripe] old-endpoint-cleanup-incomplete` when a replaced endpoint
+was waiting to be deleted. An endpoint whose configuration can still commit exists only while that
 configuration's transaction holds the slot lock, so the sweep never deletes
 one; the 15-minute rule is a second guard. The sweep is best effort: a failed listing, read or
-deletion logs the fixed marker `[organization-stripe] sweep-incomplete` and
-leaves the committed operation and its answer unchanged. An endpoint left by a
+orphan deletion logs the fixed marker `[organization-stripe] sweep-incomplete` and
+leaves the committed operation and its answer unchanged. A failed listing still
+lets the locked step delete a replaced endpoint. An endpoint left by a
 failed cleanup can stay until a later sweep of that mode lists and deletes it;
 an endpoint in another provider account than the key of the sweeping operation
 is not listed.
@@ -642,8 +658,8 @@ or its account closed, the mode can be neither rotated nor removed until no
 workspace inherits it. Switching back is outside this feature. Without an
 inheriting workspace, the same-account check is not required.
 
-After commit, the flow attempts to remove the old endpoint with its old key,
-or the replacement key when the old key is unavailable. Cleanup checks the
+After commit, the locked sweep step attempts to remove the old endpoint with its
+old key, or the replacement key when the old key is unavailable. Cleanup checks the
 endpoint's organization and mode and refuses workspace endpoints. A missing
 or unreadable old key does not prevent storing a replacement. If cleanup throws,
 is refused, or does not report the old endpoint deleted, configuration logs
@@ -694,9 +710,12 @@ a later delivery can still be processed.
 An event resolved to an active workspace passes through the existing fulfillment, ownership,
 mode, duplicate and refusal-recording rules. Invoice enrichment uses the
 organization's explicit key, never a workspace key. Pre-signature slot and
-signature failures share one fixed public answer, including a stored slot that
-cannot be loaded, which also logs `[organization-stripe-webhook] slot-unreadable`.
-Configuration and removal do not treat such a slot as empty; they fail. Resolved refusals preserve their
+signature failures share one fixed public answer, including a stored slot row
+that exists but cannot be parsed, which also logs
+`[organization-stripe-webhook] slot-unreadable`. A database failure while the
+slot is loaded is not answered that way: it reaches the server's error seam as an
+internal error, as on the workspace webhook route.
+Configuration and removal do not treat an unparsable slot as empty; they fail. Resolved refusals preserve their
 error code and HTTP status but use a fixed response message per code, including
 in the route's response telemetry. Fulfillment and refusal recording are unchanged.
 Signature and ownership
@@ -706,7 +725,9 @@ organization does not stop delivery. No command here writes a workspace source r
 
 A rollback to production `779b7198` leaves the additive endpoint table unused.
 The rollback test parses the organization secret and audit rows produced by
-configuration and removal with literal copies of that release's zod schemas. It also
+configuration and removal with literal copies of that release's zod schemas,
+including its workspace secret key enum and the organization key subset it
+extracts from that enum. It also
 checks that configuration did not create workspace payment credentials for the
 workspace in the inheritance fixture. That release reads only workspace payment
 rows for payment readiness and has no organization webhook route. Coordinate a

@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -93,7 +92,11 @@ describe('organization checkout and webhook end to end', () => {
     });
     const before = await snapshot();
     const callsBefore = [...calls];
-    await database.db.update(organizationSecrets).set({ ciphertext: 'unreadable' }).where(eq(organizationSecrets.id, 'key-live'));
+    const stored = await database.db.query.organizationSecrets.findFirst({ where: (row, { eq }) => eq(row.id, 'key-live') });
+    if (stored === undefined) throw new Error('Missing organization key');
+    const writeKey = (ciphertext: string) => database.db.insert(organizationSecrets).values(stored)
+      .onConflictDoUpdate({ target: organizationSecrets.id, set: { ciphertext } });
+    await writeKey('unreadable');
     try {
       expect(await deps.paymentSource.read('acme', 'live')).toMatchObject({ source: 'organization', keyMode: null, webhookReady: false });
       const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
@@ -105,7 +108,7 @@ describe('organization checkout and webhook end to end', () => {
       expect(calls).toEqual(callsBefore);
       expect(await snapshot()).toEqual(before);
     } finally {
-      await database.db.update(organizationSecrets).set(deps.secretCrypto.encrypt(key)).where(eq(organizationSecrets.id, 'key-live'));
+      await writeKey(stored.ciphertext);
     }
   });
 

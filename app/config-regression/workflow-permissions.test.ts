@@ -44,6 +44,7 @@ const cases = [
     defaults: { contents: 'read' },
     jobs: {
       build: { contents: 'read' },
+      assemble: { contents: 'read' },
       publish: { contents: 'read', pages: 'write', 'id-token': 'write' },
     },
   },

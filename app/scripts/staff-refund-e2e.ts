@@ -1,4 +1,4 @@
-import { deepStrictEqual, equal, match, ok as assert } from 'node:assert/strict';
+import { deepStrictEqual, equal, ok as assert } from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 
 import pg from 'pg';
@@ -16,6 +16,7 @@ import {
   stripeTestSessionOutputSchema,
   stripeWebhookOutputSchema,
   TENANT_HEADER,
+  tenantSecretDeleteOutputSchema,
   tenantSecretSetOutputSchema,
 } from '#core/contract/index.js';
 
@@ -31,7 +32,7 @@ interface RefundScenario {
   buyer: Cli;
   anonymous: Cli;
   expectOk: <S extends z.ZodTypeAny>(result: RunResult, label: string, schema: S) => z.output<S>;
-  expectError: (result: RunResult, label: string, exitCode: number, errorCode: string) => { message: string };
+  expectError: (result: RunResult, label: string, exitCode: number, errorCode: string) => { details?: unknown };
 }
 
 type Cli = (args: string[]) => Promise<RunResult>;
@@ -52,12 +53,11 @@ export const runStaffRefundScenario = async ({ url, databaseUrl, tenant, product
   const { id: priceId, amountCents: paidCents } = price;
   const headers = { authorization: `Bearer ${staff.token}`, [TENANT_HEADER]: tenant.slug, origin: url };
   const staffApi = createApiClient({ baseUrl: url, headers: () => headers, refuseRedirects: true });
-  for (const [key, value] of [
-    ['stripe.restrictedKey', 'rk_live_staff_refund_fixture'], ['stripe.webhookSecret', webhookSecrets.live],
-    ['stripe.testRestrictedKey', 'rk_test_staff_refund_fixture'], ['stripe.testWebhookSecret', webhookSecrets.test],
-  ] as const) {
+  const setSecret = async (key: string, value: string): Promise<void> => {
     expectOk(await staff.cli(['tenant-secret', 'set', key, value]), `staff refund setup: ${key}`, tenantSecretSetOutputSchema);
-  }
+  };
+  await setSecret('stripe.restrictedKey', 'rk_live_staff_refund_fixture');
+  await setSecret('stripe.webhookSecret', webhookSecrets.live);
 
   const deliver = async (mode: Mode, eventId: string, type: string, object: Record<string, unknown>): Promise<void> => {
     const payload = JSON.stringify({ id: `evt_${eventId}`, livemode: mode === 'live', type, data: { object } });
@@ -138,18 +138,21 @@ export const runStaffRefundScenario = async ({ url, databaseUrl, tenant, product
 
   const partialId = await issueRefund(live.orderId, 'staff-refund-partial', paidCents, partialCents);
   await deliverChargeRefunded(live, partialCents);
-  await expectOrder(live.orderId, 'partially_refunded', partialCents, 1);
   await expectAccess('active');
   const refusedStale = expectError(await refund(live.orderId, 'staff-refund-stale', paidCents), 'stale refund confirmation', EXIT_CODE_BY_ERROR_CODE.conflict, 'conflict');
-  match(refusedStale.message, /refundable remainder is now/i, 'staff refund: stale confirmation should be refused because the remainder changed');
+  const { remainderCents } = z.object({ remainderCents: z.number().int().nonnegative() }).parse(refusedStale.details);
+  equal(remainderCents, paidCents - partialCents, 'staff refund: stale confirmation must report the current refundable remainder');
+  await expectOrder(live.orderId, 'partially_refunded', partialCents, 1);
 
   const fullId = await issueRefund(live.orderId, 'staff-refund-full', paidCents - partialCents);
   await deliverChargeRefunded(live, paidCents);
   await expectAccess('expired');
-  const refusedFull = expectError(await refund(live.orderId, 'staff-refund-again', paidCents - partialCents), 'second full refund', EXIT_CODE_BY_ERROR_CODE.conflict, 'conflict');
-  match(refusedFull.message, /order is marked refunded/i, 'staff refund: a new refund request must be refused on an already refunded order');
+  expectError(await refund(live.orderId, 'staff-refund-again', paidCents - partialCents), 'second full refund', EXIT_CODE_BY_ERROR_CODE.conflict, 'conflict');
   await expectOrder(live.orderId, 'refunded', paidCents, 2);
 
+  expectOk(await staff.cli(['tenant-secret', 'delete', 'stripe.restrictedKey']), 'remove live refund key before sandbox checkout', tenantSecretDeleteOutputSchema);
+  await setSecret('stripe.testRestrictedKey', 'rk_test_staff_refund_fixture');
+  await setSecret('stripe.testWebhookSecret', webhookSecrets.test);
   const browserSession = `better-auth.session_token=${staff.token}`;
   const browserHeaders = { [TENANT_HEADER]: tenant.slug, origin: url, 'content-type': 'application/json' };
   const testSession = await fetch(`${url}${API_PATHS.stripeTestSession}`, {

@@ -101,6 +101,7 @@ interface Hoisted {
   verifyTotp: ReturnType<typeof vi.fn>;
   verifyBackupCode: ReturnType<typeof vi.fn>;
   configureStripe: ReturnType<typeof vi.fn>;
+  getWorkspacePaymentSources: ReturnType<typeof vi.fn>;
   probeStripePermissions: ReturnType<typeof vi.fn>;
   listTenantTeam: ReturnType<typeof vi.fn>;
   addTenantAdmin: ReturnType<typeof vi.fn>;
@@ -220,6 +221,7 @@ const h = vi.hoisted(
     verifyTotp: vi.fn(),
     verifyBackupCode: vi.fn(),
     configureStripe: vi.fn(),
+    getWorkspacePaymentSources: vi.fn(),
     probeStripePermissions: vi.fn(),
     listTenantTeam: vi.fn(),
     addTenantAdmin: vi.fn(),
@@ -378,6 +380,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
     configureStripe: h.configureStripe,
+    getWorkspacePaymentSources: h.getWorkspacePaymentSources,
     probeStripePermissions: h.probeStripePermissions,
     getTenantRouting: h.getTenantRouting,
     getTenantRedirects: h.getTenantRedirects,
@@ -539,6 +542,8 @@ beforeEach(() => {
     mode: 'test',
     webhookUrl: 'https://app.example.test/base/api/webhooks/stripe/tenant-1',
   }));
+  h.getWorkspacePaymentSources.mockReset();
+  h.getWorkspacePaymentSources.mockResolvedValue(ok({ organization: null, payments: [] }));
   h.getTenantRedirects.mockReset();
   h.getTenantRedirects.mockResolvedValue(ok({ redirects: [redirectFixture], total: 1 }));
   h.createTenantRedirect.mockReset();

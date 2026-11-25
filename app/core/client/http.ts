@@ -2,7 +2,7 @@ import type { Language, OrderChangeFeed, StripeMode } from '#core/domain/index.j
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
+import { organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -13,7 +13,11 @@ import {
   organizationStripeConfigureOutputSchema,
   organizationStripeStatusSchema,
   organizationStripeRemoveOutputSchema,
+  paymentSourceChangeSchema,
+  workspacePaymentSourcesSchema,
   type OrganizationStripeConfigureInput,
+  type OrganizationWorkspacePaymentSourceInput,
+  type WorkspacePaymentSourceInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -511,8 +515,15 @@ const failedAt = (source: Exclude<ApiFailureSource, 'client'>, error: AppError):
 // A failure the client makes up while reading an answer shares the `internal` code with the server's own internal error; only the source tells them apart.
 export const apiFailureSource = (error: AppError): ApiFailureSource => failureSources.get(error) ?? 'client';
 
-const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
-  const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
+type RedactedResponse = { label: string; details: z.ZodType<{ reason: string }> };
+
+const ORGANIZATION_STRIPE_RESPONSE: RedactedResponse = { label: 'organization Stripe request', details: organizationStripeErrorDetailsSchema };
+const PAYMENT_SOURCE_RESPONSE: RedactedResponse = { label: 'payment source request', details: paymentSourceErrorDetailsSchema };
+
+const PAYMENT_SOURCE_REQUEST = { headers: {}, redactErrors: true, redactResponseErrors: true, redactedResponse: PAYMENT_SOURCE_RESPONSE };
+
+const redactResponseError = ({ code, details }: AppError, redacted: RedactedResponse): AppError => {
+  const parsed = redacted.details.safeParse(details);
   return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
 };
 
@@ -523,7 +534,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -574,7 +585,8 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
-  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
+  const redacted = raw?.redactResponseErrors === true ? raw.redactedResponse ?? ORGANIZATION_STRIPE_RESPONSE : null;
+  const diagnosticPath = redacted === null ? path : redacted.label;
   let payload: unknown;
   try {
     payload = await response.json();
@@ -586,9 +598,9 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   if (!envelope.success) {
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
-  if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
-    ? redactOrganizationStripeError(envelope.data.error)
-    : envelope.data.error));
+  if (!envelope.data.ok) return err(failedAt('server', redacted === null
+    ? envelope.data.error
+    : redactResponseError(envelope.data.error, redacted)));
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
@@ -764,6 +776,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
   unlinkTenantFromOrganization: (signal?: AbortSignal) =>
     request(options, API_ROUTES.tenantOrganizationUnlink.method, API_ROUTES.tenantOrganizationUnlink.path,
       organizationWorkspaceChangeOutputSchema, {}, signal),
+  switchOrganizationWorkspacePaymentSource: (input: { organizationId: string; tenantId: string } & OrganizationWorkspacePaymentSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSourceSet.method,
+      API_ROUTES.organizationWorkspaceSourceSet.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      paymentSourceChangeSchema, { group: input.group, source: input.source }, signal, PAYMENT_SOURCE_REQUEST),
+  restoreWorkspacePaymentSource: (input: WorkspacePaymentSourceInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSourceSet.method, API_ROUTES.tenantConfigSourceSet.path,
+      paymentSourceChangeSchema, { group: input.group, source: input.source }, signal, PAYMENT_SOURCE_REQUEST),
+  getWorkspacePaymentSources: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantConfigSources.method, API_ROUTES.tenantConfigSources.path,
+      workspacePaymentSourcesSchema, undefined, signal, PAYMENT_SOURCE_REQUEST),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),

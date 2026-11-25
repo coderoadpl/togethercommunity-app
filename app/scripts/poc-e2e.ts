@@ -55,6 +55,7 @@ import {
 } from './server-harness.js';
 import { passwordFixture } from './password-fixture.js';
 import { pullImages } from './docker-pull.js';
+import { verifyCrossWorkspaceAccess } from './poc-cross-workspace.js';
 
 type Run = RunResult;
 
@@ -193,6 +194,18 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   homes.push(alfaHome, betaHome, anonHome, buyerHome);
   const cli = (args: string[], home: string, env: NodeJS.ProcessEnv = {}): Promise<Run> =>
     run(tsxBin, ['apps/cli/src/main.ts', '--json', '--api-url', url, ...args], { ...env, HOME: home });
+  const verifyEmail = async (email: string, home: string, label: string): Promise<void> => {
+    let verificationUrl = '';
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && verificationUrl === '') {
+      const delivered = expectOk(await cli(['dev', 'email', '--to', email], home), `${label} verification email`, devEmailResultSchema).email;
+      verificationUrl = delivered?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
+      if (verificationUrl === '') await delay(100);
+    }
+    assert(verificationUrl !== '', `${label} should receive a verification email with a callback URL`);
+    const response = await fetch(verificationUrl, { redirect: 'manual' });
+    assert(response.status === 302, `${label} verification callback should redirect, got ${response.status}`);
+  };
 
   const health = expectOk(await cli(['health'], anonHome), 'health', healthOutputSchema);
   assert(health.status === 'ok' && health.database === 'up', 'health should report ok/up');
@@ -294,23 +307,7 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
     EXIT_CODE_BY_ERROR_CODE.forbidden,
     'forbidden',
   );
-  let betaVerificationUrl = '';
-  const betaVerificationDeadline = Date.now() + 10000;
-  while (Date.now() < betaVerificationDeadline && betaVerificationUrl === '') {
-    const delivered = expectOk(
-      await cli(['dev', 'email', '--to', 'beta@together.dev'], betaHome),
-      'beta verification email inspect',
-      devEmailResultSchema,
-    ).email;
-    betaVerificationUrl = delivered?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
-    if (betaVerificationUrl === '') await delay(100);
-  }
-  assert(betaVerificationUrl !== '', 'beta should receive a verification email with a callback URL');
-  const betaVerification = await fetch(betaVerificationUrl, { redirect: 'manual' });
-  assert(
-    betaVerification.status === 302,
-    `beta verification callback should redirect, got ${betaVerification.status}`,
-  );
+  await verifyEmail('beta@together.dev', betaHome, 'beta');
   const betaTenant = expectOk(
     await cli(['tenant', 'create', 'Beta School', '--slug', 'beta'], betaHome),
     'beta tenant create',
@@ -410,11 +407,12 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   assert(repeatPurchase.productId === alphaCourse.id && repeatPurchase.alreadyOwned, 'repeat purchase should be idempotent');
   steps += 1;
 
-  expectOk(
+  const memberLogin = expectOk(
     await cli(['--tenant', 'alfa', 'login-magic', '--email', 'learner@together.dev'], buyerHome),
     'member login magic',
     authSchema,
   );
+  assert(memberLogin.token !== null, 'member login should store a token');
   const whoami = expectOk(await cli(['--tenant', 'alfa', 'whoami'], buyerHome), 'member whoami', meOutputSchema);
   assert(whoami.email === 'learner@together.dev', 'whoami email mismatch');
   assert(whoami.tenant?.slug === 'alfa', 'whoami should resolve alfa tenant');
@@ -517,6 +515,14 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
     EXIT_CODE_BY_ERROR_CODE.forbidden,
     'forbidden',
   );
+  steps += 1;
+
+  await verifyEmail('alfa@together.dev', alfaHome, 'alfa');
+  await verifyCrossWorkspaceAccess(port, {
+    alfaStaff: alfaRegister.token,
+    alfaMember: memberLogin.token,
+    betaStaff: betaRegister.token,
+  }, alphaCourse.id);
   steps += 1;
 
   const alfaCsvExport = expectOk(
@@ -1032,6 +1038,7 @@ try {
       WEB_DIST_DIR: webDistDir,
       SIMULATED_PAYMENTS: 'true',
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
+      SHOP_MANAGEMENT_KEYS: 'enabled',
     },
   });
   console.log('poc-e2e: driving full CLI scenario...');

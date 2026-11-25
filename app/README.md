@@ -226,7 +226,9 @@ probe, Caddyfile test, and browser suites pull images one at a time with retries
 for throttling and transient network failures.
 
 The Vitest projects currently discover <!--count:test-files-->808<!--/count-->
-test files across the Node and browser suites.
+test files across the Node and browser suites. The separate `poc` end-to-end
+leg checks workspace isolation for staff sessions, member sessions, and shop
+keys, as well as shop key scopes and revocation.
 
 ## Tenant resolution
 

@@ -61,7 +61,7 @@ const digitalCheckout = (apiVersion: string, suffix: string) => ({
   type: 'checkout.session.completed',
   livemode: true,
   data: { object: {
-    id: `cs_test_digital${suffix}`,
+    id: `cs_live_digital${suffix}`,
     object: 'checkout.session',
     mode: 'payment',
     payment_status: 'paid',

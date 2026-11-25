@@ -1,0 +1,139 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, tenants, tenantSecrets } from '#adapters/db/schema.js';
+import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
+import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
+
+import { buildApp } from './app.js';
+import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig, type AppDeps } from './composition.js';
+import { envSchema } from './env.js';
+
+const at = '2026-11-25T12:00:00.000Z';
+const baseUrl = 'http://localhost:48730';
+const organizationKey = 'rk_live_organization_switch_private';
+const organizationSecret = 'whsec_organization_switch_private';
+const sharedKey = 'rk_live_shared_workspace_private';
+const sharedSecret = 'whsec_shared_workspace_private';
+const sharedEndpoint = 'we_shared_workspace_private';
+const calls: Array<{ authorization: string | null; method: string; path: string }> = [];
+const sessions = new Map<string, Record<string, string>>();
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let deps: AppDeps;
+
+const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${tenantId === 'fresh' ? '1' : '2'}`;
+
+beforeAll(async () => {
+  database = await createTestDatabase('together_payment_switch_e2e_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+  deps = createDeps(envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', PAYMENT_PROVIDER: 'fake', BETTER_AUTH_SECRET: 'payment-switch-e2e-test-secret-32-characters' }), { db: database.db, clock: { nowIso: () => at } });
+  deps.logger = { error: () => undefined, warn: () => undefined };
+  deps.dispatchEmail = () => undefined;
+  deps.authPort = {
+    ...deps.authPort,
+    ensureUser: async (email) => ({ userId: `user-${email}`, created: true }),
+    createEnrollmentMagicLink: async () => ({ url: 'https://example.test/magic' }),
+    getAuthenticatedUser: async () => ({ sessionId: 'session-owner', userId: 'org-owner', email: 'org-owner@example.test', name: 'Owner', emailVerified: true, image: null }),
+  };
+  deps.payment = createRecordedStripeProvider(
+    stripePaymentProviderConfig(createPaymentSecretResolvers(deps.tenantSecrets, database.db, deps.secretCrypto)),
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      calls.push({ authorization: request.headers.get('authorization'), method: request.method, path });
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } });
+      if (request.method === 'GET' && path === `/v1/webhook_endpoints/${sharedEndpoint}`) {
+        return json({ id: sharedEndpoint, object: 'webhook_endpoint', livemode: true, metadata: { tenantId: 'shared' }, url: `${baseUrl}/api/webhooks/stripe/shared` });
+      }
+      if (request.method === 'POST' && path === '/v1/checkout/sessions') {
+        const metadata = Object.fromEntries([...new URLSearchParams(await request.text())]
+          .filter(([name]) => /^metadata\[[^\]]+\]$/.test(name)).map(([name, value]) => [name.slice(9, -1), value]));
+        const id = `cs_switch_${String(sessions.size + 1)}`;
+        sessions.set(id, metadata);
+        return json({ id, url: `https://checkout.example.test/${id}` });
+      }
+      throw new Error('Unexpected provider request');
+    },
+  );
+  const db = database.db;
+  await db.insert(organizations).values({ id: 'org-1', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at });
+  await db.insert(organizationMembers).values({ id: 'member-owner', organizationId: 'org-1', userId: 'org-owner', role: 'owner', createdAt: at, createdByUserId: 'operator' });
+  await db.insert(organizationSecrets).values({ id: 'org-key', organizationId: 'org-1', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(organizationKey), maskedPreview: '••••vate', updatedAt: at });
+  await db.insert(organizationStripeEndpoints).values({ organizationId: 'org-1', mode: 'live', endpointId: 'we_organization_switch', ...deps.secretCrypto.encrypt(organizationSecret),
+    apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
+  for (const tenantId of ['fresh', 'shared']) {
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at });
+    await db.insert(products).values({ id: productOf(tenantId), tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: 4900, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at });
+    await db.insert(productPrices).values({ id: `price-${tenantId}`, tenantId, productId: productOf(tenantId), kind: 'one_time', amountCents: 4900, currency: 'PLN', active: true, createdAt: at });
+  }
+  await db.insert(tenantSecrets).values([
+    { id: 'shared-key', tenantId: 'shared', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '••••vate', updatedAt: at },
+    { id: 'shared-secret', tenantId: 'shared', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '••••vate', updatedAt: at },
+    { id: 'shared-endpoint', tenantId: 'shared', key: 'stripe.webhookEndpointId', ...deps.secretCrypto.encrypt(sharedEndpoint), maskedPreview: '••••vate', updatedAt: at },
+  ]);
+});
+afterAll(async () => { await database?.close(); });
+
+const switchSource = async (tenantId: string, source: 'organization' | 'workspace') => {
+  const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.organizationWorkspaceSourceSet.replace(':organizationId', 'org-1').replace(':tenantId', tenantId)}`, {
+    method: 'POST', headers: { host: 'localhost:48730', origin: baseUrl, 'content-type': 'application/json', cookie: 'better-auth.session_token=test-session' },
+    body: JSON.stringify({ group: 'payments_live', source }),
+  });
+  return { status: response.status, body: await response.json() };
+};
+const checkout = async (tenantId: string, email: string) => {
+  const before = sessions.size;
+  const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
+    method: 'POST', headers: { [TENANT_HEADER]: tenantId, 'content-type': 'application/json' },
+    body: JSON.stringify({ productId: productOf(tenantId), email, language: 'en' }),
+  });
+  expect(response.status).toBe(200);
+  expect(sessions.size).toBe(before + 1);
+  const id = [...sessions.keys()].at(-1) ?? '';
+  return JSON.stringify({ id: `evt_${id}`, type: 'checkout.session.completed', livemode: true,
+    data: { object: { id, metadata: sessions.get(id), customer: `cus_${id}`, customer_email: email,
+      payment_status: 'paid', payment_intent: `pi_${id}`, amount_total: 4900, currency: 'pln' } } });
+};
+const deliver = async (route: 'organization' | 'workspace', tenantId: string, raw: string) => {
+  const path = route === 'organization' ? '/api/webhooks/stripe-organization/org-1' : API_PATHS.stripeWebhook.replace(':tenantId', tenantId);
+  const response = await buildApp(deps).request(`${baseUrl}${path}`, {
+    method: 'POST', body: raw, headers: { 'stripe-signature': signStripeFixture(raw, route === 'organization' ? organizationSecret : sharedSecret) },
+  });
+  return { status: response.status, body: await response.json() };
+};
+const processed = (value: boolean) => ({ status: 200, body: { ok: true, data: { received: true, processed: value } } });
+const ordersOf = async (tenantId: string) => database.db.query.orders.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+
+describe('switching the payment source end to end', () => {
+  it('lets a fresh workspace take payments through the organization', async () => {
+    expect(await switchSource('fresh', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(calls).toEqual([]);
+    const event = await checkout('fresh', 'fresh-buyer@example.test');
+    expect(calls).toEqual([{ authorization: `Bearer ${organizationKey}`, method: 'POST', path: '/v1/checkout/sessions' }]);
+    expect(await deliver('organization', 'fresh', event)).toEqual(processed(true));
+    expect(await ordersOf('fresh')).toEqual([expect.objectContaining({ status: 'paid', amountCents: 4900 })]);
+    expect(await deps.tenantSecrets.listByTenant('fresh')).toEqual([]);
+  });
+
+  it('fulfills one order when a same-account workspace receives the same event on both routes and serves its own route after switching back', async () => {
+    calls.length = 0;
+    expect(await switchSource('shared', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(calls).toEqual([
+      { authorization: `Bearer ${organizationKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
+      { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
+    ]);
+    const first = await checkout('shared', 'first-buyer@example.test');
+    expect(calls.at(-1)).toEqual({ authorization: `Bearer ${organizationKey}`, method: 'POST', path: '/v1/checkout/sessions' });
+    const firstAnswers = [await deliver('workspace', 'shared', first), await deliver('organization', 'shared', first)];
+    expect(firstAnswers).toContainEqual(processed(true));
+    expect(firstAnswers).toContainEqual(processed(false));
+    expect(await ordersOf('shared')).toHaveLength(1);
+
+    const second = await checkout('shared', 'second-buyer@example.test');
+    expect(await switchSource('shared', 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, 'shared') })).toEqual([]);
+    expect(await deliver('organization', 'shared', second)).toEqual(processed(false));
+    expect(await ordersOf('shared')).toHaveLength(1);
+    expect(await deliver('workspace', 'shared', second)).toEqual(processed(true));
+    expect(await ordersOf('shared')).toHaveLength(2);
+    expect(await ordersOf('fresh')).toHaveLength(1);
+  });
+});

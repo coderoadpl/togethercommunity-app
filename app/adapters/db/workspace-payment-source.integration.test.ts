@@ -1,0 +1,637 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import {
+  err,
+  ok,
+  organizationAuditEventSchema,
+  organizationStripeEndpointSchema,
+  tenantAuditEventSchema,
+  tenantConfigSourceSchema,
+  validation,
+  type Identity,
+  type StripeMode,
+} from '#core/domain/index.js';
+import type { Ctx, OrganizationCtx } from '#core/server/context.js';
+import type { PaymentProvider } from '#core/server/ports.js';
+import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
+
+import { createSecretCrypto } from '../crypto/secret-crypto.js';
+import type { Db } from './client.js';
+import { createOrganizationStripeRepository } from './organization-stripe.js';
+import { createOrganizationWorkspaceRepository } from './organizations.js';
+import { createTenantSecretRepository } from './repositories.js';
+import * as dbSchema from './schema.js';
+import {
+  checkoutSnapshots,
+  couponCheckoutSessions,
+  coupons,
+  memberEvents,
+  members,
+  memberSubscriptions,
+  orders,
+  organizationAuditEvents,
+  organizationMembers,
+  organizationSecrets,
+  organizationStripeEndpoints,
+  organizations,
+  paymentEventRejections,
+  processedPaymentEvents,
+  productPrices,
+  products,
+  providerCustomerOwners,
+  tenantAdmins,
+  tenantAuditEvents,
+  tenantConfigSources,
+  tenantSecrets,
+  tenants,
+} from './schema.js';
+import { createTestDatabase } from './test-database-name.js';
+import { createWorkspacePaymentSourceRepository } from './workspace-payment-source.js';
+
+const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
+const at = '2026-11-25T12:00:00.000Z';
+const crypto = createSecretCrypto(Buffer.alloc(32, 29).toString('base64'));
+const MODES = ['live', 'test'] as const;
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const workspaceKeys = (mode: StripeMode) => mode === 'live'
+  ? { key: 'stripe.restrictedKey', webhookSecret: 'stripe.webhookSecret', endpointId: 'stripe.webhookEndpointId' } as const
+  : { key: 'stripe.testRestrictedKey', webhookSecret: 'stripe.testWebhookSecret', endpointId: 'stripe.testWebhookEndpointId' } as const;
+
+type Target = { db: Db; url: string };
+
+describe('workspace payment source repository', () => {
+  let database: Awaited<ReturnType<typeof createTestDatabase>>;
+  let repeatableRead: { database: Awaited<ReturnType<typeof createTestDatabase>>; pool: pg.Pool; db: Db };
+  let sequence = 0;
+  beforeAll(async () => {
+    database = await createTestDatabase('together_payment_switch_test', databaseUrl);
+    const repeatableDatabase = await createTestDatabase('together_payment_switch_rr_test', databaseUrl);
+    const admin = new pg.Client({ connectionString: repeatableDatabase.url });
+    await admin.connect();
+    await admin.query(`ALTER DATABASE ${pg.escapeIdentifier(new URL(repeatableDatabase.url).pathname.slice(1))} SET default_transaction_isolation = 'repeatable read'`);
+    await admin.end();
+    const pool = new pg.Pool({ connectionString: repeatableDatabase.url });
+    repeatableRead = { database: repeatableDatabase, pool, db: drizzle(pool, { schema: dbSchema }) };
+  });
+  afterAll(async () => {
+    await repeatableRead?.pool.end();
+    await repeatableRead?.database.close();
+    await database?.close();
+  });
+  const defaultTarget = (): Target => ({ db: database.db, url: database.url });
+  const targetFor = (isolation: 'database default' | 'repeatable read default'): Target =>
+    isolation === 'database default' ? defaultTarget() : { db: repeatableRead.db, url: repeatableRead.database.url };
+
+  const waiters = async (url: string): Promise<number> => {
+    const observer = new pg.Client({ connectionString: url });
+    await observer.connect();
+    try {
+      const counted = await observer.query<{ count: number }>(
+        "select count(*)::int as count from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+      );
+      return counted.rows[0]?.count ?? 0;
+    } finally {
+      await observer.end();
+    }
+  };
+  const untilWaiting = async (url: string, count: number) => {
+    await vi.waitFor(async () => { expect(await waiters(url)).toBeGreaterThanOrEqual(count); }, { timeout: 4_000, interval: 20 });
+  };
+  const holding = async (url: string, statements: (client: pg.Client) => Promise<void>) => {
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    await client.query('begin');
+    await statements(client);
+    return {
+      commit: async () => { await client.query('commit'); await client.end(); },
+      rollback: async () => { await client.query('rollback'); await client.end(); },
+    };
+  };
+
+  const harness = async (target: Target = defaultTarget(), options: { lockWaitMs?: number; status?: 'active' | 'suspended' } = {}) => {
+    const n = ++sequence;
+    const org = `org-${n}`;
+    const tenantId = `workspace-${n}`;
+    const owner = `${org}-owner`;
+    const workspaceOwner = `${tenantId}-owner`;
+    await target.db.insert(organizations).values({ id: org, slug: org, name: `Organization ${n}`, status: options.status ?? 'active', maxWorkspaces: 5, createdAt: at, updatedAt: at });
+    await target.db.insert(organizationMembers).values([
+      { id: `${org}-member`, organizationId: org, userId: owner, role: 'owner', createdAt: at, createdByUserId: 'operator' },
+      { id: `${org}-admin`, organizationId: org, userId: `${org}-admin`, role: 'admin', createdAt: at, createdByUserId: owner },
+    ]);
+    await target.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: org, createdAt: at });
+    await target.db.insert(tenantAdmins).values({ id: `${tenantId}-grant`, tenantId, userId: workspaceOwner, role: 'owner' });
+    let next = 0;
+    const proofs: Array<{ restrictedKey: string; webhookEndpointId: string; tenantId: string; mode: StripeMode }> = [];
+    const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+      checkWorkspaceWebhookEndpoint: async (input) => { proofs.push(input); return ok({ accessible: true }); },
+    };
+    const repository = createWorkspacePaymentSourceRepository(target.db, options);
+    const deps = { workspacePaymentSources: repository, payment, secretCrypto: crypto, clock: { nowIso: () => at }, ids: { nextId: () => `${tenantId}-id-${++next}` } };
+    const octx: OrganizationCtx = {
+      identity: { userId: owner, email: `${owner}@example.test`, emailVerified: true },
+      membership: { organizationId: org, role: 'owner', organizationStatus: options.status ?? 'active' },
+    };
+    const identity: Identity = {
+      userId: workspaceOwner, email: `${workspaceOwner}@example.test`, name: workspaceOwner, emailVerified: true, image: null,
+      tenantAccess: 'staff', tenantId, tenantSlug: tenantId, tenantName: tenantId, staffRole: 'owner', staffGrantSource: 'direct',
+      memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+    };
+    const ctx: Ctx = { identity };
+    const configureOrganization = async (mode: StripeMode, key = `rk_${mode}_organization_${n}`) => {
+      await target.db.insert(organizationSecrets).values({ id: `${org}-${mode}-key`, organizationId: org, key: mode === 'live' ? 'stripe.restrictedKey' : 'stripe.testRestrictedKey',
+        ...crypto.encrypt(key), maskedPreview: '••••', updatedAt: at });
+      await target.db.insert(organizationStripeEndpoints).values({ organizationId: org, mode, endpointId: `we_${org}_${mode}`, ...crypto.encrypt(`whsec_${org}_${mode}`),
+        apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: owner });
+    };
+    const configureWorkspace = async (mode: StripeMode, key = `rk_${mode}_workspace_${n}`) => {
+      const keys = workspaceKeys(mode);
+      await target.db.insert(tenantSecrets).values([
+        { id: `${tenantId}-${mode}-key`, tenantId, key: keys.key, ...crypto.encrypt(key), maskedPreview: '••••', updatedAt: at },
+        { id: `${tenantId}-${mode}-secret`, tenantId, key: keys.webhookSecret, ...crypto.encrypt(`whsec_${tenantId}_${mode}`), maskedPreview: '••••', updatedAt: at },
+        { id: `${tenantId}-${mode}-endpoint`, tenantId, key: keys.endpointId, ...crypto.encrypt(`we_${tenantId}_${mode}`), maskedPreview: '••••', updatedAt: at },
+      ]);
+    };
+    const inherit = async (mode: StripeMode) => {
+      await target.db.insert(tenantConfigSources).values({ tenantId, configGroup: `payments_${mode}`, source: 'organization', updatedAt: at, updatedByUserId: owner });
+    };
+    const switchTo = (source: 'organization' | 'workspace', mode: StripeMode = 'live', overrides: Partial<typeof deps> = {}) =>
+      switchOrganizationWorkspacePaymentSource(octx, { organizationId: org, tenantId, group: `payments_${mode}`, source }, { ...deps, ...overrides });
+    const restore = (mode: StripeMode = 'live', overrides: Partial<typeof deps> = {}) =>
+      restoreWorkspacePaymentSource(ctx, { group: `payments_${mode}`, source: 'workspace' }, { ...deps, ...overrides });
+    const state = async () => ({
+      sources: (await target.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, tenantId)))
+        .map((row) => `${row.configGroup}:${row.source}`).sort(),
+      organizationAudits: await target.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, org)),
+      tenantAudits: await target.db.select().from(tenantAuditEvents).where(eq(tenantAuditEvents.tenantId, tenantId)),
+    });
+    return { n, org, tenantId, owner, workspaceOwner, octx, ctx, deps, repository, proofs, configureOrganization, configureWorkspace, inherit, switchTo, restore, state, target };
+  };
+  type Harness = Awaited<ReturnType<typeof harness>>;
+
+  const conflict = (reason: string) => ({ ok: false, error: { code: 'conflict', message: expect.any(String), details: { reason } } });
+  const changed = { ok: true, value: { changed: true } };
+  const unchanged = { ok: true, value: { changed: false } };
+
+  describe('reads', () => {
+    it('reads both modes, the link and every evidence row of this workspace only', async () => {
+      const h = await harness();
+      const other = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('test');
+      await h.inherit('live');
+      await other.configureWorkspace('live');
+      const snapshot = await h.repository.read(h.tenantId);
+      expect(snapshot.organization).toEqual({ id: h.org, slug: h.org, name: `Organization ${h.n}` });
+      expect(snapshot.modes.live).toMatchObject({ source: 'organization', organizationEndpointReadable: true,
+        evidence: { workspaceKey: null, workspaceWebhookSecret: null, workspaceEndpointId: null, organizationEndpoint: { endpointId: `we_${h.org}_live` } } });
+      expect(snapshot.modes.test).toMatchObject({ source: 'workspace', organizationEndpointReadable: false,
+        evidence: { organizationKey: null, organizationEndpoint: null } });
+      expect(crypto.decrypt(snapshot.modes.test.evidence.workspaceKey ?? { ciphertext: '', iv: '', authTag: '' })).toEqual({ ok: true, value: `rk_test_workspace_${h.n}` });
+      await h.target.db.update(tenants).set({ organizationId: null }).where(eq(tenants.id, other.tenantId));
+      const unlinked = await h.repository.read(other.tenantId);
+      expect(unlinked.organization).toBeNull();
+      expect(unlinked.modes.live.evidence.organizationKey).toBeNull();
+      expect(crypto.decrypt(unlinked.modes.live.evidence.workspaceKey ?? { ciphertext: '', iv: '', authTag: '' })).toEqual({ ok: true, value: `rk_live_workspace_${other.n}` });
+      expect(await h.repository.read('missing-workspace')).toMatchObject({ organization: null, modes: { live: { source: 'workspace' }, test: { source: 'workspace' } } });
+    });
+  });
+
+  describe('switching to the organization', () => {
+    it('switches a fresh workspace with both audit rows, repeats without writing and back through the proof', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      expect(await h.switchTo('organization')).toEqual(changed);
+      expect(h.proofs).toEqual([]);
+      const after = await h.state();
+      expect(after.sources).toEqual(['payments_live:organization']);
+      expect(after.organizationAudits.map((row) => organizationAuditEventSchema.parse(row))).toEqual([expect.objectContaining({
+        kind: 'config_source.changed', actorUserId: h.owner, subjectTenantId: h.tenantId, actorKeyId: null,
+        data: { group: 'payments_live', from: 'workspace', to: 'organization', sameAccountProof: false },
+      })]);
+      expect(after.tenantAudits.map((row) => tenantAuditEventSchema.parse({ ...row, subjectLabel: null }))).toEqual([expect.objectContaining({
+        kind: 'config_source.changed', actorUserId: h.owner, reason: 'payments_live:workspace->organization',
+      })]);
+      const [row] = await h.target.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, h.tenantId));
+      expect(tenantConfigSourceSchema.parse({ tenantId: row?.tenantId, group: row?.configGroup, source: row?.source, updatedAt: row?.updatedAt, updatedByUserId: row?.updatedByUserId }))
+        .toEqual({ tenantId: h.tenantId, group: 'payments_live', source: 'organization', updatedAt: at, updatedByUserId: h.owner });
+      expect(await h.switchTo('organization')).toEqual(unchanged);
+      expect(await h.state()).toEqual(after);
+      expect(await h.switchTo('workspace')).toEqual(conflict('workspace_payments_unconfigured'));
+      expect(await h.state()).toEqual(after);
+      const rows = JSON.stringify(after);
+      expect(rows).not.toMatch(/rk_|whsec_|we_/);
+    });
+
+    it.each([
+      ['no key', async (h: Harness) => { await h.configureOrganization('live'); await h.target.db.delete(organizationSecrets).where(eq(organizationSecrets.organizationId, h.org)); }],
+      ['a key of the other mode', async (h: Harness) => { await h.configureOrganization('live', 'rk_test_wrong_mode'); }],
+      ['an unreadable key', async (h: Harness) => {
+        await h.configureOrganization('live');
+        await h.target.db.update(organizationSecrets).set({ ciphertext: 'unreadable' }).where(eq(organizationSecrets.organizationId, h.org));
+      }],
+      ['no endpoint', async (h: Harness) => { await h.configureOrganization('live'); await h.target.db.delete(organizationStripeEndpoints).where(eq(organizationStripeEndpoints.organizationId, h.org)); }],
+      ['an unreadable endpoint secret', async (h: Harness) => {
+        await h.configureOrganization('live');
+        await h.target.db.update(organizationStripeEndpoints).set({ authTag: 'unreadable' }).where(eq(organizationStripeEndpoints.organizationId, h.org));
+      }],
+    ])('refuses an organization mode with %s and writes nothing', async (_name, arrange) => {
+      const h = await harness();
+      await arrange(h);
+      const before = await h.state();
+      expect(await h.switchTo('organization')).toEqual(conflict('organization_payments_unconfigured'));
+      expect(await h.state()).toEqual(before);
+      expect(h.proofs).toEqual([]);
+    });
+
+    it('requires the proof for a workspace holding its own key row, even without provider objects', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      expect(await h.switchTo('organization')).toEqual(changed);
+      expect(h.proofs.map((proof) => proof.restrictedKey)).toEqual([`rk_live_organization_${h.n}`, `rk_live_workspace_${h.n}`]);
+      expect(h.proofs.every((proof) => proof.webhookEndpointId === `we_${h.tenantId}_live` && proof.tenantId === h.tenantId && proof.mode === 'live')).toBe(true);
+      expect((await h.state()).organizationAudits.at(-1)?.data).toMatchObject({ sameAccountProof: true });
+    });
+
+    it('refuses a key row without the proof inside the transaction', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      const snapshot = await h.repository.read(h.tenantId);
+      const audit = { id: 'audit', actorUserId: h.owner, actorEmail: 'owner@example.test', at };
+      expect(await h.repository.change(h.tenantId, {
+        organizationId: h.org, mode: 'live', source: 'organization', actor: { side: 'organization', userId: h.owner },
+        expected: snapshot.modes.live.evidence, sameAccountProven: false,
+        organizationAudit: { ...audit, kind: 'config_source.changed', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, data: {} },
+        tenantAudit: { ...audit, id: 'tenant-audit', kind: 'config_source.changed', subjectMemberId: null, reason: null },
+      })).toEqual({ status: 'provider_account_mismatch' });
+      expect((await h.state()).sources).toEqual([]);
+    });
+
+    it.each([
+      ['an unreadable own key', async (h: Harness) => {
+        await h.configureWorkspace('live');
+        await h.target.db.update(tenantSecrets).set({ ciphertext: 'unreadable' }).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.restrictedKey')));
+      }],
+      ['an own key without an endpoint id', async (h: Harness) => {
+        await h.configureWorkspace('live');
+        await h.target.db.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.webhookEndpointId')));
+      }],
+    ])('cannot prove the account with %s', async (_name, arrange) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await arrange(h);
+      expect(await h.switchTo('organization')).toEqual(conflict('workspace_payments_unconfigured'));
+      expect(h.proofs).toEqual([]);
+      expect((await h.state()).sources).toEqual([]);
+    });
+  });
+
+  describe('provider objects of a fresh workspace', () => {
+    const member = async (h: Harness, externalCustomerIds: Record<string, string> = {}) => {
+      await h.target.db.insert(members).values({ id: `${h.tenantId}-member`, tenantId: h.tenantId, userId: `${h.tenantId}-buyer`, email: 'buyer@example.test', externalCustomerIds, createdAt: at });
+      return `${h.tenantId}-member`;
+    };
+    const product = async (h: Harness) => {
+      await h.target.db.insert(products).values({ id: `${h.tenantId}-product`, tenantId: h.tenantId, slug: 'course', title: 'Course', type: 'course', published: true, description: '', priceCents: 1000, currency: 'EUR', createdAt: at });
+      return `${h.tenantId}-product`;
+    };
+    const order = (provider: 'stripe' | 'simulated', mode: StripeMode) => async (h: Harness) => {
+      const memberId = await member(h);
+      const productId = await product(h);
+      await h.target.db.insert(orders).values({ id: `${h.tenantId}-order`, tenantId: h.tenantId, memberId, productId, kind: 'one_time', status: 'pending',
+        amountCents: 1000, currency: 'EUR', provider, providerObjectIds: { checkoutSession: `cs_${h.tenantId}` }, mode, createdAt: at });
+    };
+    const subscription = (provider: 'stripe' | 'simulated', mode: StripeMode) => async (h: Harness) => {
+      const memberId = await member(h);
+      const productId = await product(h);
+      await h.target.db.insert(productPrices).values({ id: `${h.tenantId}-price`, tenantId: h.tenantId, productId, kind: 'recurring', interval: 'month', amountCents: 1000, currency: 'EUR', createdAt: at });
+      await h.target.db.insert(memberSubscriptions).values({ id: `${h.tenantId}-subscription`, tenantId: h.tenantId, memberId, productId, priceId: `${h.tenantId}-price`,
+        provider, providerSubscriptionId: `sub_${h.tenantId}`, status: 'canceled', currentPeriodEnd: at, mode, createdAt: at, updatedAt: at });
+    };
+    const coupon = async (h: Harness, stripe: { stripeCouponId?: string; stripePromotionCodeId?: string } = {}) => {
+      await h.target.db.insert(coupons).values({ id: `${h.tenantId}-coupon`, tenantId: h.tenantId, code: 'SAVE', kind: 'percent', value: 10,
+        scope: { kind: 'all' }, appliesTo: 'both', status: 'archived', createdAt: at, ...stripe });
+      return `${h.tenantId}-coupon`;
+    };
+    const both = ['live', 'test'] as const;
+    const cases: Array<[string, (h: Harness) => Promise<void>, readonly StripeMode[]]> = [
+      ['a live Stripe order', order('stripe', 'live'), ['live']],
+      ['a test Stripe order', order('stripe', 'test'), ['test']],
+      ['a simulated order', order('simulated', 'live'), []],
+      ['a canceled live Stripe subscription', subscription('stripe', 'live'), ['live']],
+      ['a simulated subscription', subscription('simulated', 'live'), []],
+      ['a price with a provider price id', async (h) => {
+        const productId = await product(h);
+        await h.target.db.insert(productPrices).values({ id: `${h.tenantId}-price`, tenantId: h.tenantId, productId, kind: 'recurring', interval: 'month',
+          amountCents: 1000, currency: 'EUR', providerPriceId: 'price_remote', active: false, createdAt: at });
+      }, both],
+      ['an archived coupon with a provider coupon', async (h) => { await coupon(h, { stripeCouponId: 'coupon_remote' }); }, both],
+      ['a coupon with only a provider promotion code', async (h) => { await coupon(h, { stripePromotionCodeId: 'promo_remote' }); }, both],
+      ['a coupon checkout session with a provider session', async (h) => {
+        const couponId = await coupon(h);
+        const productId = await product(h);
+        await h.target.db.insert(couponCheckoutSessions).values({ id: `${h.tenantId}-coupon-session`, tenantId: h.tenantId, couponId, providerSessionId: 'cs_coupon',
+          productId, originalCents: 1000, discountCents: 100, finalCents: 900, currency: 'EUR', startedAt: at });
+      }, both],
+      ['a claimed provider customer without a member', async (h) => {
+        await h.target.db.insert(providerCustomerOwners).values({ provider: 'stripe', customerId: `cus_${h.tenantId}`, tenantId: h.tenantId, memberId: null, createdAt: at });
+      }, both],
+      ['a member with a stored provider customer', async (h) => { await member(h, { stripe: `cus_${h.tenantId}` }); }, both],
+      ['a checkout snapshot without a mode and without a session', async (h) => {
+        await h.target.db.insert(checkoutSnapshots).values({ id: `${h.tenantId}-snapshot`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at });
+      }, both],
+      ['a test checkout snapshot with a session', async (h) => {
+        await h.target.db.insert(checkoutSnapshots).values({ id: `${h.tenantId}-snapshot`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR',
+          mode: 'test', providerSessionId: 'cs_test_snapshot', createdAt: at });
+      }, ['test']],
+      ['a processed live event', async (h) => {
+        await h.target.db.insert(processedPaymentEvents).values({ id: 'evt_live', tenantId: h.tenantId, type: 'invoice.paid', objectId: 'in_live', processedAt: at });
+      }, ['live']],
+      ['a processed test event', async (h) => {
+        await h.target.db.insert(processedPaymentEvents).values({ id: 'test:evt_test', tenantId: h.tenantId, type: 'invoice.paid', objectId: 'in_test', processedAt: at });
+      }, ['test']],
+      ['an unresolved paid event refusal', async (h) => {
+        await h.target.db.insert(paymentEventRejections).values({ tenantId: h.tenantId, eventId: 'evt_refused', eventType: 'checkout.session.completed',
+          checkoutSessionId: 'cs_refused', reasonCode: 'not_found', reasonMessage: 'Refused', firstSeenAt: at, lastSeenAt: at });
+      }, ['live']],
+      ['a checkout consent capture of a provider session', async (h) => {
+        await h.target.db.execute(sql`insert into checkout_consent_captures (id, tenant_id, capture, created_at) values (${'stripe:cs_consent'}, ${h.tenantId}, '{}'::jsonb, ${at})`);
+      }, both],
+      ['an adopted subscription event', async (h) => {
+        const memberId = await member(h);
+        await h.target.db.insert(memberEvents).values({ id: `${h.tenantId}-event`, tenantId: h.tenantId, memberId, type: 'subscription-adopted',
+          payload: { providerSubscriptionId: 'sub_adopted' }, occurredAt: at });
+      }, ['live']],
+    ];
+
+    it.each(cases)('counts %s', async (_name, arrange, blocked) => {
+      const h = await harness();
+      for (const mode of MODES) await h.configureOrganization(mode);
+      await arrange(h);
+      for (const mode of MODES) {
+        const before = await h.state();
+        const result = await h.switchTo('organization', mode);
+        if (blocked.includes(mode)) {
+          expect(result).toEqual(conflict('provider_objects_present'));
+          expect(await h.state()).toEqual(before);
+        } else {
+          expect(result).toEqual(changed);
+        }
+      }
+    });
+
+    it('ignores another workspace\'s provider objects', async () => {
+      const h = await harness();
+      const other = await harness();
+      await h.configureOrganization('live');
+      await order('stripe', 'live')(other);
+      await other.target.db.insert(providerCustomerOwners).values({ provider: 'stripe', customerId: `cus_${other.tenantId}`, tenantId: other.tenantId, memberId: null, createdAt: at });
+      expect(await h.switchTo('organization')).toEqual(changed);
+    });
+  });
+
+  describe('switching back to the workspace', () => {
+    it('needs the workspace configuration and the proof, from both sides, while the organization is suspended too', async () => {
+      const h = await harness(defaultTarget(), { status: 'suspended' });
+      await h.configureOrganization('live');
+      await h.inherit('live');
+      expect(await h.restore()).toEqual(conflict('workspace_payments_unconfigured'));
+      await h.configureWorkspace('live');
+      expect(await h.restore()).toEqual(changed);
+      expect(h.proofs.map((proof) => proof.restrictedKey)).toEqual([`rk_live_organization_${h.n}`, `rk_live_workspace_${h.n}`]);
+      const after = await h.state();
+      expect(after.sources).toEqual([]);
+      expect(after.organizationAudits.at(-1)).toMatchObject({ actorUserId: h.workspaceOwner, data: { from: 'organization', to: 'workspace', sameAccountProof: true } });
+      expect(after.tenantAudits.at(-1)).toMatchObject({ actorUserId: h.workspaceOwner, reason: 'payments_live:organization->workspace' });
+      expect(await h.restore()).toEqual(unchanged);
+      expect(await h.state()).toEqual(after);
+    });
+
+    it('refuses an organization owner of a suspended organization and a workspace owner without a direct grant inside the transaction', async () => {
+      const h = await harness(defaultTarget(), { status: 'suspended' });
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const before = await h.state();
+      expect(await h.switchTo('workspace', 'live', {})).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      const activeCtx: OrganizationCtx = { ...h.octx, membership: { organizationId: h.org, role: 'owner', organizationStatus: 'active' } };
+      expect(await switchOrganizationWorkspacePaymentSource(activeCtx, { organizationId: h.org, tenantId: h.tenantId, group: 'payments_live', source: 'workspace' }, h.deps))
+        .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      await h.target.db.delete(tenantAdmins).where(eq(tenantAdmins.tenantId, h.tenantId));
+      expect(await h.restore()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(await h.state()).toEqual(before);
+    });
+
+    it('refuses an organization owner who lost ownership and a workspace outside the organization', async () => {
+      const h = await harness();
+      const other = await harness();
+      await h.configureOrganization('live');
+      await h.target.db.update(organizationMembers).set({ role: 'admin' }).where(eq(organizationMembers.userId, h.owner));
+      expect(await h.switchTo('organization')).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(await switchOrganizationWorkspacePaymentSource(h.octx, { organizationId: h.org, tenantId: other.tenantId, group: 'payments_live', source: 'organization' }, h.deps))
+        .toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect((await other.state()).sources).toEqual([]);
+    });
+  });
+
+  describe('the proof', () => {
+    it.each([
+      ['the organization key', 0],
+      ['the workspace key', 1],
+    ])('answers a mismatch when %s cannot reach the endpoint and unavailable when the provider fails', async (_name, failing) => {
+      for (const outcome of ['inaccessible', 'error', 'thrown'] as const) {
+        const h = await harness();
+        await h.configureOrganization('live');
+        await h.configureWorkspace('live');
+        let calls = 0;
+        const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+          checkWorkspaceWebhookEndpoint: async () => {
+            if (calls++ !== failing) return ok({ accessible: true });
+            if (outcome === 'thrown') throw new Error('rk_live_private connection lost');
+            return outcome === 'error' ? err(validation('rk_live_private')) : ok({ accessible: false });
+          },
+        };
+        const result = await h.switchTo('organization', 'live', { payment });
+        expect(result).toEqual(outcome === 'inaccessible'
+          ? conflict('provider_account_mismatch')
+          : { ok: false, error: { code: 'integration_unavailable', message: 'Stripe could not be reached to confirm the account' } });
+        expect(JSON.stringify(result)).not.toContain('rk_');
+        expect((await h.state()).sources).toEqual([]);
+      }
+    });
+
+    it('answers configuration_changed when a row the proof relied on changes before the transaction', async () => {
+      const replacements: Array<[string, (h: Harness) => Promise<void>]> = [
+        ['organization key', async (h) => { await h.target.db.update(organizationSecrets).set(crypto.encrypt(`rk_live_rotated_${h.n}`)).where(eq(organizationSecrets.organizationId, h.org)); }],
+        ['organization endpoint', async (h) => { await h.target.db.update(organizationStripeEndpoints).set({ endpointId: 'we_rotated', ...crypto.encrypt('whsec_rotated') }).where(eq(organizationStripeEndpoints.organizationId, h.org)); }],
+        ['workspace key', async (h) => { await h.target.db.update(tenantSecrets).set(crypto.encrypt(`rk_live_other_${h.n}`)).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.restrictedKey'))); }],
+        ['workspace signing secret', async (h) => { await h.target.db.update(tenantSecrets).set(crypto.encrypt('whsec_other')).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.webhookSecret'))); }],
+        ['workspace endpoint id', async (h) => { await h.target.db.update(tenantSecrets).set(crypto.encrypt('we_other')).where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, 'stripe.webhookEndpointId'))); }],
+      ];
+      for (const [, replace] of replacements) {
+        for (const direction of ['organization', 'workspace'] as const) {
+          const h = await harness();
+          await h.configureOrganization('live');
+          await h.configureWorkspace('live');
+          if (direction === 'workspace') await h.inherit('live');
+          const before = await h.state();
+          const payment: Pick<PaymentProvider, 'checkWorkspaceWebhookEndpoint'> = {
+            checkWorkspaceWebhookEndpoint: async () => { await replace(h); return ok({ accessible: true }); },
+          };
+          expect(await h.switchTo(direction, 'live', { payment })).toEqual(conflict('configuration_changed'));
+          expect(await h.state()).toEqual(before);
+        }
+      }
+    });
+  });
+
+  describe('two connections', () => {
+    it.each(['database default', 'repeatable read default'] as const)('refuses a switch that waited for an organization key rotation (%s)', async (isolation) => {
+      const target = targetFor(isolation);
+      const h = await harness(target);
+      await h.configureOrganization('live');
+      const organizationStripe = createOrganizationStripeRepository(target.db);
+      const [endpointRow] = await target.db.select().from(organizationStripeEndpoints).where(eq(organizationStripeEndpoints.organizationId, h.org));
+      const entered = deferred();
+      const release = deferred();
+      const rotation = organizationStripe.configure(h.org, {
+        mode: 'live', actorUserId: h.owner, expectedEndpoint: organizationStripeEndpointSchema.parse(endpointRow), sameAccountProven: false,
+        key: { id: `${h.org}-rotated`, key: 'stripe.restrictedKey', ...crypto.encrypt(`rk_live_rotated_${h.n}`), maskedPreview: '••••', updatedAt: at },
+        audit: { id: `${h.org}-rotation`, kind: 'stripe.credential_configured', actorUserId: h.owner, actorEmail: 'owner@example.test', actorKeyId: null, subjectTenantId: null, subjectUserId: null, at, data: {} },
+        register: async () => {
+          entered.resolve();
+          await release.promise;
+          return ok({ organizationId: h.org, mode: 'live', endpointId: 'we_rotated', ...crypto.encrypt('whsec_rotated'), previousCiphertext: null, previousIv: null,
+            previousAuthTag: null, previousExpiresAt: null, apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: h.owner });
+        },
+      });
+      await entered.promise;
+      const switched = h.switchTo('organization');
+      await untilWaiting(target.url, 1);
+      release.resolve();
+      expect(await rotation).toMatchObject({ status: 'configured' });
+      expect(await switched).toEqual(conflict('configuration_changed'));
+      expect((await h.state()).sources).toEqual([]);
+    });
+
+    it('refuses a switch that waited for the removal of the organization mode', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const entered = deferred();
+      const release = deferred();
+      const removal = createOrganizationStripeRepository(database.db).remove(h.org, {
+        mode: 'live', actorUserId: h.owner,
+        audit: { id: `${h.org}-removal`, kind: 'secret.deleted', actorUserId: h.owner, actorEmail: 'owner@example.test', actorKeyId: null, subjectTenantId: null, subjectUserId: null, at, data: {} },
+        removeEndpoint: async () => { entered.resolve(); await release.promise; return ok(undefined); },
+      });
+      await entered.promise;
+      const switched = h.switchTo('organization');
+      await untilWaiting(database.url, 1);
+      release.resolve();
+      expect(await removal).toEqual({ status: 'removed' });
+      expect(await switched).toEqual(conflict('configuration_changed'));
+      expect((await h.state()).sources).toEqual([]);
+    });
+
+    it('refuses a switch that waited for an unlink of the workspace', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const blocker = await holding(database.url, async (client) => { await client.query('select id from tenants where id = $1 for share', [h.tenantId]); });
+      const audit = { actorUserId: h.owner, actorEmail: 'owner@example.test', at };
+      const unlink = createOrganizationWorkspaceRepository(database.db).unlink(h.tenantId, {
+        organizationId: h.org, actorUserId: h.owner,
+        organizationAudit: { ...audit, id: `${h.tenantId}-unlink`, kind: 'workspace.unlinked', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, data: {} },
+        tenantAudit: { ...audit, id: `${h.tenantId}-unlink-tenant`, kind: 'organization.unlinked', subjectMemberId: null, reason: h.org },
+      });
+      await untilWaiting(database.url, 1);
+      const switched = h.switchTo('organization');
+      await untilWaiting(database.url, 2);
+      await blocker.commit();
+      expect(await unlink).toMatchObject({ status: 'unlinked' });
+      expect(await switched).toEqual(conflict('configuration_changed'));
+      expect((await h.state()).sources).toEqual([]);
+    });
+
+    it('applies only the first of two switches of the same slot', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const blocker = await holding(database.url, async (client) => { await client.query('select id from tenants where id = $1 for share', [h.tenantId]); });
+      const first = h.switchTo('organization');
+      await untilWaiting(database.url, 1);
+      const second = h.switchTo('organization');
+      await untilWaiting(database.url, 2);
+      await blocker.commit();
+      expect([await first, await second]).toEqual([changed, unchanged]);
+      const after = await h.state();
+      expect(after.sources).toEqual(['payments_live:organization']);
+      expect([after.organizationAudits.length, after.tenantAudits.length]).toEqual([1, 1]);
+    });
+
+    it('answers configuration_changed when the slot lock is not obtained in time', async () => {
+      const h = await harness(defaultTarget(), { lockWaitMs: 100 });
+      await h.configureOrganization('live');
+      const blocker = await holding(database.url, async (client) => {
+        await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`organization-stripe-slot:${h.org}:live`]);
+      });
+      try {
+        expect(await h.switchTo('organization')).toEqual(conflict('configuration_changed'));
+      } finally {
+        await blocker.rollback();
+      }
+      expect((await h.state()).sources).toEqual([]);
+    });
+
+    it('makes a switch wait for a workspace Stripe configuration that holds the workspace row and then see its rows', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      await h.inherit('live');
+      const blocker = await holding(database.url, async (client) => {
+        await client.query('select id from tenant_secrets where tenant_id = $1 and key = $2 for update', [h.tenantId, 'stripe.restrictedKey']);
+      });
+      const keys = workspaceKeys('live');
+      const configured = createTenantSecretRepository(database.db).upsertMany(h.tenantId, [
+        { id: 'replaced-key', tenantId: h.tenantId, key: keys.key, ...crypto.encrypt(`rk_live_replacement_${h.n}`), maskedPreview: '••••', updatedAt: at },
+        { id: 'replaced-secret', tenantId: h.tenantId, key: keys.webhookSecret, ...crypto.encrypt('whsec_replacement'), maskedPreview: '••••', updatedAt: at },
+        { id: 'replaced-endpoint', tenantId: h.tenantId, key: keys.endpointId, ...crypto.encrypt('we_replacement'), maskedPreview: '••••', updatedAt: at },
+      ]);
+      await untilWaiting(database.url, 1);
+      const switched = h.restore();
+      await untilWaiting(database.url, 2);
+      await blocker.commit();
+      expect(await configured).toHaveLength(3);
+      expect(await switched).toEqual(conflict('configuration_changed'));
+      expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+
+    it('makes a workspace Stripe configuration wait for a switch that holds the workspace row', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const blocker = await holding(database.url, async (client) => {
+        await client.query("insert into tenant_config_sources (tenant_id, config_group, source, updated_at, updated_by_user_id) values ($1, 'payments_live', 'organization', $2, 'blocker')", [h.tenantId, at]);
+      });
+      const order: string[] = [];
+      const switched = h.switchTo('organization').then((result) => { order.push('switch'); return result; });
+      await untilWaiting(database.url, 1);
+      const keys = workspaceKeys('live');
+      const configured = createTenantSecretRepository(database.db).upsert(h.tenantId,
+        { id: 'standby-key', tenantId: h.tenantId, key: keys.key, ...crypto.encrypt(`rk_live_standby_${h.n}`), maskedPreview: '••••', updatedAt: at })
+        .then((row) => { order.push('configuration'); return row; });
+      await untilWaiting(database.url, 2);
+      await blocker.rollback();
+      expect(await switched).toEqual(changed);
+      expect(await configured).toMatchObject({ key: keys.key });
+      expect(order).toEqual(['switch', 'configuration']);
+      expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+  });
+});

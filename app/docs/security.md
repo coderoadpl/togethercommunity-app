@@ -613,25 +613,35 @@ organization-owner action (`organization:config-source:write`); switching it
 back is also open to a direct workspace owner (`tenant:config-source:write`,
 verified e-mail address, owner grant made in the workspace and checked again in
 the transaction). Admins, owners whose role comes only from the organization,
-keys and impersonated views are refused. Both routes require the first-party
-request origin. The workspace side names no workspace and can only choose the
-workspace's own configuration.
+keys and impersonated views are refused. Both routes pass the unsafe-request
+origin guard: a cookie session needs the first-party origin, and a verified
+explicit bearer session (the CLI) passes without browser origin metadata, with
+its cookies removed (see [Unsafe request origins](#unsafe-request-origins)). The
+workspace side names no workspace and can only choose the workspace's own
+configuration. The organization side checks the workspace's link to the
+organization before it reads any of the workspace's credential rows.
 
 A switch never trusts a request value about the provider account. The
 same-account proof retrieves the workspace's stored webhook endpoint with the
 organization's stored key and with the workspace's stored key, before the
-transaction, and accepts it only with this workspace's id, no organization id
-and the requested mode. The transaction compares the stored encrypted rows the
-decision used and makes no provider call. Refusals carry only a fixed reason
-token; no answer, log, span or audit row carries a key, a signing secret, an
-endpoint id or a request value. The audit rows record the group, both sources,
-whether the proof was made and the acting user.
+transaction, and accepts it only with this workspace's id, no organization id,
+the requested mode, an enabled status, this workspace's webhook address built
+on the server and the platform's event types. The transaction compares the
+stored source and encrypted rows the decision used and makes no provider call.
+Answers and logs carry no raw request body and no provider diagnostic; no
+answer, log, span or audit row carries a key, a signing secret or an endpoint
+id. Refusals of the switch's own preconditions carry a fixed reason token;
+authorization, not-found and provider-unavailable refusals carry their fixed
+message without one. The audit rows record the validated group, the source
+before and after the change (from the locked state), whether the proof was made,
+the subject workspace and the acting user.
 
 `GET /api/tenant/config-sources` answers only the linked organization's slug and
 name and, per mode, the source and two usability flags; it carries no key,
 preview, endpoint id, member or other workspace. While the live mode is
 inherited, subscription adoption is refused, so a workspace cannot list or
-claim subscriptions of the organization's account through the organization key.
+claim subscriptions of the organization's account through the organization key;
+a claim checks the source again inside its write transaction.
 See [payments](payments.md#switching-the-payment-source).
 
 ## Tenant API keys

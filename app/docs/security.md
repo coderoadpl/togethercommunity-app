@@ -606,6 +606,34 @@ organization key, while the workspace webhook retains its own key and secret.
 See [payments](payments.md#organization-stripe-configuration) for configuration,
 readiness and the rollback boundary.
 
+## Workspace payment source switch
+
+Switching a linked workspace's payment mode to the organization is an
+organization-owner action (`organization:config-source:write`); switching it
+back is also open to a direct workspace owner (`tenant:config-source:write`,
+verified e-mail address, owner grant made in the workspace and checked again in
+the transaction). Admins, owners whose role comes only from the organization,
+keys and impersonated views are refused. Both routes require the first-party
+request origin. The workspace side names no workspace and can only choose the
+workspace's own configuration.
+
+A switch never trusts a request value about the provider account. The
+same-account proof retrieves the workspace's stored webhook endpoint with the
+organization's stored key and with the workspace's stored key, before the
+transaction, and accepts it only with this workspace's id, no organization id
+and the requested mode. The transaction compares the stored encrypted rows the
+decision used and makes no provider call. Refusals carry only a fixed reason
+token; no answer, log, span or audit row carries a key, a signing secret, an
+endpoint id or a request value. The audit rows record the group, both sources,
+whether the proof was made and the acting user.
+
+`GET /api/tenant/config-sources` answers only the linked organization's slug and
+name and, per mode, the source and two usability flags; it carries no key,
+preview, endpoint id, member or other workspace. While the live mode is
+inherited, subscription adoption is refused, so a workspace cannot list or
+claim subscriptions of the organization's account through the organization key.
+See [payments](payments.md#switching-the-payment-source).
+
 ## Tenant API keys
 
 The `report:read` scope grants only the `report:read` capability through the

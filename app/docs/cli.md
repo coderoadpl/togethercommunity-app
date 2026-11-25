@@ -390,17 +390,18 @@ grant counts. The role is read on every request, so removing a member, changing
 their role, unlinking the workspace or suspending the organization takes effect
 on the next request. A suspended organization gives no workspace role; its own
 routes keep their reads and refuse every write with `forbidden`, while the
-`operator org` commands and `tenant organization unlink` keep working. No
-command changes an organization's status.
+`operator org` commands, `tenant organization unlink` and `tenant config-source
+set` keep working. No command changes an organization's status.
 
 Adding a member needs no invitation because a member reaches only the
 workspaces that were linked with a direct owner's consent (below), and any
 direct owner of such a workspace can take it out of the organization again.
 
 An owner whose workspace role comes from the organization can use the
-workspace like a direct owner, with three exceptions that need a direct owner
+workspace like a direct owner, with four exceptions that need a direct owner
 grant in the workspace: `api-key create` (tenant API keys), `team add` and
-`team remove`, and `tenant organization unlink`; each is `forbidden` otherwise.
+`team remove`, `tenant organization unlink` and `tenant config-source set`; each
+is `forbidden` otherwise.
 Shop management keys stay open to such an owner because every request with the
 key checks the issuer's role again. `team list` shows the direct team and, for a
 workspace of an active organization, a read-only `organization` section with
@@ -522,3 +523,39 @@ are printed on stderr in human mode and in `error.details.reason` in JSON mode.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.
+
+### Payment source of a linked workspace
+
+```bash
+pnpm --silent run cli --json org workspace source set acme --org holding --group payments_live --source organization
+pnpm --silent run cli --json org workspace source set acme --org holding --group payments_live --source workspace
+pnpm --silent run cli --json tenant config-source set --group payments_live --source workspace
+pnpm --silent run cli --json tenant config-source list
+```
+
+`org workspace source set` switches one payment mode (`payments_live` or
+`payments_test`) of a workspace linked to the organization; only organization
+owners may, and not while the organization is suspended. The workspace is named
+by its slug among the organization's workspaces. `tenant config-source set`
+switches a mode of the active workspace back to its own configuration; only a
+direct owner of the workspace may, also while the organization is suspended,
+and `--source` accepts only `workspace`. Both print `{ "changed": true }` when
+they switched and `{ "changed": false }` when the source was already in force.
+Both require a session, never a key, and take no credential.
+
+A switch is refused with `conflict` and one of these reasons, printed on stderr
+in human mode and in `error.details.reason` in JSON mode:
+`organization_payments_unconfigured`, `workspace_payments_unconfigured`,
+`provider_objects_present` (the workspace already has payment objects of that
+mode and no same-account proof), `provider_account_mismatch` (the same-account
+proof failed) and `configuration_changed` (a concurrent change; retry). An
+unreachable payment provider is `integration_unavailable`. See
+[Switching the payment source](payments.md#switching-the-payment-source) for
+the rules.
+
+`tenant config-source list` shows the linked organization and, for each mode,
+the source in force, whether the workspace's own configuration is usable and
+whether the configuration in force is usable; owners and admins can read it. In
+human output, `stripe configure` and `stripe test-mode configure` add the line
+`saved; the organization's configuration stays in force` when the configured
+mode is inherited; their JSON output is unchanged.

@@ -124,4 +124,40 @@ describe('organization Stripe HTTP routes', () => {
     ]);
     expect((await request('owner', 'DELETE', `${path}/live`)).status).toBe(200);
   });
+
+  it('answers a committed configuration and removal unchanged when the orphan sweep fails and keeps its values out of every trace', async () => {
+    const orphan = 'we_private_orphan';
+    const failure = `${key} ${secret} ${endpoint} ${orphan}`;
+    const sweepFails = { payment: {
+      ...deps.payment,
+      listOrganizationWebhookEndpoints: async () => { throw new Error(failure); },
+    } };
+    const deletionFails = { payment: {
+      ...deps.payment,
+      listOrganizationWebhookEndpoints: async () => ok([{ webhookEndpointId: orphan, createdAt: '2026-11-25T11:00:00.000Z' }]),
+      deleteOrganizationWebhookEndpoint: async (input: { webhookEndpointId: string }) => {
+        if (input.webhookEndpointId === orphan) throw new Error(failure);
+        return ok({ deleted: true });
+      },
+    } };
+    const logged = logs.length;
+    exporter.reset();
+    const configured = await request('owner', 'POST', path, { mode: 'live', restrictedKey: key }, {}, sweepFails);
+    expect(configured.status).toBe(200);
+    const configuredBody: unknown = await configured.json();
+    expect(configuredBody).toEqual({ ok: true, data: { mode: 'live', maskedKeyPreview: '••••1234', endpointConfigured: true, apiVersion: '2025-09-30.clover', updatedAt: at } });
+    const removed = await request('owner', 'DELETE', `${path}/live`, undefined, {}, deletionFails);
+    expect(removed.status).toBe(200);
+    const removedBody: unknown = await removed.json();
+    expect(removedBody).toEqual({ ok: true, data: { removed: true } });
+    expect(logs.slice(logged)).toEqual(['[organization-stripe] sweep-incomplete', '[organization-stripe] sweep-incomplete']);
+    await tracer.forceFlush();
+    const spans = exporter.getFinishedSpans();
+    expect(spans.length).toBeGreaterThan(0);
+    const trace = JSON.stringify([configuredBody, removedBody, logs,
+      await database.db.select().from(organizationAuditEvents),
+      spans.map((span) => ({ name: span.name, attributes: span.attributes, events: span.events, status: span.status })),
+    ]);
+    for (const value of [key, secret, endpoint, orphan]) expect(trace).not.toContain(value);
+  });
 });

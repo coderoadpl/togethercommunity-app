@@ -258,4 +258,30 @@ describe('organization Stripe repository', () => {
     expect(await h.repository.readMode(h.org, 'live')).toEqual(before);
     expect(await database.db.select().from(organizationAuditEvents).where(and(eq(organizationAuditEvents.organizationId, h.org), eq(organizationAuditEvents.kind, 'secret.deleted')))).toEqual([]);
   });
+
+  it('sweeps aged orphans against the committed row after configuration and after removal', async () => {
+    const h = await harness();
+    const provider = new Set<string>();
+    const register = h.deps.payment.configureOrganizationWebhook;
+    if (register === undefined) throw new Error('Missing organization registration');
+    h.deps.payment.configureOrganizationWebhook = async (value) => {
+      const registered = await register(value);
+      if (registered.ok) provider.add(registered.value.webhookEndpointId);
+      return registered;
+    };
+    h.deps.payment.listOrganizationWebhookEndpoints = async () => ok([...provider]
+      .filter((webhookEndpointId) => !h.removed.includes(webhookEndpointId))
+      .map((webhookEndpointId) => ({ webhookEndpointId, createdAt: '2026-11-25T11:00:00.000Z' })));
+    await h.configure();
+    const first = (await h.repository.readMode(h.org, 'live')).endpoint?.endpointId;
+    provider.add(`we_${h.org}_orphan_configure`);
+    expect(await h.configure()).toMatchObject({ ok: true });
+    const current = (await h.repository.readMode(h.org, 'live')).endpoint?.endpointId;
+    if (first === undefined || current === undefined) throw new Error('Missing configuration');
+    expect(h.removed).toEqual([first, `we_${h.org}_orphan_configure`]);
+    provider.add(`we_${h.org}_orphan_remove`);
+    expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toEqual({ ok: true, value: { removed: true } });
+    expect(h.removed).toEqual([first, `we_${h.org}_orphan_configure`, current, `we_${h.org}_orphan_remove`]);
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
+  });
 });

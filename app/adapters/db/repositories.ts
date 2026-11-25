@@ -4177,6 +4177,17 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
   },
 });
 
+const WORKSPACE_STRIPE_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.webhookEndpointId',
+  'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId',
+]);
+
+// A payment source switch locks the workspace row before it compares these rows, so a credential write either
+// commits before that comparison or waits until the switch has committed.
+const shareWorkspaceRow = async (tx: Db, tenantId: string): Promise<void> => {
+  await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
+};
+
 export const createTenantSecretRepository = (db: Db): TenantSecretRepository => ({
   listByTenant: async (tenantId) =>
     (
@@ -4196,36 +4207,44 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
     return row ? parseSecret(row) : null;
   },
   upsert: async (tenantId, secret) => {
-    const rows = await db
-      .insert(tenantSecrets)
-      .values({
-        id: secret.id,
-        tenantId,
-        key: secret.key,
-        ciphertext: secret.ciphertext,
-        iv: secret.iv,
-        authTag: secret.authTag,
-        maskedPreview: secret.maskedPreview,
-        updatedAt: secret.updatedAt,
-      })
-      .onConflictDoUpdate({
-        target: [tenantSecrets.tenantId, tenantSecrets.key],
-        set: {
+    const write = async (executor: Db) => {
+      const rows = await executor
+        .insert(tenantSecrets)
+        .values({
+          id: secret.id,
+          tenantId,
+          key: secret.key,
           ciphertext: secret.ciphertext,
           iv: secret.iv,
           authTag: secret.authTag,
           maskedPreview: secret.maskedPreview,
           updatedAt: secret.updatedAt,
-        },
-      })
-      .returning();
-    const row = rows[0];
-    if (!row) throw new Error('tenant_secrets upsert returned no row');
-    return parseSecret(row);
+        })
+        .onConflictDoUpdate({
+          target: [tenantSecrets.tenantId, tenantSecrets.key],
+          set: {
+            ciphertext: secret.ciphertext,
+            iv: secret.iv,
+            authTag: secret.authTag,
+            maskedPreview: secret.maskedPreview,
+            updatedAt: secret.updatedAt,
+          },
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) throw new Error('tenant_secrets upsert returned no row');
+      return parseSecret(row);
+    };
+    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key)) return write(db);
+    return db.transaction(async (tx) => {
+      await shareWorkspaceRow(tx, tenantId);
+      return write(tx);
+    });
   },
   upsertMany: async (tenantId, secrets) => {
     if (secrets.length === 0) return [];
     return db.transaction(async (tx) => {
+      if (secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key))) await shareWorkspaceRow(tx, tenantId);
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({

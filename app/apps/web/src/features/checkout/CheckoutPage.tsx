@@ -54,6 +54,7 @@ import {
   FinePrint,
 } from '../../theme.js';
 import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
+import { CHECKOUT_RETURN_POLLING_DEADLINE_MS } from './return-polling.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 
 type OfferPrice = {
@@ -138,7 +139,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const signedInEmail = me.data !== undefined && me.data.impersonation === null ? me.data.email : null;
   const sessionId = new URLSearchParams(window.location.search).get('session_id');
   const hasSessionId = sessionId !== null && sessionId !== '';
-  const [statusDeadline, setStatusDeadline] = useState(() => Date.now() + 180_000);
+  const [statusDeadline, setStatusDeadline] = useState(() => Date.now() + CHECKOUT_RETURN_POLLING_DEADLINE_MS);
   const [statusTimedOut, setStatusTimedOut] = useState(false);
   const paymentStatus = useQuery({
     ...actions.publicCheckoutSessionStatus(sessionId ?? '', language),
@@ -160,7 +161,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const checkAgain = () => {
     const wasFailed = statusRequestFailed;
     setStatusTimedOut(false);
-    setStatusDeadline(Date.now() + 180_000);
+    setStatusDeadline(Date.now() + CHECKOUT_RETURN_POLLING_DEADLINE_MS);
     setRechecking(true);
     if (!wasFailed) window.requestAnimationFrame(() => returnTitle.current?.focus());
     void paymentStatus.refetch().finally(() => {

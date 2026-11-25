@@ -6,7 +6,9 @@ import { z } from 'zod';
 
 import { API_PATHS } from '#core/contract/index.js';
 
+import { CHECKOUT_RETURN_POLLING_DEADLINE_MS } from '../apps/web/src/features/checkout/return-polling.js';
 import { en } from '../apps/web/src/i18n/en.js';
+import { fillStudioBuyer, formatPln, waitForText } from './checkout-e2e-helpers.js';
 
 const tenantId = 'tenant-studio';
 const buyerEmail = 'cart-buyer@example.test';
@@ -15,6 +17,9 @@ const ebook = { id: '8976a609-f425-4465-bc28-9f0f735a0f1f', title: 'Cart ebook',
 const couponCode = 'CARTFREE';
 const refundSessionId = 'cs_live_cartSoldOut';
 const initialStock = 6;
+const initialQuantity = 2;
+const purchasedQuantity = initialQuantity + 1;
+const subtotal = (quantity: number): number => poster.cents * quantity + ebook.cents;
 
 export const prepareCartCheckout = async (databaseUrl: string): Promise<void> => {
   const client = new pg.Client({ connectionString: databaseUrl });
@@ -45,18 +50,13 @@ export const prepareCartCheckout = async (databaseUrl: string): Promise<void> =>
     await client.query(
       `INSERT INTO orders (id, tenant_id, member_id, product_id, kind, status, amount_cents, currency,
          provider, provider_object_ids, cancel_reason, paid_at, created_at)
-       VALUES ('order-cart-e2e-sold-out', $1, 'member-studio-active', $2, 'one_time', 'refunded', 9000, 'PLN',
-         'stripe', $3, 'out_of_stock', now(), $4)`,
-      [tenantId, poster.id, JSON.stringify({ checkoutSession: refundSessionId }), createdAt],
+       VALUES ('order-cart-e2e-sold-out', $1, 'member-studio-active', $2, 'one_time', 'refunded', $3, 'PLN',
+         'stripe', $4, 'out_of_stock', now(), $5)`,
+      [tenantId, poster.id, subtotal(purchasedQuantity), JSON.stringify({ checkoutSession: refundSessionId }), createdAt],
     );
   } finally {
     await client.end();
   }
-};
-
-const visibleText = async (locator: Locator): Promise<string | null> => {
-  await locator.waitFor({ state: 'visible' });
-  return locator.textContent();
 };
 
 const showHeading = async (page: Page, name: string): Promise<void> => {
@@ -84,13 +84,13 @@ const assertOtherReturns = async (page: Page, cartUrl: string): Promise<void> =>
   await showHeading(page, en.checkout.successPendingTitle);
   await page.getByRole('progressbar', { name: en.checkout.successPendingTitle }).waitFor({ state: 'visible' });
 
-  await page.clock.fastForward(181_000);
+  await page.clock.fastForward(CHECKOUT_RETURN_POLLING_DEADLINE_MS + 1_000);
   await showHeading(page, en.checkout.successTimedOutTitle);
   await page.getByRole('button', { name: en.checkout.checkAgain, exact: true }).waitFor({ state: 'visible' });
 
   await page.goto(`${successUrl}&session_id=invalid-cart-session`);
   await showHeading(page, en.checkout.statusErrorTitle);
-  assert.equal(await visibleText(page.getByTestId('checkout-return-error')), en.checkout.statusErrorBody);
+  await waitForText(page.getByTestId('checkout-return-error'), en.checkout.statusErrorBody, 'cart did not explain its invalid return session');
   await page.getByRole('button', { name: en.checkout.checkAgain, exact: true }).waitFor({ state: 'visible' });
 
   await page.goto(`${successUrl}&session_id=${refundSessionId}`);
@@ -116,15 +116,15 @@ const assertPurchasedCart = async (client: pg.Client): Promise<void> => {
   assert.equal(orders.length, 1, 'cart checkout should create exactly one order for the buyer');
   const order = cartOrderSchema.parse(orders[0]);
   assert.deepEqual([order.status, order.provider, order.amount_cents, order.discount_cents],
-    ['paid', 'simulated', 0, 9000], 'cart order was not paid offline with the full discount');
+    ['paid', 'simulated', 0, subtotal(purchasedQuantity)], 'cart order was not paid offline with the full discount');
   assert.deepEqual(order.lines.map((line) => [line.productId, line.quantity, line.grossCents]),
-    [[poster.id, 3, 7500], [ebook.id, 1, 1500]], 'cart order did not preserve both product quantities and line totals');
+    [[poster.id, purchasedQuantity, poster.cents * purchasedQuantity], [ebook.id, 1, ebook.cents]], 'cart order did not preserve both product quantities and line totals');
 
   const { rows: stock } = await client.query<{ on_hand: number; reserved: number }>(
     'SELECT on_hand, reserved FROM product_stock WHERE tenant_id = $1 AND product_id = $2',
     [tenantId, poster.id],
   );
-  assert.deepEqual(stock, [{ on_hand: initialStock - 3, reserved: 0 }],
+  assert.deepEqual(stock, [{ on_hand: initialStock - purchasedQuantity, reserved: 0 }],
     'cart checkout did not commit three tracked units and release their reservation');
 };
 
@@ -144,29 +144,27 @@ export const runCartCheckout = async (page: Page, webBaseUrl: string, databaseUr
   const increment = page.getByRole('button', { name: en.checkout.cartIncrease({ title: poster.title }) });
 
   await page.goto(`${cartUrl}?lines=${cartLines(8)}`);
-  assert.equal(await visibleText(quantity), '6', 'cart did not clamp a physical quantity to its available stock');
+  await waitForText(quantity, String(initialStock), 'cart did not clamp a physical quantity to its available stock');
   assert.ok(await increment.isDisabled(), 'cart allowed another tracked unit at the stock cap');
   await page.getByText(en.checkout.cartStockLowered({ count: initialStock }), { exact: true }).waitFor({ state: 'visible' });
 
-  await page.goto(`${cartUrl}?lines=${cartLines(2)}`);
-  assert.equal(await visibleText(quantity), '2', 'cart did not load the physical quantity from its URL');
-  assert.equal(await visibleText(posterTotal), 'PLN 50.00', 'initial physical line total did not include two units');
-  assert.equal(await visibleText(ebookTotal), 'PLN 15.00', 'digital line total did not match one unit');
-  assert.equal(await visibleText(total), 'PLN 65.00', 'initial cart total did not include both lines');
+  await page.goto(`${cartUrl}?lines=${cartLines(initialQuantity)}`);
+  await waitForText(quantity, String(initialQuantity), 'cart did not load the physical quantity from its URL');
+  await waitForText(posterTotal, formatPln(poster.cents * initialQuantity), 'initial physical line total did not include two units');
+  await waitForText(ebookTotal, formatPln(ebook.cents), 'digital line total did not match one unit');
+  await waitForText(total, formatPln(subtotal(initialQuantity)), 'initial cart total did not include both lines');
   await increment.click();
-  assert.equal(await visibleText(quantity), '3', 'cart increment did not increase the physical quantity');
-  assert.equal(await visibleText(posterTotal), 'PLN 75.00', 'physical line total did not update after increment');
-  assert.equal(await visibleText(total), 'PLN 90.00', 'cart total did not update after increment');
+  await waitForText(quantity, String(purchasedQuantity), 'cart increment did not increase the physical quantity');
+  await waitForText(posterTotal, formatPln(poster.cents * purchasedQuantity), 'physical line total did not update after increment');
+  await waitForText(total, formatPln(subtotal(purchasedQuantity)), 'cart total did not update after increment');
 
-  await page.locator('#checkout-email').fill(buyerEmail);
-  const terms = page.getByTestId('terms-consent').getByRole('checkbox');
-  if (await terms.isVisible()) await terms.check();
+  await fillStudioBuyer(page, buyerEmail);
   await page.getByTestId('checkout-coupon-reveal').click();
   await page.getByTestId('checkout-coupon-input').fill(couponCode);
   await expectCheckoutPost(page, API_PATHS.couponCheckoutValidation, page.getByTestId('checkout-coupon-apply'));
   const discount = page.getByTestId('cart-summary-discount').locator('dd');
-  assert.equal(await visibleText(discount), '−PLN 90.00', 'cart coupon did not discount both lines in full');
-  assert.equal(await visibleText(total), 'PLN 0.00', 'the full cart coupon did not make checkout free');
+  await waitForText(discount, `−${formatPln(subtotal(purchasedQuantity))}`, 'cart coupon did not discount both lines in full');
+  await waitForText(total, formatPln(0), 'the full cart coupon did not make checkout free');
   await expectCheckoutPost(page, API_PATHS.checkoutSession, page.getByTestId('checkout-pay-cta'));
   await page.waitForURL((url) => url.pathname === '/checkout/cart/pay' && url.searchParams.get('status') === 'success');
   await showHeading(page, en.checkout.successTitle);
@@ -176,14 +174,14 @@ export const runCartCheckout = async (page: Page, webBaseUrl: string, databaseUr
   try {
     await assertPurchasedCart(client);
     const ordersBeforeCancel = await countOrders(client);
-    await page.goto(`${cartUrl}?status=cancelled&lines=${cartLines(3)}`);
+    await page.goto(`${cartUrl}?status=cancelled&lines=${cartLines(purchasedQuantity)}`);
     await showHeading(page, en.checkout.cancelledTitle);
     await page.getByRole('button', { name: en.checkout.retry, exact: true }).click();
     await showHeading(page, en.checkout.cartTitle);
     assert.equal(new URL(page.url()).searchParams.get('status'), null, 'cart retry did not clear the cancelled status');
-    assert.equal(await visibleText(quantity), '3', 'cancelled cart retry lost the physical quantity');
-    assert.equal(await visibleText(ebookTotal), 'PLN 15.00', 'cancelled cart retry lost the digital line');
-    assert.equal(await visibleText(total), 'PLN 90.00', 'cancelled cart retry did not restore the original total');
+    await waitForText(quantity, String(purchasedQuantity), 'cancelled cart retry lost the physical quantity');
+    await waitForText(ebookTotal, formatPln(ebook.cents), 'cancelled cart retry lost the digital line');
+    await waitForText(total, formatPln(subtotal(purchasedQuantity)), 'cancelled cart retry did not restore the original total');
     assert.equal(await countOrders(client), ordersBeforeCancel, 'cancelled cart return created another order');
     await assertOtherReturns(page, cartUrl);
   } finally {

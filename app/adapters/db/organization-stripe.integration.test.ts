@@ -3,13 +3,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ok, type StripeMode } from '#core/domain/index.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
-import { deleteOrganizationSecret, setOrganizationSecret } from '#core/server/usecases/organization-secrets.js';
+import { deleteOrganizationSecret } from '#core/server/usecases/organization-secrets.js';
 import type { OrganizationCtx } from '#core/server/context.js';
 import type { OrganizationStripeRepository, PaymentProvider } from '#core/server/ports.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import { tenantConfigSources, tenantSecrets, tenants } from './app-schema.js';
-import { organizationAuditEvents, organizationMembers, organizations } from './organization-schema.js';
+import { organizationAuditEvents, organizationMembers, organizationSecrets, organizations } from './organization-schema.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationSecretRepository } from './organizations.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -85,7 +85,7 @@ describe('organization Stripe repository', () => {
     const deps = { ...h.deps, organizationSecrets: createOrganizationSecretRepository(database.db) };
     const key = mode === 'live' ? 'stripe.restrictedKey' as const : 'stripe.testRestrictedKey' as const;
     const input = { organizationId: h.org, key };
-    expect(await setOrganizationSecret(h.ctx, { ...input, value: `rk_${mode}_private_1234` }, deps)).toMatchObject({ ok: true });
+    await database.db.insert(organizationSecrets).values({ id: `${h.org}-legacy-key`, ...input, ...crypto.encrypt(`rk_${mode}_private_1234`), maskedPreview: '••••1234', updatedAt: at });
     expect(await deleteOrganizationSecret(h.ctx, input, deps)).toEqual({ ok: true, value: { key } });
     await h.configure(mode);
     const before = await h.repository.readMode(h.org, mode);

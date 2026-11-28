@@ -1,4 +1,5 @@
 import type { QueryFunctionContext } from '@tanstack/query-core';
+import type { ParcelTemplate, ShipxSendingMethod } from '#core/domain/index.js';
 import { unwrap, type ApiClient } from './http.js';
 
 const shipxScopes = {
@@ -21,8 +22,14 @@ export const createShipxShipmentMutation = (api: ApiClient) => ({
   mutationFn: async (input: Parameters<ApiClient['shipxCreate']>[0]) => unwrap(await api.shipxCreate(input)),
 });
 
+interface ShipxDiscardMutationInput {
+  orderId: string;
+  parcelTemplate: ParcelTemplate | undefined;
+  sendingMethod: ShipxSendingMethod | undefined;
+}
+
 export const discardShipxAttemptMutation = (api: ApiClient) => ({
-  mutationFn: async (orderId: string) => unwrap(await api.shipxDiscard({ orderId })),
+  mutationFn: async ({ orderId }: ShipxDiscardMutationInput) => unwrap(await api.shipxDiscard({ orderId })),
 });
 
 export const downloadShipxLabelMutation = (api: ApiClient) => ({

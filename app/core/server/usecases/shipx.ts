@@ -645,11 +645,11 @@ export const createInpostShipment = async (
   const service = shipping == null ? null : shipxServiceFor(shipping);
   if (shipping == null || service === null) return err(validation('The order does not use an InPost delivery option'));
   const environment = orderEnvironment(order.value);
-  const credentials = await resolveCredentials(tenant.value, environment, deps);
-  if (!credentials.ok) return credentials;
   const workspace = await deps.shipxSettings.findSettings(tenant.value);
   const sendingMethod = resolveShipxSendingMethod(service, workspace, parsed.data.sendingMethod);
   if (!sendingMethod.ok) return sendingMethod;
+  const credentials = await resolveCredentials(tenant.value, environment, deps);
+  if (!credentials.ok) return credentials;
 
   const startedAt = deps.clock.nowIso();
   const token = deps.ids.nextId();

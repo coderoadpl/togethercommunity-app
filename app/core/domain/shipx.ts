@@ -52,7 +52,6 @@ export const SHIPX_LOCKER_SENDING_METHODS = ['parcel_locker', 'pop', 'dispatch_o
 export const SHIPX_COURIER_SENDING_METHODS = ['pop', 'dispatch_order'] as const;
 
 export const shipxLockerSendingMethodSchema = z.enum(SHIPX_LOCKER_SENDING_METHODS);
-export const shipxSendingMethodSchema = shipxLockerSendingMethodSchema;
 export const shipxCourierSendingMethodSchema = z.enum(SHIPX_COURIER_SENDING_METHODS);
 
 export type ShipxLockerSendingMethod = z.infer<typeof shipxLockerSendingMethodSchema>;
@@ -221,8 +220,8 @@ export const shipxOrderViewSchema = z.object({
   reason: z.enum(SHIPX_UNAVAILABLE_REASONS).nullable(),
   environment: shipxEnvironmentSchema,
   service: shipxServiceSchema.nullable(),
-  sendingMethod: shipxSendingMethodSchema.nullable(),
-  sendingMethodAfterDiscard: shipxSendingMethodSchema.optional(),
+  sendingMethod: shipxLockerSendingMethodSchema.nullable(),
+  sendingMethodAfterDiscard: shipxLockerSendingMethodSchema.optional(),
   parcelTemplate: parcelTemplateSchema,
   shipment: shipxShipmentSchema.extend({ operationClaimed: z.boolean().optional() }).nullable(),
 });
@@ -257,7 +256,7 @@ export const shipxOrderInputSchema = z.object({ orderId: z.string().min(1) }).st
 
 export const shipxCreateInputSchema = shipxOrderInputSchema.extend({
   parcelTemplate: parcelTemplateSchema.optional(),
-  sendingMethod: shipxSendingMethodSchema.optional(),
+  sendingMethod: shipxLockerSendingMethodSchema.optional(),
   markShipped: z.boolean().optional().default(false),
 }).strict();
 

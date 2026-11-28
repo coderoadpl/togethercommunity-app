@@ -113,14 +113,14 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
-  const createShipmentWith = (parcelTemplate: ParcelTemplate | undefined, sendingMethod: ShipxSendingMethod | undefined, markShipped = false) => {
-    createShipment.mutate({ orderId, markShipped, ...(parcelTemplate === undefined ? {} : { parcelTemplate }), ...(sendingMethod === undefined ? {} : { sendingMethod }) });
+  const createShipmentWith = (shipmentOrderId: string, parcelTemplate: ParcelTemplate | undefined, sendingMethod: ShipxSendingMethod | undefined, markShipped = false) => {
+    createShipment.mutate({ orderId: shipmentOrderId, markShipped, ...(parcelTemplate === undefined ? {} : { parcelTemplate }), ...(sendingMethod === undefined ? {} : { sendingMethod }) });
   };
   const discardShipment = useMutation({
-    mutationFn: ({ orderId: discardOrderId }: { orderId: string; parcelTemplate: ParcelTemplate | undefined; sendingMethod: ShipxSendingMethod | undefined }) => actions.shipxDiscard.mutationFn(discardOrderId),
+    ...actions.shipxDiscard,
     onSuccess: async (_result, { orderId: discardOrderId, parcelTemplate, sendingMethod }) => {
       await queryClient.invalidateQueries(actions.shipxShipmentInvalidates(discardOrderId));
-      createShipmentWith(parcelTemplate, sendingMethod);
+      createShipmentWith(discardOrderId, parcelTemplate, sendingMethod);
     },
   });
   const downloadLabel = useMutation({
@@ -455,7 +455,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     onCreate={(parcelTemplate, markShipped, sendingMethod) => {
                       downloadLabel.reset();
                       discardShipment.reset();
-                      createShipmentWith(parcelTemplate, sendingMethod, markShipped);
+                      createShipmentWith(order.id, parcelTemplate, sendingMethod, markShipped);
                     }}
                     onDiscard={(parcelTemplate, sendingMethod) => {
                       createShipment.reset();

@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useState } from 'react';
 import { z } from 'zod';
-import { PARCEL_TEMPLATES, parcelTemplateSchema, SHIPX_SETUP_GAPS, SHIPX_STATUS_CANCELED, shipxAllowedSendingMethods, shipxAttemptUnconfirmed, shipxErrorStateSchema, shipxLabelUsable, shipxSendingMethodSchema, type OrderListItem, type ParcelTemplate, type ShipxOrderView, type ShipxSendingMethod } from '#core/domain/index.js';
+import { PARCEL_TEMPLATES, parcelTemplateSchema, SHIPX_SETUP_GAPS, SHIPX_STATUS_CANCELED, shipxAllowedSendingMethods, shipxAttemptUnconfirmed, shipxErrorStateSchema, shipxLabelUsable, shipxLockerSendingMethodSchema, type OrderListItem, type ParcelTemplate, type ShipxOrderView, type ShipxSendingMethod } from '#core/domain/index.js';
 
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { errorDetailsOf, localizeShipxError, useTranslations } from '../../../i18n/index.js';
@@ -86,7 +86,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       id={id}
       label={t.shipx.sendingMethodOverrideLabel}
       value={selected}
-      onChange={(event) => setSendingMethodOverride(shipxSendingMethodSchema.parse(event.target.value))}
+      onChange={(event) => setSendingMethodOverride(shipxLockerSendingMethodSchema.parse(event.target.value))}
     >
       {allowedMethods.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
     </TextField>

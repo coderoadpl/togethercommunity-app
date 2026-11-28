@@ -144,6 +144,26 @@ creation no longer marks an order as shipped or e-mails the buyer.
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 
+Every new shipment explicitly sends `custom_attributes.sending_method` to
+ShipX; it never uses the carrier account default. Workspace defaults apply to
+both the sandbox and production connections:
+
+- `--locker-sending-method <parcel_locker|pop|dispatch_order>` defaults to
+  `parcel_locker` (locker drop-off).
+- `--courier-sending-method <pop|dispatch_order>` defaults to `pop` (InPost
+  point drop-off). Courier pickup (`dispatch_order`) has to be selected.
+
+Use these flags with `tenant shipx-set` or with
+`shop integrations shipx configure` (scope `shop:integrations:write`), without
+`--slot`. For a single new shipment, pass `--sending-method` to either create
+command. The allowed values depend on the order's service, as above. A retry
+or reconciliation cannot change an already attempted shipment; after a
+successful discard, the next create can choose a new method.
+
+On rollback, the previous release does not select the two settings columns;
+its writes keep working because both columns have database defaults. See
+[InPost ShipX setup](shop.md#inpost-shipx) for the API settings.
+
 In plain mode both create commands print one line on success, based on the
 returned order:
 

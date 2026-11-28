@@ -1,9 +1,10 @@
 import { and, eq, like, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { err, ok, orderListItemSchema, shipxRejected, type ShipxSender, type TenantSecretKey } from '#core/domain/index.js';
+import { err, ok, orderListItemSchema, shipxRejected, type ShipxSender, type ShipxWorkspaceSettings, type TenantSecretKey } from '#core/domain/index.js';
 import { configureShipx, createInpostShipment, type CreateInpostShipmentDeps, type OrderFulfilmentRepository, type ShipxShipmentRepository } from '#core/server/index.js';
-import { createScriptedShipxClient, remoteShipment } from '#core/server/testing/shipx-fakes.js';
+import { createScriptedShipxClient, createShipxShipmentRepositoryFake, remoteShipment } from '#core/server/testing/shipx-fakes.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { createShipxHttpClient } from '../shipx/http.js';
 import { createProductRepository, createTenantSecretRepository } from './repositories.js';
 import { members, orders, products, tenantSecrets, tenants, user } from './schema.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from './shipx.js';
@@ -381,6 +382,88 @@ describe('InPost shipment use-case on the database', () => {
     capabilities: ['order:write' as const, 'order:read' as const],
   };
 
+  const lockerMethods = ['parcel_locker', 'pop', 'dispatch_order'] as const;
+  const courierMethods = ['pop', 'dispatch_order'] as const;
+  const methodSettings = lockerMethods.flatMap((lockerSendingMethod) => courierMethods.map((courierSendingMethod) => ({
+    tenantId: `methods-${lockerSendingMethod}-${courierSendingMethod}`,
+    patch: { lockerSendingMethod, courierSendingMethod },
+    lockerSendingMethod,
+    courierSendingMethod,
+  })));
+  const workspaces: Array<{
+    tenantId: string;
+    patch?: Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>;
+    lockerSendingMethod: ShipxWorkspaceSettings['lockerSendingMethod'];
+    courierSendingMethod: ShipxWorkspaceSettings['courierSendingMethod'];
+  }> = [
+    { tenantId: 'methods-default', lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' },
+    { tenantId: 'methods-missing', lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' },
+    ...methodSettings,
+  ];
+  const connections = [
+    { mode: 'test', slot: 'sandbox', host: 'sandbox-api-shipx-pl.easypack24.net', organizationId: '5678', token: 'fixture-sandbox' },
+    { mode: 'live', slot: 'production', host: 'api-shipx-pl.easypack24.net', organizationId: '1234', token: 'fixture-production' },
+  ] as const;
+  const services = ['inpost_locker_standard', 'inpost_courier_standard'] as const;
+  const overrides = [undefined, 'parcel_locker', 'pop', 'dispatch_order', 'branch'] as const;
+
+  beforeAll(async () => {
+    const repository = createShipxSettingsRepository(database.db);
+    for (const { tenantId, patch } of workspaces) {
+      if (tenantId === 'methods-missing') continue;
+      await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, createdAt: now });
+      if (patch !== undefined) await repository.saveSettings(tenantId, patch);
+    }
+  });
+
+  it.each(workspaces.flatMap((workspace) => connections.flatMap((connection) => services.flatMap((service) => overrides.map((override) => ({
+    ...workspace, ...connection, service, override,
+  }))))))('sends the method for $tenantId, $slot, $service and override $override', async ({
+    tenantId, lockerSendingMethod, courierSendingMethod, mode, slot, host, organizationId, token, service, override,
+  }) => {
+    const orderId = 'order-sending-method';
+    const locker = service === 'inpost_locker_standard';
+    const stored = order(orderId);
+    if (stored.shipping == null) throw new Error('Expected a shipping order');
+    const current = { ...stored, tenantId, mode, shipping: { ...stored.shipping, pickupPoint: locker ? stored.shipping.pickupPoint : null } };
+    const bodies: unknown[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      if (typeof init?.body === 'string') bodies.push(JSON.parse(init.body));
+      return Response.json({ id: '1001', status: 'confirmed', tracking_number: '520000011395200025754311' });
+    });
+    const shipmentRepository = createShipxShipmentRepositoryFake();
+    const acquire = vi.spyOn(shipmentRepository.repository, 'acquire');
+    const values: Partial<Record<TenantSecretKey, string>> = {
+      'shipx.sandbox.organizationId': '5678', 'shipx.sandbox.token': 'fixture-sandbox',
+      'shipx.production.organizationId': '1234', 'shipx.production.token': 'fixture-production',
+    };
+    const deps = {
+      ...depsFor(orderId, createShipxHttpClient({ fetchImpl })),
+      orderDetails: { findById: async (requestedTenant: string, id: string) => requestedTenant === tenantId && id === orderId ? current : null },
+      shipxShipments: shipmentRepository.repository,
+      secrets: { resolve: async (_tenantId: string, key: TenantSecretKey) => ok(values[key] ?? '') },
+    };
+    const ctx = { ...write, identity: { ...write.identity, tenantId } };
+    const result = await createInpostShipment(ctx, { orderId, sendingMethod: override }, deps);
+    if (override === 'branch' || (!locker && override === 'parcel_locker')) {
+      expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(acquire).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+      return;
+    }
+    const storedMethod = locker ? lockerSendingMethod : courierSendingMethod;
+    const expectedMethod = override ?? storedMethod;
+    expect(result).toMatchObject({ ok: true, value: { shipment: { environment: slot } } });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`https://${host}/v1/organizations/${organizationId}/shipments`);
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(`Bearer ${token}`);
+    expect(bodies).toEqual([expect.objectContaining({ service, custom_attributes: locker
+      ? { sending_method: expectedMethod, target_point: 'WAW01M' }
+      : { sending_method: expectedMethod } })]);
+    const pickupRequested = override === 'dispatch_order' || (override === undefined && storedMethod === 'dispatch_order');
+    if (pickupRequested) expect(bodies[0]).toHaveProperty('custom_attributes.sending_method', 'dispatch_order');
+    else expect(bodies[0]).not.toHaveProperty('custom_attributes.sending_method', 'dispatch_order');
+  });
+
   const unpaid = (id: string) => ok(remoteShipment(id, { status: 'offers_prepared', offers: [{ id: '55', status: 'available', service: 'inpost_locker_standard' }] }));
 
   it('re-reads the order under its lock and creates nothing at ShipX once a staff refund took it off the packing list after it was read', async () => {
@@ -514,6 +597,10 @@ describe('ShipX settings repository and parcel template', () => {
     await database.db.update(tenants).set({ shipxEnvironment: 'production', shipxSender: null }).where(eq(tenants.id, 'workspace'));
     const defaults = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' };
     expect(await repository.findSettings('workspace')).toEqual(defaults);
+    expect(await database.db.select({
+      lockerSendingMethod: tenants.shipxLockerSendingMethod,
+      courierSendingMethod: tenants.shipxCourierSendingMethod,
+    }).from(tenants).where(eq(tenants.id, 'workspace'))).toEqual([{ lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' }]);
     await repository.saveSettings('workspace', { sender });
     await repository.saveSettings('workspace', { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
     expect(await repository.findSettings('workspace')).toEqual({ sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });

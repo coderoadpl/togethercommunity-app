@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import {
   emailOutboxPayloadSchema,
@@ -46,6 +46,9 @@ const transactionalStatus = (status: EmailSendListQuery['status']): status is 'q
 const marketingStatus = (status: EmailSendListQuery['status']): status is 'pending' | 'sending' | 'sent' | 'failed' | 'skipped' =>
   status === 'pending' || status === 'sending' || status === 'sent' || status === 'failed' || status === 'skipped';
 
+const erasurePlaceholder = (recipient: SQLWrapper) =>
+  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
+
 const transactionalSubject = (payload: unknown, subjectRedacted: boolean) => {
   if (subjectRedacted) {
     const parsed = emailOutboxPayloadSchema.safeParse(payload);
@@ -90,15 +93,16 @@ const marketingProjection = (
   tenantId: string,
   send: typeof campaignSends.$inferSelect,
   campaignName: string | null,
+  subjectRedacted: boolean,
   currentEmailForUnattributedSend?: string,
 ): EmailSendProjection => emailSendProjectionSchema.parse({
   id: send.id,
   tenantId,
   kind: 'marketing',
   recipient: currentEmailForUnattributedSend === undefined || send.email === currentEmailForUnattributedSend ? send.email : '',
-  ...(currentEmailForUnattributedSend === undefined
-    ? { subject: send.subject }
-    : { subject: campaignName || 'marketing-campaign', subjectRedacted: true }),
+  ...(subjectRedacted || currentEmailForUnattributedSend !== undefined
+    ? { subject: campaignName || 'marketing-campaign', subjectRedacted: true }
+    : { subject: send.subject }),
   sourceKind: 'marketing-campaign',
   source: send.source,
   sourceApp: null,
@@ -147,7 +151,7 @@ const transactionalRows = async (
   if (cursor !== undefined) filters.push(beforeCursor(emailOutbox.createdAt, emailOutbox.id, 'transactional', cursor));
   const contactId = query.contactId;
   const expectedOwner = contactId === undefined ? memberId : marketingContacts.memberId;
-  const erasedBuyer = sql<boolean>`${members.deletedAt} is not null`;
+  const erasedBuyer = sql<boolean>`${members.deletedAt} is not null or ${erasurePlaceholder(emailOutbox.to)}`;
   const sends = db.select({
     send: emailOutbox,
     subjectRedacted: expectedOwner === undefined ? erasedBuyer : sql<boolean>`${erasedBuyer} or ${orders.memberId} is null`,
@@ -198,22 +202,29 @@ const marketingRows = async (
     send: campaignSends,
     campaignName: campaigns.name,
     contactEmail: contactId === undefined ? sql<string | null>`null` : marketingContacts.email,
+    subjectRedacted: sql<boolean>`
+      ${members.deletedAt} is not null
+      or ${marketingContacts.source} is not distinct from 'erasure'
+      or ${erasurePlaceholder(marketingContacts.email)}
+      or ${erasurePlaceholder(campaignSends.email)}
+    `,
   }).from(campaignSends)
     .leftJoin(campaigns, and(
       eq(campaigns.tenantId, tenantId),
       eq(campaigns.id, campaignSends.campaignId),
+    ))
+    .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
+    .leftJoin(marketingContacts, and(
+      eq(marketingContacts.tenantId, tenantId),
+      eq(marketingContacts.id, campaignSends.contactId),
     ));
-  const scoped = contactId === undefined ? sends : sends.innerJoin(marketingContacts, and(
-    eq(marketingContacts.tenantId, tenantId),
-    eq(marketingContacts.id, contactId),
-    eq(marketingContacts.id, campaignSends.contactId),
-  ));
+  if (contactId !== undefined) filters.push(eq(marketingContacts.id, contactId));
   const ownerMatches = expectedOwner === undefined ? undefined : or(isNull(campaignSends.memberId), eq(campaignSends.memberId, expectedOwner));
-  const sorted = scoped.where(and(...filters, ownerMatches)).orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
+  const sorted = sends.where(and(...filters, ownerMatches)).orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
-  return rows.map(({ send, campaignName, contactEmail }) => {
+  return rows.map(({ send, campaignName, contactEmail, subjectRedacted }) => {
     const currentAddress = contactEmail ?? (memberId === undefined ? undefined : query.recipient);
-    return marketingProjection(tenantId, send, campaignName, send.memberId === null ? currentAddress : undefined);
+    return marketingProjection(tenantId, send, campaignName, subjectRedacted, send.memberId === null ? currentAddress : undefined);
   });
 };
 

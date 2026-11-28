@@ -5,6 +5,7 @@ import {
   isRedactedAuthEmailKind,
   notFound,
   ok,
+  scrubErasedEmailEvent,
   validation,
   type AppError,
   type EmailSendExportFile,
@@ -37,7 +38,7 @@ export const getEmailSend = async (
   const send = await deps.sends.findById(tenantId.value, input.kind, input.id);
   if (send === null) return err(notFound('E-mail send was not found'));
   const events = await deps.events.listByRef(tenantId.value, input.kind, input.id);
-  return ok({ send, events });
+  return ok({ send, events: send.subjectRedacted ? events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })) : events });
 };
 
 export const listMemberEmailSends = async (

@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { createEmailEventRepository } from '#adapters/db/email-events.js';
+import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
-import { campaignSends, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
-import { memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
+import { memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
+import { dispatchEmailBatch } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -41,10 +44,10 @@ const addMember = async (id: string, email: string, accountEmail = email) => {
   await fixture.db.insert(members).values({ id, tenantId, userId: id, email, createdAt: DELIVERY_NOW });
 };
 
-const addOutboxSend = async (id: string, to: string, payload: EmailOutboxPayload, sourceApp: string | null = null) => {
+const addOutboxSend = async (id: string, to: string, payload: EmailOutboxPayload, sourceApp: string | null = null, status: 'sent' | 'queued' = 'sent') => {
   await fixture.db.insert(emailOutbox).values({
-    id, to, tenantId, kind: payload.kind, payload, sourceApp, status: 'sent',
-    nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+    id, to, tenantId, kind: payload.kind, payload, sourceApp, status,
+    nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, sentAt: status === 'sent' ? DELIVERY_NOW : null,
   });
 };
 
@@ -60,13 +63,26 @@ const addOrder = async (id: string, memberId: string) => {
   });
 };
 
-const addRefundNotice = async (id: string, orderId: string, to: string, subject: string) => {
+const addRefundNotice = async (id: string, orderId: string, to: string, subject: string, status?: 'queued') => {
   await fixture.db.insert(orderStaffRefunds).values({
     id, tenantId, orderId, amountCents: 1000, currency: 'PLN', paymentIntentId: `intent-${id}`,
     kind: 'remainder', requestKey: `request-${id}`, idempotencyKey: `once-${id}`,
     requestedByUserId: owner.userId, requestedByEmail: owner.email, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
   });
-  await addOutboxSend(`order-refund-issued:${id}`, to, { kind: 'm2m-transactional', subject, text: 'Refund notice' }, 'staff-refunds');
+  await addOutboxSend(`order-refund-issued:${id}`, to, { kind: 'm2m-transactional', subject, text: 'Refund notice' }, 'staff-refunds', status);
+};
+
+const addDeliveryEvent = async (refId: string, mailKind: 'transactional' | 'marketing', recipient: string, subject: string) => {
+  await fixture.db.insert(emailEvents).values({
+    id: `delivered:${refId}`, refId, tenantId, mailKind, type: 'delivered', occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW,
+    meta: { recipient, rawProviderPayload: { mail: { messageId: 'provider-delivery', destination: [recipient], commonHeaders: { to: [recipient], subject } } } },
+  });
+};
+
+const expectNeutralDeliveryEvent = (events: unknown) => {
+  expect(events).toEqual(expect.arrayContaining([expect.objectContaining({
+    type: 'delivered', occurredAt: DELIVERY_NOW, meta: { rawProviderPayload: { mail: { messageId: 'provider-delivery' } } },
+  })]));
 };
 
 describe('send subjects after member erasure', () => {
@@ -127,6 +143,68 @@ describe('send subjects after member erasure', () => {
     ]);
   });
 
+  it('projects a neutral label when a send retains its subject at a placeholder address', async () => {
+    const address = memberTombstone('detached-buyer').email;
+    await fixture.db.insert(campaignSends).values({
+      id: 'placeholder-send', tenantId, source: 'api', email: address, memberId: null,
+      subject: 'Private campaign subject', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+    });
+    await addDeliveryEvent('placeholder-send', 'marketing', address, 'Private campaign subject');
+
+    const detail = directoryValue(await api.getEmailSend('marketing', 'placeholder-send'));
+    expect(detail.send).toMatchObject({ subject: 'marketing-campaign', subjectRedacted: true });
+    expectNeutralDeliveryEvent(detail.events);
+    expect(directoryValue(await api.listEmailSends({ recipient: address })).sends).toMatchObject([
+      { id: 'placeholder-send', subject: 'marketing-campaign', subjectRedacted: true },
+    ]);
+  });
+
+  it('projects a neutral label for a guest send linked to an erased contact', async () => {
+    const address = 'guest-era@example.test';
+    await addMember('guest-era-buyer', address);
+    await fixture.db.insert(marketingContacts).values({
+      id: 'guest-era-contact', tenantId, memberId: 'guest-era-buyer', email: address,
+      emailHmac: fixture.deps.hmac.compute(tenantId, address), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+    });
+    await fixture.db.insert(campaignSends).values({
+      id: 'guest-era-send', tenantId, source: 'api', email: address, memberId: null, contactId: 'guest-era-contact',
+      subject: 'Guest delivery subject', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+    });
+    directoryValue(await api.removeMember({ memberId: 'guest-era-buyer' }));
+
+    expect(directoryValue(await api.getEmailSend('marketing', 'guest-era-send')).send).toMatchObject({
+      subject: 'marketing-campaign', subjectRedacted: true,
+    });
+    expect(directoryValue(await api.listEmailSends({ recipient: address })).sends).toMatchObject([
+      { id: 'guest-era-send', subject: 'marketing-campaign', subjectRedacted: true },
+    ]);
+  });
+
+  it('dispatches a queued refund with its original subject while projecting a neutral label', async () => {
+    const address = 'queued-refund-buyer@example.test';
+    const subject = 'Your refund has been issued';
+    await addMember('queued-refund-buyer', address);
+    await addOrder('queued-refund-order', 'queued-refund-buyer');
+    await addRefundNotice('queued-refund', 'queued-refund-order', address, subject, 'queued');
+    directoryValue(await api.removeMember({ memberId: 'queued-refund-buyer' }));
+
+    const subjects: string[] = [];
+    const db = fixture.db;
+    const dispatched = await dispatchEmailBatch({
+      emailOutbox: createEmailOutboxRepository(db), events: createEmailEventRepository(db),
+      email: { send: async (message) => {
+        subjects.push(message.subject);
+        return ok({ messageId: 'queued-refund-provider', transport: 'platform' });
+      } },
+      clock: fixture.deps.clock, ids: fixture.deps.ids, runs: fixture.deps.runs, logger: console,
+      batchSize: 10, attemptsCap: 3, backoffBaseMs: 1000, backoffCapMs: 10000, trigger: 'manual',
+    });
+    expect(dispatched).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(subjects).toEqual([subject]);
+    const detail = directoryValue(await api.getEmailSend('transactional', 'order-refund-issued:queued-refund'));
+    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'sent' });
+  });
+
   it('stores a neutral refund notice subject only for the erased order buyer', async () => {
     const address = 'refund-buyer@example.test';
     await addMember('refund-buyer', address);
@@ -143,10 +221,14 @@ describe('send subjects after member erasure', () => {
       },
     });
 
+    await addDeliveryEvent('erased-order-dispatch', 'transactional', address, 'Personal shipment subject');
+    expect(await createMemberRepository(fixture.db).updateEmail(tenantId, 'refund-buyer', 'refund-buyer-new@example.test')).not.toBeNull();
     directoryValue(await api.removeMember({ memberId: 'refund-buyer' }));
 
     expect(directoryValue(await api.getEmailSend('transactional', 'order-refund-issued:erased-refund')).send.subject).toBe('m2m-transactional');
-    expect(directoryValue(await api.getEmailSend('transactional', 'erased-order-dispatch')).send.subject).toBe('order-shipped');
+    const shipment = directoryValue(await api.getEmailSend('transactional', 'erased-order-dispatch'));
+    expect(shipment.send).toMatchObject({ subject: 'order-shipped', subjectRedacted: true });
+    expectNeutralDeliveryEvent(shipment.events);
     expect(directoryValue(await api.listEmailSends({ recipient: address })).sends).toMatchObject([
       { id: 'order-refund-issued:other-refund', subject: 'Other refund' },
       { id: 'order-refund-issued:erased-refund', subject: 'm2m-transactional' },

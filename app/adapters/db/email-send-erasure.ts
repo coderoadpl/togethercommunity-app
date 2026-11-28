@@ -24,5 +24,5 @@ export const eraseMemberSendSubjects = async (
     .where(and(buyerRefundNoticeMatch(tenantId), eq(orders.memberId, input.memberId)));
   await db.update(emailOutbox).set({
     payload: sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`,
-  }).where(and(eq(emailOutbox.tenantId, tenantId), exists(memberRefund)));
+  }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.status, 'sent'), exists(memberRefund)));
 };

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { runSmokeTenantReseed } from '#adapters/db/smoke-tenant-reseed.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { shopManagementKeys, shopManagementKeyEvents } from '#adapters/db/schema.js';
+import { shopManagementKeys, shopManagementKeyEvents, tenants } from '#adapters/db/schema.js';
 import { API_PATHS, PURCHASE_SMOKE_ROUTES } from '#core/contract/index.js';
 import { ok, purchaseSmokeCheckoutSchema, purchaseSmokeScenarioSchema, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, type PurchaseSmokeCheckout, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
 import { authenticateShopManagementKey, createShopManagementKey, fulfillStripeWebhook, getPurchaseSmokeResult, shopManagementKeyHash, startPurchaseSmokeCheckout, type StripeWebhookDeps } from '#core/server/index.js';
@@ -41,13 +41,18 @@ const seed = (purchaseFixtures = true) => runSmokeTenantReseed(database.db, {
   passwords: { member: 'synthetic-member-test-password', creator: 'synthetic-creator-test-password' },
   purchaseFixtures, nowIso: () => NOW,
 });
-const createKey = async (id: string, secret = SECRET): Promise<ShopManagementKey> => {
+const createKey = async (
+  id: string,
+  secret = SECRET,
+  overrides: Partial<Pick<ShopManagementKey, 'purpose' | 'scopes' | 'expiresAt' | 'revokedAt'>> = {},
+): Promise<ShopManagementKey> => {
   const [owner] = await database.db.query.tenantAdmins.findMany({ where: (table, { eq }) => eq(table.tenantId, SMOKE_TENANT_ID) });
   if (owner === undefined) throw new Error('Fixture owner missing');
+  const fields = { purpose: 'purchase-smoke' as const, scopes: [], expiresAt: EXPIRES, revokedAt: null, ...overrides };
   const row: ShopManagementKey = {
-    id, tenantId: SMOKE_TENANT_ID, name: 'Synthetic checkout automation', purpose: 'purchase-smoke', scopes: [], mode: 'direct',
-    keyHash: shopManagementKeyHash(deps.apiKeyCrypto, secret, 'purchase-smoke'), issuedByUserId: owner.userId,
-    createdAt: NOW, expiresAt: EXPIRES, revokedAt: null,
+    id, tenantId: SMOKE_TENANT_ID, name: 'Synthetic checkout automation', mode: 'direct',
+    keyHash: shopManagementKeyHash(deps.apiKeyCrypto, secret, fields.purpose ?? 'direct'), issuedByUserId: owner.userId,
+    createdAt: NOW, ...fields,
   };
   await deps.shopManagementKeys.create(SMOKE_TENANT_ID, row, {
     id: randomUUID(), tenantId: SMOKE_TENANT_ID, apiKeyId: row.id, kind: 'created', actorUserId: owner.userId,
@@ -55,6 +60,11 @@ const createKey = async (id: string, secret = SECRET): Promise<ShopManagementKey
   });
   return row;
 };
+const createOrdinaryKey = (secret: string) => createKey(randomUUID(), secret, { purpose: undefined, scopes: ['shop:orders:read'] });
+const requestResult = (reference: string, secret = SECRET, host = 'acme.localhost:48730') =>
+  buildApp(deps).request(`${baseUrl}${PURCHASE_SMOKE_ROUTES.result.path.replace(':reference', reference)}`, {
+    headers: { host, 'x-api-key': secret },
+  });
 const setSecret = (name: TenantSecretKey, value: string) => deps.tenantSecrets.upsert(SMOKE_TENANT_ID, {
   id: randomUUID(), tenantId: SMOKE_TENANT_ID, key: name, ...deps.secretCrypto.encrypt(value), maskedPreview: 'fixture', updatedAt: NOW,
 });
@@ -131,13 +141,28 @@ describe('exclusive purchase smoke use cases', () => {
     expect(paymentCreate).not.toHaveBeenCalled();
   });
 
-  it('serializes duplicate checkout requests and enforces a cap including pending sessions', async () => {
+  it.each(['stripe.webhookSecret', 'stripe.webhookEndpointId'] as const)('refuses a live slot with %s before provider writes', async (name) => {
+    await setSecret(name, 'live-fixture');
+    expect(await start()).toMatchObject({ ok: false, error: { code: 'forbidden', message: 'Purchase smoke requires an empty live payment slot' } });
+    expect(paymentCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(['stripe.testRestrictedKey', 'stripe.testWebhookEndpointId'] as const)('refuses a test slot without %s before provider writes', async (name) => {
+    await deps.tenantSecrets.delete(SMOKE_TENANT_ID, name);
+    expect(await start()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Purchase smoke test payment credentials are unavailable' } });
+    expect(paymentCreate).not.toHaveBeenCalled();
+  });
+
+  it('serializes duplicates and allows retries at the workspace cap shared by multiple keys', async () => {
     const results = await Promise.all([start(), start(), start()]);
     expect(results.every((result) => result.ok)).toBe(true);
     expect(results[0]).toEqual(results[1]);
     expect(paymentCreate).toHaveBeenCalledTimes(1);
-    for (let index = 1; index < 40; index++) await checkout(`run-${index + 1}`);
+    for (let index = 1; index < 39; index++) await checkout(`run-${index + 1}`);
+    const other = await createKey(randomUUID(), 'other-secret');
+    expect(await start({ runId: 'run-40', scenario: 'digital-course' }, other)).toMatchObject({ ok: true });
     expect((await start({ runId: 'over-cap', scenario: 'digital-course' }))).toMatchObject({ ok: false, error: { code: 'rate_limited' } });
+    expect(await start()).toEqual(results[0]);
     expect(paymentCreate).toHaveBeenCalledTimes(40);
     await seed();
     await configuredTestSlot();
@@ -241,6 +266,27 @@ const paidCheckout = async () => {
   expect(await apply(payment)).toMatchObject({ ok: true, value: { processed: true } });
   return { created, payment, apply, result: () => getPurchaseSmokeResult(key, created.reference, deps) };
 };
+
+it('reseed removes ordinary keys and orders but retains the purchase-smoke key and receipts', async () => {
+  const ordinaryKey = await createOrdinaryKey('ordinary-secret');
+  const { created, payment } = await paidCheckout();
+  const before = await requestResult(created.reference);
+  expect(before.status).toBe(200);
+  expect(await before.json()).toMatchObject({ ok: true, data: { paid: true, receipts: [{ eventId: payment.id }] } });
+  const receipts = () => database.db.query.purchaseSmokeReceipts.findMany({ where: (table, { eq }) => eq(table.reference, created.reference) });
+  const keptReceipts = await receipts();
+  expect(keptReceipts).toHaveLength(1);
+
+  await seed();
+
+  expect(await deps.shopManagementKeys.findByHash(SMOKE_TENANT_ID, ordinaryKey.keyHash)).toBeNull();
+  expect(await deps.shopManagementKeys.findByHash(SMOKE_TENANT_ID, key.keyHash)).toEqual(key);
+  expect(await receipts()).toEqual(keptReceipts);
+  expect(await database.db.query.orders.findMany({ where: (table, { eq }) => eq(table.tenantId, SMOKE_TENANT_ID) })).toEqual([]);
+  const after = await requestResult(created.reference);
+  expect(after.status).toBe(404);
+  expect(await after.json()).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Purchase smoke checkout not found' } });
+});
 
 it('records paid and partial/full refund evidence only after successful application', async () => {
   const created = await checkout();
@@ -429,6 +475,48 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
   });
   expect(result.status).toBe(200);
   vi.restoreAllMocks();
+});
+
+it('refuses an ordinary direct-mode shop key on both purchase-smoke routes', async () => {
+  const { reference } = await checkout();
+  paymentCreate.mockClear();
+  const secret = 'ordinary-secret';
+  await createOrdinaryKey(secret);
+  const started = await buildApp(deps).request(`${baseUrl}${PURCHASE_SMOKE_ROUTES.start.path}`, {
+    method: 'POST', headers: { host: 'acme.localhost:48730', 'x-api-key': secret, 'content-type': 'application/json' },
+    body: JSON.stringify({ runId: 'ordinary-key', scenario: 'digital-course' }),
+  });
+  for (const response of [started, await requestResult(reference, secret)]) {
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'forbidden', message: 'This route is outside the key purpose' } });
+  }
+  expect(paymentCreate).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an expired', { expiresAt: NOW }],
+  ['a revoked', { revokedAt: NOW }],
+] as const)('refuses to read a result with %s purchase-smoke key', async (_label, overrides) => {
+  const { reference } = await checkout();
+  const secret = 'inactive-secret';
+  await createKey(randomUUID(), secret, overrides);
+  const response = await requestResult(reference, secret);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Invalid API key' } });
+});
+
+it('refuses to read a result with a key from another workspace', async () => {
+  const { reference } = await checkout();
+  await database.db.insert(tenants).values({ id: 'tenant-studio', slug: 'studio', name: 'Studio', createdAt: NOW });
+  const response = await requestResult(reference, SECRET, 'studio.localhost:48730');
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Invalid API key' } });
+});
+
+it('validates the result reference with a valid purchase-smoke key', async () => {
+  const response = await requestResult('not-a-uuid');
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid checkout reference' } });
 });
 
 it('refuses mixed credentials and wrong workspace without creating a checkout', async () => {

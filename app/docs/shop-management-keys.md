@@ -59,7 +59,9 @@ are open to any origin.
 
 ## Scopes
 
-A shop management key carries one or more of these scopes and nothing else.
+A shop management key carries one or more of these scopes and nothing else,
+except that an exclusive [purchase-smoke key](#purchase-smoke-purpose) carries
+no scopes and grants no capabilities.
 Shop scopes cannot be combined with `report:read`, `enrollment`, `marketing`,
 `transactional`, `subscriptions:*` or `import:*` on one key, and a legacy key
 cannot carry a shop scope. An existing unscoped legacy key never gains shop
@@ -238,9 +240,11 @@ between requests:
    telemetry records only the refusal reason (below). A shop route never falls
    back to a session, and a session never upgrades a key.
 2. The key must exist in `shop_management_keys` for the selected workspace, be
-   unrevoked and expire strictly after the current time; the database admits
-   only shop scopes, an issuer and an expiry on such a row. A missing key
-   answers `401 Missing API key`; an unknown, revoked, expired, legacy or
+   unrevoked and expire strictly after the current time. An ordinary key row
+   stores its shop scopes, issuer and expiry. A purchase-smoke row also stores
+   its purpose and purpose expiry; its legacy scope field holds a compatibility
+   marker and its legacy expiry is in the past. A missing key answers
+   `401 Missing API key`; an unknown, revoked, expired, legacy or
    other-workspace key answers the same `401 Invalid API key`.
 3. The issuing account must still exist, have a verified e-mail address and
    hold the owner role in that workspace, directly or derived from the
@@ -249,8 +253,12 @@ between requests:
    tell an issuer change from a revoked or unknown key; demoting or removing
    the issuer, or deleting the account, takes effect on the next request.
 4. The request is counted against the key's rate limits (below).
-5. The key must carry the route's scope, otherwise `403 <scope> is not
-   permitted`.
+5. On a scoped route, the key must carry that scope, otherwise `403 <scope>
+   is not permitted`. The two [purchase-smoke routes](#purchase-smoke-purpose)
+   have no scope and refuse every other key with `403 This route is outside
+   the key purpose`. A purchase-smoke key is likewise refused with `403` on
+   every other shop route: a scope refusal on scoped routes, or a purpose
+   refusal on unscoped routes.
 
 The request then acts as the issuing owner's real account, never as a
 synthetic API-key user, so product versions, stock and fulfilment changes are
@@ -1311,7 +1319,7 @@ or use `createShopManagementClient`, which does that and returns a
 | 400 | `validation` | Malformed body or query, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
 | 400 | `locker_phone_invalid` | Public checkout selects an InPost rate without a valid Polish mobile number | 33 | Ask the buyer for a valid `shipping.phone` |
 | 401 | `unauthorized` | Missing, unknown, revoked, expired, legacy or other-workspace key; a key whose issuer is no longer a verified owner; a cookie or `Authorization` header on the request | 3 | Stop and alert; ask a current owner for a new key |
-| 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
+| 403 | `forbidden` | The key lacks the route's scope, the route is outside the key's purpose, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope, purpose or mode; for a product's access list, use a propose-mode key or an owner's session |
 | 404 | `not_found` | The product, price, order, sales link, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
 | 409 | `conflict` | Stale sales-link revision, order line already issued, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |

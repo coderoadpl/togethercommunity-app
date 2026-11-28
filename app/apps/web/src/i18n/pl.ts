@@ -328,7 +328,7 @@ export const pl: Messages = {
   },
   productGalleryField: {
     label: 'Zdjęcia w galerii',
-    hint: 'Dodatkowe zdjęcia, które kupujący obejrzy na stronie zakupu. Okładka pozostaje głównym zdjęciem.',
+    hint: 'Dodatkowe zdjęcia, które kupujący otworzy przy zakupie, na stronie oferty i w koszyku. Okładka pozostaje głównym zdjęciem; bez okładki jej miejsce zajmuje pierwsze zdjęcie.',
     count: ({ count, max }) => format('{count} z {max}', { count, max }),
     empty: 'Galeria nie ma jeszcze zdjęć.',
     itemLabel: ({ position }) => format('Zdjęcie {position}', { position }),
@@ -344,7 +344,7 @@ export const pl: Messages = {
     addUrl: 'Dodaj',
     full: ({ max }) => format('Galeria mieści najwyżej {max} {unit}. Usuń jedno, aby dodać kolejne.', { max, unit: plural(max, 'zdjęcie', 'zdjęcia', 'zdjęć') }),
     duplicate: 'To zdjęcie jest już w galerii.',
-    invalidUrl: 'Podaj adres zaczynający się od http:// lub https:// albo ścieżkę przesłanego zdjęcia.',
+    invalidUrl: 'Podaj adres zaczynający się od http:// lub https:// albo ścieżkę zaczynającą się od / (np. przesłanego zdjęcia).',
     invalidUrlAt: ({ position }) => format('Zdjęcie {position} ma nieprawidłowy adres. Usuń je i dodaj ponownie.', { position }),
     altTooLong: ({ position, max }) => format('Tekst alternatywny zdjęcia {position} jest dłuższy niż {max} {unit}.', { position, max, unit: plural(max, 'znak', 'znaki', 'znaków') }),
     invalid: 'Galeria jest nieprawidłowa. Sprawdź adresy zdjęć i teksty alternatywne.',

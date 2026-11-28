@@ -322,7 +322,7 @@ export const en: Messages = {
   },
   productGalleryField: {
     label: 'Gallery images',
-    hint: 'Extra photos buyers can browse on the checkout page. The cover stays the main image.',
+    hint: 'Extra photos buyers can open on checkout, on sales-link offers and in the cart. The cover stays the main image; without a cover, the first photo takes its place.',
     count: ({ count, max }) => format('{count} of {max}', { count, max }),
     empty: 'No gallery images yet.',
     itemLabel: ({ position }) => format('Image {position}', { position }),
@@ -338,7 +338,7 @@ export const en: Messages = {
     addUrl: 'Add',
     full: ({ max }) => format('The gallery holds at most {max} images. Remove one to add another.', { max }),
     duplicate: 'This image is already in the gallery.',
-    invalidUrl: 'Enter an address that starts with http:// or https:// or an uploaded image path.',
+    invalidUrl: 'Enter an address that starts with http:// or https://, or a path that starts with / (such as an uploaded image).',
     invalidUrlAt: ({ position }) => format('Image {position} has an invalid address. Remove it and add it again.', { position }),
     altTooLong: ({ position, max }) => format('The alt text of image {position} is longer than {max} characters.', { position, max }),
     invalid: 'The gallery is not valid. Check the image addresses and alt texts.',

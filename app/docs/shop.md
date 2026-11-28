@@ -1277,8 +1277,9 @@ photo takes that place. Products without gallery photos keep their existing
 checkout layout and have no photo viewer.
 
 - On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
-  shows the main image with a strip of gallery thumbnails. Select either the
-  main image or a thumbnail to open the viewer at that photo.
+  shows the main image and, when there is more than one photo, a strip of
+  thumbnails for the others. Select the main image or a thumbnail to open the
+  viewer at that photo.
 - On the hosted sales-link offer page (`/offer/<slug>?checkout=together`),
   **Details and VAT** shows a thumbnail that opens the viewer on each line
   whose product has gallery photos.
@@ -1288,9 +1289,11 @@ checkout layout and have no photo viewer.
   than one photo.
 
 In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
-closes it and returns focus to the button that opened it. An image with no alt
-text uses the product title and photo position, for example “Printed handbook,
-photo 2”.
+closes it and returns focus to the button that opened it, or to the main image
+or the gallery when that button is gone. A horizontal one-finger swipe also
+moves between photos. The alt text is shown as the caption; an image with no
+alt text has no caption and is named by the product title and photo position,
+for example “Printed handbook, photo 2”.
 
 See [Products: Gallery](products.md#gallery) for editing in Studio, limits and
 rollback notes, and [Shop integration: Product gallery](shop-integration.md#product-gallery)

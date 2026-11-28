@@ -26,6 +26,7 @@ import { registerSessionMarketingSignupRoutes } from './marketing-signup-routes.
 import { marketingCampaignAudienceInputSchema } from '#core/contract/index.js';
 import { setMarketingCampaignAudience, returnMarketingCampaignToDraft } from '#core/server/index.js';
 import { marketingSnsRetryInputSchema, API_ROUTES } from '#core/contract/index.js';
+import { emailSendPersonContextSchema } from '#core/domain/index.js';
 import { listMarketingSnsInbox, retryMarketingSnsInbox } from '#core/server/index.js';
 import { registerM2mMarketingContactRoutes, registerSessionMarketingContactRoutes, registerMarketingImportWorkerRoute } from './marketing-contact-routes.js';
 import { type Context, type Hono, type HonoRequest } from 'hono';
@@ -1843,9 +1844,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
     const kind = z.enum(['transactional', 'marketing']).safeParse(c.req.param('kind'));
     if (!kind.success) return respond(err(validation('Invalid e-mail kind', kind.error.flatten())));
+    const personContext = emailSendPersonContextSchema.safeParse(c.req.query());
+    if (!personContext.success) return respond(err(validation('Invalid e-mail send context', personContext.error.flatten())));
     const result = await getEmailSend(
       ctxOf(c),
-      { kind: kind.data, id: c.req.param('id') },
+      { kind: kind.data, id: c.req.param('id'), context: personContext.data },
       { sends: deps.marketing.emailSends, events: deps.marketing.events },
     );
     const hidden = await telemetryDeliveryEngagementHidden(ctxOf(c), deps.telemetryStore);

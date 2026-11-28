@@ -8,7 +8,7 @@ import cloverAddressPaid from '#adapters/payment/fixtures/checkout-completed-202
 import cloverLockerFree from '#adapters/payment/fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
 import { API_KEY_HEADER, API_PATHS, healthOutputSchema, PURCHASE_SMOKE_ROUTES } from '#core/contract/index.js';
-import { DEMO_SEED_PASSWORD, err, internal, purchaseSmokeStartSchema, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, type PurchaseSmokeScenario } from '#core/domain/index.js';
+import { DEMO_SEED_PASSWORD, err, internal, PURCHASE_SMOKE_PHONE, purchaseSmokeStartSchema, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, type PurchaseSmokeScenario } from '#core/domain/index.js';
 
 import {
   assertTargetIdentity,
@@ -114,7 +114,7 @@ const lockerOrder: OrderView = {
     { productId: 'product-parcel', productType: 'physical', grossCents: FIXTURE.parcelPriceCents },
     { productId: `shipping:${FIXTURE.rateId}`, productType: 'shipping', grossCents: FIXTURE.rateCents },
   ],
-  shipping: { pickupPoint: { code: 'WAW01M' }, address: { country: 'PL' } },
+  shipping: { pickupPoint: { code: 'WAW01M' }, address: { country: 'PL' }, phone: '+48500000000' },
 };
 
 const lockerExpectation = {
@@ -419,7 +419,7 @@ describe('orderProblems', () => {
         { productId: 'product-parcel', productType: 'physical', grossCents: FIXTURE.parcelPriceCents },
         { productId: `shipping:${FIXTURE.courierRateId}`, productType: 'shipping', grossCents: FIXTURE.courierRateCents },
       ],
-      shipping: { pickupPoint: null, address: { country: 'PL' } },
+      shipping: { pickupPoint: null, address: { country: 'PL' }, phone: '+48500000000' },
     }, {
       ...lockerExpectation,
       amountCents: FIXTURE.parcelPriceCents + FIXTURE.courierRateCents,
@@ -427,6 +427,13 @@ describe('orderProblems', () => {
       rateId: FIXTURE.courierRateId,
       lockerCode: null,
     })).toEqual([]);
+  });
+
+  it('reports a different delivery phone without logging the number', () => {
+    expect(orderProblems({
+      ...lockerOrder,
+      shipping: { pickupPoint: { code: 'WAW01M' }, address: { country: 'PL' }, phone: TEST_BUYER_ADDRESS.phone },
+    }, lockerExpectation)).toEqual(['delivery phone does not match the purchase fixture']);
   });
 
   it('reports a live or unpaid order', () => {
@@ -521,6 +528,73 @@ describe('runPurchaseE2e', () => {
     expect(calls.filter((call) => call.method === 'POST').map((call) => call.url.pathname)).toEqual([BETTER_AUTH_PASSWORD_SIGN_IN_PATH]);
     expect(calls.every((call) => call.url.origin !== 'https://api.stripe.com')).toBe(true);
     expect(calls.every((call) => call.redirect === 'error')).toBe(true);
+  });
+
+  it('sends the fixture phone on each physical staging checkout and no shipping on the digital checkout', async () => {
+    const createdAt = '2026-11-25T12:00:00.000Z';
+    const parcelId = 'product-parcel';
+    const salesLinkId = 'bundle-1';
+    const product = {
+      id: parcelId, tenantId: SMOKE_TENANT_ID, type: 'physical', slug: FIXTURE.parcelSlug, title: FIXTURE.parcelTitle,
+      description: '', coverUrl: null, priceCents: FIXTURE.parcelPriceCents, currency: 'PLN', published: true,
+      deliveryMethod: 'shipping', accessItems: [], legacyId: null, vatRate: 23, createdAt,
+    };
+    const settings = { name: 'Acme Courses', billingPortalUrl: null, bunnyStreamLibraryId: null };
+    const stripeWebhookUrl = `${options.baseUrl}/api/webhooks/stripe/${SMOKE_TENANT_ID}?mode=test`;
+    const responses = new Map<string, unknown>([
+      [`GET ${API_PATHS.health}`, health('staging', false)],
+      [`GET ${API_PATHS.me}`, meData],
+      [`GET ${API_PATHS.orders}`, { orders: [], total: 0, page: 1, pageSize: 100 }],
+      [`GET ${API_PATHS.tenantSecrets}`, { secrets: [], stripeMode: null, stripeWebhookUrl, stripeTestLastEventAt: createdAt }],
+      [`POST ${API_PATHS.tenantSecrets}`, { secret: { key: 'stripe.testWebhookSecret', maskedPreview: 'masked', updatedAt: createdAt } }],
+      [`POST ${API_PATHS.stripeConfigure}`, { mode: 'test', webhookUrl: stripeWebhookUrl }],
+      [`GET ${API_PATHS.tenantSettings}`, { settings }],
+      [`POST ${API_PATHS.tenantSettingsUpdate}`, { settings }],
+      [`GET ${API_PATHS.products}`, { products: [product, { ...product, id: FIXTURE.digitalProductId, type: 'course', slug: 'fixture-course' }] }],
+      [`GET ${API_PATHS.productPrices.replace(':productId', parcelId)}`, { prices: [{
+        id: 'price-1', tenantId: SMOKE_TENANT_ID, productId: parcelId, kind: 'one_time', interval: null,
+        amountCents: FIXTURE.parcelPriceCents, currency: 'PLN', active: true, createdAt,
+      }] }],
+      [`GET ${API_PATHS.productStock.replace(':productId', parcelId)}`, { stock: {
+        productId: parcelId, onHand: 10, reserved: 0, lowStockThreshold: null, lowStockNotifiedAt: null,
+        updatedAt: createdAt, available: 10, low: false, soldOut: false,
+      } }],
+      [`GET ${API_PATHS.listSalesLinks}`, { salesLinks: [{
+        id: salesLinkId, tenantId: SMOKE_TENANT_ID, slug: FIXTURE.bundleSlug, title: 'Bundle', heading: 'Bundle',
+        productIds: [parcelId, FIXTURE.digitalProductId], active: true, revision: 1, createdAt, updatedAt: createdAt,
+      }] }],
+    ]);
+    const refusal = 'Test checkout requires a paid price without a coupon';
+    const checkoutBodies: unknown[] = [];
+    const { request } = recordingFetch((url, init) => {
+      const method = init?.method ?? 'GET';
+      if (url.pathname === BETTER_AUTH_PASSWORD_SIGN_IN_PATH) {
+        return jsonResponse({ token: 'session-token', user: { id: 'user-1' } }, { headers: { 'set-auth-token': 'session-token' } });
+      }
+      if (method === 'POST' && url.pathname === API_PATHS.stripeTestSession) {
+        return jsonResponse({ ok: true, data: { enabled: true } }, { headers: { 'set-cookie': 'together_stripe_test=enabled' } });
+      }
+      if (method === 'POST' && url.pathname === API_PATHS.checkoutSession) {
+        checkoutBodies.push(JSON.parse(String(init?.body)));
+        const message = checkoutBodies.length === 1 ? refusal : 'Stop before payment';
+        return jsonResponse({ ok: false, error: { code: 'validation', message } }, { status: 400 });
+      }
+      const data = responses.get(`${method} ${url.pathname}`);
+      if (data !== undefined) return jsonResponse({ ok: true, data });
+      throw new Error(`unexpected ${method} ${url.pathname}`);
+    });
+    const result = await runPurchaseE2e({ ...options, testOrderCap: 4 }, request, scriptedTiming());
+    expect(result.checks.find(({ name }) => name === 'fixtures')).toMatchObject({ status: 'ok' });
+    expect(result.checks.find(({ name }) => name === 'coupon-refused-in-test-mode')).toMatchObject({ status: 'ok' });
+    const lockerShipping = { rateId: FIXTURE.rateId, phone: PURCHASE_SMOKE_PHONE, pickupPoint: { provider: 'inpost', code: options.lockerCode } };
+    expect(checkoutBodies).toMatchObject([
+      { productId: FIXTURE.digitalProductId, couponCode: 'PURCHASE-E2E' },
+      { productId: FIXTURE.digitalProductId },
+      { productId: parcelId, shipping: lockerShipping },
+      { productId: parcelId, shipping: { rateId: FIXTURE.courierRateId, phone: PURCHASE_SMOKE_PHONE } },
+      { productId: parcelId, salesLinkId, shipping: lockerShipping },
+    ]);
+    expect(checkoutBodies[1]).not.toHaveProperty('shipping');
   });
 });
 

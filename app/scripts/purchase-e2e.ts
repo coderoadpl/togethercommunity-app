@@ -15,6 +15,7 @@ import {
 } from '#core/contract/index.js';
 import {
   DEMO_SEED_PASSWORD,
+  PURCHASE_SMOKE_PHONE,
   SMOKE_TENANT_CREATOR_EMAIL,
   SMOKE_TENANT_ID,
   SMOKE_TENANT_MEMBER_EMAIL,
@@ -235,7 +236,7 @@ export interface OrderView {
   salesLinkId?: string | null | undefined;
   providerObjectIds: Record<string, string>;
   lines?: Array<{ productId: string; productType: string; grossCents: number; quantity?: number | undefined }> | undefined;
-  shipping?: { pickupPoint?: { code: string } | null | undefined; address: { country: string | null } } | null | undefined;
+  shipping?: { pickupPoint?: { code: string } | null | undefined; address: { country: string | null }; phone: string | null } | null | undefined;
 }
 
 export interface OrderExpectation {
@@ -269,6 +270,9 @@ export const orderProblems = (order: OrderView, expected: OrderExpectation): str
     }
     if (order.shipping?.address.country !== TEST_BUYER_ADDRESS.country) {
       problems.push(`delivery country ${String(order.shipping?.address.country ?? null)}, expected ${TEST_BUYER_ADDRESS.country}`);
+    }
+    if (order.shipping?.phone !== PURCHASE_SMOKE_PHONE) {
+      problems.push('delivery phone does not match the purchase fixture');
     }
   }
   const lineTotal = lines.reduce((sum, line) => sum + line.grossCents, 0);
@@ -472,7 +476,7 @@ const runStagingPurchaseE2e = async (
     { amountCents: FIXTURE.digitalPriceCents, productIds: [FIXTURE.digitalProductId], shippingCents: null, rateId: null, lockerCode: null, salesLinkId: null },
   ));
 
-  const shipping = { rateId: FIXTURE.rateId, pickupPoint: { provider: 'inpost', code: options.lockerCode } };
+  const shipping = { rateId: FIXTURE.rateId, pickupPoint: { provider: 'inpost', code: options.lockerCode }, phone: PURCHASE_SMOKE_PHONE };
   const lockerAmountCents = FIXTURE.parcelPriceCents + FIXTURE.rateCents;
   let lockerSessionId: string | null = null;
   const locker = await run.step('locker-purchase', () => purchase(
@@ -482,7 +486,7 @@ const runStagingPurchaseE2e = async (
   ));
 
   await run.step('courier-purchase', () => purchase(
-    { productId: fixtures.parcelId, shipping: { rateId: FIXTURE.courierRateId } },
+    { productId: fixtures.parcelId, shipping: { rateId: FIXTURE.courierRateId, phone: PURCHASE_SMOKE_PHONE } },
     {
       amountCents: FIXTURE.parcelPriceCents + FIXTURE.courierRateCents,
       productIds: [fixtures.parcelId],

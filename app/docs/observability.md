@@ -526,9 +526,12 @@ confirms the workspace (`tenant-acme`) and an owner or admin role, and stops
 before writing if four new orders would exceed `PURCHASE_E2E_TEST_ORDER_CAP`
 (default 300). It checks that the live slot is empty, configures the test slot
 and provisions the rates, product, prices, stock and bundle. It verifies the
-specific test-mode coupon refusal. For each purchase it checks the paid test
-order's amount, product lines, delivery, locker code where applicable and sales
-link, and confirms that stock did not move. It checks that the run's events
+specific test-mode coupon refusal. Both InPost rates require a Polish mobile
+number: the locker, courier and sales-link bundle checkouts send the fixture
+number `+48500000000`, and the digital checkout sends no shipping. For each
+purchase the runner checks the paid test order's amount, product lines, delivery
+(including the fixture number and locker code where applicable) and sales link,
+and confirms that stock did not move. It checks that the run's events
 were signature-verified, reads the endpoint's pinned version, and replays the
 parcel-locker payment locally as in production. The staging refunds are staff
 refunds: the whole digital order and 5.00 PLN of the parcel-locker order. The

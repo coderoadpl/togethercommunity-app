@@ -613,6 +613,7 @@ const OUTCOME_BY_STATE: Record<ShipxErrorState['state'], ShipxOperationOutcome> 
   manual_shipped: 'bought',
   label_canceled: 'failed',
   lease_held: 'failed',
+  sending_method_locked: 'failed',
   environment_mismatch: 'failed',
   organization_mismatch: 'failed',
   setup_missing: 'failed',
@@ -628,7 +629,10 @@ const operationOutcome = (result: Result<unknown, AppError>, released: boolean):
   return 'failed';
 };
 
-const sendingMethodConflict = (): AppError => appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Discard the attempt and create again, or change it in Manager Paczek');
+const sendingMethodConflict = (shipment: ShipxShipment): AppError =>
+  shipment.shipxShipmentId === null
+    ? shipxStateError('conflict', 'The previous InPost attempt is unconfirmed; its sending method cannot be changed. Retry without sendingMethod to reconcile it. Discard the attempt only after checking in Manager Paczek that InPost has no shipment for this order', { state: 'sending_method_locked', attempt: 'unconfirmed' })
+    : shipxStateError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Retry without sendingMethod to continue it, or change it in Manager Paczek', { state: 'sending_method_locked', attempt: 'shipment' });
 
 export const createInpostShipment = async (
   ctx: Ctx,
@@ -649,7 +653,7 @@ export const createInpostShipment = async (
   const override = parsed.data.sendingMethod;
   if (override !== undefined) {
     const stored = await deps.shipxShipments.findByOrder(tenant.value, order.value.id);
-    if (stored !== null && (stored.shipxShipmentId !== null || stored.createAttemptedAt !== null)) return err(sendingMethodConflict());
+    if (stored !== null && (stored.shipxShipmentId !== null || stored.createAttemptedAt !== null)) return err(sendingMethodConflict(stored));
   }
   const environment = orderEnvironment(order.value);
   const workspace = await deps.shipxSettings.findSettings(tenant.value);
@@ -675,7 +679,7 @@ export const createInpostShipment = async (
   if (acquired.kind === 'order_changed') {
     return err(appError('conflict', 'The order is no longer waiting to be packed, for example because a staff refund took it off the packing list; refresh the order'));
   }
-  if (acquired.kind === 'shipment_already_attempted') return err(sendingMethodConflict());
+  if (acquired.kind === 'shipment_already_attempted') return err(sendingMethodConflict(acquired.shipment));
   if (acquired.kind === 'in_progress') {
     return err(shipxStateError('fulfilment_conflict', 'Another request is creating the InPost shipment for this order; refresh the order in a moment', { state: 'lease_held' }));
   }

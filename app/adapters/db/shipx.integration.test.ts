@@ -96,7 +96,7 @@ describe('ShipX shipment repository', () => {
     const events = await repository.listEvents('workspace', orderId);
     expect(await repository.acquire('workspace', {
       id: `override-${orderId}`, orderId, token: 'override', ...context, now, leaseExpiredBefore, requireNewShipment: true,
-    })).toEqual({ kind: 'shipment_already_attempted' });
+    })).toMatchObject({ kind: 'shipment_already_attempted', shipment: { ...patch, operationToken: null } });
     expect(await readRow(repository, orderId)).toMatchObject({ ...patch, operationToken: null });
     expect(await repository.listEvents('workspace', orderId)).toEqual(events);
   });

@@ -151,7 +151,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       const [current] = await tx.select().from(orderShipments).where(byOrder(tenantId, input.orderId)).for('update');
       if (current === undefined) throw new Error('Order shipment row vanished while acquiring it');
       if (input.requireNewShipment === true && (current.providerShipmentId !== null || current.createAttemptedAt !== null)) {
-        return { kind: 'shipment_already_attempted' };
+        return { kind: 'shipment_already_attempted', shipment: toShipment(current) };
       }
       const [taken] = await tx.update(orderShipments)
         .set({ operationToken: input.token, operationStartedAt: input.now })

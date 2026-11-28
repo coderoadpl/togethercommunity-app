@@ -41,7 +41,7 @@ export type ShipxShipmentAcquisition =
   | { kind: 'acquired'; shipment: ShipxShipmentRecord }
   | { kind: 'in_progress'; shipment: ShipxShipmentRecord }
   | { kind: 'order_changed' }
-  | { kind: 'shipment_already_attempted' };
+  | { kind: 'shipment_already_attempted'; shipment: ShipxShipmentRecord };
 
 export interface ShipxLockedOrder {
   status: string;

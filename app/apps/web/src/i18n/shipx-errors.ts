@@ -22,6 +22,8 @@ const stateMessage = (state: ShipxErrorState, code: ErrorCode | null, t: Message
       return failures.lostLock;
     case 'lease_held':
       return failures.leaseHeld;
+    case 'sending_method_locked':
+      return failures.sendingMethodLocked[state.attempt];
     case 'label_canceled':
       return t.shipx.labelCanceled;
     case 'manual_shipped':

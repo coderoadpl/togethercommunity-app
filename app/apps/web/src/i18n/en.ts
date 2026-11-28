@@ -1320,6 +1320,10 @@ export const en: Messages = {
       unconfirmedNotFound: 'ShipX did not confirm the previous attempt and has no shipment for this order. Check Manager Paczek; if the shipment is not there, discard the attempt and create again.',
       lostLock: 'Another request took over the InPost shipment for this order. Refresh the order in a moment.',
       leaseHeld: 'Another request is working on the InPost shipment for this order. Refresh the order in a moment.',
+      sendingMethodLocked: {
+        unconfirmed: 'The previous InPost attempt is unconfirmed, so you cannot change its sending method. Try again without choosing a method to check the previous attempt. Discard it only after checking in Manager Paczek that InPost has no shipment for this order.',
+        shipment: 'The InPost shipment already exists, so you cannot change its sending method here. Try again without choosing a method to continue, or change the method in Manager Paczek.',
+      },
       manualShipped: ({ trackingNumber }) => `The order was marked as shipped meanwhile, and the InPost shipment ${trackingNumber} exists as well. Reconcile it in Manager Paczek.`,
       orderLeftPackingList: ({ trackingNumber }) => `The order left the packing list. Cancel the InPost label ${trackingNumber} in Manager Paczek.`,
       environmentMismatch: ({ environment, settingsEnvironment }) => `The InPost shipment was created in the ShipX environment “${environment}”, but this order uses “${settingsEnvironment}”. Finish the shipment in Manager Paczek.`,

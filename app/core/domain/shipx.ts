@@ -237,6 +237,7 @@ export const shipxErrorStateSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('unconfirmed'), attemptedAt: z.string().optional(), cause: z.string().optional() }),
   z.object({ state: z.literal('lost_lock') }),
   z.object({ state: z.literal('lease_held') }),
+  z.object({ state: z.literal('sending_method_locked'), attempt: z.enum(['unconfirmed', 'shipment']) }),
   z.object({ state: z.literal('manual_shipped'), ...shipxBoughtLabelDetailsSchema.shape }),
   z.object({ state: z.literal('label_canceled'), trackingNumber: z.string().nullable(), shipxShipmentId: z.string() }),
   z.object({ state: z.literal('environment_mismatch'), environment: shipxEnvironmentSchema, settingsEnvironment: shipxEnvironmentSchema }),

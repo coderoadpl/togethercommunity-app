@@ -186,7 +186,8 @@ const harness = (options: {
   return { deps, real, fake, shipments, settings, ship, wait, resolve, findByKey, row, eventTypes, seed, advance };
 };
 
-const sendingMethodConflict = appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Discard the attempt and create again, or change it in Manager Paczek');
+const sendingMethodConflict = appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Retry without sendingMethod to continue it, or change it in Manager Paczek', { state: 'sending_method_locked', attempt: 'shipment' });
+const unconfirmedSendingMethodConflict = appError('conflict', 'The previous InPost attempt is unconfirmed; its sending method cannot be changed. Retry without sendingMethod to reconcile it. Discard the attempt only after checking in Manager Paczek that InPost has no shipment for this order', { state: 'sending_method_locked', attempt: 'unconfirmed' });
 
 const write = ctx(['order:write', 'order:read']);
 const TRACKING = '520000011395200025754311';
@@ -580,7 +581,7 @@ describe('create InPost shipment', () => {
 
     h.advance(60_000);
     const acquire = vi.spyOn(h.shipments.repository, 'acquire');
-    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(unconfirmedSendingMethodConflict));
     expect(acquire).not.toHaveBeenCalled();
     expect(real.calls.find).toEqual([]);
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({

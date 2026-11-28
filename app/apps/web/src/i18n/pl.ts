@@ -1366,6 +1366,10 @@ export const pl: Messages = {
       unconfirmedNotFound: 'ShipX nie potwierdził poprzedniej próby i nie ma przesyłki tego zamówienia. Sprawdź Manager Paczek; jeśli przesyłki tam nie ma, odrzuć próbę i utwórz ponownie.',
       lostLock: 'Inne żądanie przejęło przesyłkę InPost tego zamówienia. Odśwież zamówienie za chwilę.',
       leaseHeld: 'Inne żądanie obsługuje teraz przesyłkę InPost tego zamówienia. Odśwież zamówienie za chwilę.',
+      sendingMethodLocked: {
+        unconfirmed: 'InPost nie potwierdził poprzedniej próby, więc nie możesz zmienić sposobu nadania. Ponów próbę bez wyboru sposobu nadania, aby sprawdzić jej wynik. Odrzuć poprzednią próbę dopiero po sprawdzeniu w Managerze Paczek, że InPost nie ma przesyłki dla tego zamówienia.',
+        shipment: 'Przesyłka InPost już istnieje, więc nie możesz tutaj zmienić sposobu nadania. Ponów próbę bez wyboru sposobu nadania, aby dokończyć obsługę przesyłki, albo zmień sposób nadania w Managerze Paczek.',
+      },
       manualShipped: ({ trackingNumber }) => `Zamówienie zostało w międzyczasie oznaczone jako wysłane, a przesyłka InPost ${trackingNumber} też istnieje. Uzgodnij ją w Managerze Paczek.`,
       orderLeftPackingList: ({ trackingNumber }) => `Zamówienie zniknęło z listy do spakowania. Anuluj etykietę InPost ${trackingNumber} w Managerze Paczek.`,
       environmentMismatch: ({ environment, settingsEnvironment }) => `Przesyłka InPost powstała w środowisku ShipX „${environment}”, a to zamówienie używa „${settingsEnvironment}”. Dokończ przesyłkę w Managerze Paczek.`,

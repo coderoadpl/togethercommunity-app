@@ -93,7 +93,7 @@ export const createShipxShipmentRepositoryFake = () => {
         return { kind: 'acquired', shipment };
       }
       if (input.requireNewShipment === true && (existing.shipxShipmentId !== null || existing.createAttemptedAt !== null)) {
-        return { kind: 'shipment_already_attempted' };
+        return { kind: 'shipment_already_attempted', shipment: existing };
       }
       if (!free(existing, input.leaseExpiredBefore)) return { kind: 'in_progress', shipment: existing };
       const taken = { ...existing, operationToken: input.token, operationStartedAt: input.now };

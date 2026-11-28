@@ -383,7 +383,6 @@ const beforeForRoute = (
       if (path === '/api/m2m/shop/proposals' || path.startsWith('/api/m2m/shop/proposals/')) return proposeShopManagementKey;
       return method === 'GET' ? shopManagementKey : directShopManagementKey;
     }
-    if (selfAuthenticatingEntry.mechanism === 'Shop management key') return shopManagementKey;
     if (selfAuthenticatingEntry.mechanism === 'Secret fingerprint read secret') return secretFingerprintReader;
     if (selfAuthenticatingEntry.mechanism.includes('secret')) return operatorSecret;
     if (selfAuthenticatingEntry.mechanism.includes('session')) return authenticated;

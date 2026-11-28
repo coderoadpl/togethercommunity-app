@@ -341,6 +341,48 @@ const findAcceptedImage = async (
   return { failures };
 };
 
+const listImageRows = async (deps: ServiceDeps): Promise<ReadonlySet<string> | undefined> => {
+  const result = await deps.docker(['image', 'ls', '--all', '--no-trunc', '--format', '{{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}']);
+  if (result.code !== 0) {
+    logFailedCommand(deps, 'docker image ls', result);
+    return undefined;
+  }
+  const rows = result.output.split(/\r?\n/).filter(Boolean);
+  if (rows.some((row) => row.split('\t').length !== 4)) {
+    logCommandOutput(deps, `docker image ls returned an unexpected listing:\n${result.output}`);
+    return undefined;
+  }
+  return new Set(rows);
+};
+
+const removeNewImageNames = async (
+  before: ReadonlySet<string>,
+  after: ReadonlySet<string>,
+  deps: ServiceDeps,
+): Promise<string | undefined> => {
+  const names = new Set<string>();
+  let unaddressable = 0;
+  for (const row of after) {
+    if (before.has(row)) continue;
+    const [repository = '', tag = '', digest = ''] = row.split('\t');
+    if (repository === '<none>') continue;
+    if (repository === '' || repository.startsWith('-')) unaddressable += 1;
+    else if (tag !== '' && tag !== '<none>') names.add(`${repository}:${tag}`);
+    else if (digest !== '' && digest !== '<none>') names.add(`${repository}@${digest}`);
+    else unaddressable += 1;
+  }
+
+  const count = names.size + unaddressable;
+  if (count === 0) return undefined;
+  let removed = 0;
+  for (const name of names) {
+    const result = await deps.docker(['image', 'rm', name]);
+    if (result.code === 0) removed += 1;
+    else logFailedCommand(deps, 'docker image rm', result);
+  }
+  return `the archive registered ${String(count)} new image name${count === 1 ? '' : 's'}; removed ${String(removed)} of ${String(count)}`;
+};
+
 const loadCachedImage = async (
   name: string,
   cache: ImageCache,
@@ -361,10 +403,25 @@ const loadCachedImage = async (
     unusableCache(deps, name, 'archive', problem);
     return undefined;
   }
+  const before = await listImageRows(deps);
+  if (before === undefined) {
+    unusableCache(deps, name, 'docker image ls', 'could not list images before loading the archive');
+    return undefined;
+  }
   const loaded = await deps.docker(['load', '--input', cache.file]);
   if (loaded.code !== 0) {
     logFailedCommand(deps, 'docker load', loaded);
     unusableCache(deps, name, 'docker load', lastMessage(loaded.output));
+    return undefined;
+  }
+  const after = await listImageRows(deps);
+  if (after === undefined) {
+    unusableCache(deps, name, 'docker image ls', 'could not list images after loading the archive; new image names could not be checked or removed');
+    return undefined;
+  }
+  const namesProblem = await removeNewImageNames(before, after, deps);
+  if (namesProblem !== undefined) {
+    unusableCache(deps, name, 'docker load', namesProblem);
     return undefined;
   }
 

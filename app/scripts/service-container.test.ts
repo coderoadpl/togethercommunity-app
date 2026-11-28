@@ -319,12 +319,31 @@ describe('service container entry point', () => {
   const listArchive = (file: string): string => `tar -tf ${file}`;
   const readArchive = (file: string, member = 'manifest.json'): string => `tar -xOf ${file} ${member}`;
   const archiveCheck = (file: string): string[] => [listArchive(file), readArchive(file)];
+  const listImages = 'image ls --all --no-trunc --format {{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}';
+  const loadCheckedArchive = (file: string): string[] => [listImages, `load --input ${file}`, listImages];
   const dockerStub = [
     '#!/bin/sh',
     'echo "$*" >> "$STUB_LOG"',
     'case "$1" in',
     '  load) if [ -n "$STUB_LOAD_ERROR" ]; then echo "$STUB_LOAD_ERROR" >&2; exit 1; fi; : > "$STUB_LOG.loaded" ;;',
     '  image)',
+    '    case "$2" in',
+    '      ls)',
+    '        if [ -f "$STUB_LOG.loaded" ]; then',
+    '          list_error=$STUB_AFTER_LIST_ERROR',
+    '          rows=$STUB_AFTER_LIST',
+    '        else',
+    '          list_error=$STUB_BEFORE_LIST_ERROR',
+    '          rows=$STUB_BEFORE_LIST',
+    '        fi',
+    '        if [ -n "$list_error" ]; then printf "%s\\n" "$list_error" >&2; exit 1; fi',
+    '        printf "%s\\n" "$rows"; exit 0 ;;',
+    '      rm)',
+    '        if [ -n "$STUB_RM_ERROR" ]; then printf "%s\\n" "$STUB_RM_ERROR" >&2; exit 1; fi',
+    '        exit 0 ;;',
+    '      inspect) ;;',
+    '      *) exit 2 ;;',
+    '    esac',
     '    if [ "$5" = "$SERVICE_CONTAINER_IMAGE" ]; then',
     '      if [ -n "$STUB_PULLED_IMAGE_ERROR" ]; then echo "$STUB_PULLED_IMAGE_ERROR" >&2; exit 1; fi',
     '      echo "$STUB_PULLED_ID"',
@@ -456,7 +475,7 @@ describe('service container entry point', () => {
     expect(calls).toEqual([
       ...initialInspections,
       ...archiveCheck(imageFile),
-      `load --input ${imageFile}`,
+      ...loadCheckedArchive(imageFile),
       ...acceptedIds.slice(0, acceptedIds.indexOf(id) + 1).map(inspectImage),
       runArguments({ ...spec, image: id }).join(' '),
       'inspect --format {{json .State}} postgres',
@@ -522,7 +541,7 @@ describe('service container entry point', () => {
       ...initialInspections,
       ...archiveCheck(imageFile),
       ...(hasIndex ? [readArchive(imageFile, 'index.json')] : []),
-      `load --input ${imageFile}`,
+      ...loadCheckedArchive(imageFile),
       ...acceptedIds.slice(0, acceptedIds.indexOf(imageId) + 1).map(inspectImage),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
@@ -531,6 +550,96 @@ describe('service container entry point', () => {
     expect(result.stdout).not.toContain(warning);
     expect(result.stdout).not.toContain('no such image');
     expect(output).toBe('');
+  });
+
+  it.each(['before', 'after'] as const)('falls back when Docker cannot list images %s loading', (phase) => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      [phase === 'before' ? 'STUB_BEFORE_LIST_ERROR' : 'STUB_AFTER_LIST_ERROR']: 'daemon could not list images',
+      STUB_CACHED_ID: pinnedDigest,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...(phase === 'before' ? [listImages] : loadCheckedArchive(imageFile)),
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`could not list images ${phase} loading the archive`);
+    expect(result.stdout).not.toContain('from cache');
+  });
+
+  it.each([
+    ['tagged', `example/loaded\tlatest\t<none>\t${pinnedDigest}`, 'example/loaded:latest'],
+    ['digest-only', `example/loaded\t<none>\t${platformDigest}\t${pinnedDigest}`, `example/loaded@${platformDigest}`],
+  ])('removes a new %s reference and runs the pulled verified id', (_kind, row, reference) => {
+    const existing = `example/existing\tstable\t<none>\t${unlistedId}`;
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_BEFORE_LIST: existing,
+      STUB_AFTER_LIST: `${existing}\n${row}`,
+      STUB_CACHED_ID: pinnedDigest,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      `image rm ${reference}`,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('the archive registered 1 new image name; removed 1 of 1');
+    expect(result.stdout).not.toContain(reference);
+    expect(result.stdout).not.toContain('from cache');
+  });
+
+  it('logs a failed name removal inside a stop-commands block and still pulls', () => {
+    const reference = 'example/loaded:latest';
+    const error = `could not remove ${reference}`;
+    const { result, calls } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_AFTER_LIST: `example/loaded\tlatest\t<none>\t${pinnedDigest}`,
+      STUB_RM_ERROR: error,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toContain(`image rm ${reference}`);
+    expect(calls).toContain(`pull ${spec.image}`);
+    expect(result.stdout).toMatch(/::stop-commands::([0-9a-f]{32})\ndocker image rm exited with 1:\ncould not remove example\/loaded:latest\n::\1::/);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('the archive registered 1 new image name; removed 0 of 1');
+    expect(warnings[0]).not.toContain(reference);
+  });
+
+  it('accepts a checked load that adds only an untagged image row', () => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_AFTER_LIST: `<none>\t<none>\t<none>\t${imageId}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      ...acceptedIds.slice(0, acceptedIds.indexOf(imageId) + 1).map(inspectImage),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain('service-container: postgres from cache');
+    expect(result.stdout).not.toContain(warning);
   });
 
   it('reports the first specific tar listing error in the cache warning', () => {
@@ -604,8 +713,9 @@ describe('service container entry point', () => {
     expect(calls).toEqual([
       ...initialInspections,
       ...archiveCheck(imageFile),
-      `load --input ${imageFile}`,
-      ...(failedCommand === 'load' ? [] : initialInspections),
+      ...(failedCommand === 'load' ? [listImages, `load --input ${imageFile}`] : [
+        ...loadCheckedArchive(imageFile), ...initialInspections,
+      ]),
       `pull ${spec.image}`,
       inspectImage(spec.image),
       `save --output ${imageFile} ${imageId}`,
@@ -675,7 +785,7 @@ describe('service container entry point', () => {
     expect(calls).toEqual([
       ...[...new Set([imageId, pinnedDigest])].map(inspectImage),
       ...archiveCheck(imageFile),
-      `load --input ${imageFile}`,
+      ...loadCheckedArchive(imageFile),
       inspectImage(imageId),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',

@@ -141,10 +141,13 @@ its generation, runner platform, Docker storage driver and pinned reference.
 The script reuses an accepted ID already in Docker. Otherwise, the restored
 archive must be a regular file, and each tar read has a 30-second deadline.
 Member paths must be valid, one `manifest.json` must describe one untagged
-image, and an optional `index.json` must contain no image names. After loading,
-Docker must find an accepted ID: the pinned digest or an ID listed for the
-reference and runner architecture in `app/ci/service-images.json`. When changing
-a reference digest, add its platform manifest and image config digests there.
+image, and an optional `index.json` must contain no image names. The script
+compares Docker's image list before and after loading. If either listing fails
+or the load registers names, the entry is unusable and the script tries to
+remove each new name it found. A clean load must yield an accepted ID: the
+pinned digest or an ID listed for the reference and runner architecture in
+`app/ci/service-images.json`. When changing a reference digest, add its platform
+manifest and image config digests there.
 
 An unusable entry, including an exact hit with no archive, warns and falls back
 to a pinned pull. The pull path logs the reported ID when metadata is usable.
@@ -156,9 +159,9 @@ Non-zero cache restore or save exits do not fail the job. Restore, image start
 and save all run within the calling step's six-minute limit. The cache downloader
 has its own socket timeout and retries; a restore that still stalls hits the
 calling step's six-minute limit. Pulls use the error patterns and bounded
-backoff of `app/scripts/docker-pull.ts` (six attempts,
-about a minute of waiting at most). A pull request can read its base branch's
-cache, and `main` writes its own entry on a successful save.
+backoff of `app/scripts/docker-pull.ts` (six attempts, about a minute of waiting
+at most). A pull request can read its base branch's cache, and `main` writes its
+own entry on a successful save.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the

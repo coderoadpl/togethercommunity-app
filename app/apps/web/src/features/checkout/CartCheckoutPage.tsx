@@ -40,6 +40,7 @@ import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
 import { CheckoutPriceBreakdown } from '../../components/ui/CheckoutStepParts.js';
 import { Cover } from '../../components/ui/Cover.js';
+import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
@@ -187,7 +188,9 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
         rowGap: '0.35rem',
       }}>
         <Box sx={{ gridArea: 'cover' }}>
-          <Cover src={product.coverUrl} title={product.title} alt={product.title} />
+          {hasGalleryImages(product.images)
+            ? <ProductGalleryThumb coverUrl={product.coverUrl} images={product.images} title={product.title} testId={`cart-line-gallery-${item.productId}`} />
+            : <Cover src={product.coverUrl} title={product.title} alt={product.title} />}
         </Box>
         <Stack useFlexGap spacing="0.35rem" sx={{ gridArea: 'info', minWidth: 0 }}>
           <Typography variant="h3" component="h2">{product.title}</Typography>

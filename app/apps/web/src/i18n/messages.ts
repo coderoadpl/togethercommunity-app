@@ -318,6 +318,18 @@ export interface Messages {
     remove: string;
     tooLarge: string;
   };
+  productGallery: {
+    viewerLabel: (params: { title: string }) => string;
+    previous: string;
+    next: string;
+    close: string;
+    position: (params: { position: number; total: number }) => string;
+    imageAlt: (params: { title: string; position: number }) => string;
+    enlarge: (params: { position: number; total: number; alt: string }) => string;
+    thumbnail: (params: { position: number; total: number; alt: string }) => string;
+    morePhotos: (params: { count: number }) => string;
+    openGallery: (params: { title: string; count: number }) => string;
+  };
   htmlEditor: {
     tabsAria: string;
     editTab: string;

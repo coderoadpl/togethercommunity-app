@@ -3884,6 +3884,85 @@ export const CoverFallbackTitle = styled(Typography)<AsElement>({
   overflow: 'hidden',
 });
 
+const galleryFocusRing = (theme: Theme): CSSObject => ({
+  '&.Mui-focusVisible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+});
+
+export const ProductGalleryTrigger = styled(ButtonBase, forwardExceptFrame)<{ frame: CoverFrame }>(({ theme, frame }) => ({
+  position: 'relative',
+  display: 'block',
+  width: '100%',
+  padding: 0,
+  cursor: 'zoom-in',
+  ...(frame === 'standalone' ? { borderRadius: theme.shape.borderRadius } : {}),
+  ...galleryFocusRing(theme),
+}));
+
+export const ProductGalleryStrip = styled(Box)({
+  display: 'flex',
+  gap: '0.5rem',
+  padding: '0.25rem',
+  margin: '-0.25rem',
+  overflowX: 'auto',
+  scrollSnapType: 'x proximity',
+  scrollbarWidth: 'thin',
+});
+
+export const ProductGalleryThumbButton = styled(ButtonBase)(({ theme }) => ({
+  flex: '0 0 auto',
+  width: '4.5rem',
+  aspectRatio: '16 / 9',
+  overflow: 'hidden',
+  scrollSnapAlign: 'start',
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+  ...galleryFocusRing(theme),
+}));
+
+export const ProductGalleryThumbImage = styled('img')({
+  display: 'block',
+  width: '100%',
+  height: '100%',
+  objectFit: 'cover',
+});
+
+export const ProductGalleryCountBadge = styled('span')(({ theme }) => ({
+  position: 'absolute',
+  right: '0.25rem',
+  bottom: '0.25rem',
+  padding: '0 0.3rem',
+  borderRadius: theme.shape.borderRadius,
+  border: `1px solid ${theme.palette.divider}`,
+  backgroundColor: alpha(theme.palette.background.paper, 0.92),
+  color: theme.palette.text.primary,
+  fontFamily: theme.typography.fontFamily,
+  fontSize: '0.6875rem',
+  fontWeight: 600,
+  lineHeight: 1.5,
+  pointerEvents: 'none',
+}));
+
+export const ProductViewerStage = styled(Box)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '100%',
+  aspectRatio: '4 / 3',
+  overflow: 'hidden',
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.action.hover,
+  touchAction: 'pan-y',
+  [theme.breakpoints.down('sm')]: { flex: '1 1 0', minHeight: 0, aspectRatio: 'auto' },
+  '& img': { display: 'block', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' },
+}));
+
+export const ProductViewerCaption = styled(Typography)<AsElement>(({ theme }) => ({
+  fontSize: '0.875rem',
+  color: theme.palette.text.secondary,
+  textAlign: 'center',
+  overflowWrap: 'anywhere',
+}));
+
 /** Fixed page backgrounds a logo has to sit on, so a preview shows its real contrast. */
 const PREVIEW_SWATCH = {
   light: { surface: '#FFFFFF', ink: '#71717A' },

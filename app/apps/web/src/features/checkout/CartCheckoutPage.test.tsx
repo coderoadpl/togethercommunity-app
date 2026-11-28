@@ -195,6 +195,22 @@ describe('hosted cart checkout', () => {
     expect(bodies[0]).not.toHaveProperty('cancelUrl');
   });
 
+  it('lets a cart line with gallery images open its photos from the cover thumbnail', async () => {
+    serve({ overrides: { [ebook]: { coverUrl: 'https://cdn.test/ebook.jpg', images: [{ url: 'https://cdn.test/ebook-page.jpg', alt: 'A sample page' }] } } });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
+    await screen.findByRole('heading', { name: en.checkout.cartTitle });
+
+    expect(line(poster).queryByTestId(`cart-line-gallery-${poster}`)).toBeNull();
+    const thumb = line(ebook).getByTestId(`cart-line-gallery-${ebook}`);
+    expect(thumb).toHaveAccessibleName(en.productGallery.openGallery({ title: 'E-book', count: 2 }));
+    expect(within(thumb).getByTestId('product-gallery-count')).toHaveTextContent(en.productGallery.morePhotos({ count: 1 }));
+
+    await userEvent.click(thumb);
+    const viewer = screen.getByRole('dialog', { name: en.productGallery.viewerLabel({ title: 'E-book' }) });
+    await userEvent.click(within(viewer).getByRole('button', { name: en.productGallery.next }));
+    expect(within(viewer).getByTestId('product-gallery-viewer-image')).toHaveAttribute('src', 'https://cdn.test/ebook-page.jpg');
+  });
+
   it('renders the lines of the query string and posts the cart payload through the client', async () => {
     const bodies: unknown[] = [];
     serve({ onSession: (body) => bodies.push(body) });

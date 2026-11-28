@@ -314,6 +314,18 @@ export const pl: Messages = {
     remove: 'Usuń',
     tooLarge: 'Obraz nie może być większy niż 5 MB.',
   },
+  productGallery: {
+    viewerLabel: ({ title }) => format('Zdjęcia: {title}', { title }),
+    previous: 'Poprzednie zdjęcie',
+    next: 'Następne zdjęcie',
+    close: 'Zamknij zdjęcia',
+    position: ({ position, total }) => format('Zdjęcie {position} z {total}', { position, total }),
+    imageAlt: ({ title, position }) => format('{title}, zdjęcie {position}', { title, position }),
+    enlarge: ({ position, total, alt }) => format('Powiększ zdjęcie {position} z {total}: {alt}', { position, total, alt }),
+    thumbnail: ({ position, total, alt }) => format('Pokaż zdjęcie {position} z {total}: {alt}', { position, total, alt }),
+    morePhotos: ({ count }) => format(plural(count, '+{count} zdjęcie', '+{count} zdjęcia', '+{count} zdjęć'), { count }),
+    openGallery: ({ title, count }) => format(plural(count, '{title}: otwórz {count} zdjęcie', '{title}: otwórz {count} zdjęcia', '{title}: otwórz {count} zdjęć'), { title, count }),
+  },
   htmlEditor: {
     tabsAria: 'Edycja lub podgląd treści HTML',
     editTab: 'Edycja',

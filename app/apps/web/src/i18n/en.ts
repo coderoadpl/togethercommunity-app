@@ -308,6 +308,18 @@ export const en: Messages = {
     remove: 'Remove',
     tooLarge: 'The image must be no larger than 5 MB.',
   },
+  productGallery: {
+    viewerLabel: ({ title }) => format('Photos of {title}', { title }),
+    previous: 'Previous photo',
+    next: 'Next photo',
+    close: 'Close photos',
+    position: ({ position, total }) => format('Photo {position} of {total}', { position, total }),
+    imageAlt: ({ title, position }) => format('{title}, photo {position}', { title, position }),
+    enlarge: ({ position, total, alt }) => format('Enlarge photo {position} of {total}: {alt}', { position, total, alt }),
+    thumbnail: ({ position, total, alt }) => format('Show photo {position} of {total}: {alt}', { position, total, alt }),
+    morePhotos: ({ count }) => format(plural(count, '+{count} photo', '+{count} photos'), { count }),
+    openGallery: ({ title, count }) => format(plural(count, 'Open {count} photo of {title}', 'Open {count} photos of {title}'), { title, count }),
+  },
   htmlEditor: {
     tabsAria: 'Edit or preview the HTML content',
     editTab: 'Edit',

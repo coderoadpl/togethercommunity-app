@@ -3,12 +3,15 @@ import { Box, Divider, Stack, Typography } from '@mui/material';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
 import { OfferLineGross, OfferTaxList } from '../../theme.js';
+import { hasGalleryImages, ProductGalleryThumb, type GalleryImage } from './ProductGallery.js';
 
 export type OfferLine = { productId: string; name: string; grossCents: number; netCents: number; vatRate: number | 'exempt' | null; vatCents: number; vatExemptionBasis: string | null };
 
 type BuyerLineDetails = {
   type?: 'course' | 'digital_download' | 'membership' | 'physical';
   deliveryMethod?: 'pickup' | 'shipping';
+  coverUrl?: string | null | undefined;
+  images?: readonly GalleryImage[] | undefined;
 };
 
 const BuyerOfferLines = <L extends OfferLine & BuyerLineDetails>({ lines, currency, lineName }: { lines: readonly L[]; currency: string; lineName: (line: L) => string }) => {
@@ -19,7 +22,7 @@ const BuyerOfferLines = <L extends OfferLine & BuyerLineDetails>({ lines, curren
       : line.type === 'physical' && line.deliveryMethod !== undefined
         ? `${t.salesLinks.lineTypes.physical} · ${t.salesLinks.lineDelivery[line.deliveryMethod]}`
         : t.salesLinks.lineTypes[line.type];
-    return <Box key={line.productId} data-testid={`offer-line-${line.productId}`}>
+    const details = <>
       <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', columnGap: '1rem' }}>
         <Typography variant="h3" component="h2">{lineName(line)}</Typography>
         <OfferLineGross variant="h3" component="p" data-testid="offer-line-gross">
@@ -33,6 +36,11 @@ const BuyerOfferLines = <L extends OfferLine & BuyerLineDetails>({ lines, curren
         [t.salesLinks.vat, formatPrice(line.vatCents, currency, language)],
       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</OfferTaxList>
       {line.vatExemptionBasis === null ? null : <Typography variant="caption" component="p" color="text.secondary">{line.vatExemptionBasis}</Typography>}
+    </>;
+    if (!hasGalleryImages(line.images)) return <Box key={line.productId} data-testid={`offer-line-${line.productId}`}>{details}</Box>;
+    return <Box key={line.productId} data-testid={`offer-line-${line.productId}`} sx={{ display: 'grid', gridTemplateColumns: '4.5rem minmax(0, 1fr)', columnGap: '0.75rem', alignItems: 'start' }}>
+      <ProductGalleryThumb coverUrl={line.coverUrl ?? null} images={line.images} title={lineName(line)} testId={`offer-line-gallery-${line.productId}`} />
+      <Box sx={{ minWidth: 0 }}>{details}</Box>
     </Box>;
   })}</Stack>;
 };

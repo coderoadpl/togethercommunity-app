@@ -34,11 +34,19 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: store
+      shell: bash
+      run: |
+        if ! driver=$(docker info --format '{{.Driver}}'); then
+          driver=''
+        fi
+        printf 'driver=%s\n' "$driver" >> "$GITHUB_OUTPUT"
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}
     - id: start
       shell: bash
       env:
@@ -55,6 +63,7 @@ runs:
       run: node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"
     - if: ${{ steps.restore.outputs.cache-hit != 'true' && steps.start.outputs.saved == 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}

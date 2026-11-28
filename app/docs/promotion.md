@@ -137,7 +137,8 @@ The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
 `localhost` port and waits for its health check. The Actions cache is keyed by
-its generation, runner platform and pinned reference. The script reuses an
+its generation, runner platform, Docker storage driver and pinned reference.
+The script reuses an
 accepted ID already in Docker. Otherwise it lists archive members before loading:
 paths must be valid, one `manifest.json` must describe one untagged image, and
 an optional `index.json` must contain no image names. After loading, Docker must
@@ -151,10 +152,11 @@ If verification fails, the script warns and runs the pinned reference. It saves
 only on a miss, by verified ID, and checks the new archive before upload.
 Raise the generation in both cache keys in
 `.github/actions/service-container/action.yml` to retire a bad entry.
-Restore, image start and save all run within the calling step's six-minute
-limit. The cache downloader has its own socket timeout and retries; a restore
-that still stalls fails the step at the six-minute limit. Pulls use the error
-patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
+Non-zero cache restore or save exits do not fail the job. Restore, image start
+and save all run within the calling step's six-minute limit. The cache downloader
+has its own socket timeout and retries; a restore that still stalls hits the
+calling step's six-minute limit. Pulls use the error patterns and bounded
+backoff of `app/scripts/docker-pull.ts` (six attempts,
 about a minute of waiting at most). A pull request can read its base branch's
 cache, and `main` writes its own entry on a successful save.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest

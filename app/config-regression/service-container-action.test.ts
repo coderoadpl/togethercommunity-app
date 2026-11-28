@@ -31,7 +31,11 @@ const actionSchema = z.object({
   inputs: z.record(z.object({ required: z.boolean().optional(), default: z.string().optional() })),
   runs: z.object({
     using: z.literal('composite'),
-    steps: z.array(stepSchema.extend({ id: z.string().optional(), shell: z.string().optional() })),
+    steps: z.array(stepSchema.extend({
+      id: z.string().optional(),
+      shell: z.string().optional(),
+      'continue-on-error': z.boolean().optional(),
+    })),
   }),
 });
 
@@ -108,16 +112,19 @@ describe('service containers in ci.yml', () => {
 
 describe('service-container composite action', () => {
   const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
+  const [store, restore, start, save] = action.runs.steps;
 
-  it('restores, starts the service, then saves a fresh image only on a cache miss', () => {
-    const [restore, start, save] = action.runs.steps;
+  it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
       path: cachePath,
-      key: expect.stringMatching(/^service-image-v[1-9][0-9]*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.image \}\}$/),
+      key: 'service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}',
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
-    expect(action.runs.steps).toHaveLength(3);
+    expect(action.runs.steps).toHaveLength(4);
+    expect(store).toMatchObject({ id: 'store', shell: 'bash' });
+    expect(store?.run).toContain("docker info --format '{{.Driver}}'");
+    expect(store?.run).toContain('>> "$GITHUB_OUTPUT"');
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
     expect(restore?.with).toEqual(cache);
     expect(start?.run).toBeDefined();
@@ -129,27 +136,28 @@ describe('service-container composite action', () => {
     expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
   });
 
-  it('does not set a segment timeout on the cache restore', () => {
-    const [restore] = action.runs.steps;
+  it('continues on cache restore and save errors, but not on service start errors', () => {
+    expect(restore?.['continue-on-error']).toBe(true);
+    expect(save?.['continue-on-error']).toBe(true);
+    expect(start?.['continue-on-error']).toBeUndefined();
+  });
 
+  it('does not set a segment timeout on the cache restore', () => {
     expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBeUndefined();
   });
 
   it('passes the restore hit to the script through the environment', () => {
-    const [restore, start] = action.runs.steps;
-
     expect(start?.env?.['SERVICE_CONTAINER_CACHE_HIT']).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`);
   });
 
   it('passes every input to the script through the environment, never through shell text', () => {
-    const [restore, step] = action.runs.steps;
-
-    expect(action.runs.steps.filter((entry) => entry.run !== undefined)).toHaveLength(1);
-    expect(step?.uses).toBeUndefined();
-    expect(step?.run).toBe('node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"');
-    expect(step?.run).not.toContain('${{');
-    expect(step?.env?.['SERVICE_CONTAINER_CACHE_DIR']).toBe(cachePath);
-    expect(Object.values(step?.env ?? {}).sort()).toEqual([
+    expect(action.runs.steps.filter((entry) => entry.run !== undefined)).toEqual([store, start]);
+    expect(store?.run).not.toContain('${{');
+    expect(start?.uses).toBeUndefined();
+    expect(start?.run).toBe('node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"');
+    expect(start?.run).not.toContain('${{');
+    expect(start?.env?.['SERVICE_CONTAINER_CACHE_DIR']).toBe(cachePath);
+    expect(Object.values(start?.env ?? {}).sort()).toEqual([
       ...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath,
       `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
     ].sort());

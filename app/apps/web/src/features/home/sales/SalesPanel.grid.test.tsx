@@ -290,7 +290,9 @@ describe('orders grid', () => {
     const { router } = await render({ path: '/panel/sales?search=old' });
     const search = await screen.findByTestId('sales-search');
     expect(search).toHaveValue('old');
+    await screen.findAllByTestId('sales-row');
     const next = await screen.findByRole('button', { name: 'Go to next page' });
+    await waitFor(() => expect(next).toBeEnabled());
     await user.click(next);
     await waitFor(() => expect(recorded.list.at(-1)?.get('page')).toBe('2'));
     const checkbox = await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: held` });

@@ -1598,6 +1598,7 @@ describe('host-scoped credentials', () => {
       [tenantHost, `https://${tenantHost}:8443`],
       [`deep.${tenantHost}`, `https://deep.${tenantHost}`],
       [baseDomain, browserOrigin(baseDomain)],
+      [`caf\u00e9.${baseDomain}`, `https://xn--caf-dma.${baseDomain}`],
       ['unverified.example', 'https://unverified.example'],
     ] as const)('does not authenticate on %s with unlisted exact origin %s', async (host, origin) => {
       const { auth } = buildCeremonyAuth();

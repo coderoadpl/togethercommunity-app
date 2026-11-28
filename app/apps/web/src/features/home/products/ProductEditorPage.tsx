@@ -1,5 +1,5 @@
 import { DownloadCopyLookup } from '../downloads/DownloadCopies.js';
-import { useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Alert,
   Box,
@@ -54,6 +54,7 @@ import { actions } from '../../../api.js';
 import { PanelPage, ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { HtmlEditor } from '../../../components/ui/HtmlEditor.js';
+import type { GalleryAppendFeedback } from '../../../components/ui/ProductGalleryEditor.js';
 import { errorDetailsOf, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDate, formatFileSize, formatPrice } from '../../../lib/format.js';
 import { fieldErrorEntries } from '../../../lib/validation-details.js';
@@ -97,7 +98,14 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const [personalizationTouched, setPersonalizationTouched] = useState(false);
   const [personalizationInvalid, setPersonalizationInvalid] = useState(false);
   const storedImages = product.images ?? [];
-  const [imagesDraft, setImagesDraft] = useState<ProductImage[] | null>(null);
+  const latestStoredImages = useRef(storedImages);
+  useLayoutEffect(() => {
+    latestStoredImages.current = product.images ?? [];
+  }, [product.images]);
+  const [{ imagesDraft, appendFeedback }, setGallery] = useState<{
+    imagesDraft: ProductImage[] | null;
+    appendFeedback: GalleryAppendFeedback | undefined;
+  }>({ imagesDraft: null, appendFeedback: undefined });
   const [galleryIssue, setGalleryIssue] = useState<string | null>(null);
   const galleryUploading = useIsMutating({ mutationKey: actions.uploadProductImage.mutationKey }) > 0;
   const save = useMutation({
@@ -116,7 +124,7 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (galleryUploading) return;
-    const parsedImages = imagesDraft === null || sameImages(imagesDraft, storedImages) ? null : productImagesSchema.safeParse(imagesDraft);
+    const parsedImages = imagesDraft === null ? null : productImagesSchema.safeParse(imagesDraft);
     setGalleryIssue(parsedImages === null || parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
     const parsedCompliance = complianceFromDraft(compliance);
     setComplianceFailing(parsedCompliance.ok ? [] : parsedCompliance.failing);
@@ -140,7 +148,14 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       ...(parsedPersonalization?.ok === true ? { personalization: parsedPersonalization.value } : {}),
       description,
       coverUrl: coverUrl.trim() === '' ? null : coverUrl.trim(),
-      ...(parsedImages?.success === true ? { images: parsedImages.data } : {}),
+      ...(parsedImages?.success === true && !sameImages(parsedImages.data, storedImages) ? { images: parsedImages.data } : {}),
+    }, {
+      onSuccess: () => {
+        if (imagesDraft === null) return;
+        setGallery((current) => current.imagesDraft !== null && sameImages(current.imagesDraft, imagesDraft)
+          ? { ...current, imagesDraft: null }
+          : current);
+      },
     });
   };
 
@@ -249,11 +264,15 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       />
       <ProductGalleryField
         images={imagesDraft ?? storedImages}
+        appendFeedback={appendFeedback}
         error={galleryIssue ?? serverGalleryIssue}
         onChange={(update) => {
           resetFeedback();
           setGalleryIssue(null);
-          setImagesDraft((draft) => update(draft ?? storedImages));
+          setGallery((current) => {
+            const next = update(current.imagesDraft ?? latestStoredImages.current);
+            return { imagesDraft: next.images ?? current.imagesDraft, appendFeedback: next.appendFeedback };
+          });
         }}
       />
       {product.type === 'physical' ? (

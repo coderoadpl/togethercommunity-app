@@ -12,6 +12,7 @@ import {
 import { actions } from '../../../api.js';
 import {
   ProductGalleryEditor,
+  type GalleryAppendFeedback,
   type GalleryDraftImage,
   type GalleryUpdate,
 } from '../../../components/ui/ProductGalleryEditor.js';
@@ -21,9 +22,10 @@ const allowedContentTypes = imageAssetContentTypesFor('product-image');
 
 const isValidImageUrl = (url: string): boolean => productCoverUrlSchema.safeParse(url).success;
 
-export const ProductGalleryField = ({ images, onChange, error, disabled = false }: {
+export const ProductGalleryField = ({ images, onChange, appendFeedback, error, disabled = false }: {
   images: readonly GalleryDraftImage[];
   onChange: (update: GalleryUpdate) => void;
+  appendFeedback: GalleryAppendFeedback | undefined;
   error: string | null;
   disabled?: boolean;
 }) => {
@@ -37,6 +39,7 @@ export const ProductGalleryField = ({ images, onChange, error, disabled = false 
       testId="product-gallery"
       images={images}
       onChange={onChange}
+      appendFeedback={appendFeedback}
       maxImages={PRODUCT_IMAGES_MAX}
       altMaxLength={PRODUCT_IMAGE_ALT_MAX_LENGTH}
       accept={allowedContentTypes.join(',')}
@@ -56,8 +59,9 @@ export const ProductGalleryField = ({ images, onChange, error, disabled = false 
           contentType: file.type,
           sizeBytes: file.size,
         });
-        if (!input.success) return;
+        if (!input.success) return false;
         upload.mutate({ ...input.data, body: file }, { onSuccess: ({ url }) => onUploaded(url) });
+        return true;
       }}
     />
   );

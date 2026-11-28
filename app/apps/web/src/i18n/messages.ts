@@ -336,7 +336,6 @@ export interface Messages {
     count: (params: { count: number; max: number }) => string;
     empty: string;
     itemLabel: (params: { position: number }) => string;
-    altLabel: string;
     altFor: (params: { position: number }) => string;
     altHint: string;
     thumbnailAlt: (params: { position: number }) => string;
@@ -344,6 +343,7 @@ export interface Messages {
     moveLater: (params: { position: number }) => string;
     remove: (params: { position: number }) => string;
     upload: string;
+    fileRejected: string;
     urlLabel: string;
     addUrl: string;
     full: (params: { max: number }) => string;

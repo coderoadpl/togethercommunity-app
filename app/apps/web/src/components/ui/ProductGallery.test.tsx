@@ -98,6 +98,110 @@ describe('ProductGallery', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('restores focus to a trigger clicked without prior focus and retains the slide during exit', async () => {
+    render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
+    const trigger = screen.getAllByTestId('product-gallery-thumbnail')[0];
+    if (trigger === undefined) throw new Error('Expected a thumbnail');
+    expect(trigger).not.toHaveFocus();
+
+    fireEvent.click(trigger);
+    const shown = viewerImage();
+    fireEvent.click(within(viewer()).getByRole('button', { name: en.productGallery.close }));
+
+    expect(shown).toBeInTheDocument();
+    await waitFor(() => expect(shown).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+  });
+
+  it('keeps the selected URL when an earlier image fails, then picks the next slide when the selected image fails', () => {
+    render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
+    const [first, second] = screen.getAllByTestId('product-gallery-thumbnail');
+    if (first === undefined || second === undefined) throw new Error('Expected two thumbnails');
+    const firstImage = within(first).getByRole('presentation');
+    const secondImage = within(second).getByRole('presentation');
+    fireEvent.click(second);
+
+    fireEvent.error(firstImage);
+    expect(viewerImage()).toHaveAttribute('src', images[1]?.url);
+    expect(within(viewer()).getByTestId('product-gallery-position')).toHaveTextContent(en.productGallery.position({ position: 2, total: 3 }));
+
+    fireEvent.error(secondImage);
+    expect(viewerImage()).toHaveAttribute('src', images[2]?.url);
+    fireEvent.error(viewerImage());
+    expect(viewerImage()).toHaveAttribute('src', COVER);
+  });
+
+  it('restores focus to the primary trigger if the opening thumbnail was removed', async () => {
+    render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
+    const primary = screen.getByRole('button', { name: en.productGallery.enlarge({ position: 1, total: 4, alt: en.productGallery.imageAlt({ title, position: 1 }) }) });
+    const trigger = screen.getAllByTestId('product-gallery-thumbnail')[0];
+    if (trigger === undefined) throw new Error('Expected a thumbnail');
+    const thumbnail = within(trigger).getByRole('presentation');
+    fireEvent.click(trigger);
+    fireEvent.error(thumbnail);
+    expect(trigger).not.toBeInTheDocument();
+
+    fireEvent.click(within(viewer()).getByRole('button', { name: en.productGallery.close }));
+    await waitFor(() => expect(primary).toHaveFocus());
+  });
+
+  it('stays closed when the last slide fails and fresh images arrive', async () => {
+    const { rerender } = render(<ProductGallery coverUrl={null} images={images.slice(0, 1)} title={title} />);
+    fireEvent.click(screen.getByRole('button', { name: en.productGallery.enlarge({ position: 1, total: 1, alt: 'The stand from the side' }) }));
+    fireEvent.error(viewerImage());
+    rerender(<ProductGallery coverUrl={null} images={images.slice(1)} title={title} />);
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getAllByTestId('product-gallery-thumbnail')).toHaveLength(1);
+  });
+
+  it('uses alt and caption from the gallery entry for the existing cover without adding a duplicate', () => {
+    const alt = 'The cover seen from the front';
+    render(<ProductGallery coverUrl={COVER} images={[...images, { url: COVER, alt }]} title={title} testId="cover" />);
+    expect(screen.getAllByTestId('product-gallery-thumbnail')).toHaveLength(images.length);
+    expect(screen.getByTestId('cover')).toHaveAttribute('alt', alt);
+    fireEvent.click(screen.getByRole('button', { name: en.productGallery.enlarge({ position: 1, total: 4, alt }) }));
+
+    expect(viewerImage()).toHaveAttribute('src', COVER);
+    expect(viewerImage()).toHaveAttribute('alt', alt);
+    expect(within(viewer()).getByText(alt).tagName).toBe('FIGCAPTION');
+  });
+
+  it.each([
+    ['left', -60, 10, images[1]?.url],
+    ['right', 60, 10, COVER],
+    ['mostly vertically', 60, 100, images[0]?.url],
+  ] as const)('navigates only for a horizontal swipe %s', (_direction, dx, dy, url) => {
+    render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
+    const trigger = screen.getAllByTestId('product-gallery-thumbnail')[0];
+    if (trigger === undefined) throw new Error('Expected a thumbnail');
+    fireEvent.click(trigger);
+
+    fireEvent.touchStart(viewerImage(), { touches: [{ identifier: 1, clientX: 100, clientY: 100 }] });
+    fireEvent.touchEnd(viewerImage(), { touches: [], changedTouches: [{ identifier: 1, clientX: 100 + dx, clientY: 100 + dy }] });
+    expect(viewerImage()).toHaveAttribute('src', url);
+  });
+
+  it.each(['two fingers', 'touch cancel'])('does not navigate after %s', (interruption) => {
+    render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
+    const trigger = screen.getAllByTestId('product-gallery-thumbnail')[0];
+    if (trigger === undefined) throw new Error('Expected a thumbnail');
+    fireEvent.click(trigger);
+
+    const image = viewerImage();
+    const start = { identifier: 1, clientX: 100, clientY: 100 };
+    fireEvent.touchStart(image, { touches: [start] });
+    if (interruption === 'two fingers') {
+      const touches = [start, { identifier: 2, clientX: 20, clientY: 60 }];
+      fireEvent.touchStart(image, { touches });
+      expect(fireEvent.touchMove(image, { touches })).toBe(true);
+    } else {
+      fireEvent.touchCancel(image, { touches: [], changedTouches: [start] });
+    }
+    fireEvent.touchEnd(image, { touches: [], changedTouches: [{ identifier: 1, clientX: 20, clientY: 100 }] });
+    expect(image).toHaveAttribute('src', images[0]?.url);
+  });
+
   it('hides a broken thumbnail instead of leaving an empty frame', () => {
     render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
 

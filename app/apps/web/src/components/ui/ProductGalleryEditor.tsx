@@ -25,20 +25,26 @@ import {
 
 export type GalleryDraftImage = { url: string; alt: string };
 
-export type GalleryUpdate = (current: readonly GalleryDraftImage[]) => GalleryDraftImage[];
+export type GalleryAppendFeedback = { severity: 'error' | 'success'; text: string };
+
+export type GalleryUpdate = (current: readonly GalleryDraftImage[]) => {
+  images?: GalleryDraftImage[];
+  appendFeedback?: GalleryAppendFeedback;
+};
 
 export interface ProductGalleryEditorProps {
   id: string;
   testId: string;
   images: readonly GalleryDraftImage[];
   onChange: (update: GalleryUpdate) => void;
+  appendFeedback?: GalleryAppendFeedback | undefined;
   maxImages: number;
   altMaxLength: number;
   accept: string;
   allowedContentTypes: readonly string[];
   maxBytes: number;
   isValidUrl: (url: string) => boolean;
-  onUpload: (file: File, onUploaded: (url: string) => void) => void;
+  onUpload: (file: File, onUploaded: (url: string) => void) => boolean;
   uploading?: boolean;
   uploadError?: string | null;
   storageMissing?: boolean;
@@ -85,6 +91,7 @@ export const ProductGalleryEditor = ({
   testId,
   images,
   onChange,
+  appendFeedback,
   maxImages,
   altMaxLength,
   accept,
@@ -103,6 +110,7 @@ export const ProductGalleryEditor = ({
   const [urlDraft, setUrlDraft] = useState('');
   const [announcement, setAnnouncement] = useState('');
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const fileInput = useRef<HTMLInputElement>(null);
   const controls = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
 
@@ -126,21 +134,28 @@ export const ProductGalleryEditor = ({
   const altHintId = `${id}-alt-hint`;
   const noteId = `${id}-full`;
 
-  const append = (url: string): boolean => {
-    if (images.some((image) => image.url === url)) {
-      setLocalError(t.productGalleryField.duplicate);
-      return false;
-    }
-    setLocalError(null);
-    onChange((current) => (current.some((image) => image.url === url) ? [...current] : [...current, { url, alt: '' }]));
-    setAnnouncement(t.productGalleryField.added({ count: count + 1, max: maxImages }));
-    return true;
+  const appendError = (current: readonly GalleryDraftImage[], url: string): string | null => {
+    if (current.some((image) => image.url === url)) return t.productGalleryField.duplicate;
+    return current.length >= maxImages ? t.productGalleryField.full({ max: maxImages }) : null;
+  };
+
+  const append = (url: string) => {
+    onChange((current) => {
+      const rejection = appendError(current, url);
+      if (rejection !== null) return { appendFeedback: { severity: 'error', text: rejection } };
+      const next = [...current, { url, alt: '' }];
+      return {
+        images: next,
+        appendFeedback: { severity: 'success', text: t.productGalleryField.added({ count: next.length, max: maxImages }) },
+      };
+    });
   };
 
   const selectFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (file === undefined) return;
+    if (appendFeedback !== undefined) onChange(() => ({}));
     if (file.size > maxBytes) {
       setLocalError(t.imageAssets.tooLarge);
       return;
@@ -149,21 +164,17 @@ export const ProductGalleryEditor = ({
       setLocalError(t.imageAssets.invalidType);
       return;
     }
-    setLocalError(null);
-    onUpload(file, (url) => {
-      onChange((current) => (current.some((image) => image.url === url) ? [...current] : [...current, { url, alt: '' }]));
-      setAnnouncement(t.productGalleryField.added({ count: count + 1, max: maxImages }));
-    });
+    setLocalError(onUpload(file, append) ? null : t.productGalleryField.fileRejected);
   };
 
   const addUrl = () => {
     const url = urlDraft.trim();
     if (url === '') return;
-    if (!isValidUrl(url)) {
-      setLocalError(t.productGalleryField.invalidUrl);
-      return;
-    }
-    if (append(url)) setUrlDraft('');
+    const rejection = isValidUrl(url) ? appendError(images, url) : t.productGalleryField.invalidUrl;
+    setLocalError(rejection);
+    if (rejection !== null) return;
+    append(url);
+    setUrlDraft('');
   };
 
   const onUrlKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -176,7 +187,7 @@ export const ProductGalleryEditor = ({
     const target = index + delta;
     const image = images[index];
     if (image === undefined || target < 0 || target >= count) return;
-    onChange((current) => moveTo(current, index, target));
+    onChange((current) => ({ images: moveTo(current, index, target) }));
     const atEdge = target === 0 || target === count - 1;
     const action: ItemAction = delta === -1 ? 'earlier' : 'later';
     const opposite: ItemAction = delta === -1 ? 'later' : 'earlier';
@@ -187,7 +198,7 @@ export const ProductGalleryEditor = ({
   const remove = (index: number) => {
     const image = images[index];
     if (image === undefined) return;
-    onChange((current) => current.filter((candidate) => candidate.url !== image.url));
+    onChange((current) => ({ images: current.filter((candidate) => candidate.url !== image.url) }));
     const neighbour = images[index + 1] ?? images[index - 1];
     pendingFocus.current = neighbour === undefined ? ADD_CONTROL : controlKey(neighbour.url, 'remove');
     setLocalError(null);
@@ -195,21 +206,21 @@ export const ProductGalleryEditor = ({
   };
 
   const editAlt = (index: number, alt: string) => {
-    onChange((current) => current.map((image, position) => (position === index ? { ...image, alt } : image)));
+    onChange((current) => ({ images: current.map((image, position) => (position === index ? { ...image, alt } : image)) }));
   };
 
   const markFailed = (url: string) => {
     setFailed((previous) => (previous.has(url) ? previous : new Set(previous).add(url)));
   };
 
+  const visibleError = localError ?? (appendFeedback?.severity === 'error' ? appendFeedback.text : null);
+
   return (
-    <FormControl component="fieldset" fullWidth error={error !== null} data-testid={testId}>
-      <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', columnGap: '0.75rem', flexWrap: 'wrap' }}>
-        <FormLabel component="legend" sx={{ p: 0 }}>{t.productGalleryField.label}</FormLabel>
-        <Typography id={countId} variant="body2" color="text.secondary" data-testid={`${testId}-count`}>
-          {t.productGalleryField.count({ count, max: maxImages })}
-        </Typography>
-      </Box>
+    <FormControl component="fieldset" fullWidth error={error !== null} aria-describedby={hintId} data-testid={testId}>
+      <FormLabel component="legend" sx={{ p: 0, paddingInlineEnd: '5rem' }}>{t.productGalleryField.label}</FormLabel>
+      <Typography id={countId} variant="body2" color="text.secondary" data-testid={`${testId}-count`} sx={{ position: 'absolute', insetInlineEnd: 0, top: '0.125rem' }}>
+        {t.productGalleryField.count({ count, max: maxImages })}
+      </Typography>
       <FormHelperText id={hintId} sx={{ mx: 0 }}>{t.productGalleryField.hint}</FormHelperText>
       <Stack useFlexGap spacing="0.75rem" sx={{ mt: '0.5rem' }}>
         {count === 0 ? (
@@ -297,23 +308,25 @@ export const ProductGalleryEditor = ({
         <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap sx={{ gap: '0.75rem', alignItems: { xs: 'stretch', sm: 'flex-start' } }}>
           <Button
             ref={register(ADD_CONTROL)}
-            component="label"
+            type="button"
             variant="outlined"
             disabled={locked || full}
+            onClick={() => fileInput.current?.click()}
             aria-describedby={full ? `${countId} ${noteId}` : countId}
             sx={{ flexShrink: 0 }}
             data-testid={`${testId}-upload`}
           >
             {uploading ? t.imageAssets.uploading : t.productGalleryField.upload}
-            <input
-              type="file"
-              accept={accept}
-              disabled={locked || full}
-              hidden
-              onChange={selectFile}
-              data-testid={`${testId}-file-input`}
-            />
           </Button>
+          <input
+            ref={fileInput}
+            type="file"
+            accept={accept}
+            disabled={locked || full}
+            hidden
+            onChange={selectFile}
+            data-testid={`${testId}-file-input`}
+          />
           <TextField
             id={`${id}-url`}
             size="small"
@@ -324,6 +337,7 @@ export const ProductGalleryEditor = ({
             disabled={locked || full}
             onChange={(event) => {
               setLocalError(null);
+              if (appendFeedback?.severity === 'error') onChange(() => ({}));
               setUrlDraft(event.target.value);
             }}
             onKeyDown={onUrlKeyDown}
@@ -345,7 +359,7 @@ export const ProductGalleryEditor = ({
             {t.productGalleryField.full({ max: maxImages })}
           </Typography>
         ) : null}
-        {localError === null ? null : <Alert severity="error" data-testid={`${testId}-local-error`}>{localError}</Alert>}
+        {visibleError === null ? null : <Alert severity="error" data-testid={`${testId}-local-error`}>{visibleError}</Alert>}
         {storageMissing ? (
           <Alert severity="info">
             {t.imageAssets.storageMissing}{' '}
@@ -355,7 +369,7 @@ export const ProductGalleryEditor = ({
         {uploadError === null ? null : <Alert severity="error" data-testid={`${testId}-upload-error`}>{uploadError}</Alert>}
         {error === null ? null : <Alert severity="error" data-testid={`${testId}-error`}>{error}</Alert>}
       </Stack>
-      <VisuallyHidden role="status">{announcement}</VisuallyHidden>
+      <VisuallyHidden role="status">{appendFeedback?.severity === 'success' ? appendFeedback.text : announcement}</VisuallyHidden>
     </FormControl>
   );
 };

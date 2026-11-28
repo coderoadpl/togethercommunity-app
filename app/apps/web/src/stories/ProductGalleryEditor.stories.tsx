@@ -4,7 +4,7 @@ import { Box } from '@mui/material';
 
 import { IMAGE_ASSET_MAX_BYTES, imageAssetContentTypesFor, PRODUCT_IMAGE_ALT_MAX_LENGTH, PRODUCT_IMAGES_MAX } from '#core/domain/index.js';
 
-import { ProductGalleryEditor, type GalleryDraftImage, type ProductGalleryEditorProps } from '../components/ui/ProductGalleryEditor.js';
+import { ProductGalleryEditor, type GalleryAppendFeedback, type GalleryDraftImage, type ProductGalleryEditorProps } from '../components/ui/ProductGalleryEditor.js';
 import { withAccountPreview } from './page-decorators.js';
 
 const asset = (name: string) => `/api/public/assets/product-gallery/${name}.svg`;
@@ -21,10 +21,21 @@ const twelveImages: GalleryDraftImage[] = Array.from({ length: PRODUCT_IMAGES_MA
 const contentTypes = imageAssetContentTypesFor('product-image');
 
 const StatefulGallery = ({ images: initialImages, ...props }: ProductGalleryEditorProps) => {
-  const [images, setImages] = useState<GalleryDraftImage[]>([...initialImages]);
+  const [{ images, appendFeedback }, setGallery] = useState<{
+    images: readonly GalleryDraftImage[];
+    appendFeedback: GalleryAppendFeedback | undefined;
+  }>({ images: initialImages, appendFeedback: undefined });
   return (
     <Box sx={{ maxWidth: '40rem' }}>
-      <ProductGalleryEditor {...props} images={images} onChange={(update) => setImages((current) => update(current))} />
+      <ProductGalleryEditor
+        {...props}
+        images={images}
+        appendFeedback={appendFeedback}
+        onChange={(update) => setGallery((current) => {
+          const next = update(current.images);
+          return { images: next.images ?? current.images, appendFeedback: next.appendFeedback };
+        })}
+      />
     </Box>
   );
 };
@@ -46,7 +57,7 @@ const meta = {
     allowedContentTypes: contentTypes,
     maxBytes: IMAGE_ASSET_MAX_BYTES,
     isValidUrl: (url) => /^(https?:\/\/|\/\S)/u.test(url),
-    onUpload: () => undefined,
+    onUpload: () => false,
   },
 } satisfies Meta<typeof ProductGalleryEditor>;
 

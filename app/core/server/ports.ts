@@ -188,6 +188,7 @@ import type {
   ListLayout,
   ListLayoutId,
   OrderBillingFilter,
+  OrderInvoiceRequestedFilter,
   OrderInvoiceFilter,
   OrderSortDirection,
   OrderSortField,
@@ -1877,6 +1878,7 @@ export interface OrderListQuery {
   search?: string;
   invoice?: OrderInvoiceFilter;
   billing?: OrderBillingFilter;
+  invoiceRequested?: OrderInvoiceRequestedFilter;
   sortBy?: OrderSortField;
   sortDirection?: OrderSortDirection;
   page: number;
@@ -1924,7 +1926,7 @@ export interface PaymentRefundRepository {
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,

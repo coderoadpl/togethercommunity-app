@@ -392,9 +392,9 @@ describe('shop order routes with a shop management key', () => {
     expect(personalizationOf(envelope(shopOrderContracts.getOrder.output).parse(await detail.json()).data.order.lines)).toEqual(personalization);
     const exported = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.exportOrders.path}?format=csv&fulfilmentStatus=to_pack`);
     const exportRows = envelope(shopOrderContracts.exportOrders.output).parse(await exported.json()).data.content.split('\n');
-    expect(exportRows[0]).toMatch(/,personalization,cancel_reason,refunded_amount$/);
-    expect(exportRows.filter((row) => row.endsWith(',"Printed handbook: For Alex","","0"'))).toHaveLength(1);
-    expect(exportRows.slice(1).every((row) => row.endsWith(',"","","0"') || row.endsWith(',"Printed handbook: For Alex","","0"'))).toBe(true);
+    expect(exportRows[0]).toMatch(/,personalization,cancel_reason,refunded_amount,invoice_requested$/);
+    expect(exportRows.filter((row) => row.endsWith(',"Printed handbook: For Alex","","0","unknown"'))).toHaveLength(1);
+    expect(exportRows.slice(1).every((row) => row.endsWith(',"","","0","unknown"') || row.endsWith(',"Printed handbook: For Alex","","0","unknown"'))).toBe(true);
     const packing = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.ordersPackingList.path}?format=csv`);
     const packingRows = envelope(shopOrderContracts.ordersPackingList.output).parse(await packing.json()).data.content.split('\n');
     expect(packingRows.find((row) => row.startsWith(`"${orderId}"`))).toMatch(/,"1","Printed handbook: For Alex"$/);
@@ -617,5 +617,16 @@ describe('shop management key history of keyed order writes', () => {
     expect((await database.db.select().from(orderShipmentEvents)).filter((event) => event.orderId === orderId)).toEqual([]);
     expect((await database.db.select().from(shopManagementKeyEvents))
       .filter((event) => event.apiKeyId === apiKey.id && event.kind === 'request')).toEqual([]);
+  });
+
+  it('filters the shop-key list and export by the requested invoice choice', async () => {
+    const orderId = 'acme-requested-invoice';
+    await createOrderRepository(database.db).create('acme', { ...order('acme', orderId), invoiceRequested: true });
+    const secret = await createShopKey([READ]);
+    const listed = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.listOrders.path}?invoiceRequested=yes`);
+    expect(envelope(shopOrderContracts.listOrders.output).parse(await listed.json()).data.orders.map((item) => item.id)).toEqual([orderId]);
+    const exported = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.exportOrders.path}?format=json&invoiceRequested=yes`);
+    const data = envelope(shopOrderContracts.exportOrders.output).parse(await exported.json()).data;
+    expect(JSON.parse(data.content)).toMatchObject([{ id: orderId, invoiceRequested: true }]);
   });
 });

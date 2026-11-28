@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -27,6 +28,11 @@ export interface ServiceDeps {
   now: () => number;
   random: () => number;
   log: (line: string) => void;
+}
+
+interface ImageCache {
+  file: string;
+  outputFile: string | undefined;
 }
 
 export interface StartFailure {
@@ -181,10 +187,70 @@ const waitHealthy = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartR
   };
 };
 
-export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartResult> => {
-  const pulled = await pullImage(spec, deps);
-  if (!pulled.ok) return pulled;
-  const args = runArguments(spec);
+const loadCachedImage = async (name: string, file: string, tag: string, deps: ServiceDeps): Promise<boolean> => {
+  if (!existsSync(file)) return false;
+  for (const args of [['load', '--input', file], ['image', 'inspect', tag]]) {
+    const result = await deps.docker(args);
+    if (result.code === 0) continue;
+    logFailedCommand(deps, args, result);
+    const command = args[0] === 'load' ? 'load' : 'image inspect';
+    deps.log(`service-container: ${name} cached image was unusable (docker ${command}): ${lastMessage(result.output)}`);
+    return false;
+  }
+  return true;
+};
+
+const saveCachedImage = async (name: string, cache: ImageCache, tag: string, deps: ServiceDeps): Promise<boolean> => {
+  try {
+    mkdirSync(dirname(cache.file), { recursive: true });
+    const args = ['save', '--output', cache.file, tag];
+    const result = await deps.docker(args);
+    if (result.code !== 0) {
+      logFailedCommand(deps, args, result);
+      return false;
+    }
+    if (cache.outputFile !== undefined && cache.outputFile !== '') appendFileSync(cache.outputFile, 'saved=true\n');
+    return true;
+  } catch (cause) {
+    deps.log(`service-container: ${name} could not write image cache: ${String(cause)}`);
+    return false;
+  }
+};
+
+const tagAndCacheImage = async (spec: ServiceSpec, tag: string, deps: ServiceDeps, cache?: ImageCache): Promise<string> => {
+  const args = ['tag', spec.image, tag];
+  const result = await deps.docker(args);
+  if (result.code !== 0) {
+    logFailedCommand(deps, args, result);
+    return spec.image;
+  }
+  if (cache !== undefined && !await saveCachedImage(spec.name, cache, tag, deps)) return spec.image;
+  return tag;
+};
+
+export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps, cache?: ImageCache): Promise<StartResult> => {
+  const digest = /^[^@\s]+@sha256:([0-9a-fA-F]{64})$/.exec(spec.image)?.[1];
+  if (digest === undefined) {
+    return {
+      ok: false,
+      infrastructure: false,
+      problem: 'invalid SERVICE_CONTAINER_IMAGE',
+      lastMessage: 'expected an @sha256: digest with 64 hexadecimal characters',
+    };
+  }
+  const localTag = `service-container/${spec.name}:${digest.slice(0, 16)}`;
+  let image = localTag;
+  let pullAttempts = 0;
+  if (cache !== undefined && await loadCachedImage(spec.name, cache.file, localTag, deps)) {
+    deps.log(`service-container: ${spec.name} from cache`);
+  } else {
+    const pulled = await pullImage(spec, deps);
+    if (!pulled.ok) return pulled;
+    pullAttempts = pulled.pullAttempts;
+    deps.log(`service-container: ${spec.name} pulled (attempt ${String(pullAttempts)})`);
+    image = await tagAndCacheImage(spec, localTag, deps, cache);
+  }
+  const args = runArguments({ ...spec, image });
   const started = await deps.docker(args);
   if (started.code !== 0) {
     logFailedCommand(deps, args, started);
@@ -195,7 +261,7 @@ export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps
       lastMessage: lastMessage(started.output),
     };
   }
-  return await waitHealthy(spec, deps) ?? pulled;
+  return await waitHealthy(spec, deps) ?? { ok: true, pullAttempts };
 };
 
 const annotation = (value: string): string =>
@@ -222,13 +288,18 @@ const runDocker = (args: string[]): Promise<CommandResult> =>
 
 const main = async (env: Env): Promise<number> => {
   const spec = parseServiceSpec(env);
+  const directory = env['SERVICE_CONTAINER_CACHE_DIR'];
+  const cache = directory === undefined || directory === '' ? undefined : {
+    file: join(directory, 'image.tar'),
+    outputFile: env['GITHUB_OUTPUT'],
+  };
   const result = await startServiceContainer(spec, {
     docker: runDocker,
     sleep: async (milliseconds) => { await delay(milliseconds); },
     now: Date.now,
     random: Math.random,
     log: (line) => { process.stdout.write(`${line}\n`); },
-  });
+  }, cache);
   if (!result.ok) {
     process.stdout.write(`${failureAnnotation(result)}\n`);
     return 1;

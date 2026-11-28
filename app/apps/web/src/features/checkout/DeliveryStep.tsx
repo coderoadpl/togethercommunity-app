@@ -38,9 +38,10 @@ import {
   type PickedPickupPoint,
 } from './index.web.js';
 
-export const DeliveryStep = ({ rates, productsTotalCents, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
+export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
   rates: PublicShippingRate[];
   productsTotalCents: number;
+  productsPayableCents: number;
   state: CheckoutState;
   dispatch: (event: CheckoutEvent) => void;
   checkLocker: CheckLocker;
@@ -52,9 +53,9 @@ export const DeliveryStep = ({ rates, productsTotalCents, state, dispatch, check
 }) => {
   const t = useTranslations();
   const pricedRates = rates.map((rate) => {
-    const cents = effectiveShippingCents(rate, productsTotalCents);
+    const cents = effectiveShippingCents(rate, productsTotalCents, productsPayableCents);
     const price = rate.freeFromCents === undefined ? formatPrice(cents, currency, language) : formatOfferPrice(cents, currency, language, t.common.free);
-    const freeDeliveryHint = rate.freeFromCents === undefined || cents === 0 ? null
+    const freeDeliveryHint = rate.freeFromCents === undefined || cents === 0 || productsPayableCents === 0 ? null
       : t.shipping.freeDeliveryFrom({ price: formatPrice(rate.freeFromCents, currency, language) });
     return { rate, price, freeDeliveryHint };
   });
@@ -294,7 +295,10 @@ export const DeliveryStep = ({ rates, productsTotalCents, state, dispatch, check
                             </FinePrint>
                           )}
                           {freeDeliveryHint === null ? null : (
-                            <FinePrint component="span" variant="caption" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>{freeDeliveryHint}</FinePrint>
+                            <FinePrint component="span" variant="caption" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>
+                              <VisuallyHidden>,</VisuallyHidden>{' '}
+                              {freeDeliveryHint}
+                            </FinePrint>
                           )}
                         </CheckoutDeliveryLabel>
                       )}

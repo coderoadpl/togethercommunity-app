@@ -1239,7 +1239,7 @@ export const pl: Messages = {
     rateId: 'Identyfikator',
     rateLabel: 'Nazwa widoczna dla kupujących',
     ratePrice: 'Cena',
-    rateFreeFrom: 'Darmowa od kwoty zamówienia',
+    rateFreeFrom: 'Darmowa od kwoty produktów',
     rateFreeFromHint: 'Próg dotyczy łącznej ceny produktów przed rabatami z kodów. Puste pole oznacza, że zawsze obowiązuje cena dostawy.',
     rateVat: 'Stawka VAT',
     rateCarrier: 'Przewoźnik',

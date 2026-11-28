@@ -277,7 +277,6 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
-  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents);
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
@@ -337,7 +336,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       },
     });
   };
-  const payableCents = (appliedCoupon?.breakdown.finalCents ?? subtotalCents) + deliveryCents;
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
@@ -510,6 +511,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
           <DeliveryStep
             rates={shippingRates}
             productsTotalCents={subtotalCents}
+            productsPayableCents={productsPayableCents}
             state={checkoutState}
             dispatch={dispatchCheckout}
             checkLocker={checkLocker}

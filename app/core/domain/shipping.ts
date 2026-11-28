@@ -90,7 +90,8 @@ export type ShippingRate = z.output<typeof shippingRateSchema>;
 export const effectiveShippingCents = (
   rate: Pick<ShippingRate, 'amountCents' | 'freeFromCents'>,
   productsTotalCents: number,
-): number => rate.freeFromCents !== undefined && productsTotalCents >= rate.freeFromCents ? 0 : rate.amountCents;
+  productsPayableCents = productsTotalCents,
+): number => productsPayableCents > 0 && rate.freeFromCents !== undefined && productsTotalCents >= rate.freeFromCents ? 0 : rate.amountCents;
 
 export const shippingRatesSchema = z
   .array(shippingRateSchema)
@@ -186,7 +187,10 @@ export const checkoutShippingSnapshotSchema = z.object({
 
 export type CheckoutShippingSnapshot = z.infer<typeof checkoutShippingSnapshotSchema>;
 
-export type CheckoutShippingSelection = CheckoutShippingSnapshot & { deliveryEstimateDays?: { min: number; max: number } };
+export type CheckoutShippingSelection = CheckoutShippingSnapshot & {
+  baseAmountCents?: number;
+  deliveryEstimateDays?: { min: number; max: number };
+};
 
 export const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
 
@@ -262,11 +266,13 @@ export const resolveCheckoutShipping = (
   if (needsPhone && phone === null) {
     return err(appError('locker_phone_invalid', 'InPost deliveries need a Polish mobile number (9 digits, optional +48)'));
   }
+  const amountCents = effectiveShippingCents(rate, productsTotalCents);
   return ok({
     ...(phone === null ? {} : { phone }),
     rateId: rate.id,
     label: rate.label,
-    amountCents: effectiveShippingCents(rate, productsTotalCents),
+    amountCents,
+    ...(amountCents === rate.amountCents ? {} : { baseAmountCents: rate.amountCents }),
     vatRatePercent: rate.vatRatePercent,
     carrier: rate.carrier,
     pickupPoint: input.pickupPoint === undefined ? null : {

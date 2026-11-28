@@ -353,6 +353,24 @@ describe('hosted cart checkout', () => {
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(9500)));
   });
 
+  it('charges the base delivery price when a coupon fully discounts a qualifying cart', async () => {
+    serve({ freeFromCents: 9000 });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code: 'FULL', originalCents: 9500, discountCents: 9500, finalCents: 0, lowestPriceLast30DaysCents: 9500, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    } })));
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
+    await userEvent.click(await screen.findByRole('radio', { name: exact(`Courier — ${en.common.free}`) }));
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'FULL');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+
+    expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
+    expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(1999)));
+    expect(summaryAmount('total')).toHaveTextContent(exact(pln(1999)));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(1999) })));
+  });
+
   it('shows no delivery row for a cart that ships nothing', async () => {
     serve();
     renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);

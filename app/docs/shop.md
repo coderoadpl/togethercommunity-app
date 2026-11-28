@@ -31,6 +31,7 @@ one Checkout Session) and the InPost parcel locker map token.
 | `id` | 1–40 lowercase letters, digits or hyphens; unique in the workspace |
 | `label` | 1–100 characters; shown to buyers, in Stripe Checkout, on the order and on the invoice |
 | `amountCents` | gross fee in the checkout currency, an integer of at least 0 |
+| `freeFromCents` | optional positive integer in the checkout currency; the fee is waived when the list-price product subtotal before discount codes reaches it and products still have an amount payable |
 | `vatRatePercent` | 5, 8 or 23; defaults to 23 |
 | `carrier` | `inpost` or `other` |
 | `pickupPoint` | `none` (delivery to an address) or `inpost_locker` |
@@ -44,8 +45,9 @@ allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
 public offer and payment configuration responses together with the active
-options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`,
-`deliveryEstimateDays`). The VAT rate and inactive options are not public.
+options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate and
+inactive options are not public.
 
 ## Checkout
 
@@ -277,12 +279,15 @@ The server validates it again:
 | order total, shipping fee included, is zero (a free or fully discounted product with a zero-fee option) | `validation` with the message `Delivery is not available for free orders`, returned before any checkout snapshot or coupon session is written; the checkout page shows it as a localized message |
 
 The zero-total rule exists because a free order never reaches Stripe, so
-nothing would collect the delivery address. A fully discounted product with a
-paid delivery option is a normal Stripe checkout for the fee alone: Stripe
-collects the address, and the webhook claims the coupon redemption. When a
-concurrent buyer takes the coupon's last redemption before that claim, the buyer
-has already paid the delivery fee on Stripe, so the webhook still records the
-order normally, with the coupon and the discount Stripe applied, its delivery
+nothing would collect the delivery address. The threshold is evaluated against
+the list-price product subtotal, so a partial discount does not change whether
+delivery is free. When a coupon makes the products free, the rate's base fee
+applies even if the subtotal qualifies. If that fee is zero, checkout is refused.
+Otherwise Stripe charges only the delivery fee and collects the address, and
+the webhook claims the coupon redemption. When a concurrent buyer takes the
+coupon's last redemption before that claim, the buyer has already paid the
+delivery fee on Stripe, so the webhook still records the order normally, with
+the coupon and the discount Stripe applied, its delivery
 data and `to_pack` status, sends the purchase confirmation and logs a warning
 with `reason=coupon_over_redeemed`. No redemption row is written, so such a race
 can over-redeem a coupon by one shipped order; staff see the order on the

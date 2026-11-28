@@ -384,11 +384,29 @@ describe('checkout delivery step', () => {
     renderCheckout();
     const courier = await screen.findByTestId('checkout-delivery-option-courier');
     expect(within(courier).getByTestId('checkout-delivery-price-courier')).toHaveTextContent(exact(fee === 0 ? en.common.free : pln(fee)));
-    const hint = within(courier).queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(freeFromCents) })));
-    if (fee === 0) expect(hint).not.toBeInTheDocument();
-    else expect(hint).toBeInTheDocument();
-    await userEvent.click(within(courier).getByRole('radio'));
+    const hint = en.shipping.freeDeliveryFrom({ price: pln(freeFromCents) });
+    const radio = within(courier).getByRole('radio');
+    if (fee === 0) expect(within(courier).queryByText(exact(hint))).not.toBeInTheDocument();
+    else expect(radio).toHaveAccessibleName(exact(`Courier — ${pln(fee)}, ${hint}`));
+    await userEvent.click(radio);
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(4900 + fee) })));
+  });
+
+  it('charges the base delivery price when a coupon fully discounts a qualifying product', async () => {
+    serve({ freeFromCents: 4000 });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code: 'FULL', originalCents: 4900, discountCents: 4900, finalCents: 0, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    } })));
+    renderCheckout();
+    const radio = await screen.findByRole('radio', { name: exact(`Courier — ${en.common.free}`) });
+    await userEvent.click(radio);
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'FULL');
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+
+    expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(1999) })));
   });
 
   it('never loads the parcel locker map without a workspace token', async () => {

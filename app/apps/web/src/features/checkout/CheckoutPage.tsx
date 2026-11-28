@@ -244,7 +244,6 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
   const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
-  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents);
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
 
   const simulatePurchase = useMutation({
@@ -276,7 +275,9 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   });
   const appliedCoupon = testEnabled ? undefined : couponValidation.data;
   const selectedCurrency = selectedPrice?.currency ?? product?.currency ?? '';
-  const payableCents = (appliedCoupon?.breakdown.finalCents ?? selectedAmountCents) + deliveryCents;
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? selectedAmountCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
 
   const legal = offer.data?.tenant.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
@@ -790,6 +791,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
             <DeliveryStep
               rates={shippingRates}
               productsTotalCents={selectedAmountCents}
+              productsPayableCents={productsPayableCents}
               state={checkoutState}
               dispatch={dispatchCheckout}
               checkLocker={checkLocker}

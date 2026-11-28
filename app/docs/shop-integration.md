@@ -135,8 +135,9 @@ merely to make an integration run.
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
 `amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
 (`none` or `inpost_locker`) and `active`. `freeFromCents` is an optional positive
-integer in cents: at or above this amount, the rate costs zero. Omit it to
-always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
+integer in the checkout currency. It waives `amountCents` once the product
+subtotal qualifies, as long as some amount remains payable for products. Omit
+it to always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
 or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
@@ -152,8 +153,11 @@ The public `shippingRates` list in `GET /api/public/offer` and
 `vatRatePercent`. For a custom storefront, compare the threshold with the gross
 list-price subtotal of all product lines (unit price × quantity), excluding delivery
 and before coupon discounts. This applies to single-product, sales-link and cart
-checkout. A coupon cannot remove free delivery once the subtotal qualifies. Send
-only the delivery selection; Together calculates the fee on the server.
+checkout. A partial discount does not change delivery eligibility. If a coupon
+makes products free, the rate's base `amountCents` applies and Stripe collects
+the address. A shipped order with nothing to pay, including delivery, is refused
+because there is no Stripe session to collect the address. Send only the
+selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying

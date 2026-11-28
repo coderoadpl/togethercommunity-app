@@ -11961,8 +11961,8 @@ describe('cart checkout over the public checkout routes', () => {
       expect(h.stock.levels.get(acme.id, poster)).toMatchObject({ onHand: 3, reserved: 0 });
     });
 
-    it('still charges a paid delivery rate through Stripe for a shipped cart', async () => {
-      const h = cartApp({ couponPercent: 100, deliveryCents: 1500 });
+    it.each([undefined, 9500])('charges the base delivery fee through Stripe for a fully discounted cart (threshold %s)', async (freeFromCents) => {
+      const h = cartApp({ couponPercent: 100, deliveryCents: 1500, ...(freeFromCents === undefined ? {} : { freeFromCents }) });
       const response = await h.post(API_PATHS.checkoutSession, { ...freeBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' } });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ ok: true, data: {
@@ -11972,19 +11972,20 @@ describe('cart checkout over the public checkout routes', () => {
       expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({
         priceCents: 9500, promotionCodeId: 'promo-cart',
         lines: [{ productId: frame, quantity: 2, grossCents: 8000 }, { productId: ebook, quantity: 1, grossCents: 1500 }],
-        shipping: { option: { label: 'Courier', amountCents: 1500, currency: 'PLN' } },
+        shipping: { allowedCountries: ['PL'], option: { label: 'Courier', amountCents: 1500, currency: 'PLN' } },
       });
-      expect([...h.snapshots.values()].map((snapshot) => snapshot.lines.map((line) => [line.productId, line.quantity, line.grossCents]))).toEqual([
-        [[frame, 2, 8000], [ebook, 1, 1500], ['shipping:courier', undefined, 1500]],
+      const [snapshot] = h.snapshots.values();
+      expect(snapshot?.shipping).toMatchObject({ rateId: 'courier', amountCents: 1500 });
+      expect(snapshot?.shipping).not.toHaveProperty('baseAmountCents');
+      expect(snapshot?.lines.map((line) => [line.productId, line.quantity, line.grossCents])).toEqual([
+        [frame, 2, 8000], [ebook, 1, 1500], ['shipping:courier', undefined, 1500],
       ]);
       expect(h.orders).toHaveLength(0);
       expect(h.stock.levels.get(acme.id, frame)).toMatchObject({ onHand: 3, reserved: 2 });
     });
 
-    it.each([
-      { deliveryCents: 0 }, { deliveryCents: 1500, freeFromCents: 9500 },
-    ])('refuses a shipped cart with a free delivery rate before any snapshot, hold or order (%j)', async (delivery) => {
-      const h = cartApp({ couponPercent: 100, ...delivery });
+    it('refuses a shipped cart with a zero base delivery fee before any snapshot, hold or order', async () => {
+      const h = cartApp({ couponPercent: 100, deliveryCents: 0 });
       const response = await h.post(API_PATHS.checkoutSession, { ...freeBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' } });
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: 'Delivery is not available for free orders' } });

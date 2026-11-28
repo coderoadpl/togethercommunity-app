@@ -63,6 +63,10 @@ describe('shipping rates', () => {
     expect(effectiveShippingCents(rate({ freeFromCents: 9900 }), total)).toBe(expected);
   });
 
+  it.each([[1, 0], [0, 1499]])('prices a qualifying rate with %i cents payable for products', (payable, expected) => {
+    expect(effectiveShippingCents(rate({ freeFromCents: 9900 }), 9900, payable)).toBe(expected);
+  });
+
   it('keeps the fixed price without a free-delivery threshold', () => {
     expect(effectiveShippingCents(rate(), 9900)).toBe(1499);
   });

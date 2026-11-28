@@ -1,6 +1,6 @@
 {
-  "hash": "cbf524c96d809d489eacd0258a5bed520184ac8bcb8432c39e2e0e6eb5d9b7e4",
-  "shortId": "cbf524c96d80",
+  "hash": "9e31214de111eff636d8c65bb4c1d3861531c98fc54d916964b3d3d728202163",
+  "shortId": "9e31214de111",
   "schema": {
     "constraints": [
       {
@@ -5535,6 +5535,14 @@
             "name": "id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "invoice_requested",
+            "notNull": false,
+            "type": "boolean"
           },
           {
             "default": null,

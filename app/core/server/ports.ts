@@ -188,6 +188,7 @@ import type {
   ListLayout,
   ListLayoutId,
   OrderBillingFilter,
+  OrderInvoiceRequestedFilter,
   OrderInvoiceFilter,
   OrderSortDirection,
   OrderSortField,
@@ -1877,6 +1878,7 @@ export interface OrderListQuery {
   search?: string;
   invoice?: OrderInvoiceFilter;
   billing?: OrderBillingFilter;
+  invoiceRequested?: OrderInvoiceRequestedFilter;
   sortBy?: OrderSortField;
   sortDirection?: OrderSortDirection;
   page: number;

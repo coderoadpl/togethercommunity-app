@@ -18,14 +18,14 @@ beforeAll(async () => {
   await database.db.insert(members).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.com', createdAt: now })));
   await database.db.insert(products).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-product`, tenantId, slug: `${tenantId}-download`, type: 'digital_download' as const, title: 'Download', description: '', priceCents: 100, currency: 'PLN', published: true, createdAt: now })));
   const repository = createOrderRepository(database.db);
-  for (const [id, tenantId, billing, amountCents, createdAt] of [
-    ['company-invoiced', 'workspace', company, 300, '2026-11-01T10:00:00.000Z'],
-    ['company-pending', 'workspace', company, 100, '2026-11-02T10:00:00.000Z'],
-    ['private-pending', 'workspace', privatePerson, 300, '2026-11-03T10:00:00.000Z'],
-    ['no-billing', 'workspace', null, 200, '2026-11-04T10:00:00.000Z'],
-    ['other-company', 'other', company, 500, '2026-11-05T10:00:00.000Z'],
+  for (const [id, tenantId, billing, invoiceRequested, amountCents, createdAt] of [
+    ['company-invoiced', 'workspace', company, true, 300, '2026-11-01T10:00:00.000Z'],
+    ['company-pending', 'workspace', company, true, 100, '2026-11-02T10:00:00.000Z'],
+    ['private-pending', 'workspace', privatePerson, false, 300, '2026-11-03T10:00:00.000Z'],
+    ['no-billing', 'workspace', null, undefined, 200, '2026-11-04T10:00:00.000Z'],
+    ['other-company', 'other', company, true, 500, '2026-11-05T10:00:00.000Z'],
   ] as const) {
-    await repository.create(tenantId, orderSchema.parse({ id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents, currency: 'PLN', provider: 'simulated', providerObjectIds: { checkoutSession: `cs-${id}` }, couponId: null, discountCents: 0, billing, createdAt }));
+    await repository.create(tenantId, orderSchema.parse({ id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents, currency: 'PLN', provider: 'simulated', providerObjectIds: { checkoutSession: `cs-${id}` }, couponId: null, discountCents: 0, billing, invoiceRequested, createdAt }));
   }
   await database.db.insert(invoices).values([
     { id: 'invoice-workspace', tenantId: 'workspace', orderId: 'company-invoiced', status: 'issued', provider: 'simulated', createdAt: '2026-11-01T11:00:00.000Z' },
@@ -42,6 +42,10 @@ describe('order list invoice and billing filters', () => {
     [{ billing: 'requested' as const }, ['private-pending', 'company-pending', 'company-invoiced']],
     [{ billing: 'company' as const }, ['company-pending', 'company-invoiced']],
     [{ billing: 'private' as const }, ['private-pending']],
+    [{ invoiceRequested: 'yes' as const }, ['company-pending', 'company-invoiced']],
+    [{ invoiceRequested: 'no' as const }, ['private-pending']],
+    [{ invoiceRequested: 'unknown' as const }, ['no-billing']],
+    [{ invoiceRequested: 'yes' as const, invoice: 'without' as const }, ['company-pending']],
     [{ billing: 'none' as const }, ['no-billing']],
     [{ invoice: 'without' as const, billing: 'company' as const }, ['company-pending']],
   ])('filters and counts %o inside the workspace', async (filter, expected) => {
@@ -53,6 +57,8 @@ describe('order list invoice and billing filters', () => {
   it('never counts another workspace\'s invoice or billing', async () => {
     const repository = createOrderRepository(database.db);
     expect(await repository.list('other', { invoice: 'without', page: 1, pageSize: 20 })).toMatchObject({ total: 0, orders: [] });
+    expect(await repository.list('other', { invoiceRequested: 'unknown', page: 1, pageSize: 20 })).toMatchObject({ total: 0, orders: [] });
+    expect(ids(await repository.list('other', { invoiceRequested: 'yes', page: 1, pageSize: 20 }))).toEqual(['other-company']);
     expect(ids(await repository.list('other', { billing: 'company', page: 1, pageSize: 20 }))).toEqual(['other-company']);
   });
 });

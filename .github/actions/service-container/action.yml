@@ -40,11 +40,12 @@ runs:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
     - id: start
       shell: bash
       env:
         SERVICE_CONTAINER_CACHE_DIR: ${{ runner.temp }}/service-container/${{ inputs.name }}
+        SERVICE_CONTAINER_CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
         SERVICE_CONTAINER_NAME: ${{ inputs.name }}
         SERVICE_CONTAINER_IMAGE: ${{ inputs.image }}
         SERVICE_CONTAINER_PORT: ${{ inputs.port }}
@@ -58,4 +59,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}

@@ -7,12 +7,20 @@ import {
   CAPABILITIES,
   PRINCIPALS,
   ROLE_CAPABILITIES,
+  SHOP_CATALOG_ROUTES,
+  SHOP_DOWNLOAD_ROUTES,
 } from '#core/contract/index.js';
 import {
+  ORGANIZATION_PRINCIPALS,
+  SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE,
+  changeProposalSubmitCapability,
   shopManagementCapabilities,
   shopManagementScopeSchema,
   type Capability,
   type Principal,
+  type RegisteredChangeProposalOperation,
+  type ShopManagementKeyMode,
+  type ShopManagementScope,
 } from '#core/domain/index.js';
 
 import { publicRouteManifestEntry } from '../apps/server/src/public-route-manifest.js';
@@ -21,7 +29,19 @@ import { collectRuntimeRoutes } from './generate-route-table.mjs';
 
 export const SHOP_MANAGEMENT_KEY_PRINCIPAL = 'shop-management-key (scope intersect issuing owner)';
 
-type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL;
+export const SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL = 'shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner)';
+
+type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
+
+export interface PermissionModeRow {
+  principal: InventoryPrincipal;
+  capability: Capability;
+  capabilities: readonly Capability[];
+  before: readonly InventoryPrincipal[];
+  after: readonly InventoryPrincipal[];
+  evidence: string;
+  effect?: string;
+}
 
 export interface PermissionRow {
   subject: string;
@@ -30,6 +50,7 @@ export interface PermissionRow {
   after: readonly InventoryPrincipal[];
   derivable: boolean;
   evidence: string;
+  modes?: Readonly<Record<ShopManagementKeyMode, PermissionModeRow>>;
 }
 
 export interface SuspiciousPermission {
@@ -69,13 +90,21 @@ const webhook = ['webhook'] as const;
 const token = ['token'] as const;
 const authenticated = ['authenticated'] as const;
 const platformOwner = ['platform-owner'] as const;
-const shopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL] as const;
+const shopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] as const;
+const directShopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL] as const;
+const proposeShopManagementKey = [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] as const;
 
 const principalsForCapability = (capability: Capability): readonly Principal[] =>
   PRINCIPALS.filter((principal) => ROLE_CAPABILITIES[principal].includes(capability));
 
-const shopManagementKeyHolds = (capability: Capability): boolean =>
-  shopManagementCapabilities(shopManagementScopeSchema.options).includes(capability)
+const grantableShopManagementScopes = (mode: ShopManagementKeyMode): readonly ShopManagementScope[] =>
+  mode === 'direct'
+    ? shopManagementScopeSchema.options
+    : shopManagementScopeSchema.options.filter((scope) =>
+      !SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE.some((refused) => refused === scope));
+
+const shopManagementKeyHolds = (capability: Capability, mode: ShopManagementKeyMode): boolean =>
+  shopManagementCapabilities(grantableShopManagementScopes(mode), mode).includes(capability)
   && ROLE_CAPABILITIES.owner.includes(capability);
 
 const effectiveAfter = (
@@ -84,7 +113,8 @@ const effectiveAfter = (
 ): readonly InventoryPrincipal[] => {
   const holders: readonly InventoryPrincipal[] = [
     ...principalsForCapability(capability),
-    ...(shopManagementKeyHolds(capability) ? shopManagementKey : []),
+    ...(shopManagementKeyHolds(capability, 'direct') ? directShopManagementKey : []),
+    ...(shopManagementKeyHolds(capability, 'propose') ? proposeShopManagementKey : []),
   ];
   return before.filter((principal) => holders.includes(principal));
 };
@@ -92,10 +122,31 @@ const effectiveAfter = (
 const capabilityForRoute = (method: string, path: string): Capability | null => {
   const declared = selfAuthenticatingRouteManifestEntry({ method, path })?.capability;
   if (declared !== undefined) return declared;
+  if (path === '/api/organizations') return 'tenant:list-own';
+  if (path === '/api/organizations/:organizationId') return 'organization:read';
+  if (path === '/api/organizations/:organizationId/update') return 'organization:settings:write';
+  if (path === '/api/organizations/:organizationId/secrets') {
+    return method === 'GET' ? 'organization:secret:read' : 'organization:secret:write';
+  }
+  if (path === '/api/organizations/:organizationId/secrets/:key') return 'organization:secret:write';
+  if (path === '/api/organizations/:organizationId/workspaces/:tenantId/sources') return 'organization:read';
+  if (path === '/api/organizations/:organizationId/members') {
+    return method === 'GET' ? 'organization:member:read' : 'organization:member:write';
+  }
+  if (path === '/api/organizations/:organizationId/members/role' || path === '/api/organizations/:organizationId/members/remove') {
+    return 'organization:member:write';
+  }
+  if (path === '/api/organizations/:organizationId/audit-events') return 'organization:audit:read';
+  if (path === '/api/organizations/:organizationId/workspaces') return 'organization:read';
+  if (path === '/api/organizations/:organizationId/workspaces/link' || path === '/api/organizations/:organizationId/workspaces/unlink') {
+    return 'organization:workspace:link';
+  }
+  if (path === '/api/tenant/organization/unlink') return 'tenant:organization:unlink';
   if (path === '*' || path === '/*') return 'offer:read';
   if (path === '/manifest.webmanifest') return 'offer:read';
   if (path === '/robots.txt' || path === '/sitemap.xml') return 'offer:read';
   if (path === '/api/download-copies') return 'order:read';
+  if (path === '/api/change-proposals' || path.startsWith('/api/change-proposals/')) return method === 'GET' ? 'proposal:read' : 'proposal:decide';
   if (path.startsWith('/api/health')) return 'health:read';
   if (publicRouteManifestEntry({ method, path })?.why.toLowerCase().includes('authentication') === true) return 'auth:use';
   if (path === '/api/public/offer' || path === '/offer/:slug') return 'offer:read';
@@ -108,8 +159,9 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/public/assets/:kind/:file') return 'offer:read';
   if (path === '/api/image-assets/course-cover/upload' || path === '/api/image-assets/course-cover/complete') return 'course:write';
   if (path === '/api/image-assets/product-cover/upload' || path === '/api/image-assets/product-cover/complete') return 'product:write';
+  if (path === '/api/image-assets/product-image/upload' || path === '/api/image-assets/product-image/complete') return 'product:write';
   if (path === '/api/image-assets/branding/upload' || path === '/api/image-assets/branding/complete') return 'tenant:settings:write';
-  if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon') return 'checkout:read';
+  if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
   if (path === '/api/public/checkout/session' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
   if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve') return 'auth:use';
   if (path.startsWith('/api/webhooks/')) return 'webhook:process';
@@ -123,6 +175,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/sales-links' || path.startsWith('/api/sales-links/')) return method === 'GET' ? 'product:read' : 'product:write';
   if (path.startsWith('/api/public/surveys/')) return 'offer:read';
   if (path === '/api/surveys' || path.startsWith('/api/surveys/')) return method === 'GET' ? 'survey:read' : 'survey:write';
+  if (path === '/api/panel/list-layouts/:listId') return 'order:read';
   if (path.startsWith('/legal/')) return 'legal:read';
   if (path.startsWith('/courses/')) return 'offer:read';
   if (
@@ -248,11 +301,14 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/verify/:reference') return 'order:read';
   if (path === '/api/orders/:orderId/lines/:productId/issue') return 'order:write';
   if (path === '/api/orders/:orderId/ship') return 'order:write';
+  if (path === '/api/orders/:orderId/personalization') return 'order:write';
+  if (path === '/api/orders/:orderId/delivery-details') return 'order:write';
   if (path === '/api/orders/packing-list') return 'order:export';
+  if (['/api/orders/:orderId/refund-preview', '/api/orders/:orderId/refunds', '/api/orders/:orderId/packing-list'].includes(path)) return 'order:refund';
   if (path === '/api/orders/changes') return 'order:read';
   if (path === '/api/orders/:orderId/shipx') return method === 'GET' ? 'order:read' : 'order:write';
   if (['/api/orders/:orderId/shipx/refresh', '/api/orders/:orderId/shipx/label', '/api/orders/:orderId/shipx/discard'].includes(path)) return 'order:write';
-  if (path === '/api/orders/reconciliation') return 'order:reconcile';
+  if (path === '/api/orders/reconciliation' || path === '/api/orders/rejected-payments') return 'order:reconcile';
   if (path === '/api/orders' || /^\/api\/orders\/:[^/]+$/.test(path)) return 'order:read';
   if (path === '/api/orders/consumer-sales-summary') return 'order:export';
   if (path === '/api/orders/export') return 'order:export';
@@ -323,13 +379,21 @@ const beforeForRoute = (
       if (path.startsWith('/api/m2m/import/')) return importContentApiKey;
       return path.startsWith('/api/m2m/transactional/messages') ? transactionalApiKey : apiKey;
     }
+    if (selfAuthenticatingEntry.mechanism === 'Shop management key') {
+      if (path === '/api/m2m/shop/proposals' || path.startsWith('/api/m2m/shop/proposals/')) return proposeShopManagementKey;
+      return method === 'GET' ? shopManagementKey : directShopManagementKey;
+    }
     if (selfAuthenticatingEntry.mechanism === 'Shop management key') return shopManagementKey;
     if (selfAuthenticatingEntry.mechanism === 'Secret fingerprint read secret') return secretFingerprintReader;
     if (selfAuthenticatingEntry.mechanism.includes('secret')) return operatorSecret;
     if (selfAuthenticatingEntry.mechanism.includes('session')) return authenticated;
     return publicPrincipal;
   }
-  if (path === '/api/me' || path === '/api/tenants') return allHumans;
+  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
+  if (path.startsWith('/api/organizations/')) {
+    const capability = capabilityForRoute(method, path);
+    return capability === null ? [] : principalsForCapability(capability);
+  }
   if (path === '/api/meta-capi/events') return owner;
   if (path.startsWith('/api/me/meta-capi/')) return tenantActors;
   if (path.startsWith('/api/me/sessions')) return tenantActors;
@@ -348,12 +412,14 @@ const beforeForRoute = (
   if (path === '/api/integrations/shipx' && method === 'GET') return staff;
   if (path === '/api/tenant/settings' && method === 'GET') return staff;
   if (path.startsWith('/api/tenant/team')) return owner;
+  if (path === '/api/tenant/organization/unlink') return owner;
   if (path === '/api/tenant/routing') return staff;
   if (path.startsWith('/api/tenant/redirects')) return method === 'GET' ? staff : owner;
   if (path === '/api/support/message') return tenantActors;
   if (path === '/api/platform/data-reset') return platformOwner;
   if (path === '/api/api-keys/:id/import-audit') return owner;
   if (path === '/api/api-keys/shop-management' || path.startsWith('/api/api-keys/shop-management/')) return owner;
+  if (path === '/api/change-proposals' || path.startsWith('/api/change-proposals/')) return owner;
   if (path === '/api/posts/:postId/permanent') return staff;
   if (path === '/api/posts/pin') return staff;
   if (path.startsWith('/api/posts') || path.startsWith('/api/discussion') || path.startsWith('/api/threads') || path.startsWith('/api/notifications') || path.startsWith('/api/messages')) return tenantActors;
@@ -380,14 +446,107 @@ const reachableForRoute = (
   if (publicEntry !== undefined) return beforeForRoute(method, path);
   const selfAuthenticatingEntry = selfAuthenticatingRouteManifestEntry(route);
   if (selfAuthenticatingEntry !== undefined) return beforeForRoute(method, path);
-  if (path === '/api/me' || path === '/api/tenants') return allHumans;
+  if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
+  if (path.startsWith('/api/organizations/')) return ORGANIZATION_PRINCIPALS;
   if (path === '/api/platform/data-reset') return platformOwner;
   return tenantActors;
 };
 
+interface KeyModeRouteBranch {
+  capabilities: readonly Capability[];
+  effect: string;
+}
+
+export interface KeyModeRoute {
+  direct: KeyModeRouteBranch;
+  propose: KeyModeRouteBranch;
+}
+
+const KEY_MODE_SUBJECT_SUFFIX = { direct: ' (direct-mode key)', propose: ' (propose-mode key)' } as const;
+
+const stagedFileBranches = (effect: string, extra: readonly Capability[] = []): KeyModeRoute => ({
+  direct: { capabilities: ['product:write', ...extra], effect: `${effect}; the key attaches a staged file live` },
+  propose: {
+    capabilities: ['proposal:asset:upload', 'proposal:submit:catalog', ...extra],
+    effect: `${effect}; a staged file reaches buyers only through an approved proposal`,
+  },
+});
+
+const imageBranches = (live: Capability, submission: Capability): KeyModeRoute => ({
+  direct: { capabilities: [live], effect: 'uploads an image that the key publishes live' },
+  propose: {
+    capabilities: ['proposal:asset:upload', submission],
+    effect: 'uploads into the private quarantine of the key; only the approval of a proposal that attaches the image publishes it',
+  },
+});
+
+const fileProposalBranches = (operation: RegisteredChangeProposalOperation, live: string): KeyModeRoute => ({
+  direct: { capabilities: ['product:write'], effect: live },
+  propose: {
+    capabilities: [changeProposalSubmitCapability(operation), 'product:read'],
+    effect: `stores a ${operation} proposal, which only an owner approval applies`,
+  },
+});
+
+export const KEY_MODE_ROUTES: Readonly<Record<string, KeyModeRoute>> = {
+  'POST /api/m2m/shop/downloads/upload': stagedFileBranches('starts a private upload of the key'),
+  'POST /api/m2m/shop/downloads/complete': stagedFileBranches('stages the uploaded file as a private file of the key'),
+  'POST /api/m2m/shop/downloads/copy': stagedFileBranches('stages a private copy of a product file for the key', ['product:read']),
+  'GET /api/m2m/shop/downloads/staged': stagedFileBranches('lists the files the key staged'),
+  'DELETE /api/m2m/shop/downloads/staged/:id': stagedFileBranches('discards a file the key staged'),
+  'POST /api/m2m/shop/image-assets/product-cover/upload': imageBranches('product:write', 'proposal:submit:catalog'),
+  'POST /api/m2m/shop/image-assets/product-cover/complete': imageBranches('product:write', 'proposal:submit:catalog'),
+  'POST /api/m2m/shop/image-assets/branding/upload': imageBranches('tenant:settings:write', 'proposal:submit:settings'),
+  'POST /api/m2m/shop/image-assets/branding/complete': imageBranches('tenant:settings:write', 'proposal:submit:settings'),
+  [`POST ${SHOP_CATALOG_ROUTES.setProductAccess.path}`]: {
+    direct: { capabilities: ['product:access:write'], effect: 'reaches the owner\'s access editor, whose capability no key scope grants, and is refused' },
+    propose: { capabilities: ['proposal:submit:catalog', 'product:read'], effect: 'stores a product.set-access proposal, which only an owner approval applies' },
+  },
+  [`POST ${SHOP_DOWNLOAD_ROUTES.addProductDownload.path}`]: fileProposalBranches('download.add', 'attaches a file the key staged to the product live'),
+  [`POST ${SHOP_DOWNLOAD_ROUTES.replaceProductDownload.path}`]: fileProposalBranches('download.replace', 'replaces a product file live with a file the key staged'),
+  [`POST ${SHOP_DOWNLOAD_ROUTES.removeProductDownload.path}`]: fileProposalBranches('download.remove', 'removes a product file live'),
+};
+
+const keyModeRow = (
+  subject: string,
+  branches: Readonly<Record<ShopManagementKeyMode, { capabilities: readonly Capability[]; effect?: string }>>,
+  source: string,
+): PermissionRow => {
+  const modeRow = (mode: ShopManagementKeyMode): PermissionModeRow => {
+    const { capabilities, effect } = branches[mode];
+    const capability = capabilities[0];
+    if (capability === undefined) throw new Error(`${subject} has no ${mode}-mode capability`);
+    const principal = mode === 'direct' ? SHOP_MANAGEMENT_KEY_PRINCIPAL : SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
+    return {
+      principal,
+      capability,
+      capabilities,
+      before: capabilities.every((held) => shopManagementKeyHolds(held, mode)) ? [principal] : [],
+      after: effectiveAfter([principal], capability),
+      evidence: `${source}, ${mode} mode: ${capabilities.join(' + ')}${effect === undefined ? '' : `; ${effect}`}`,
+      ...(effect === undefined ? {} : { effect }),
+    };
+  };
+  const modes = { direct: modeRow('direct'), propose: modeRow('propose') };
+  const listed = modes.direct.before.length > 0 ? modes.direct : modes.propose;
+  return {
+    subject,
+    capability: listed.capability,
+    before: listed.before,
+    after: listed.after,
+    derivable: true,
+    evidence: listed.evidence,
+    modes,
+  };
+};
+
 const routeRows = (): PermissionRow[] =>
   collectRuntimeRoutes()
-    .map((route) => {
+    .map((route): PermissionRow => {
+      const keyModes = KEY_MODE_ROUTES[`${route.method} ${route.path}`];
+      if (keyModes !== undefined) {
+        return keyModeRow(`${route.method} ${route.path}`, keyModes, 'Shop management key');
+      }
       const capability = capabilityForRoute(route.method, route.path);
       const before = beforeForRoute(route.method, route.path);
       const reachable = reachableForRoute(route.method, route.path);
@@ -409,10 +568,17 @@ const routeRows = (): PermissionRow[] =>
       };
     });
 
+export interface KeyModeCapabilities {
+  direct: readonly Capability[];
+  propose: readonly Capability[];
+}
+
 export interface CollectedUseCase {
   name: string;
   file: string;
   capability: Capability;
+  organizationContext?: true;
+  keyModes?: KeyModeCapabilities;
 }
 
 const AUTHORIZATION_UTILITIES = new Set([
@@ -426,6 +592,7 @@ const authorizationCallNames = new Set([
   'authorize',
   'authorizeRequiredTenant',
   'authorizeTenant',
+  'authorizeOrganization',
   'requireActor',
   'requireMember',
   'requireMemberOrStaff',
@@ -437,14 +604,17 @@ const authorizationCallNames = new Set([
   'tenantIdFrom',
 ]);
 
-const capabilityFromBody = (
-  body: ts.ConciseBody,
-  subject: string,
-): Capability => {
+const capabilityArgumentIndex = (callName: string): number => callName === 'authorizeOrganization' ? 2 : 1;
+
+const sameFileKeyModeGuards: Readonly<Record<string, KeyModeCapabilities>> = {
+  stagingKey: { direct: ['product:write'], propose: ['proposal:asset:upload', 'proposal:submit:catalog'] },
+};
+
+const authorizationCapabilities = (node: ts.Node, subject: string): Capability[] => {
   const capabilities: Capability[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && authorizationCallNames.has(node.expression.text)) {
-      const argument = node.arguments[1];
+  const visit = (child: ts.Node): void => {
+    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && authorizationCallNames.has(child.expression.text)) {
+      const argument = child.arguments[capabilityArgumentIndex(child.expression.text)];
       if (argument !== undefined && ts.isStringLiteral(argument)) {
         const capability = CAPABILITIES.find((candidate) => candidate === argument.text);
         if (capability === undefined) {
@@ -453,18 +623,117 @@ const capabilityFromBody = (
         capabilities.push(capability);
       }
     }
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return capabilities;
+};
+
+const isKeyModeTest = (node: ts.Expression): boolean =>
+  ts.isBinaryExpression(node)
+  && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+  && ts.isPropertyAccessExpression(node.left)
+  && node.left.name.text === 'mode'
+  && ts.isStringLiteral(node.right)
+  && node.right.text === 'direct';
+
+const keyModeBranches = (body: ts.Node): ts.ConditionalExpression[] => {
+  const found: ts.ConditionalExpression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isConditionalExpression(node) && isKeyModeTest(node.condition)) found.push(node);
     ts.forEachChild(node, visit);
   };
   visit(body);
+  return found;
+};
+
+const sameCapabilities = (left: readonly Capability[], right: readonly Capability[]): boolean => left.join(',') === right.join(',');
+
+const keyModeGuardOf = (
+  name: string,
+  helpers: ReadonlyMap<string, ts.ConciseBody>,
+  subject: string,
+): KeyModeCapabilities => {
+  const expected = sameFileKeyModeGuards[name];
+  if (expected === undefined) throw new Error(`${subject} calls the unknown key mode guard ${name}`);
+  const body = helpers.get(name);
+  if (body === undefined) throw new Error(`${subject} calls ${name}, which its own file must declare`);
+  const branches = keyModeBranches(body);
+  const branch = branches[0];
+  const found = branches.length === 1 && branch !== undefined
+    ? { direct: authorizationCapabilities(branch.whenTrue, subject), propose: authorizationCapabilities(branch.whenFalse, subject) }
+    : null;
+  if (found === null || !sameCapabilities(found.direct, expected.direct) || !sameCapabilities(found.propose, expected.propose)) {
+    throw new Error(
+      `${subject}: ${name} must branch once on the key mode and authorize ${expected.direct.join(' + ')} for a direct-mode key `
+      + `and ${expected.propose.join(' + ')} for a propose-mode key; found ${found === null ? 'no single key mode branch' : `${found.direct.join(' + ') || 'none'} and ${found.propose.join(' + ') || 'none'}`}`,
+    );
+  }
+  return expected;
+};
+
+interface BodyAuthorization {
+  capability: Capability;
+  keyModes?: KeyModeCapabilities;
+}
+
+const capabilityFromBody = (
+  body: ts.ConciseBody,
+  subject: string,
+  helpers: ReadonlyMap<string, ts.ConciseBody> = new Map(),
+): BodyAuthorization => {
+  const guards: KeyModeCapabilities[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text in sameFileKeyModeGuards)) {
+      guards.push(keyModeGuardOf(node.expression.text, helpers, subject));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(body);
+  const capabilities = authorizationCapabilities(body, subject);
+  const guard = guards[0];
+  if (guard !== undefined) {
+    const extra = subject === 'key-download-files.ts#copyKeyDownloadFile' && sameCapabilities(capabilities, ['product:read']) ? capabilities : [];
+    if (guards.length !== 1 || capabilities.length !== extra.length) {
+      throw new Error(`${subject} must authorize through exactly one key mode guard; found ${String(guards.length)} guards and ${capabilities.join(', ') || 'no other capability'}`);
+    }
+    const keyModes = { direct: [...guard.direct, ...extra], propose: [...guard.propose, ...extra] };
+    const capability = keyModes.direct[0];
+    if (capability === undefined) throw new Error(`${subject} has no authorization capability`);
+    return { capability, keyModes };
+  }
   const directoryConjunction = (subject === 'marketing-lists.ts#previewMarketingList' && capabilities.join(',') === 'marketing:list:read,marketing:contact:read') || (subject === 'marketing-contact-audience.ts#previewMarketingContactAudience' && capabilities.join(',') === 'marketing:campaign:read,marketing:contact:read');
-  if (capabilities.length !== 1 && !directoryConjunction) {
+  const proposalFamilyChoice = ['change-proposals.ts#submitChangeProposal', 'change-proposal-groups.ts#submitGroupedChangeProposal'].includes(subject) && capabilities.join(',') === 'proposal:submit:catalog,product:read,proposal:submit:settings,tenant:settings:read';
+  const imageFamily = /^change-proposal-images\.ts#(?:begin|complete)Proposed(ProductCover|BrandingAsset)Upload$/u.exec(subject)?.[1];
+  if (imageFamily !== undefined) {
+    const pair = `proposal:asset:upload,${imageFamily === 'ProductCover' ? 'proposal:submit:catalog' : 'proposal:submit:settings'}`;
+    if (capabilities.join(',') !== pair) {
+      throw new Error(`${subject} must authorize ${pair.replace(',', ' + ')}; found ${capabilities.join(', ') || 'none'}`);
+    }
+    return { capability: 'proposal:asset:upload' };
+  }
+  if (capabilities.length !== 1 && !directoryConjunction && !proposalFamilyChoice) {
     throw new Error(
       `${subject} must declare exactly one authorization capability; found ${capabilities.join(', ') || 'none'}`,
     );
   }
   const capability = capabilities[0];
   if (capability === undefined) throw new Error(`${subject} has no authorization capability`);
-  return capability;
+  return { capability };
+};
+
+const sameFileHelpers = (sourceFile: ts.SourceFile): Map<string, ts.ConciseBody> => {
+  const helpers = new Map<string, ts.ConciseBody>();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement) || hasExportModifier(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const initializer = declaration.initializer;
+      if (ts.isIdentifier(declaration.name) && initializer !== undefined && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+        helpers.set(declaration.name.text, initializer.body);
+      }
+    }
+  }
+  return helpers;
 };
 
 const hasExportModifier = (node: ts.Node): boolean =>
@@ -490,6 +759,14 @@ const isBareCtxType = (
   && parameter.type.typeName.text === 'Ctx'
   && parameter.type.typeArguments === undefined;
 
+const isOrganizationCtxType = (
+  parameter: ts.ParameterDeclaration | undefined,
+): boolean =>
+  parameter?.type !== undefined
+  && ts.isTypeReferenceNode(parameter.type)
+  && ts.isIdentifier(parameter.type.typeName)
+  && parameter.type.typeName.text === 'OrganizationCtx';
+
 const isCtxTypedParameter = (
   parameter: ts.ParameterDeclaration | undefined,
   sourceFile: ts.SourceFile,
@@ -503,6 +780,7 @@ export const collectUseCasesInSource = (
 ): CollectedUseCase[] => {
   const found: CollectedUseCase[] = [];
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const helpers = sameFileHelpers(sourceFile);
   sourceFile.statements.forEach((statement) => {
     if (ts.isFunctionDeclaration(statement) && hasExportModifier(statement) && statement.name !== undefined) {
       const subject = `${file}#${statement.name.text}`;
@@ -525,6 +803,15 @@ export const collectUseCasesInSource = (
       const subject = `${file}#${declaration.name.text}`;
       if (AUTHORIZATION_UTILITIES.has(subject)) return;
       const firstParameter = initializer.parameters[0];
+      if (isOrganizationCtxType(firstParameter)) {
+        found.push({
+          name: declaration.name.text,
+          file,
+          capability: capabilityFromBody(initializer.body, subject).capability,
+          organizationContext: true,
+        });
+        return;
+      }
       if (!isBareCtxType(firstParameter)) {
         if (
           isCtxShapedParameter(firstParameter, sourceFile)
@@ -536,10 +823,12 @@ export const collectUseCasesInSource = (
         }
         return;
       }
+      const authorization = capabilityFromBody(initializer.body, subject, helpers);
       found.push({
         name: declaration.name.text,
         file,
-        capability: capabilityFromBody(initializer.body, subject),
+        capability: authorization.capability,
+        ...(authorization.keyModes === undefined ? {} : { keyModes: authorization.keyModes }),
       });
     });
   });
@@ -567,11 +856,20 @@ const marketingTenantContextUseCases = new Set([
   'withdrawMarketingConsent',
 ]);
 
+const ownerSideChangeProposalUseCases = new Set(['approveChangeProposal', 'getChangeProposal', 'getChangeProposalSummary', 'listChangeProposals', 'rejectChangeProposal']);
+
+const ownerSideChangeProposalGroupUseCases = new Set(['approveChangeProposalGroup', 'getChangeProposalGroup', 'rejectChangeProposalGroup']);
+
 const beforeForUseCase = (
   file: string,
   name: string,
   capability: Capability,
-): readonly Principal[] => {
+): readonly InventoryPrincipal[] => {
+  if (file === 'change-proposals.ts') return ownerSideChangeProposalUseCases.has(name) ? owner : proposeShopManagementKey;
+  if (file === 'change-proposal-groups.ts') return ownerSideChangeProposalGroupUseCases.has(name) ? owner : proposeShopManagementKey;
+  if (file === 'change-proposal-images.ts') return name === 'getChangeProposalImage' ? owner : proposeShopManagementKey;
+  if (file === 'change-proposal-files.ts') return owner;
+  if (file === 'product-download-files.ts') return directShopManagementKey;
   if (['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file)) return principalsForCapability(capability);
   if (file === 'activity-reports.ts') return reportApiKey;
   if (file === 'marketing-email.ts') {
@@ -581,7 +879,7 @@ const beforeForUseCase = (
   if (file === 'm2m-import.ts' || file === 'm2m-import-users.ts' || file === 'm2m-import-redirects.ts') {
     return capability === 'import:users-write' ? importUsersApiKey : importContentApiKey;
   }
-  if (file === 'provision-tenant.ts' || file === 'operator-tenant-readiness.ts') return operatorSecret;
+  if (file === 'provision-tenant.ts' || file === 'operator-tenant-readiness.ts' || file === 'operator-organizations.ts') return operatorSecret;
   if (file === 'create-tenant.ts') return allHumans;
   if (file === 'account-sessions.ts') return tenantActors;
   if (file === 'member-billing-orders.ts' || file === 'member-data-export.ts' || file === 'member-erasure-requests.ts' || file === 'member-profile.ts' || file === 'my-products.ts' || capability === 'invoice:member-read') return tenantActors;
@@ -604,6 +902,7 @@ const beforeForUseCase = (
   if (file === 'telemetry-store.ts') return name.endsWith('Hidden') || name === 'getTelemetryStore' ? staff : owner;
   if (file === 'meta-capi.ts') return name === 'listMetaCapiEvents' ? owner : tenantActors;
   if (file === 'tenant-team.ts') return owner;
+  if (file === 'organization-workspaces.ts' && name === 'unlinkWorkspaceFromOrganization') return owner;
   if (file === 'tenant-settings.ts' && name === 'getMemberSettings') return tenantActors;
   if (file === 'tenant-settings.ts') return name === 'getTenantSettings' ? staff : owner;
   if (file === 'shop-settings.ts') return name === 'getShopSettings' ? staff : owner;
@@ -638,10 +937,25 @@ const beforeForUseCase = (
 };
 
 const useCaseRows = (): PermissionRow[] =>
-  collectCtxUseCases().map(({ file, name, capability }) => {
+  collectCtxUseCases().map(({ file, name, capability, organizationContext, keyModes }): PermissionRow => {
+    if (keyModes !== undefined) {
+      const guarded = { direct: { capabilities: keyModes.direct }, propose: { capabilities: keyModes.propose } };
+      return keyModeRow(`${file}#${name}`, guarded, `${relative(appRoot, join(useCasesRoot, file))} key mode guard`);
+    }
+    if (organizationContext === true) {
+      const before = principalsForCapability(capability);
+      return {
+        subject: `${file}#${name}`,
+        capability,
+        before,
+        after: effectiveAfter(ORGANIZATION_PRINCIPALS, capability),
+        derivable: true,
+        evidence: `${relative(appRoot, join(useCasesRoot, file))} organization authorization call`,
+      };
+    }
     const before = beforeForUseCase(file, name, capability);
     const directory = ['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file);
-    const reachable = directory || before === reportApiKey || before === operatorSecret ? before : before === allHumans
+    const reachable = directory || before === reportApiKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey ? before : before === allHumans
       ? allHumans
       : before === platformOwner
         ? platformOwner
@@ -726,13 +1040,35 @@ export const collectPermissionInventory = (): PermissionInventory => ({
 const principals = (values: readonly InventoryPrincipal[]): string =>
   values.length === 0 ? 'none' : values.join(', ');
 
-const renderRows = (rows: readonly PermissionRow[]): string[] =>
+type PermissionLine = Omit<PermissionRow, 'modes'>;
+
+const tableModeOrder: readonly ShopManagementKeyMode[] = ['direct', 'propose'];
+
+const modeLines = ({ subject, derivable, modes }: PermissionRow): PermissionLine[] =>
+  modes === undefined
+    ? []
+    : tableModeOrder.map((mode) => ({
+      subject: `${subject}${KEY_MODE_SUBJECT_SUFFIX[mode]}`,
+      capability: modes[mode].capability,
+      before: modes[mode].before,
+      after: modes[mode].after,
+      derivable,
+      evidence: modes[mode].evidence,
+    }));
+
+const tableLines = (rows: readonly PermissionRow[]): PermissionLine[] =>
+  rows.flatMap((row) => row.modes === undefined ? [row] : modeLines(row));
+
+const renderRows = (rows: readonly PermissionLine[]): string[] =>
   rows.map((row) =>
     `| \`${row.subject}\` | ${row.capability ?? 'UNCLASSIFIED'} | ${principals(row.before)} | ${principals(row.after)} | ${row.derivable ? 'yes' : 'review'} | ${row.evidence} |`,
   );
 
 export const renderPermissionTable = (inventory: PermissionInventory): string => {
+  const routeLines = tableLines(inventory.routes);
+  const useCaseLines = tableLines(inventory.useCases);
   const changes = [...inventory.routes, ...inventory.useCases]
+    .flatMap((row): PermissionLine[] => [row, ...modeLines(row)])
     .filter((row) => row.derivable)
     .filter((row) => row.before.join(',') !== row.after.join(','));
   if (changes.length > 0) {
@@ -765,9 +1101,21 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     '`member:commerce:read` is the union capability for the member commerce card: member profile, order, and subscription data. Any future role split must grant it only when that role may read every included slice.',
     '',
+    'The `organization-owner` and `organization-admin` principals come from an organization membership read on each request, never from a workspace grant, and no workspace principal holds an `organization:*` capability. A non-member receives `not_found` for an organization ID. `GET /api/organizations` lists only the caller\'s own memberships and is classified under `tenant:list-own`; the operator organization routes are classified under `tenant:provision`, like operator workspace provisioning. `tenant:organization:unlink` is listed for `owner`, and the use-case and the repository additionally require that owner role to come from a direct workspace grant: an owner derived from the organization is refused. The same direct-grant requirement applies to `api-keys.ts#createTenantApiKey`, `tenant-team.ts#addTenantAdmin` and `tenant-team.ts#removeTenantAdmin`, whose results outlive the request; shop management keys stay open to a derived owner because the key issuer\'s grant is re-read on every request.',
+    '',
+    'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
+    '',
     `\`${SHOP_MANAGEMENT_KEY_PRINCIPAL}\` is the principal of every \`/api/m2m/shop\` route. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (\`core/domain/shop-management-key.ts\`) intersected with that owner's capabilities, re-read on every request.`,
     '',
-    `Closed capability count: ${CAPABILITIES.length}. Route rows: ${inventory.routes.length}. Exported \`Ctx\` use-case rows: ${inventory.useCases.length}.`,
+    `\`${SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL}\` is a shop management key created in propose mode. Its read scopes grant the same read capabilities, so it is listed on the \`GET /api/m2m/shop\` routes; its \`shop:catalog:write\` and \`shop:settings:write\` scopes grant only \`proposal:submit:catalog\` and \`proposal:submit:settings\`, each with \`proposal:asset:upload\`, instead of the live write capabilities, and \`shop:fulfilment:write\` and \`shop:integrations:write\` cannot be granted to it. It is therefore never listed with a live write such as \`product:write\` or \`tenant:settings:write\`. A propose-mode key that calls a catalogue, sales-link or settings write route reaches the route but never its live handler: the request becomes a stored change proposal (\`docs/change-proposals.md\`) that only the owner can approve, so these rows list only the direct-mode key, whose live handler runs. On the four \`/api/m2m/shop/image-assets\` routes and the five \`/api/m2m/shop/downloads\` routes it reaches the handler, and \`POST /api/m2m/shop/products/access\` and the three product file routes (\`POST /api/m2m/shop/products/downloads\` and its \`replace\` and \`remove\` routes) it reaches only as a proposal; each of these routes has one row per key mode, its subject ending in \`(direct-mode key)\` or \`(propose-mode key)\`, whose evidence names every capability that mode needs and what the request does. Only a propose-mode key succeeds on the \`/api/m2m/shop/proposals\` routes, which refuse a direct-mode key, and on \`POST /api/m2m/shop/products/access\`, whose direct-mode row lists no principal.`,
+    '',
+    '`change-proposals.ts#submitChangeProposal` and `change-proposal-groups.ts#submitGroupedChangeProposal` authorize `proposal:submit:catalog` with `product:read`, or `proposal:submit:settings` with `tenant:settings:read`, by the family of the proposed operation; the table lists the first. A propose-mode key\'s write scope therefore needs its read scope, which the key creation schema and a database check also enforce, so a refused or accepted proposal reveals nothing the key could not read. Every propose-mode key also holds `proposal:own:manage`, which reaches only the proposals that key made. The `/api/change-proposals` session routes need `proposal:read` or `proposal:decide`, held only by the owner, and their use-cases apply the owner-session guard of shop management key creation: they refuse an impersonating owner, a key and an unverified e-mail, and, like key creation, accept an owner derived from the organization. Approval runs the stored command with the session of the approving owner, never with the scopes of the proposing key. The four upload use-cases of `change-proposal-images.ts` authorize `proposal:asset:upload` with the submission capability of their family, `proposal:submit:catalog` for a product cover and `proposal:submit:settings` for a branding image; the table lists the first. They write only a private quarantined copy, which an owner approval publishes. `change-proposal-images.ts#getChangeProposalImage` needs `proposal:read` and applies the same owner-session guard, and so does `change-proposal-files.ts#getChangeProposalFileLink`, which answers a short-lived signed download of a file a pending proposal attaches.',
+    '',
+    'The staging use-cases of `key-download-files.ts` authorize through the same-file guard `stagingKey`, which accepts only a shop management key and refuses a session and an impersonation: a direct-mode key needs `product:write`, and a propose-mode key needs `proposal:asset:upload` with `proposal:submit:catalog`. The table lists each mode in its own row. `key-download-files.ts#copyKeyDownloadFile` also needs `product:read` in both modes. The attach and removal use-cases of `product-download-files.ts` need `product:write`; they are reached through the direct-mode shop routes and through a `download.add`, `download.replace` or `download.remove` proposal, which runs them in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner. Their rows list the shop management key, the only caller that reaches them from a route; the owner session of an approval passes the same `product:write` guard. The attach refuses a caller that is not a shop management key unless the calling code names the key that staged the file, which only those two runs of a proposal do, naming the key that made it; a removal of a proposal removes only a ready file.',
+    '',
+    'The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.',
+    '',
+    `Closed capability count: ${CAPABILITIES.length}. Route rows: ${routeLines.length}. Exported \`Ctx\` use-case rows: ${useCaseLines.length}.`,
     '',
     '## Human-readable diff',
     '',
@@ -777,13 +1125,13 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     '| Route | Required capability | BEFORE | AFTER | Machine-equivalent | Evidence |',
     '|---|---|---|---|---|---|',
-    ...renderRows(inventory.routes),
+    ...renderRows(routeLines),
     '',
     '## Use-cases',
     '',
     '| Use-case | Required capability | BEFORE | AFTER | Machine-equivalent | Evidence |',
     '|---|---|---|---|---|---|',
-    ...renderRows(inventory.useCases),
+    ...renderRows(useCaseLines),
     '',
     '## Authorization source evidence',
     '',

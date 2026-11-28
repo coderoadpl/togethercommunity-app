@@ -8,6 +8,8 @@ import { COUPON_CODE_MAX_LENGTH } from './coupon.js';
 import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.js';
 import { cartLinesSchema } from './checkout-cart.js';
 import { checkoutReturnUrlSchema } from './checkout-return.js';
+import { checkoutPersonalizationsSchema } from './personalization.js';
+import { integrationNotConfigured, type AppError } from './errors.js';
 
 export const checkoutSessionStatusInputSchema = z.object({
   session_id: z.string().regex(/^cs_(live|test)_[A-Za-z0-9]{1,200}$/),
@@ -31,6 +33,8 @@ export const checkoutSessionInputSchema = z.object({
   clientReference: clientReferenceSchema.optional(),
   returnUrl: checkoutReturnUrlSchema.optional(),
   cancelUrl: checkoutReturnUrlSchema.optional(),
+  personalizations: checkoutPersonalizationsSchema.optional(),
+  termsOnPage: z.literal(true).optional(),
 });
 
 export type CheckoutSessionInput = z.input<typeof checkoutSessionInputSchema>;
@@ -41,6 +45,8 @@ export const checkoutCartInputSchema = checkoutSessionInputSchema.omit({
   salesLinkId: true,
   salesLinkSlug: true,
   variantSelections: true,
+  personalizations: true,
+  termsOnPage: true,
 }).extend({ lines: cartLinesSchema }).strict();
 
 export type CheckoutCartInput = z.input<typeof checkoutCartInputSchema>;
@@ -60,7 +66,7 @@ export type CheckoutConsentCapture = {
 
 const stripeNullableText = z.string().nullable().optional().transform((value) => value ?? null);
 
-const stripeShippingDetailsSchema = z.object({
+const stripeShippingLocationSchema = z.object({
   name: stripeNullableText,
   address: z.object({
     line1: stripeNullableText,
@@ -72,43 +78,61 @@ const stripeShippingDetailsSchema = z.object({
   }),
 }).nullable().optional();
 
-const stripeCollectedInformationSchema = z.object({
-  shipping_details: stripeShippingDetailsSchema,
-}).nullable().optional();
-
 const stripeShippingCostSchema = z.object({ amount_total: z.number().int() }).nullable().optional();
 
-export const stripeCheckoutShippingSchema = z.object({
-  collected_information: stripeCollectedInformationSchema,
-  shipping_details: stripeShippingDetailsSchema,
-  customer_details: z.object({ phone: stripeNullableText }).nullable().optional(),
-  shipping_cost: stripeShippingCostSchema,
-});
+const stripeTotalDetailsSchema = z.object({
+  amount_discount: z.number().int().nullable().optional(),
+  amount_shipping: z.number().int().nullable().optional(),
+}).nullable().optional();
+
+const parsedOrNull = <S extends z.ZodTypeAny>(schema: S, value: unknown): NonNullable<z.output<S>> | null => {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data ?? null : null;
+};
+
+const stripeSessionFieldsSchema = z.record(z.unknown());
+const stripeCollectedInformationSchema = z.object({ shipping_details: z.unknown() });
+const stripePhoneSchema = z.object({ phone: stripeNullableText });
+const stripeShippingAmountSchema = z.object({ amount_shipping: z.number().int().nullable().optional() });
 
 /**
- * Stripe API versions before 2025-03-31.basil put the delivery address in the
- * session's top-level `shipping_details`; tenant webhook endpoints are not
- * pinned to an API version, so both locations have to be read.
+ * Tenant webhook endpoints registered before endpoints were pinned to the
+ * library's API version follow the account default, so a Checkout Session can
+ * carry its delivery in any of three places:
+ * `collected_information.shipping_details` (2025-03-31.basil and later),
+ * `shipping_details` (2022-08-01 to basil) or `shipping` (before 2022-08-01).
+ * `shipping_cost` replaced the `shipping_rate` id in 2022-08-01;
+ * `total_details.amount_shipping` is present in every version and stands in for
+ * it once a delivery address was collected. The location, the phone and each
+ * cost field are parsed on their own so one unexpected shape cannot drop the
+ * others.
  */
-export const collectedShippingFromStripe = (
-  session: {
-    collected_information?: z.output<typeof stripeCollectedInformationSchema>;
-    shipping_details?: z.output<typeof stripeShippingDetailsSchema>;
-  },
-  phone: string | null,
-): CollectedShipping | null => {
-  const details = session.collected_information?.shipping_details ?? session.shipping_details ?? null;
-  return details === null ? null : {
-    name: details.name,
-    phone,
-    address: {
-      line1: details.address.line1,
-      line2: details.address.line2,
-      postalCode: details.address.postal_code,
-      city: details.address.city,
-      country: details.address.country,
-      state: details.address.state,
+export const checkoutShippingFromStripe = (
+  session: unknown,
+): { shipping: CollectedShipping | null; shippingCostCents: number | null } => {
+  const fields = parsedOrNull(stripeSessionFieldsSchema, session) ?? {};
+  const location = [
+    parsedOrNull(stripeCollectedInformationSchema, fields['collected_information'])?.shipping_details,
+    fields['shipping_details'],
+    fields['shipping'],
+  ].map((raw) => ({ raw, details: parsedOrNull(stripeShippingLocationSchema, raw) })).find((candidate) => candidate.details !== null);
+  const shippingCostCents = parsedOrNull(stripeShippingCostSchema, fields['shipping_cost'])?.amount_total ?? null;
+  if (location === undefined || location.details === null) return { shipping: null, shippingCostCents };
+  const details = location.details;
+  return {
+    shipping: {
+      name: details.name,
+      phone: parsedOrNull(stripePhoneSchema, fields['customer_details'])?.phone ?? parsedOrNull(stripePhoneSchema, location.raw)?.phone ?? null,
+      address: {
+        line1: details.address.line1,
+        line2: details.address.line2,
+        postalCode: details.address.postal_code,
+        city: details.address.city,
+        country: details.address.country,
+        state: details.address.state,
+      },
     },
+    shippingCostCents: shippingCostCents ?? parsedOrNull(stripeShippingAmountSchema, fields['total_details'])?.amount_shipping ?? null,
   };
 };
 
@@ -119,11 +143,12 @@ export const stripeWebhookPayloadSchema = z.object({
   data: z.object({
     object: z.object({
       id: z.string().min(1),
+      collected_information: z.unknown().optional(),
+      shipping_details: z.unknown().optional(),
+      shipping: z.unknown().optional(),
+      shipping_cost: z.unknown().optional(),
       customer_email: z.string().email().nullable().optional(),
       customer_details: z.object({ email: z.string().email().nullable(), phone: stripeNullableText }).nullable().optional(),
-      collected_information: stripeCollectedInformationSchema,
-      shipping_details: stripeShippingDetailsSchema,
-      shipping_cost: stripeShippingCostSchema,
       metadata: z.record(z.string()).nullable().optional(),
       subscription: z.string().nullable().optional(),
       invoice: z.string().nullable().optional(),
@@ -134,10 +159,7 @@ export const stripeWebhookPayloadSchema = z.object({
       amount_refunded: z.number().int().nullable().optional(),
       refunded: z.boolean().nullable().optional(),
       payment_status: z.enum(['paid', 'unpaid', 'no_payment_required']).nullable().optional(),
-      total_details: z
-        .object({ amount_discount: z.number().int().nullable().optional() })
-        .nullable()
-        .optional(),
+      total_details: stripeTotalDetailsSchema,
       currency: z.string().nullable().optional(),
       period_end: z.number().nullable().optional(),
       cancel_at_period_end: z.boolean().optional(),
@@ -246,6 +268,26 @@ export const stripeCancelErrorSchema = z.object({
   statusCode: z.number().optional(),
   message: z.string().optional(),
 });
+
+export const stripeRequestErrorSchema = z.object({
+  rawType: z.string(),
+  param: z.string().optional(),
+  message: z.string(),
+});
+
+const STRIPE_TERMS_URL_MISSING = 'stripe_terms_url_missing';
+export const CHECKOUT_TERMS_PARAM = 'terms';
+export const CHECKOUT_TERMS_ON_PAGE = 'page';
+
+const stripeTermsUrlMissingDetailsSchema = z.object({ paymentRefusal: z.literal(STRIPE_TERMS_URL_MISSING) });
+
+export const stripeTermsUrlMissing = (): AppError => integrationNotConfigured(
+  'Stripe needs a terms of service URL in its Dashboard public details before it can collect the terms',
+  { paymentRefusal: STRIPE_TERMS_URL_MISSING },
+);
+
+export const isStripeTermsUrlMissing = (error: Pick<AppError, 'code' | 'details'>): boolean =>
+  error.code === 'integration_not_configured' && stripeTermsUrlMissingDetailsSchema.safeParse(error.details).success;
 
 export type ProcessedPaymentEvent = {
   id: string;

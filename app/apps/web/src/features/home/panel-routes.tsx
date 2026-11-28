@@ -17,6 +17,7 @@ import { ReportsPanel } from './reports/ReportsPanel.js';
 import { ProductCreatePage } from './products/ProductCreatePage.js';
 import { ProductEditorPage } from './products/ProductEditorPage.js';
 import { ProductsPanel } from './products/ProductsPanel.js';
+import { ProposalsPanel } from './proposals/ProposalsPanel.js';
 import { RedirectsPanel } from './settings/RedirectsPanel.js';
 import { SettingsPanel } from './settings/SettingsPanel.js';
 import { SalesPanel } from './sales/SalesPanel.js';
@@ -34,6 +35,7 @@ import { EventCreatePage, EventEditPage } from './spaces/EventEditPage.js';
 
 export const PanelProductsRoute = () => <ProductsPanel />;
 export const PanelProductCreateRoute = () => <ProductCreatePage />;
+export const PanelProposalsRoute = () => <ProposalsPanel />;
 
 export const PanelProductDetailRoute = () => {
   const t = useTranslations();
@@ -175,6 +177,7 @@ export const PanelMarketingSettingsRedirectRoute = () => (
 );
 
 export const PanelSalesRoute = () => <SalesPanel />;
+export { validateOrdersSearch } from './sales/order-filters.js';
 export const PanelOrderVerificationRoute = () => {
   const params = useParams({ strict: false });
   return <OrderVerificationPage reference={params.token ?? ''} />;

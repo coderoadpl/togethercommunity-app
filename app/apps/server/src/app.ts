@@ -21,6 +21,7 @@ import {
   PUBLIC_ROUTE_MANIFEST,
 } from './public-route-manifest.js';
 import { marketingSignupCorsMiddleware } from './marketing-signup-routes.js';
+import { memberDownloadNavigation } from './member-download-navigation.js';
 import { registerPublicRoutes } from './public-app.js';
 import { signInTimingMiddleware } from './sign-in-timing.js';
 import { publicRateLimitMiddleware } from './public-rate-limit.js';
@@ -94,6 +95,7 @@ export const buildApp = (deps: AppDeps) => {
       },
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, next);
+    if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');
     let policy = c.res.headers.get('content-security-policy');
     if (policy === null) return;
@@ -142,10 +144,13 @@ export const buildApp = (deps: AppDeps) => {
     }
     await next();
   });
+  app.use(API_PATHS.memberProductDownload, memberDownloadNavigation);
   app.use('/api/*', requestOriginGuard(deps));
   app.use(API_PATHS.operatorTenantProvision, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.operatorTenantReadiness, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.secretFingerprints, secretFingerprintsGuard(deps));
+  app.use(API_PATHS.operatorOrganizationCreate, operatorTenantSecretGuard(deps.operatorSecret));
+  app.use(API_PATHS.operatorOrganizationLimits, operatorTenantSecretGuard(deps.operatorSecret));
   app.use('*', impersonationGuard(deps));
   app.onError((error) => {
     if (error instanceof HTTPException) return error.getResponse();

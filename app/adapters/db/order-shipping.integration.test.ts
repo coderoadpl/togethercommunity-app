@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, orderLineSchema, orderSchema, type Identity, type OrderShipping } from '#core/domain/index.js';
 import { exportOrders } from '#core/server/index.js';
+import { writeSettings } from '#core/server/testing/tenant-settings-fake.js';
 
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createMemberErasureRepository, createOrderRepository, createTenantRepository } from './repositories.js';
@@ -40,10 +41,26 @@ afterAll(async () => { await database?.close(); });
 describe('order shipping persistence', () => {
   it('round-trips the checkout shipping snapshot within its workspace', async () => {
     const snapshots = createCheckoutSnapshotRepository(database.db);
-    const snapshotShipping = { rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: shipping.pickupPoint, allowedCountries: ['PL'] };
+    const snapshotShipping = { rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: shipping.pickupPoint, allowedCountries: ['PL'], phone: '+48500000000' };
     await snapshots.create('workspace', { id: 'snapshot-shipping', tenantId: 'workspace', salesLinkId: null, lines: [productLine, shippingLine], shipping: snapshotShipping, currency: 'PLN', createdAt: now });
     expect(await snapshots.findById('workspace', 'snapshot-shipping')).toMatchObject({ lines: [productLine, shippingLine], shipping: snapshotShipping });
     expect(await snapshots.findById('other', 'snapshot-shipping')).toBeNull();
+  });
+
+  it('round-trips a pickup point with ordinary non-ASCII text and refuses the text the lookup guard keeps out', async () => {
+    const snapshots = createCheckoutSnapshotRepository(database.db);
+    const snapshotShipping = (pickupPointName: string) => ({
+      rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const,
+      pickupPoint: { provider: 'inpost' as const, code: 'WAW01M', name: pickupPointName, address: 'Straße 5, 00-001 Zürich', verified: false as const },
+      allowedCountries: ['PL'],
+    });
+    const snapshot = (id: string, pickupPointName: string) => ({
+      id, tenantId: 'workspace', salesLinkId: null, lines: [productLine, shippingLine], shipping: snapshotShipping(pickupPointName), currency: 'PLN', createdAt: now,
+    });
+    await snapshots.create('workspace', snapshot('snapshot-non-ascii', 'By the café 📦'));
+    expect((await snapshots.findById('workspace', 'snapshot-non-ascii'))?.shipping).toEqual(snapshotShipping('By the café 📦'));
+    await expect(snapshots.create('workspace', snapshot('snapshot-nul', `Kiosk${String.fromCharCode(0)}`))).rejects.toMatchObject({ cause: { code: '22P05' } });
+    await expect(snapshots.create('workspace', snapshot('snapshot-surrogate', `Kiosk ${String.fromCharCode(0xd800)}`))).rejects.toMatchObject({ cause: { code: '22P02' } });
   });
 
   it('stores the delivery data and fulfilment status on paid orders and filters orders to pack', async () => {
@@ -92,7 +109,7 @@ describe('order shipping persistence', () => {
     expect(current).toMatchObject({ shippingRates: [], inpostGeowidgetToken: null });
     if (current === null) return;
     const rates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: 'inpost_locker' as const, active: true, deliveryEstimateDays: { min: 1, max: 2 } }];
-    await tenantRepository.updateSettings('workspace', { ...current, shippingRates: rates, inpostGeowidgetToken: 'public-map-token' });
+    await writeSettings(tenantRepository, 'workspace', { shippingRates: rates, inpostGeowidgetToken: 'public-map-token' });
     expect(await tenantRepository.findSettings('workspace')).toMatchObject({ shippingRates: rates, inpostGeowidgetToken: 'public-map-token' });
     expect(await tenantRepository.findSettings('other')).toMatchObject({ shippingRates: [], inpostGeowidgetToken: null });
   });

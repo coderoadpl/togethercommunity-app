@@ -1,5 +1,13 @@
 {
   "calls": {
+    "getChangeProposalSummary:[]": {
+      "ok": true,
+      "value": {
+        "hasProposals": false,
+        "pending": 0,
+        "pendingGroups": 0
+      }
+    },
     "getMarketingCampaign:[\"campaign-list-audience\"]": {
       "ok": true,
       "value": {
@@ -267,8 +275,10 @@
             "deliveryMethod": "pickup",
             "description": "",
             "id": "product-studio-course-101",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 19900,
             "published": true,
             "salesChannel": "any",
@@ -292,8 +302,10 @@
             "deliveryMethod": "pickup",
             "description": "",
             "id": "product-studio-workshop",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 49900,
             "published": false,
             "salesChannel": "any",
@@ -322,8 +334,10 @@
             "deliveryMethod": "pickup",
             "description": "Full access to every module in JavaScript from Scratch.",
             "id": "product-js-full",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 39900,
             "published": true,
             "salesChannel": "any",
@@ -352,8 +366,10 @@
             "deliveryMethod": "pickup",
             "description": "Full access to React in Practice.",
             "id": "product-react-full",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 49900,
             "published": true,
             "salesChannel": "any",
@@ -385,8 +401,10 @@
             "deliveryMethod": "pickup",
             "description": "Access to the DOM module of the JavaScript course.",
             "id": "product-js-dom-module",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 9900,
             "published": true,
             "salesChannel": "any",
@@ -429,8 +447,10 @@
             "deliveryMethod": "pickup",
             "description": "Free sample lessons from every module in both courses, plus the video demo.",
             "id": "product-free-preview",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 0,
             "published": true,
             "salesChannel": "any",
@@ -463,8 +483,10 @@
             "deliveryMethod": "pickup",
             "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
             "id": "product-club",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 4900,
             "published": true,
             "salesChannel": "any",
@@ -488,8 +510,10 @@
             "deliveryMethod": "pickup",
             "description": "Exercises and checklists for independent practice after purchase.",
             "id": "product-download-workbook",
+            "images": [],
             "legacyId": null,
             "parcelTemplate": "medium",
+            "personalization": null,
             "priceCents": 7900,
             "published": true,
             "salesChannel": "any",
@@ -620,7 +644,10 @@
             "deliveryMethod": "pickup",
             "description": "",
             "id": "product-studio-course-101",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 19900,
             "prices": [
               {
@@ -633,6 +660,7 @@
             ],
             "slug": "course-together-101",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false
@@ -650,7 +678,10 @@
             "deliveryMethod": "pickup",
             "description": "Full access to every module in JavaScript from Scratch.",
             "id": "product-js-full",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 39900,
             "prices": [
               {
@@ -663,6 +694,7 @@
             ],
             "slug": "js-full",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false
@@ -680,7 +712,10 @@
             "deliveryMethod": "pickup",
             "description": "Full access to React in Practice.",
             "id": "product-react-full",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 49900,
             "prices": [
               {
@@ -693,6 +728,7 @@
             ],
             "slug": "react-full",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false
@@ -710,7 +746,10 @@
             "deliveryMethod": "pickup",
             "description": "Access to the DOM module of the JavaScript course.",
             "id": "product-js-dom-module",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 9900,
             "prices": [
               {
@@ -723,6 +762,7 @@
             ],
             "slug": "js-dom-module",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false
@@ -740,7 +780,10 @@
             "deliveryMethod": "pickup",
             "description": "Free sample lessons from every module in both courses, plus the video demo.",
             "id": "product-free-preview",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 0,
             "prices": [
               {
@@ -753,6 +796,7 @@
             ],
             "slug": "free-preview",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false
@@ -770,7 +814,10 @@
             "deliveryMethod": "pickup",
             "description": "Club membership includes access to the JavaScript and React courses while your subscription is active.",
             "id": "product-club",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 4900,
             "prices": [
               {
@@ -790,6 +837,7 @@
             ],
             "slug": "club",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false
@@ -807,7 +855,10 @@
             "deliveryMethod": "pickup",
             "description": "Exercises and checklists for independent practice after purchase.",
             "id": "product-download-workbook",
+            "images": [],
             "marketingConsents": [],
+            "maxQuantity": 1,
+            "personalization": null,
             "priceCents": 7900,
             "prices": [
               {
@@ -820,6 +871,7 @@
             ],
             "slug": "download-workbook",
             "stock": {
+              "available": null,
               "low": false,
               "soldOut": false,
               "tracked": false

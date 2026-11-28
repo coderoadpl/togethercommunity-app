@@ -86,7 +86,7 @@ import {
   createTenantSecretScan,
   createUserDisplayReader,
 } from './repositories.js';
-import { tenantDomainEvents } from './schema.js';
+import { providerCustomerOwners, tenantDomainEvents } from './schema.js';
 import { appendGrantMemberEvent, createMemberEventRepository } from './member-events.js';
 import { createImportAuditEventRepository } from './import-audit-events.js';
 import {
@@ -97,6 +97,7 @@ import {
 import { createInvoiceRepository } from './invoice-repositories.js';
 import { createAutoInvoiceJobRepository } from './auto-invoice-jobs.js';
 import { recordFulfilledCheckoutConsents } from '#core/server/usecases/fulfilled-checkout-consents.js';
+import { writeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { createConsentDefinitionRepository, createMarketingConsentRepository, createConsentConfirmationTokenRepository } from './marketing-repositories.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
@@ -352,6 +353,46 @@ describe('product repository', () => {
     }))).resolves.toBe('slug_taken');
   });
 
+  it('stores the ordered gallery, defaults it to empty, and keeps the order through updates', async () => {
+    const repo = createProductRepository(db);
+    const gallery = [
+      { url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000002.webp', alt: 'Back view' },
+      { url: 'https://cdn.example.test/front.jpg', alt: '' },
+    ];
+    await repo.create(GLOBEX, product({ id: 'prod-globex-gallery', tenantId: GLOBEX, images: gallery }));
+    await db.insert(products).values({
+      id: 'prod-globex-gallery-default', tenantId: GLOBEX, slug: 'prod-globex-gallery-default', title: 'Raw insert', description: '',
+      priceCents: 100, currency: 'PLN', createdAt: NOW,
+    });
+    expect(await repo.findById(GLOBEX, 'prod-globex-gallery')).toMatchObject({ images: gallery });
+    expect(await repo.findById(GLOBEX, 'prod-globex-gallery-default')).toMatchObject({ images: [] });
+
+    const stored = await repo.findById(GLOBEX, 'prod-globex-gallery');
+    if (stored === null) throw new Error('Gallery product missing');
+    const version = {
+      id: 'version-gallery', entityKind: 'product' as const, entityId: stored.id, schemaVersion: 12,
+      payload: stored, createdAt: NOW, createdBy: null,
+    };
+    const reordered = [...gallery].reverse();
+    expect(await repo.update(GLOBEX, { ...stored, images: reordered }, version)).toMatchObject({ images: reordered });
+    expect(await repo.findById(GLOBEX, 'prod-globex-gallery')).toMatchObject({ images: reordered });
+    const withoutGallery = { ...stored, title: 'Renamed' };
+    delete withoutGallery.images;
+    expect(await repo.update(GLOBEX, withoutGallery, { ...version, id: 'version-gallery-keep' }))
+      .toMatchObject({ title: 'Renamed', images: reordered });
+    expect(await repo.update(GLOBEX, { ...stored, images: [] }, { ...version, id: 'version-gallery-2' })).toMatchObject({ images: [] });
+    expect(await repo.findById(ACME, 'prod-globex-gallery')).toBeNull();
+  });
+
+  it('writes only the checkout consents and keeps the stored access list when the access list is left out', async () => {
+    const repo = createProductRepository(db);
+    await repo.create(GLOBEX, product({ id: 'prod-globex-consents', tenantId: GLOBEX, slug: 'prod-globex-consents' }));
+    await db.update(products).set({ accessItems: [{ level: 'course', courseId: 'course-kept' }] })
+      .where(and(eq(products.tenantId, GLOBEX), eq(products.id, 'prod-globex-consents')));
+    expect(await repo.updateAccessItems(GLOBEX, 'prod-globex-consents', null, undefined, ['consent-kept']))
+      .toMatchObject({ accessItems: [{ level: 'course', courseId: 'course-kept' }], checkoutConsentDefinitionIds: ['consent-kept'] });
+  });
+
   it('stores the sales channel, defaults it to any, and returns it on every product read', async () => {
     const repo = createProductRepository(db);
     await repo.create(GLOBEX, product({ id: 'prod-globex-link-only', tenantId: GLOBEX, salesChannel: 'sales_links_only' }));
@@ -386,6 +427,23 @@ describe('product repository', () => {
       id: 'prod-globex-bad-channel', tenantId: GLOBEX, slug: 'prod-globex-bad-channel', title: 'Bad channel', description: '',
       priceCents: 100, currency: 'PLN', createdAt: NOW, salesChannel: sql`'catalogue'`,
     })).rejects.toThrow();
+  });
+  it('round-trips the responsible person and reads stored safety information without it as a manufacturer in the EU', async () => {
+    const repo = createProductRepository(db);
+    const manufacturer = { manufacturerName: 'Example Lamp Works', manufacturerAddress: '1 Example Road, Example City', manufacturerEmail: 'safety@example.test', modelIdentifier: 'LAMP-2' };
+    const responsiblePerson = { responsiblePersonName: 'Example EU Representative', responsiblePersonAddress: 'Example Street 1, 00-001 Warsaw', responsiblePersonEmail: 'eu-rep@example.test' };
+    await repo.create(GLOBEX, product({
+      id: 'prod-globex-outside-eu', tenantId: GLOBEX, type: 'physical',
+      compliance: { ...manufacturer, ...responsiblePerson, manufacturerOutsideEu: true, safetyWarnings: '' },
+    }));
+    await db.insert(products).values({
+      id: 'prod-globex-legacy-compliance', tenantId: GLOBEX, slug: 'prod-globex-legacy-compliance', title: 'Stored before', description: '',
+      priceCents: 100, currency: 'PLN', createdAt: NOW, compliance: sql`${JSON.stringify({ ...manufacturer, safetyWarnings: '' })}::jsonb`,
+    });
+    expect((await repo.findById(GLOBEX, 'prod-globex-outside-eu'))?.compliance)
+      .toEqual({ ...manufacturer, ...responsiblePerson, manufacturerOutsideEu: true, safetyWarnings: '' });
+    expect((await repo.findById(GLOBEX, 'prod-globex-legacy-compliance'))?.compliance)
+      .toEqual({ ...manufacturer, manufacturerOutsideEu: false, safetyWarnings: '' });
   });
 });
 
@@ -562,7 +620,7 @@ describe('member event repository', () => {
       createdAt: NOW,
     });
     const progress = createMemberCourseProgressRepository(db);
-    const row = await progress.findOrCreate(ACME, {
+    const row = await progress.setLastViewed(ACME, {
       id: 'progress-member-events',
       memberId: 'mem-acme',
       courseId: 'course-member-events',
@@ -625,6 +683,64 @@ describe('member event repository', () => {
       'member-event-open-type',
       'member-event-invalid-payload',
     ]));
+  });
+});
+
+describe('member course progress repository', () => {
+  const courseRow = (id: string): Course => ({
+    id, tenantId: ACME, name: id, description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false, legacyId: null, createdAt: NOW,
+  });
+  const seed = async () => {
+    await createCourseRepository(db).create(ACME, courseRow('course-progress-a'));
+    await createCourseRepository(db).create(ACME, courseRow('course-progress-b'));
+    await createCourseRepository(db).create(ACME, courseRow('course-progress-c'));
+    await db.insert(memberCourseProgress).values([
+      { id: 'progress-a', tenantId: ACME, memberId: 'mem-acme', courseId: 'course-progress-a', completedLessonIds: ['lesson-shared', 'lesson-kept'], updatedAt: PAST },
+      { id: 'progress-b', tenantId: ACME, memberId: 'mem-acme', courseId: 'course-progress-b', completedLessonIds: ['lesson-shared'], updatedAt: PAST },
+      { id: 'progress-c', tenantId: ACME, memberId: 'mem-acme', courseId: 'course-progress-c', completedLessonIds: ['lesson-shared'], updatedAt: PAST },
+    ]);
+  };
+  const completions = async () => Object.fromEntries((await db
+    .select({ id: memberCourseProgress.id, completedLessonIds: memberCourseProgress.completedLessonIds })
+    .from(memberCourseProgress)
+    .where(inArray(memberCourseProgress.id, ['progress-a', 'progress-b', 'progress-c'])))
+    .map((row) => [row.id, row.completedLessonIds]));
+
+  afterEach(async () => {
+    await db.execute(sql`drop trigger if exists fail_progress_b on member_course_progress`);
+    await db.execute(sql`drop function if exists fail_progress_b()`);
+    await db.delete(memberCourseProgress).where(inArray(memberCourseProgress.id, ['progress-a', 'progress-b', 'progress-c']));
+    await db.delete(courses).where(inArray(courses.id, ['course-progress-a', 'course-progress-b', 'course-progress-c']));
+  });
+
+  it('removes a completed lesson from every named course row of the member and leaves the others', async () => {
+    await seed();
+    const saved = await createMemberCourseProgressRepository(db).removeCompletedLesson(ACME, {
+      memberId: 'mem-acme', courseIds: ['course-progress-b', 'course-progress-a', 'course-missing'], lessonId: 'lesson-shared', now: NOW,
+    });
+    expect(saved.map((row) => [row.courseId, row.completedLessonIds, row.updatedAt])).toEqual([
+      ['course-progress-a', ['lesson-kept'], NOW],
+      ['course-progress-b', [], NOW],
+    ]);
+    expect(await createMemberCourseProgressRepository(db).removeCompletedLesson(GLOBEX, {
+      memberId: 'mem-acme', courseIds: ['course-progress-c'], lessonId: 'lesson-shared', now: NOW,
+    })).toEqual([]);
+    expect(await completions()).toEqual({ 'progress-a': ['lesson-kept'], 'progress-b': [], 'progress-c': ['lesson-shared'] });
+  });
+
+  it('keeps every row completed when one of the removals fails', async () => {
+    await seed();
+    await db.execute(sql`create function fail_progress_b() returns trigger language plpgsql as $body$
+      begin raise exception 'progress write refused'; end $body$`);
+    await db.execute(sql`create trigger fail_progress_b before update on member_course_progress
+      for each row when (new.id = 'progress-b') execute function fail_progress_b()`);
+
+    await expect(createMemberCourseProgressRepository(db).removeCompletedLesson(ACME, {
+      memberId: 'mem-acme', courseIds: ['course-progress-a', 'course-progress-b'], lessonId: 'lesson-shared', now: NOW,
+    })).rejects.toThrow();
+    expect(await completions()).toEqual({
+      'progress-a': ['lesson-shared', 'lesson-kept'], 'progress-b': ['lesson-shared'], 'progress-c': ['lesson-shared'],
+    });
   });
 });
 
@@ -1297,11 +1413,11 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       analyticsTagId: 'G-ABCDEF', analyticsMetaPixelId: '12345678', analyticsConsentCookieName: 'consent',
       analyticsConsentCookieValue: 'analytics:true', analyticsLoadWithoutConsent: true,
     };
-    const updated = await repo.updateSettings(ACME, { ...current, ...configured });
+    const updated = await writeSettings(repo, ACME, configured);
     expect(updated).toMatchObject(configured);
     expect(await repo.findSettings(ACME)).toMatchObject(configured);
     expect(await repo.findSettings(GLOBEX)).toMatchObject(disabled);
-    expect(await repo.updateSettings(ACME, { ...updated, ...disabled })).toMatchObject(disabled);
+    expect(await writeSettings(repo, ACME, disabled)).toMatchObject(disabled);
     expect(await repo.findSettings(ACME)).toMatchObject(disabled);
   });
 
@@ -1340,7 +1456,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       { requireEmpty: true },
     )).toBeNull();
     expect(await repo.findById('tenant-bootstrap-rejected')).toBeNull();
-    const updated = await repo.updateSettings(ACME, {
+    const updated = await writeSettings(repo, ACME, {
       name: 'Acme Academy',
       socialLinks: [{ label: 'YouTube', url: 'https://youtube.com/@acme' }],
       signInNotice: { enabled: true, text: 'Welcome back.\nUse your email.' },
@@ -1393,7 +1509,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.findSettings(ACME)).toMatchObject({ accentColor: '#F5C842', accentLight: '#786000' });
     expect(await repo.findSettings(GLOBEX)).toMatchObject({ accentLight: null });
     expect((await repo.findById(ACME))?.contentVersion).toBe((previousVersion ?? 0) + 1);
-    await repo.updateSettings(ACME, { ...updated, accentLight: null });
+    await writeSettings(repo, ACME, { accentLight: null });
     expect(await repo.findSettings(ACME)).toMatchObject({ accentColor: '#F5C842', accentLight: null });
   });
 
@@ -1970,6 +2086,14 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
         termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy',
       });
       const transaction = createPaymentTransactionPort(db);
+      const captures = createCheckoutConsentCaptureRepository(db);
+      await captures.create(ACME, {
+        id: eventId, createdAt: NOW,
+        capture: {
+          termsAccepted: true, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
+          collectedAt: NOW, confirmationBaseUrl: 'https://acme.example/marketing/confirm',
+        },
+      });
       let sequence = 0;
       const deliver = async (fail: boolean) => {
         const claimed = await paymentEvents.claim(ACME, event, lease);
@@ -1993,13 +2117,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
             tenants: { ...createTenantRepository(db), findSettings: async () => settings },
             ids: { nextId: () => `${eventId}-${++sequence}` }, clock: { nowIso: () => NOW },
             marketing: { definitions },
-            checkoutConsentCaptures: {
-              create: async () => undefined,
-              findById: async () => ({
-                termsAccepted: true, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
-                collectedAt: NOW, confirmationBaseUrl: 'https://acme.example/marketing/confirm',
-              }),
-            },
+            checkoutConsentCaptures: captures,
           }, {
             ...repositories,
             emailOutbox: {
@@ -2035,6 +2153,61 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       expect(await db.select().from(emailOutbox).where(and(eq(emailOutbox.tenantId, ACME), eq(emailOutbox.to, email)))).toHaveLength(1);
     },
   );
+
+  it('records the consents of a capture written earlier in the same payment transaction although the pool cannot see it yet', async () => {
+    const sessionId = 'cs-stripe-terms-capture';
+    const captureId = `stripe:${sessionId}`;
+    const email = 'stripe-terms@example.test';
+    const definitions = createConsentDefinitionRepository(db);
+    const definitionId = 'definition-stripe-terms';
+    const documentRef = { mode: 'url' as const, url: 'https://acme.example/privacy' };
+    await definitions.create(ACME, {
+      id: definitionId, tenantId: ACME, key: 'stripe-terms', kind: 'optional_marketing',
+      channel: 'email', doubleOptIn: true, documentRef, status: 'active', createdAt: NOW, updatedAt: NOW,
+    }, {
+      id: `${definitionId}-v1`, tenantId: ACME, definitionId, version: 1,
+      label: 'News', documentVersionRef: documentRef, createdAt: NOW, createdBy: null,
+    });
+    const tenant = await createTenantRepository(db).findById(ACME);
+    if (tenant === null) throw new Error('Missing test tenant');
+    const paidOrder = order({ id: 'order-stripe-terms-capture', tenantId: ACME, memberId: 'mem-acme', productId: 'prod-acme' });
+    const poolCaptures = createCheckoutConsentCaptureRepository(db);
+    let sequence = 0;
+    const result = await createPaymentTransactionPort(db).run(async (repositories) => {
+      await repositories.orders.create(ACME, paidOrder);
+      await repositories.checkoutConsentCaptures?.create(ACME, {
+        id: captureId, createdAt: NOW,
+        capture: {
+          termsAccepted: true, termsUrl: 'https://acme.example/terms-at-stripe', privacyUrl: 'https://acme.example/privacy-at-stripe',
+          selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
+          collectedAt: NOW, confirmationBaseUrl: 'https://acme.example/marketing/confirm',
+        },
+      });
+      expect(await poolCaptures.findById(ACME, captureId)).toBeNull();
+      return repositories.consentTransaction.run((nested) => recordFulfilledCheckoutConsents(tenant, {
+        id: `evt-${sessionId}`, type: 'checkout.session.completed', objectId: sessionId,
+        checkoutSession: {
+          email, subscriptionId: null, paymentIntentId: null,
+          metadata: {
+            tenantId: ACME, productId: paidOrder.productId, priceId: null,
+            memberEmail: null, language: 'en', checkoutConsentCaptureId: captureId,
+          },
+        },
+      }, paidOrder, {
+        consentTokens: { nextToken: () => `token-${sessionId}-${String(++sequence)}` },
+        tenants: createTenantRepository(db),
+        ids: { nextId: () => `${sessionId}-${String(++sequence)}` }, clock: { nowIso: () => NOW },
+        marketing: { definitions },
+        checkoutConsentCaptures: poolCaptures,
+      }, nested));
+    });
+    expect(result).toEqual(ok(true));
+    expect(await createTermsConsentRepository(db).listByEmail(ACME, email)).toMatchObject([{
+      source: 'checkout', termsUrl: 'https://acme.example/terms-at-stripe', privacyUrl: 'https://acme.example/privacy-at-stripe',
+    }]);
+    expect(await createMarketingConsentRepository(db).listByEmail(ACME, email)).toHaveLength(1);
+    expect(await poolCaptures.findById(ACME, captureId)).toMatchObject({ termsAccepted: true });
+  });
 
   it('commits fulfillment with a pending consent job, isolates tenants, and serializes consent replay', async () => {
     const transaction = createPaymentTransactionPort(db);
@@ -2533,6 +2706,8 @@ describe('course/module/lesson repositories', () => {
     expect(await modules.findById(ACME, 'module-acme')).toMatchObject({ courseIds: ['course-acme'] });
     expect(await lessons.findById(ACME, 'lesson-acme')).toMatchObject({ isPreview: true });
     expect(await lessons.findById(GLOBEX, 'lesson-acme')).toBeNull();
+    expect(await lessons.existingIds(ACME, ['lesson-acme', 'lesson-gone'])).toEqual(['lesson-acme']);
+    expect(await lessons.existingIds(GLOBEX, ['lesson-acme'])).toEqual([]);
     expect(await lessons.listPreviews(ACME)).toEqual([
       { id: 'lesson-acme', name: 'L', courseId: 'course-acme' },
     ]);
@@ -4511,6 +4686,14 @@ describe('Stripe webhook ownership reader', () => {
     expect(await reader.hasForeignOwner('local', { [key]: `local-stripe-${suffix}` })).toBe(false);
     expect(await reader.hasForeignOwner('local', { [key]: `foreign-stripe-${suffix}` })).toBe(true);
     expect(await reader.hasForeignOwner('local', { [key]: `foreign-simulated-${suffix}` })).toBe(false);
+  });
+
+  it('treats a customer that only the customer owner table assigns to another workspace as foreign', async () => {
+    await db.insert(providerCustomerOwners).values({ provider: 'stripe', customerId: 'owner-table-customer', tenantId: 'foreign', createdAt });
+    const reader = createStripeWebhookOwnershipReader(db);
+    expect(await reader.hasForeignOwner('local', { customer: 'owner-table-customer' })).toBe(true);
+    expect(await reader.hasForeignOwner('local', { customer: 'local-customer', subscription: 'local-stripe-subscription' })).toBe(false);
+    expect(await reader.hasForeignOwner('foreign', { customer: 'owner-table-customer' })).toBe(false);
   });
 
   it('rejects foreign ownership even when another identifier belongs to the local tenant', async () => {

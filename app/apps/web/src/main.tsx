@@ -87,6 +87,7 @@ import {
   SendDetailPage,
   SendsPanel,
   validateSendsSearch,
+  validateOrdersSearch,
   PanelCourseDetailRoute,
   PanelCourseCreateRoute,
   PanelModuleCreateRoute,
@@ -105,6 +106,7 @@ import {
   PanelProductsRoute,
   PanelProductCreateRoute,
   PanelProductDetailRoute,
+  PanelProposalsRoute,
   PanelSalesRoute,
   PanelOrderDetailRoute,
   PanelOrderVerificationRoute,
@@ -325,6 +327,11 @@ const panelProductDetailRoute = createRoute({
   path: 'products/$productId',
   component: PanelProductDetailRoute,
 });
+const panelProposalsRoute = createRoute({
+  getParentRoute: () => panelLayoutRoute,
+  path: 'proposals',
+  component: PanelProposalsRoute,
+});
 const panelCoursesRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'courses',
@@ -408,6 +415,7 @@ const panelEventEditRoute = createRoute({
 const panelSalesRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'sales',
+  validateSearch: validateOrdersSearch,
   component: PanelSalesRoute,
 });
 const panelOrderVerificationRoute = createRoute({
@@ -587,6 +595,7 @@ const router = createRouter({
       panelSalesLinksRoute,
       panelProductCreateRoute,
       panelProductDetailRoute,
+      panelProposalsRoute,
       panelCoursesRoute,
       panelCourseCreateRoute,
       panelModuleCreateRoute,

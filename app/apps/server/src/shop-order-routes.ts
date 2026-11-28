@@ -22,9 +22,24 @@ import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
 import { issueCountOf } from './order-verification-routes.js';
 import { readJson } from './read-json.js';
-import { respond } from './respond.js';
+import { respond as respondResult } from './respond.js';
 import { shipxLabelResponse, shipxOrderDeps } from './shipx-routes.js';
 import type { ShopMachineRoute } from './shop-machine-auth.js';
+
+const projectMachineOrderData = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(projectMachineOrderData);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    if (key === 'shipping' && item !== null && typeof item === 'object') {
+      return [key, Object.fromEntries(Object.entries(item).filter(([field]) => field !== 'corrections'))];
+    }
+    if (key === 'content' && typeof item === 'string' && 'mimeType' in value && typeof value.mimeType === 'string' && value.mimeType.startsWith('application/json')) {
+      return [key, JSON.stringify(projectMachineOrderData(JSON.parse(item)))];
+    }
+    return [key, projectMachineOrderData(item)];
+  }));
+};
+const respond = <T>(result: Result<T, AppError>): Response => respondResult(result.ok ? ok(projectMachineOrderData(result.value)) : result);
 
 const shipBodySchema = z.object({}).passthrough();
 
@@ -51,7 +66,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
     handler: async (c, { ctx }) => {
       const parsed = shopOrderContracts.exportOrders.input.safeParse(c.req.query());
       if (!parsed.success) return respond(err(validation('Invalid orders export query', parsed.error.flatten())));
-      return respond(await exportOrders(ctx, parsed.data, deps));
+      return respond(await exportOrders(ctx, parsed.data, { orders: deps.orders, ...(deps.orderStaffRefunds === undefined ? {} : { staffRefunds: deps.orderStaffRefunds }) }));
     },
   },
   {
@@ -77,6 +92,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   },
   {
     ...SHOP_ORDER_ROUTES.shipOrder,
+    proposeMode: { kind: 'refuse', reason: 'side-effect' },
     handler: async (c, { ctx }) => {
       if (deps.orderFulfilment === undefined || deps.orderDetails === undefined) return unavailable('Order fulfilment is unavailable');
       const body = shipBodySchema.safeParse(await readJson(c.req.raw));
@@ -91,6 +107,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   },
   {
     ...SHOP_ORDER_ROUTES.issueOrderLine,
+    proposeMode: { kind: 'refuse', reason: 'side-effect' },
     handler: async (c, { ctx }) => {
       if (deps.orderVerification === undefined) return unavailable('Order verification is unavailable');
       const count = await issueCountOf(c.req.raw);
@@ -112,6 +129,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   },
   {
     ...SHOP_ORDER_ROUTES.shipxCreate,
+    proposeMode: { kind: 'refuse', reason: 'side-effect' },
     handler: async (c, { ctx }) => {
       const shipxDeps = shipxOrderDeps(deps);
       if (shipxDeps === null || deps.orderFulfilment === undefined || deps.shipxIntegration === undefined) return unavailable('InPost ShipX is unavailable');
@@ -129,6 +147,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   },
   {
     ...SHOP_ORDER_ROUTES.shipxRefresh,
+    proposeMode: { kind: 'refuse', reason: 'side-effect' },
     handler: async (c, { ctx }) => {
       const shipxDeps = shipxOrderDeps(deps);
       if (shipxDeps === null) return unavailable('InPost ShipX is unavailable');
@@ -137,6 +156,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   },
   {
     ...SHOP_ORDER_ROUTES.shipxDiscard,
+    proposeMode: { kind: 'refuse', reason: 'side-effect' },
     handler: async (c, { ctx }) => {
       const shipxDeps = shipxOrderDeps(deps);
       if (shipxDeps === null) return unavailable('InPost ShipX is unavailable');
@@ -145,6 +165,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   },
   {
     ...SHOP_ORDER_ROUTES.shipxLabel,
+    proposeMode: { kind: 'refuse', reason: 'side-effect' },
     handler: async (c, { ctx }) => {
       const shipxDeps = shipxOrderDeps(deps);
       if (shipxDeps === null) return unavailable('InPost ShipX is unavailable');

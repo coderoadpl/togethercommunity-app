@@ -1,16 +1,31 @@
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { SurveyRepository } from '#core/server/index.js';
+import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
 import { registerPublicRoutes } from './public-app.js';
+import { publicMarketingMessagesEn } from './public-marketing-pages.en.js';
+import { publicMarketingMessagesPl } from './public-marketing-pages.pl.js';
 import { registerInternalRoutes } from './internal-app.js';
 import type { AppVars } from './app-vars.js';
 import { marketingContactDeps } from '#core/server/testing/marketing-contact-fakes.js';
 import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/marketing-signup-fakes.js';
+import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
+import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
+import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
+import {
+  changeProposalOwnerViewFakes,
+  createChangeProposalStoreFake,
+  createChangeProposalTransactionFake,
+  createQuarantinedImagesFake,
+  createUnreadNotificationsFake,
+  emptyCatalogState,
+} from '#core/server/testing/change-proposal-fakes.js';
+import { createOrganizationFakes } from '#core/server/testing/organization-fakes.js';
 import { processMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
+import { paymentEventRejectedOutboxId } from '#core/domain/payment-event-rejection.js';
 import { createInMemoryMarketingDelivery } from '#core/server/testing/marketing-delivery-fakes.js';
 import { createHtmlToText } from '#adapters/email/html-to-text.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -26,6 +41,7 @@ import {
   envelopeSchema,
   healthOutputSchema,
   imageAssetUploadOutputSchema,
+  LIST_LAYOUT_EXPECTED_USER_HEADER,
   myProductsOutputSchema,
   ordersListOutputSchema,
   salesLinkContracts,
@@ -44,11 +60,13 @@ import {
 } from '#adapters/auth/create-auth.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
+import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
+import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
 import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-manifest.js';
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
@@ -56,6 +74,7 @@ import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-rout
 import {
   err,
   emailEventSchema,
+  listLayoutSchema,
   orderListItemSchema,
   salesLinkSchema,
   couponSchema,
@@ -66,6 +85,7 @@ import {
   forbidden,
   impersonationCookieName,
   integrationUnavailable,
+  stripeTermsUrlMissing,
   internal,
   MAGIC_LINK_LANGUAGE_HEADER,
   notFound,
@@ -201,6 +221,7 @@ const deps = (input: {
   migrationCounts?: Awaited<ReturnType<AppDeps['health']['migrationCounts']>>;
   dispatchEmails?: AppDeps['dispatchEmails'];
   dispatchAutoInvoices?: AppDeps['dispatchAutoInvoices'];
+  dispatchOrderRefundJobs?: AppDeps['dispatchOrderRefundJobs'];
   checkTenantDomains?: AppDeps['checkTenantDomains'];
   sanitizeStagingSecrets?: AppDeps['sanitizeStagingSecrets'];
   autoInvoiceJobs?: Parameters<Parameters<AppDeps['paymentTransaction']['run']>[0]>[0]['autoInvoiceJobs'];
@@ -211,6 +232,18 @@ const deps = (input: {
   members?: Member[];
 } = {}): AppDeps => {
   const tenants = input.tenants ?? [acme, globex];
+  const findSettings: AppDeps['tenants']['findSettings'] = async (tenantId) =>
+    tenants.some((tenant) => tenant.id === tenantId) ? {
+      name: tenants.find((tenant) => tenant.id === tenantId)?.name ?? '',
+      socialLinks: [],
+      signInNotice: { enabled: false, text: '' },
+      billingPortalUrl: null, bunnyStreamLibraryId: null, bunnyStreamCdnHostname: null, logoUrl: null, logoDarkUrl: null,
+      accentColor: null,
+      accentLight: null, faviconUrl: null, ogTitle: null, ogDescription: null,
+      ogImageUrl: null, supportEmail: null, supportUrl: null, termsUrl: null,
+      privacyUrl: null,
+      defaultHomeSpaceId: null,
+    } : null;
   const domains = input.domains ?? [];
   const products = input.products ?? [
     product({ id: 'acme-published', tenantId: 't-acme', title: 'Acme Published', published: true }),
@@ -221,6 +254,7 @@ const deps = (input: {
   const members: Member[] = input.members ?? [];
   const checkoutConsentCaptures = new Map<string, Parameters<AppDeps['checkoutConsentCaptures']['create']>[1]>();
   let nextId = 0;
+  const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
     telemetry: { recordAppError: vi.fn() },
     auth: {
@@ -364,6 +398,14 @@ const deps = (input: {
       claim: async () => true,
       release: async () => undefined,
     },
+    changeProposals: changeProposalStore.repository,
+    changeProposalEvents: changeProposalStore.events,
+    changeProposalGroups: changeProposalStore.groups,
+    changeProposalTransaction: createChangeProposalTransactionFake(emptyCatalogState(), changeProposalStore),
+    quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
+    ...changeProposalOwnerViewFakes(emptyCatalogState()),
+    ...unusedKeyDownloadRepositories(),
+    changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',
     },
@@ -417,11 +459,12 @@ const deps = (input: {
       endLapsed: async () => 0,
       listLapsedTenantIds: async () => [],
     },
-    team: { list: async () => [], inviteAdmin: async () => true, removeAdmin: async () => true, revokeInvitation: async () => true, activateInvitation: async () => true },
+    team: { list: async () => [], findOrganizationStaff: async () => null, inviteAdmin: async () => true, removeAdmin: async () => true, revokeInvitation: async () => true, activateInvitation: async () => true },
     auditEvents: {
       list: async () => ({ events: [], nextCursor: null }),
       record: async () => undefined,
     },
+    ...createOrganizationFakes().repositories,
     impersonationTokens: {
       issue: (sessionId) => ({ token: `token:${sessionId}`, tokenHash: `hash:${sessionId}` }),
       verify: (token) => token.startsWith('token:')
@@ -495,6 +538,8 @@ const deps = (input: {
       getObject: async () => ok(new Uint8Array()),
       objectUrl: (configuration, key) => new URL(`${configuration.endpoint}/${configuration.bucket}/${key}`),
       probe: async () => ok({ code: 'storage.available', message: 'Storage is available.' }),
+      copyObject: () => Promise.reject(new Error('copyObject is not used here')),
+      digestObject: () => Promise.reject(new Error('digestObject is not used here')),
       probeCors: async (_configuration, origins) => origins.map((origin) => ({ origin, status: 'ok' })),
       presignPut: (input) => ok(input.url),
       presignGet: (input) => ok(input.url),
@@ -511,6 +556,16 @@ const deps = (input: {
       claim: async () => 'claimed',
       finalize: async () => undefined,
       release: async () => undefined,
+    },
+    paymentEventRejections: {
+      record: async (tenantId, { seenAt, ...rejection }) => ({ tenantId, ...rejection, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null }),
+      resolve: async () => undefined,
+      listUnresolved: async () => [],
+    },
+    listLayouts: {
+      get: async () => null,
+      put: async () => undefined,
+      delete: async () => undefined,
     },
     purchases: {
       createMemberGrant: async (purchase) => ({
@@ -588,7 +643,9 @@ const deps = (input: {
         },
       }),
     },
-    subscriptionAdoptionTransaction: { run: async (_tenantId, operation) => operation(appDeps) },
+    subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) =>
+      operation({ ...appDeps, customerOwners: { claimStripeCustomer: async () => 'this-workspace' },
+        members: { ...appDeps.members, findByIdForShare: (tenantId, memberId) => appDeps.members.findById(tenantId, memberId) } }) },
     paymentTransaction: {
       run: async (operation) =>
         operation({
@@ -608,6 +665,7 @@ const deps = (input: {
             reschedule: async () => undefined,
             complete: async () => undefined,
           },
+          orderRefundJobs: createOrderRefundJobFake().repository,
           checkoutConsentJobs: {
             enqueue: async () => undefined,
             lockPending: async () => null,
@@ -626,11 +684,15 @@ const deps = (input: {
     drainNotificationFanout: async () => ok({ jobsClaimed: 0, notificationsCreated: 0, jobsFailed: 0 }),
     stock: createStockRepositoryFake().repository,
     releaseExpiredStockReservations: async () => ok({ released: 0 }),
+    sweepQuarantinedImages: async () => ok({ tenants: 0, removed: 0, failed: 0 }),
+    sweepKeyDownloadFiles: async () => ok({ tenants: 0, removed: 0, failed: 0 }),
     dispatchAutoInvoices: input.dispatchAutoInvoices ?? (async () => ok({
       processed: false,
       processedCount: 0,
       orderId: null,
     })),
+    dispatchOrderRefundJobs: input.dispatchOrderRefundJobs ?? (async () => ok({ processedCount: 0, outcomes: {} })),
+    dispatchOrderRefunds: () => undefined,
     dispatchEmail: () => undefined,
     emailDispatchSecret: 'test-email-dispatch-secret',
     emailDispatchCronSecret: 'test-email-dispatch-cron-secret',
@@ -705,6 +767,8 @@ const deps = (input: {
         (input.lessons ?? []).find((lesson) => lesson.tenantId === tenantId && lesson.id === id) ?? null,
       findByIds: async (tenantId, ids) =>
         (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)),
+      existingIds: async (tenantId, ids) =>
+        (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => lesson.id),
       create: async () => undefined,
       update: async () => null,
       delete: async () => false,
@@ -753,15 +817,34 @@ const deps = (input: {
     progress: {
       findByMemberAndCourse: async () => null,
       listByMember: async () => [],
-      findOrCreate: async (_tenantId, input) => ({
+      addCompletedLesson: async (_tenantId, input) => ({
         id: input.id,
         tenantId: _tenantId,
         memberId: input.memberId,
         courseId: input.courseId,
+        completedLessonIds: [input.lessonId],
+        updatedAt: input.now,
+      }),
+      setLastViewed: async (_tenantId, input) => ({
+        id: input.id,
+        tenantId: _tenantId,
+        memberId: input.memberId,
+        courseId: input.courseId,
+        ...(input.lessonId === undefined ? {} : { lastViewedLessonId: input.lessonId }),
+        ...(input.moduleId === undefined ? {} : { lastViewedModuleId: input.moduleId }),
+        ...(input.chapterId === undefined ? {} : { lastViewedChapterId: input.chapterId }),
         completedLessonIds: [],
         updatedAt: input.now,
       }),
       update: async (_tenantId, progress) => progress,
+      removeCompletedLesson: async (tenantId, input) => input.courseIds.map((courseId) => ({
+        id: `progress-${courseId}`,
+        tenantId,
+        memberId: input.memberId,
+        courseId,
+        completedLessonIds: [],
+        updatedAt: input.now,
+      })),
       countReferencingLesson: async () => 0,
     },
     posts: {
@@ -909,19 +992,8 @@ const deps = (input: {
       findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null,
       findSole: async () => tenants.length === 1 ? tenants[0] ?? null : null,
       hasAny: async () => tenants.length > 0,
-      findSettings: async (tenantId) =>
-        tenants.some((tenant) => tenant.id === tenantId) ? {
-          name: tenants.find((tenant) => tenant.id === tenantId)?.name ?? '',
-          socialLinks: [],
-          signInNotice: { enabled: false, text: '' },
-          billingPortalUrl: null, bunnyStreamLibraryId: null, bunnyStreamCdnHostname: null, logoUrl: null, logoDarkUrl: null,
-          accentColor: null,
-          accentLight: null, faviconUrl: null, ogTitle: null, ogDescription: null,
-          ogImageUrl: null, supportEmail: null, supportUrl: null, termsUrl: null,
-          privacyUrl: null,
-          defaultHomeSpaceId: null,
-        } : null,
-      updateSettings: async (_tenantId, settings) => settings,
+      findSettings,
+      changeSettings: inMemoryChangeSettings(findSettings),
       createTenantWithOwnerGrant: async (tenant) => ({
         id: tenant.tenant.id,
         slug: tenant.tenant.slug,
@@ -1060,7 +1132,7 @@ const scopedApp = (
     bannedByUserId: null,
     dmOptOutAt: null,
   };
-  const staffGrant: Membership = { tenant: acme, staffRole: scope === 'owner' ? 'owner' : 'admin' };
+  const staffGrant: Membership = { tenant: acme, staffRole: scope === 'owner' ? 'owner' : 'admin', source: 'direct' };
   const post: Post = {
     id: 'post-1',
     tenantId: acme.id,
@@ -1222,6 +1294,18 @@ describe('order list payment mode', () => {
     expect(payload.data.orders.map((row) => row.id)).toEqual(['acme-live', 'acme-test']);
     expect(payload.data.total).toBe(2);
     expect(h.list).toHaveBeenCalledExactlyOnceWith(acme.id, { page: 1, pageSize: 20 });
+  });
+
+  it('passes the invoice, billing and sort parameters of the list and the export to the repository', async () => {
+    const h = harness();
+    const search = 'invoice=without&billing=company&sortBy=amountCents&sortDirection=asc';
+    expect((await h.app.request(`/api/orders?${search}`, { headers: { host: 'acme.localhost' } })).status).toBe(200);
+    expect((await h.app.request(`/api/orders/export?format=csv&${search}`, { headers: { host: 'acme.localhost' } })).status).toBe(200);
+    const filters = { invoice: 'without', billing: 'company', sortBy: 'amountCents', sortDirection: 'asc' };
+    expect(h.list.mock.calls).toEqual([
+      [acme.id, { ...filters, page: 1, pageSize: 20 }],
+      [acme.id, { ...filters, mode: 'live', page: 1, pageSize: 100 }],
+    ]);
   });
 
   it.each(['staging', ''])('rejects invalid mode=%s before reading orders', async (mode) => {
@@ -2455,9 +2539,32 @@ describe('marketing HTTP surfaces', () => {
     const nonce = /(?:^|; )script-src [^;]*'nonce-([^']+)'/.exec(contentSecurityPolicy ?? '')?.[1];
     const body = await response.text();
     expect(body).toContain('Immutable terms');
+    expect(body).toContain('<p class="document-version"><a href="/legal/terms/v/1">Version 1 · published July 22, 1998</a></p>');
+    expect(body).not.toContain('class="languages"');
     expect(nonce).toBeDefined();
     expect(body).toContain('--bg:#F7F4EF;--surface:#FFFFFF;--muted-surface:#F4F4F2;--pressed:#ECEBE9;--ink:#1B1A18');
     expect(body).not.toContain('together-theme-mode');
+  });
+
+  it('serves a permanent legal version in the workspace language with a link to the newer current one', async () => {
+    const marketing = marketingDeps();
+    const document = { id: 'document-1', tenantId: 't-acme', slug: 'terms', title: 'Terms', status: 'published' as const, createdAt: '1998-07-22T00:00:00.000Z', updatedAt: '1998-07-22T00:00:00.000Z' };
+    const version = (number: number, publishedAt: string) => ({
+      id: `version-${String(number)}`, tenantId: 't-acme', documentId: 'document-1', version: number,
+      content: `Terms version ${String(number)}`, publishedAt, createdAt: publishedAt, createdBy: 'staff',
+    });
+    marketing.documents = {
+      ...marketing.documents,
+      findLatestPublished: async () => ({ document, version: version(2, '1998-08-01T00:00:00.000Z') }),
+      findPublishedVersion: async (_tenantId, _slug, number) => number === 1 ? { document, version: version(1, '1998-07-22T00:00:00.000Z') } : null,
+    };
+    const response = await marketingApp(marketing).request('/legal/terms/v/1?lang=pl', { headers: { host: 'acme.localhost:48730' } });
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('lang="en"');
+    expect(body).toContain('Terms version 1');
+    expect(body).toContain('<p class="notice">Version 1, published July 22, 1998. This version will not change. <a href="/legal/terms">View the current version</a></p>');
+    expect(body).not.toContain('class="languages"');
   });
 
   it('renders member preferences without mutating GET and returns a human confirmation after POST', async () => {
@@ -2520,15 +2627,15 @@ describe('marketing HTTP surfaces', () => {
     const success = await confirmationApp.request('/marketing/confirm/confirmation_token_123456789012345?lang=en', {
       method: 'POST', headers: { host: 'acme.localhost:48730' },
     });
-    expect(await success.text()).toContain('Email address confirmed');
+    expect(await success.text()).toContain('You are subscribed');
     const repeated = await confirmationApp.request('/marketing/confirm/confirmation_token_123456789012345?lang=en', {
       method: 'POST', headers: { host: 'acme.localhost:48730' },
     });
-    expect(await repeated.text()).toContain('Email address confirmed');
+    expect(await repeated.text()).toContain('You are subscribed');
     const confirmedGet = await confirmationApp.request('/marketing/confirm/confirmation_token_123456789012345?lang=en', {
       headers: { host: 'acme.localhost:48730' },
     });
-    expect(await confirmedGet.text()).toContain('Email address confirmed');
+    expect(await confirmedGet.text()).toContain('You are subscribed');
     const expired = await confirmationApp.request('/marketing/confirm/missing_confirmation_token_123456?lang=en', {
       headers: { host: 'acme.localhost:48730' },
     });
@@ -2537,6 +2644,213 @@ describe('marketing HTTP surfaces', () => {
       method: 'POST', headers: { host: 'acme.localhost:48730' },
     });
     expect(await expiredPost.text()).toContain('This link is no longer active');
+  });
+
+  it('answers an unknown unsubscribe token with a branded page on every human route', async () => {
+    const app = marketingApp(await memberSurfaceMarketing());
+    const headers = { host: 'acme.localhost:48730' };
+    const responses = [
+      await app.request('/u/missing_token_1234567890123456?lang=en', { headers }),
+      await app.request('/u/missing_token_1234567890123456/confirm?lang=en', { method: 'POST', headers }),
+      await app.request('/u/missing_token_1234567890123456/all?lang=en', { method: 'POST', headers }),
+      await app.request('/u/missing_token_1234567890123456/preferences?lang=en', {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ 'present-consent': 'definition-news' }),
+      }),
+    ];
+    for (const response of responses) {
+      expect(response.status).toBe(404);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+      const page = await response.text();
+      expect(page).toContain('data-testid="marketing-link-invalid"');
+      expect(page).toContain('This link does not work');
+      expect(page).toContain('Open the link from the newest email, or contact the sender.');
+      expect(page).toContain('<a class="button-link" href="/">Go to the home page</a>');
+    }
+    const polish = await app.request('/u/missing_token_1234567890123456?lang=pl', { headers });
+    const polishPage = await polish.text();
+    expect(polishPage).toContain('lang="pl"');
+    expect(polishPage).toContain('data-testid="marketing-link-invalid"');
+    expect(polishPage).not.toContain('This link does not work');
+  });
+
+  it('keeps the one-click unsubscribe answer for mail clients unchanged', async () => {
+    const app = marketingApp(await memberSurfaceMarketing());
+    const unknown = await app.request('/u/missing_token_1234567890123456', {
+      method: 'POST', headers: { host: 'acme.localhost:48730' },
+    });
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers.get('content-type')).toBe('application/json');
+    expect(await unknown.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    const known = await app.request('/u/unsubscribe_token_123456789012345', {
+      method: 'POST', headers: { host: 'acme.localhost:48730' },
+    });
+    expect(known.status).toBe(200);
+    expect(await known.text()).toBe('');
+  });
+
+  const suppress = async (marketing: MarketingAppDeps, reason: 'manual' | 'hard_bounce' | 'unsubscribe_global') => {
+    await marketing.suppressions.record('t-acme', {
+      id: `suppression-member-${reason}`, tenantId: 't-acme', email: 'member@example.test',
+      emailHmac: marketing.hmac.compute('t-acme', 'member@example.test'), reason,
+      sourceRef: 'unsubscribe-news', meta: null, createdAt: '1998-07-02T00:00:00.000Z', liftedAt: null, liftedBy: null,
+    });
+  };
+  const postPreferences = (app: ReturnType<typeof marketingApp>, fields: Array<[string, string]>) =>
+    app.request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(fields),
+    });
+  const preferencePage = async (app: ReturnType<typeof marketingApp>, path = '/u/unsubscribe_token_123456789012345?lang=en') =>
+    (await app.request(path, { headers: { host: 'acme.localhost:48730' } })).text();
+
+  it.each(['manual', 'hard_bounce'] as const)('lets a %s-suppressed address withdraw a consent that is still active', async (reason) => {
+    const marketing = await memberSurfaceMarketing();
+    await suppress(marketing, reason);
+    const app = marketingApp(marketing);
+    const html = await preferencePage(app);
+    expect(html).not.toContain('You are unsubscribed from all marketing emails from Acme.');
+    expect(html).toContain('<form method="post" action="/u/unsubscribe_token_123456789012345/confirm?lang=en">');
+    expect(html).toContain('<form method="post" action="/u/unsubscribe_token_123456789012345/all?lang=en">');
+    expect(html).toContain('<form method="post" action="/u/unsubscribe_token_123456789012345/preferences?lang=en">');
+    expect(html).toContain('name="consent" value="definition-news" checked');
+    expect(html).toContain('You cannot subscribe again from this page; contact the sender.');
+    const kept = await postPreferences(app, [['present-consent', 'definition-news'], ['consent', 'definition-news']]);
+    expect(kept.status).toBe(200);
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).map((row) => row.status)).toEqual(['confirmed']);
+    const withdrawn = await postPreferences(app, [['present-consent', 'definition-news']]);
+    expect(withdrawn.status).toBe(200);
+    expect(await withdrawn.text()).toContain('Preferences saved');
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
+    const after = await preferencePage(app);
+    expect(after).toContain('data-state="unsubscribed-all"');
+    expect(after).not.toContain('/u/unsubscribe_token_123456789012345/preferences');
+  });
+
+  it('sends a refused re-subscription back to a page that still offers every withdrawal', async () => {
+    const marketing = await memberSurfaceMarketing();
+    await marketing.definitions.create('t-acme', {
+      id: 'definition-events', tenantId: 't-acme', key: 'events', kind: 'optional_marketing',
+      channel: 'email', doubleOptIn: true, documentRef: { mode: 'url', url: 'https://acme.test/privacy' },
+      status: 'active', createdAt: '1998-07-01T00:00:00.000Z', updatedAt: '1998-07-01T00:00:00.000Z',
+    }, {
+      id: 'definition-events-v1', tenantId: 't-acme', definitionId: 'definition-events', version: 1,
+      label: 'Event announcements', documentVersionRef: { mode: 'url', url: 'https://acme.test/privacy?v=1' },
+      createdAt: '1998-07-01T00:00:00.000Z', createdBy: 'staff',
+    });
+    await suppress(marketing, 'manual');
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const app = marketingApp(marketing);
+    const post = await postPreferences(app, [
+      ['present-consent', 'definition-news'], ['consent', 'definition-news'],
+      ['present-consent', 'definition-events'], ['consent', 'definition-events'],
+    ]);
+    expect(post.status).toBe(303);
+    expect(post.headers.get('location')).toBe('/u/unsubscribe_token_123456789012345?lang=en');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+    const html = await preferencePage(app, post.headers.get('location') ?? '');
+    expect(html).not.toContain('data-state="unsubscribed-all"');
+    expect(html).toContain('<form method="post" action="/u/unsubscribe_token_123456789012345/confirm?lang=en">');
+    expect(html).toContain('<form method="post" action="/u/unsubscribe_token_123456789012345/all?lang=en">');
+    expect(html).toContain('<form method="post" action="/u/unsubscribe_token_123456789012345/preferences?lang=en">');
+    expect(html).toContain('You cannot subscribe again from this page; contact the sender.');
+  });
+
+  it('withdraws the unticked consent of a suppressed address and tells it the new one was not added', async () => {
+    const marketing = await memberSurfaceMarketing();
+    await marketing.definitions.create('t-acme', {
+      id: 'definition-events', tenantId: 't-acme', key: 'events', kind: 'optional_marketing',
+      channel: 'email', doubleOptIn: true, documentRef: { mode: 'url', url: 'https://acme.test/privacy' },
+      status: 'active', createdAt: '1998-07-01T00:00:00.000Z', updatedAt: '1998-07-01T00:00:00.000Z',
+    }, {
+      id: 'definition-events-v1', tenantId: 't-acme', definitionId: 'definition-events', version: 1,
+      label: 'Event announcements', documentVersionRef: { mode: 'url', url: 'https://acme.test/privacy?v=1' },
+      createdAt: '1998-07-01T00:00:00.000Z', createdBy: 'staff',
+    });
+    await suppress(marketing, 'manual');
+    const app = marketingApp(marketing);
+    const before = await preferencePage(app);
+    expect(before).toContain('name="consent" value="definition-news" checked>');
+    expect(before).toContain('name="consent" value="definition-events" disabled>');
+    expect(before).not.toContain('data-state="subscriptions-refused"');
+    const post = await postPreferences(app, [
+      ['present-consent', 'definition-news'],
+      ['present-consent', 'definition-events'], ['consent', 'definition-events'],
+    ]);
+    expect(post.status).toBe(303);
+    const location = post.headers.get('location') ?? '';
+    expect(location).toBe('/u/unsubscribe_token_123456789012345?lang=en&notice=subscriptions-refused');
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test'))
+      .map((row) => [row.definitionId, row.status])).toEqual([['definition-news', 'confirmed'], ['definition-news', 'withdrawn']]);
+    const html = await preferencePage(app, location);
+    expect(html).toContain('<p class="notice" role="status" data-state="subscriptions-refused">Your unsubscribe choices are saved. The newly selected consents were not added: you cannot subscribe again from this page; contact the sender.</p>');
+    expect(html).toContain('You are unsubscribed from all marketing emails from Acme.');
+  });
+
+  it('sends a save from an address unsubscribed from everything back to the preference page', async () => {
+    const marketing = await memberSurfaceMarketing();
+    await marketing.marketingConsents.record('t-acme', {
+      id: 'consent-news-withdrawn', tenantId: 't-acme', memberId: null, email: 'member@example.test',
+      definitionId: 'definition-news', definitionVersion: 1, wordingSnapshot: 'Product news',
+      documentRefSnapshot: { mode: 'url', url: 'https://acme.test/privacy?v=1' }, status: 'withdrawn',
+      previousId: 'consent-news', source: 'preference_page', evidence: { collectedAt: '1998-07-02T00:00:00.000Z' },
+      occurredAt: '1998-07-02T00:00:00.000Z',
+    });
+    await suppress(marketing, 'unsubscribe_global');
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const app = marketingApp(marketing);
+    const post = await postPreferences(app, [['present-consent', 'definition-news'], ['consent', 'definition-news']]);
+    expect(post.status).toBe(303);
+    expect(post.headers.get('location')).toBe('/u/unsubscribe_token_123456789012345?lang=en');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+    const html = await preferencePage(app, post.headers.get('location') ?? '');
+    expect(html).toContain('You are unsubscribed from all marketing emails from Acme.');
+    expect(html).not.toContain('/u/unsubscribe_token_123456789012345/preferences');
+  });
+
+  it('lets a suppressed address withdraw the linked consent after its definition was archived', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const definition = await marketing.definitions.findById('t-acme', 'definition-news');
+    if (definition === null) throw new Error('Missing consent definition');
+    await marketing.definitions.update('t-acme', { ...definition, status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
+    await suppress(marketing, 'manual');
+    const app = marketingApp(marketing);
+    const html = await preferencePage(app);
+    expect(html).not.toContain('data-state="unsubscribed-all"');
+    expect(html).toContain('data-state="consent-link"');
+    expect(html).toContain('<p class="fine">You will stop receiving messages from this list.</p><form method="post" action="/u/unsubscribe_token_123456789012345/confirm?lang=en">');
+    expect(html).not.toContain('definition-news');
+    const confirm = await app.request('/u/unsubscribe_token_123456789012345/confirm?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730' },
+    });
+    expect(confirm.status).toBe(200);
+    expect(await confirm.text()).toContain('Unsubscribe confirmed');
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test', 'definition-news'))
+      .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
+  });
+
+  it('answers a missing hosted document or version with a branded page in the workspace language', async () => {
+    const app = marketingApp();
+    const headers = { host: 'acme.localhost:48730' };
+    const cases = [
+      { path: '/legal/missing?lang=pl', status: 404 },
+      { path: '/legal/terms/v/7?lang=pl', status: 404 },
+      { path: '/legal/terms/v/latest?lang=pl', status: 400 },
+    ];
+    for (const { path, status } of cases) {
+      const response = await app.request(path, { headers });
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+      const page = await response.text();
+      expect(page).toContain('lang="en"');
+      expect(page).toContain('data-testid="hosted-legal-not-found"');
+      expect(page).toContain('Document not found');
+      expect(page).toContain('This document does not exist or has been withdrawn.');
+      expect(page).toContain('<a class="button-link" href="/">Go to the home page</a>');
+      expect(page).not.toContain('class="languages"');
+    }
   });
 
   it('acknowledges a verified SNS envelope from another tenant topic without processing it', async () => {
@@ -3184,6 +3498,103 @@ describe('public rate limiting', () => {
     purgeExpired: async () => 0,
   };
 
+  it('answers a per-IP over-limit sign-up form post with a static page that links back to the form and needs no workspace lookup', async () => {
+    const configured = deps({
+      rateLimitBuckets: { claim: async (input) => input.scope !== 'signup:ip', purgeExpired: async () => 0 },
+    });
+    const lookups = [
+      vi.spyOn(configured.tenantDomains, 'findByDomain'),
+      vi.spyOn(configured.tenants, 'findById'),
+      vi.spyOn(configured.tenants, 'findBySlug'),
+      vi.spyOn(configured.tenants, 'findSole'),
+      vi.spyOn(configured.tenants, 'findSettings'),
+    ];
+    const app = buildApp(configured);
+    const submit = (contentType: string, body: string, slug = 'newsletter') => app.request(`/api/public/marketing/forms/${slug}/submit?lang=pl`, {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': contentType }, body,
+    });
+    const formBody = new URLSearchParams({ email: 'reader@example.org', token: 'form_token_1234567890123456' }).toString();
+    const formPost = await submit('application/x-www-form-urlencoded', formBody);
+    expect(formPost.status).toBe(429);
+    expect(Number(formPost.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(formPost.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    expect(formPost.headers.get('cache-control')).toBe('no-store');
+    const html = await formPost.text();
+    expect(html).toContain('<html lang="pl" style=');
+    expect(html).toContain(`<p class="lede" role="alert">${publicMarketingMessagesPl.signupRateLimited}</p><div class="actions"><a class="button-link" href="/marketing/forms/newsletter?lang=pl">${publicMarketingMessagesPl.signupBackToForm}</a></div>`);
+    expect(html).toContain(`<title>${publicMarketingMessagesPl.errorTitlePrefix}${publicMarketingMessagesPl.signupRateLimitedTitle}</title>`);
+    expect(html).toContain('status-cue--error');
+    expect(html).not.toContain('reader@example.org');
+    expect(html).not.toContain('class="brand"');
+    for (const slug of ['News%20Letter', '%E0%A4%A', 'news%2F..%2Fother']) {
+      const unknownForm = await (await submit('application/x-www-form-urlencoded', formBody, slug)).text();
+      expect(unknownForm).toContain(`<p class="lede" role="alert">${publicMarketingMessagesPl.signupRateLimited}</p></div>`);
+      expect(unknownForm).not.toContain('class="button-link');
+    }
+    for (const lookup of lookups) expect(lookup).not.toHaveBeenCalled();
+    for (const [contentType, body] of [['application/json', JSON.stringify({ email: 'reader@example.org' })], ['text/plain', '{}']] as const) {
+      const rejected = await submit(contentType, body);
+      expect(rejected.status).toBe(429);
+      expect(rejected.headers.get('content-type')).toBe('application/json');
+      expect(await rejected.json()).toMatchObject({ ok: false, error: { code: 'rate_limited' } });
+    }
+  });
+
+  it('adds no workspace lookup to the per-IP over-limit page when the sign-up CORS check read the workspace first', async () => {
+    const configured = deps();
+    const lookups = [
+      vi.spyOn(configured.tenantDomains, 'findByDomain'),
+      vi.spyOn(configured.tenants, 'findById'),
+      vi.spyOn(configured.tenants, 'findBySlug'),
+      vi.spyOn(configured.tenants, 'findSole'),
+      vi.spyOn(configured.tenants, 'findSettings'),
+    ];
+    const lookupCount = () => lookups.reduce((total, lookup) => total + lookup.mock.calls.length, 0);
+    const forms = new InMemoryMarketingSignupFormRepository();
+    forms.forms.push({
+      id: 'form-1', tenantId: acme.id, slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter',
+      consentVersion: { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null },
+      listId: null, tags: [], collectName: false, successText: { en: 'Thank you', pl: 'Thank you' },
+      redirectUrl: null, allowedOrigins: ['https://studio.example.org'], token: 'form_token_1234567890123456', status: 'active', revision: 1,
+      createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    });
+    const formLookup = vi.spyOn(forms, 'findBySlug');
+    configured.marketingSignup = {
+      dispatchEmail: () => undefined,
+      forms,
+      transaction: { run: async () => { throw new Error('An over-limit submission must not open a transaction'); } },
+      clock: { nowIso: () => '2026-07-01T00:00:00.000Z' },
+      ids: { nextId: () => 'id-1' },
+      tokens: { nextToken: () => 'token-1' },
+      hmac: { compute: () => 'hash' },
+    };
+    let lookupsBeforeLimiter: number | null = null;
+    let formLookupsBeforeLimiter: number | null = null;
+    configured.rateLimitBuckets = {
+      claim: async (input) => {
+        lookupsBeforeLimiter ??= lookupCount();
+        formLookupsBeforeLimiter ??= formLookup.mock.calls.length;
+        return input.scope !== 'signup:ip';
+      },
+      purgeExpired: async () => 0,
+    };
+    const app = buildApp(configured);
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', origin: 'https://studio.example.org', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ email: 'reader@example.org', token: 'form_token_1234567890123456' }).toString(),
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://studio.example.org');
+    expect(await response.text()).toContain(`<p class="lede" role="alert">${publicMarketingMessagesEn.signupRateLimited}</p><div class="actions"><a class="button-link" href="/marketing/forms/newsletter?lang=en">${publicMarketingMessagesEn.signupBackToForm}</a></div>`);
+    expect(lookupsBeforeLimiter).toBeGreaterThan(0);
+    expect(lookupCount()).toBe(lookupsBeforeLimiter);
+    expect(formLookupsBeforeLimiter).toBe(1);
+    expect(formLookup).toHaveBeenCalledOnce();
+    expect(formLookup).toHaveBeenCalledWith(acme.id, 'newsletter');
+  });
+
   it('answers a throttled checkout with 429 and Retry-After', async () => {
     const app = buildApp(deps({ rateLimitBuckets: exhausted }));
 
@@ -3348,6 +3759,33 @@ describe('public rate limiting', () => {
     })).status).not.toBe(429);
     expect(scopes).toEqual(['public-write:ip', 'public-write:tenant']);
   });
+
+  it('answers HEAD on a parcel locker lookup with 404 without claiming a rate limit or asking the directory', async () => {
+    const scopes: string[] = [];
+    const configured = deps({
+      rateLimitBuckets: {
+        claim: async (input) => { scopes.push(input.scope); return true; },
+        purgeExpired: async () => 0,
+      },
+    });
+    configured.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: acme.name, billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+      { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true },
+    ] });
+    const directory = createPickupPointDirectoryFake();
+    configured.pickupPoints = directory;
+    const app = buildApp(configured);
+    const path = API_PATHS.publicParcelLocker.replace(':code', TEST_PICKUP_POINTS.operating);
+
+    const response = await app.request(path, { method: 'HEAD', headers: { [TENANT_HEADER]: 'acme' } });
+
+    expect(response.status).toBe(404);
+    expect(scopes).toEqual([]);
+    expect(directory.lookups).toEqual([]);
+
+    expect((await app.request(path, { headers: { [TENANT_HEADER]: 'acme' } })).status).toBe(200);
+    expect(scopes).toContain('parcel-locker:ip');
+    expect(directory.lookups).toEqual([TEST_PICKUP_POINTS.operating]);
+  });
 });
 
 describe('email dispatch route', () => {
@@ -3409,6 +3847,143 @@ describe('email dispatch route', () => {
     expect(dispatchEmails.mock.calls).toEqual([['cron'], ['manual']]);
     expect(logger.error).toHaveBeenCalledTimes(2);
     expect(logger.error).toHaveBeenCalledWith('[stock] expired reservation sweep failed: database unavailable');
+  });
+
+  it('dispatches due order refund jobs on the same tick with a deadline 45 seconds after the tick started and keeps dispatching e-mail when that fails', async () => {
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const dispatchEmails = vi.fn(async () => ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    const dispatchOrderRefundJobs = vi.fn<AppDeps['dispatchOrderRefundJobs']>()
+      .mockResolvedValueOnce(ok({ processedCount: 1, outcomes: { refunded: 1 } }))
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    const app = buildApp(deps({ dispatchEmails, dispatchOrderRefundJobs, logger }));
+    expect((await app.request(API_PATHS.emailDispatch)).status).toBe(401);
+    expect(dispatchOrderRefundJobs).not.toHaveBeenCalled();
+    const cron = await app.request(API_PATHS.emailDispatch, { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } });
+    const manual = await app.request(API_PATHS.emailDispatch, { method: 'POST', headers: { 'x-email-dispatch-secret': 'test-email-dispatch-secret' } });
+    expect([cron.status, manual.status]).toEqual([200, 200]);
+    const deadlineAt = Date.parse('1998-07-12T00:00:00.000Z') + 45_000;
+    expect(dispatchOrderRefundJobs.mock.calls).toStrictEqual([[{ deadlineAt, maxJobs: 1, jobBudgetMs: 21_000 }], [{ deadlineAt }]]);
+    expect(dispatchEmails.mock.calls).toEqual([['cron'], ['manual']]);
+    expect(logger.error).toHaveBeenCalledWith('[order-refund] tick dispatch failed: database unavailable');
+  });
+
+  it.each([
+    ['cron', { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } }],
+    ['manual', { method: 'POST', headers: { 'x-email-dispatch-secret': 'test-email-dispatch-secret' } }],
+  ] as const)('dispatches e-mail on the %s tick before order refunds, so a refund dispatch that hangs cannot hold e-mail back', async (trigger, init) => {
+    const calls: string[] = [];
+    let finishRefunds: () => void = () => undefined;
+    const dispatchEmails = vi.fn<AppDeps['dispatchEmails']>(async (dispatchTrigger) => {
+      calls.push(`email:${dispatchTrigger}`);
+      return ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 });
+    });
+    const dispatchOrderRefundJobs = vi.fn<AppDeps['dispatchOrderRefundJobs']>(() => {
+      calls.push('refunds');
+      return new Promise((resolve) => { finishRefunds = () => { resolve(ok({ processedCount: 0, outcomes: {} })); }; });
+    });
+    const app = buildApp(deps({ dispatchEmails, dispatchOrderRefundJobs }));
+    const response = app.request(API_PATHS.emailDispatch, init);
+    await vi.waitFor(() => { expect(dispatchOrderRefundJobs).toHaveBeenCalledOnce(); });
+    expect(calls).toStrictEqual([`email:${trigger}`, 'refunds']);
+    finishRefunds();
+    expect((await response).status).toBe(200);
+  });
+
+  it.each([
+    ['cron', { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } }],
+    ['manual', { method: 'POST', headers: { 'x-email-dispatch-secret': 'test-email-dispatch-secret' } }],
+  ] as const)('runs both staged object sweeps on the %s tick after e-mail and refunds, side by side, each with its own failure', async (_trigger, init) => {
+    const calls: string[] = [];
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const dispatchEmails = vi.fn<AppDeps['dispatchEmails']>(async () => {
+      calls.push('email');
+      return ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 });
+    });
+    const dispatchOrderRefundJobs = vi.fn<AppDeps['dispatchOrderRefundJobs']>(async () => {
+      calls.push('refunds');
+      return ok({ processedCount: 0, outcomes: {} });
+    });
+    const base = deps({ dispatchEmails, dispatchOrderRefundJobs, logger });
+    let finishImages: () => void = () => undefined;
+    const sweepQuarantinedImages = vi.fn<AppDeps['sweepQuarantinedImages']>(() => {
+      calls.push('images');
+      return new Promise((_resolve, reject) => { finishImages = () => { reject(new Error('image storage unavailable')); }; });
+    });
+    const sweepKeyDownloadFiles = vi.fn<AppDeps['sweepKeyDownloadFiles']>(async () => {
+      calls.push('files');
+      return err(integrationUnavailable('file storage unavailable'));
+    });
+    base.sweepQuarantinedImages = sweepQuarantinedImages;
+    base.sweepKeyDownloadFiles = sweepKeyDownloadFiles;
+    const response = buildApp(base).request(API_PATHS.emailDispatch, init);
+    await vi.waitFor(() => { expect(sweepKeyDownloadFiles).toHaveBeenCalledOnce(); });
+    expect(calls).toStrictEqual(['email', 'refunds', 'images', 'files']);
+    finishImages();
+    expect((await response).status).toBe(200);
+    const deadlineAt = Date.parse('1998-07-12T00:00:00.000Z') + 50_000;
+    expect(sweepQuarantinedImages.mock.calls).toStrictEqual([[{ deadlineAt }]]);
+    expect(sweepKeyDownloadFiles.mock.calls).toStrictEqual([[{ deadlineAt }]]);
+    expect(logger.error).toHaveBeenCalledWith('[change-proposal] quarantined image sweep failed: image storage unavailable');
+    expect(logger.error).toHaveBeenCalledWith('[key-download] staged download file sweep failed: file storage unavailable');
+  });
+
+  it('logs a failed tick for a staged object sweep that answered with failed steps', async () => {
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const base = deps({ logger });
+    base.sweepQuarantinedImages = async () => ok({ tenants: 2, removed: 1, failed: 1 });
+    base.sweepKeyDownloadFiles = async () => ok({ tenants: 3, removed: 0, failed: 2 });
+    const response = await buildApp(base).request(API_PATHS.emailDispatch, { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } });
+    expect(response.status).toBe(200);
+    expect(logger.error.mock.calls).toStrictEqual([
+      ['[change-proposal] quarantined image sweep failed: 1 of its steps failed'],
+      ['[key-download] staged download file sweep failed: 2 of its steps failed'],
+    ]);
+  });
+
+  it.each([
+    ['cron', { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } }],
+    ['manual', { method: 'POST', headers: { 'x-email-dispatch-secret': 'test-email-dispatch-secret' } }],
+  ] as const)('starts neither staged object sweep on the %s tick once the dispatch before them used the time up to the sweep end', async (_trigger, init) => {
+    let now = '1998-07-12T00:00:00.000Z';
+    const dispatchOrderRefundJobs = vi.fn<AppDeps['dispatchOrderRefundJobs']>(async () => {
+      now = '1998-07-12T00:00:50.000Z';
+      return ok({ processedCount: 0, outcomes: {} });
+    });
+    const base = deps({ dispatchOrderRefundJobs });
+    base.clock = { nowIso: () => now };
+    const sweepQuarantinedImages = vi.fn<AppDeps['sweepQuarantinedImages']>(async () => ok({ tenants: 0, removed: 0, failed: 0 }));
+    const sweepKeyDownloadFiles = vi.fn<AppDeps['sweepKeyDownloadFiles']>(async () => ok({ tenants: 0, removed: 0, failed: 0 }));
+    base.sweepQuarantinedImages = sweepQuarantinedImages;
+    base.sweepKeyDownloadFiles = sweepKeyDownloadFiles;
+    expect((await buildApp(base).request(API_PATHS.emailDispatch, init)).status).toBe(200);
+    expect(dispatchOrderRefundJobs).toHaveBeenCalledOnce();
+    expect(sweepQuarantinedImages).not.toHaveBeenCalled();
+    expect(sweepKeyDownloadFiles).not.toHaveBeenCalled();
+  });
+
+  it('dispatches order refunds on the cron tick after e-mail and before Meta conversions', async () => {
+    const calls: string[] = [];
+    const dispatchEmails = vi.fn<AppDeps['dispatchEmails']>(async () => {
+      calls.push('email');
+      return ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 });
+    });
+    const dispatchOrderRefundJobs = vi.fn<AppDeps['dispatchOrderRefundJobs']>(async () => {
+      calls.push('refunds');
+      return ok({ processedCount: 0, outcomes: {} });
+    });
+    const base = deps({ dispatchEmails, dispatchOrderRefundJobs });
+    base.metaCapi = {
+      tenants: base.tenants, clock: base.clock, hash: base.contentHash,
+      directory: { listAll: async () => [] },
+      secrets: { resolve: async () => ok('test-token') }, gateway: { send: async () => ({ ok: true, fbtraceId: null }) },
+      repository: { findOrder: async () => null, decide: async () => err(notFound()), listDueTenantIds: async () => { calls.push('meta-capi'); return []; },
+        processNext: async () => false, listEvents: async () => [], listMemberConsents: async () => [] },
+    };
+
+    const response = await buildApp(base).request(API_PATHS.emailDispatch, { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } });
+
+    expect(response.status).toBe(200);
+    expect(calls).toStrictEqual(['email', 'refunds', 'meta-capi']);
   });
 
   it('preserves the email result when the Meta tenant directory fails', async () => {
@@ -3657,6 +4232,8 @@ describe('tenant domain check route', () => {
           getObject: async () => ok(new Uint8Array()),
           objectUrl: (configuration, key) => new URL(`${configuration.endpoint}/${configuration.bucket}/${key}`),
           probe: async () => ok({ code: 'storage.available', message: 'Storage is available.' }),
+          copyObject: () => Promise.reject(new Error('copyObject is not used here')),
+          digestObject: () => Promise.reject(new Error('digestObject is not used here')),
           probeCors,
           presignPut: (input) => ok(input.url),
           presignGet: (input) => ok(input.url),
@@ -4429,6 +5006,7 @@ describe('lesson attachment download route', () => {
         findById: async (tenantId, lessonId) =>
           tenantId === acme.id && lessonId === lesson.id ? lesson : null,
         findByIds: async () => [lesson],
+        existingIds: async () => [lesson.id],
         create: async () => undefined,
         update: async () => null,
         delete: async () => false,
@@ -4459,6 +5037,8 @@ describe('lesson attachment download route', () => {
         objectUrl: (configuration, key) =>
           new URL(`${configuration.endpoint}/${configuration.bucket}/${key}`),
         probe: async () => ok({ code: 'storage.available', message: 'ok' }),
+        copyObject: () => Promise.reject(new Error('copyObject is not used here')),
+        digestObject: () => Promise.reject(new Error('digestObject is not used here')),
         probeCors: async (_configuration, origins) => origins.map((origin) => ({ origin, status: 'ok' })),
         presignPut: (input) => ok(input.url),
         presignGet: () => ok('https://download.example.test/signed'),
@@ -4794,6 +5374,128 @@ describe('purchased product download route', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
+
+  const browserAccept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+
+  it('sends a failed browser download back to My products with a fixed error code and the product', async () => {
+    const forbidden = await scopedApp('member', { overrides: overrides(false) }).request(path, {
+      headers: { host: 'acme.localhost:48730', accept: browserAccept },
+    });
+    expect(forbidden.status).toBe(303);
+    expect(forbidden.headers.get('location')).toBe(`/my/products?downloadError=no_access&product=${downloadProduct.id}&asset=${asset.id}`);
+    expect(forbidden.headers.get('cache-control')).toBe('no-store');
+    expect(await forbidden.text()).toBe('');
+
+    const missing = await scopedApp('member', { overrides: {
+      ...overrides(true),
+      downloadAssets: { ...deps().downloadAssets, findById: async () => null },
+    } }).request(path, { headers: { host: 'acme.localhost:48730', accept: browserAccept } });
+    expect(missing.status).toBe(303);
+    expect(missing.headers.get('location')).toBe(`/my/products?downloadError=not_found&product=${downloadProduct.id}&asset=${asset.id}`);
+
+    const unconfigured = await scopedApp('member', { overrides: {
+      ...overrides(true),
+      secretResolver: { resolve: async () => err(notFound('No storage configuration')) },
+    } }).request(path, { headers: { host: 'acme.localhost:48730', accept: browserAccept } });
+    expect(unconfigured.status).toBe(303);
+    expect(unconfigured.headers.get('location')).toBe(`/my/products?downloadError=failed&product=${downloadProduct.id}&asset=${asset.id}`);
+  });
+
+  it('never reflects an unsafe product or asset reference into the failure redirect', async () => {
+    const response = await scopedApp('member', { overrides: overrides(false) }).request(
+      API_PATHS.memberProductDownload.replace(':productId', 'bad%20id%3Cscript%3E').replace(':assetId', asset.id),
+      { headers: { host: 'acme.localhost:48730', accept: browserAccept } },
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe('/my/products?downloadError=no_access');
+  });
+
+  it('keeps the JSON envelope for clients that ask for JSON', async () => {
+    for (const accept of ['application/json', 'application/json, text/html', '*/*', undefined]) {
+      const response = await scopedApp('member', { overrides: overrides(false) }).request(path, {
+        headers: { host: 'acme.localhost:48730', ...(accept === undefined ? {} : { accept }) },
+      });
+      expect(response.status).toBe(403);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    }
+  });
+
+  it('keeps the JSON envelope when text/html is refused with q=0 or only named inside another media type', async () => {
+    for (const accept of ['text/html;q=0, */*', 'text/html; q=0.0, application/xml', 'application/vnd.example+text/html', 'text/html-fragment']) {
+      const response = await scopedApp('member', { overrides: overrides(false) }).request(path, {
+        headers: { host: 'acme.localhost:48730', accept },
+      });
+      expect(response.status).toBe(403);
+      expect(response.headers.get('content-type')).toBe('application/json');
+    }
+  });
+
+  it('prefers a browser redirect when text/html outranks application/json', async () => {
+    const response = await scopedApp('member', { overrides: overrides(false) }).request(path, {
+      headers: { host: 'acme.localhost:48730', accept: 'application/json;q=0.5, text/html' },
+    });
+    expect(response.status).toBe(303);
+  });
+
+  it('ranks text/html and application/json by their most specific matching range', async () => {
+    const cases = [
+      { accept: 'application/*;q=1, text/html;q=0.5', status: 403 },
+      { accept: 'text/*;q=1, application/json;q=0.5', status: 303 },
+      { accept: '*/*;q=0.1, text/html;q=0', status: 403 },
+    ];
+    for (const { accept, status } of cases) {
+      const response = await scopedApp('member', { overrides: overrides(false) }).request(path, {
+        headers: { host: 'acme.localhost:48730', accept },
+      });
+      expect({ accept, status: response.status }).toEqual({ accept, status });
+      if (status === 403) expect(response.headers.get('content-type')).toBe('application/json');
+    }
+  });
+
+  it('gives a plain representation no quality from a range that requires other media type parameters', async () => {
+    const cases = [
+      { accept: 'text/*;profile=legacy, application/json;q=0.5', status: 403 },
+      { accept: 'text/html;level=1, application/json;q=0.5', status: 403 },
+      { accept: browserAccept, status: 303 },
+      { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7', status: 303 },
+      { accept: 'text/html;q=0.9;ext=1, application/json;q=0.5', status: 303 },
+      { accept: 'application/json;profile="one,text/html,two", application/json;q=0.5', status: 403 },
+      { accept: 'application/json;profile="a\\",text/html,tail", application/json;q=0.5', status: 403 },
+    ];
+    for (const { accept, status } of cases) {
+      const response = await scopedApp('member', { overrides: overrides(false) }).request(path, {
+        headers: { host: 'acme.localhost:48730', accept },
+      });
+      expect({ accept, status: response.status }).toEqual({ accept, status });
+      if (status === 403) expect(response.headers.get('content-type')).toBe('application/json');
+    }
+  });
+
+  it('sends a signed-out browser download to sign-in with a return to My products', async () => {
+    const anonymous = { authPort: { ...deps().authPort, getAuthenticatedUser: async () => null } };
+    const browser = await scopedApp('none', { overrides: { ...overrides(true), ...anonymous } }).request(path, {
+      headers: { host: 'acme.localhost:48730', accept: browserAccept },
+    });
+    expect(browser.status).toBe(303);
+    expect(browser.headers.get('location')).toBe('/login?returnTo=%2Fmy%2Fproducts');
+    expect(new URL(browser.headers.get('location') ?? '', 'https://acme.test').origin).toBe('https://acme.test');
+
+    const api = await scopedApp('none', { overrides: { ...overrides(true), ...anonymous } }).request(path, {
+      headers: { host: 'acme.localhost:48730', accept: 'application/json' },
+    });
+    expect(api.status).toBe(401);
+    expect(await api.json()).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+  });
+
+  it('still redirects a successful browser download to its signed object URL', async () => {
+    const response = await scopedApp('member', { overrides: overrides(true) }).request(path, {
+      headers: { host: 'acme.localhost:48730', accept: browserAccept },
+    });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://download.example.test/signed-workbook');
+  });
+
   it('accepts legacy bodyless completion and rejects malformed version JSON', async () => {
     const app = scopedApp('owner', { overrides: overrides(true) });
     const completePath = API_PATHS.productDownloadComplete
@@ -4908,6 +5610,7 @@ describe('public tenant image asset route', () => {
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('https://storage.example.test/signed-private-image');
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(response.headers.get('vary')).toBe(`Host, ${TENANT_HEADER}`);
   });
 
   it('returns only a not-found envelope when storage is unconfigured', async () => {
@@ -5376,6 +6079,15 @@ describe('new route authorization', () => {
     ).toBe(200);
   });
 
+  it('denies members and permits staff on the payments that could not be recorded', async () => {
+    expect(
+      (await scopedApp('member').request(API_PATHS.paymentEventRejections, { headers })).status,
+    ).toBe(403);
+    expect(
+      (await scopedApp('staff').request(API_PATHS.paymentEventRejections, { headers })).status,
+    ).toBe(200);
+  });
+
   it('restricts storage probing and configuration to an owner', async () => {
     const body = JSON.stringify({
       provider: 'minio',
@@ -5519,7 +6231,7 @@ describe('notifications stream route', () => {
     expect(await readChunks(response, 3)).toEqual([
       'retry: 1000\n\n',
       'event: unread\ndata: {"unread":0}\n\n',
-      'id: 1998-07-12T00:00:01.000Z|n-missed\nevent: notification\ndata: {"id":"n-missed"}\n\n',
+      'id: 1998-07-12T00:00:01.000Z|n-missed\nevent: notification\ndata: {"id":"n-missed","kind":"thread-reply"}\n\n',
     ]);
     expect(scopes).toEqual([{ tenantId: acme.id, recipientUserId: 'user-1' }]);
   });
@@ -6462,7 +7174,7 @@ describe('single-tenant mode', () => {
       },
       tenantAccess: {
         ...base.tenantAccess,
-        findStaffGrant: async () => ({ tenant, staffRole: 'owner' }),
+        findStaffGrant: async () => ({ tenant, staffRole: 'owner', source: 'direct' }),
       },
     });
   };
@@ -6636,11 +7348,23 @@ describe('public checkout session-status route', () => {
 });
 
 describe('public payment-config route', () => {
-  it('returns null analytics when no tag is configured', async () => {
+  it('returns null analytics and an empty return-origin list when unconfigured', async () => {
     const response = await buildApp(deps()).request(API_PATHS.publicPaymentConfig, {
       headers: { [TENANT_HEADER]: 'acme' },
     });
-    expect(await response.json()).toMatchObject({ ok: true, data: { analytics: null } });
+    expect(await response.json()).toMatchObject({ ok: true, data: { analytics: null, checkoutReturnOrigins: [] } });
+  });
+
+  it('returns the workspace checkout return origins through the public payment config', async () => {
+    const checkoutReturnOrigins = ['https://shop.example.test', 'https://store.example.test:8443'];
+    const base = deps();
+    const app = buildApp({ ...base, tenants: { ...base.tenants, findSettings: async (tenantId) => {
+      const settings = await base.tenants.findSettings(tenantId);
+      return settings === null ? null : { ...settings, checkoutReturnOrigins };
+    } } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { checkoutReturnOrigins } });
   });
 
   it.each([
@@ -6659,7 +7383,7 @@ describe('public payment-config route', () => {
       stripeConfigured: false, simulatedPaymentsEnabled: false,
       canTest: false, testConfigured: false, testEnabled: false,
       analytics: { cookieScope: 'host', tagId, metaPixelId, consentCookieName: 'consent', consentCookieValue: 'analytics:true', loadWithoutConsent: false },
-      shippingRates: [], inpostGeowidgetToken: null, inpostGeowidgetWithheld: false,
+      checkoutReturnOrigins: [], shippingRates: [], inpostGeowidgetToken: null, inpostGeowidgetWithheld: false,
     } });
   });
 
@@ -6755,7 +7479,7 @@ describe('public offer route', () => {
     expect(second.headers.get('access-control-allow-origin')).toBe('*');
   });
 
-  it('revalidates the offer when a tracked product sells out and exposes only stock flags', async () => {
+  it('revalidates the offer when a tracked product sells out and exposes the public stock without stored levels', async () => {
     const base = deps();
     const stock = createStockRepositoryFake();
     stock.track(acme.id, 'acme-published', 1);
@@ -6764,15 +7488,55 @@ describe('public offer route', () => {
     const first = await requestPublicOffer(app, { host: 'acme.localhost:48730' });
     const etag = first.headers.get('etag') ?? '';
     expect(etag).toMatch(/^W\/"offer-t-acme-4-[0-9a-f]{64}"$/u);
-    expect(await first.json()).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { tracked: true, soldOut: false, low: false } }] } });
+    expect(await first.json()).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { tracked: true, soldOut: false, low: false, available: 1 }, maxQuantity: 1 }] } });
     expect((await requestPublicOffer(app, { host: 'acme.localhost:48730', 'if-none-match': etag })).status).toBe(304);
     await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'acme-published', quantity: 1 }], expiresAt: '2026-11-05T10:35:00.000Z', now: '2026-11-05T10:00:00.000Z' });
     const soldOut = await requestPublicOffer(app, { host: 'acme.localhost:48730', 'if-none-match': etag });
     expect(soldOut.status).toBe(200);
     expect(soldOut.headers.get('etag')).not.toBe(etag);
     const body = await soldOut.json();
-    expect(body).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { tracked: true, soldOut: true } }] } });
+    expect(body).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { tracked: true, soldOut: true, available: 0 }, maxQuantity: 0 }] } });
     expect(JSON.stringify(body)).not.toContain('onHand');
+  });
+
+  it('revalidates the offer when only the available count of a tracked product changes', async () => {
+    const base = deps();
+    const stock = createStockRepositoryFake();
+    stock.track(acme.id, 'acme-published', 5);
+    base.stock = stock.repository;
+    const app = buildApp(base);
+    const first = await requestPublicOffer(app, { host: 'acme.localhost:48730' });
+    const etag = first.headers.get('etag') ?? '';
+    expect(await first.json()).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { soldOut: false, low: false, available: 5 } }] } });
+    await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'acme-published', quantity: 2 }], expiresAt: '2026-11-05T10:35:00.000Z', now: '2026-11-05T10:00:00.000Z' });
+    const fewer = await requestPublicOffer(app, { host: 'acme.localhost:48730', 'if-none-match': etag });
+    expect(fewer.status).toBe(200);
+    expect(fewer.headers.get('etag')).not.toBe(etag);
+    expect(await fewer.json()).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { soldOut: false, low: false, available: 3 } }] } });
+  });
+
+  it.each([
+    { published: false, salesChannel: 'any' },
+    { published: true, salesChannel: 'sales_links_only' },
+  ] as const)('keeps the offer ETag when only hidden stock changes (published: $published, salesChannel: $salesChannel)', async ({ published, salesChannel }) => {
+    const base = deps({ products: [
+      product({ id: 'acme-published', tenantId: acme.id, title: 'Acme Published', published: true }),
+      { ...product({ id: 'acme-hidden', tenantId: acme.id, title: 'Acme Hidden', published }), salesChannel },
+    ] });
+    const stock = createStockRepositoryFake();
+    stock.track(acme.id, 'acme-published', 5);
+    stock.track(acme.id, 'acme-hidden', 5);
+    base.stock = stock.repository;
+    const app = buildApp(base);
+    const first = await requestPublicOffer(app, { host: 'acme.localhost:48730' });
+    const etag = first.headers.get('etag') ?? '';
+    expect(first.status).toBe(200);
+    expect(etag).toMatch(/^W\/"offer-t-acme-4-[0-9a-f]{64}"$/u);
+    expect(await first.json()).toMatchObject({ data: { products: [{ id: 'acme-published', stock: { available: 5 } }] } });
+    await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'acme-hidden', quantity: 2 }], expiresAt: '2026-11-05T10:35:00.000Z', now: '2026-11-05T10:00:00.000Z' });
+    const unchanged = await requestPublicOffer(app, { host: 'acme.localhost:48730', 'if-none-match': etag });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get('etag')).toBe(etag);
   });
 
   it('changes the offer ETag after adding a price to a published product', async () => {
@@ -6920,10 +7684,10 @@ describe('free lesson preview route', () => {
     const base = deps({ lessons: [preview], getAuthenticatedUser: async () => null });
     const stored = { id: 'edition-version', entityKind: 'course_lesson' as const, entityId: preview.id, schemaVersion: 3, payload: { ...preview, contents: [{ type: 'html', html: '<p>Earlier content</p>' }] }, createdAt: preview.createdAt, createdBy: null };
     const edition = { versionId: stored.id, number: '2', note: 'Updated examples', markedAt: preview.createdAt };
-    const makeApp = (isPreview: boolean) => appWithCourse({
+    const makeApp = (isPreview: boolean, version: EntityVersionRecord = stored) => appWithCourse({
       ...base,
       lessons: { ...base.lessons, findById: async () => ({ ...preview, isPreview }) },
-      lessonEditions: { ...base.lessonEditions, list: async () => [edition], find: async (_tenant, _lesson, number) => number === '2' ? stored : null },
+      lessonEditions: { ...base.lessonEditions, list: async () => [{ ...edition, version }], find: async (_tenant, _lesson, number) => number === '2' ? version : null },
     }, courseFor('edition-course', true), preview.id);
     const headers = { [TENANT_HEADER]: acme.slug };
     const listPath = API_PATHS.studentLessonEditions.replace(':lessonId', preview.id);
@@ -6931,8 +7695,10 @@ describe('free lesson preview route', () => {
     const listed = await makeApp(true).request(listPath, { headers });
     expect(listed.status).toBe(200);
     expect(await listed.json()).toEqual({ ok: true, data: { editions: [{
-      number: edition.number, note: edition.note, markedAt: edition.markedAt,
-    }] } });
+      number: edition.number, note: edition.note, markedAt: edition.markedAt, matchesLive: false,
+    }], currentEdition: null } });
+    const matching = await makeApp(true, { ...stored, payload: preview }).request(listPath, { headers });
+    expect(await matching.json()).toMatchObject({ ok: true, data: { editions: [{ number: '2', matchesLive: true }], currentEdition: '2' } });
     const opened = await makeApp(true).request(editionPath.replace(':number', '2'), { headers });
     expect(opened.status).toBe(200);
     expect(await opened.json()).toMatchObject({ data: { authenticated: false, lesson: { id: preview.id, contents: [{ html: '<p>Earlier content</p>' }] } } });
@@ -8701,6 +9467,88 @@ describe('checkout consent ordering', () => {
     });
   });
 
+  describe('a refused paid checkout delivery', () => {
+    const payload = JSON.stringify({
+      id: 'evt_refused_paid', type: 'checkout.session.completed', livemode: true,
+      data: { object: {
+        id: 'cs_refused_paid', customer: 'cus_refused', payment_intent: 'pi_refused', payment_status: 'paid',
+        amount_total: 1000, currency: 'pln', customer_details: { email: 'buyer@togethercommunity.app' },
+        metadata: { tenantId: acme.id },
+      } },
+    });
+    const signed = (secret: string) => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      return `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`;
+    };
+    const deliver = async (signatureHeader: string | undefined, configure: (base: AppDeps) => void = () => undefined) => {
+      const base = deps({ tenants: [acme] });
+      base.payment = createStripePaymentProvider({
+        resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
+        clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
+      });
+      base.tenantAccess = {
+        ...base.tenantAccess,
+        listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'en' }],
+      };
+      configure(base);
+      const record = vi.spyOn(base.paymentEventRejections, 'record');
+      const resolve = vi.spyOn(base.paymentEventRejections, 'resolve');
+      const enqueue = vi.spyOn(base.emailOutbox, 'enqueue');
+      const error = vi.spyOn(base.logger, 'error');
+      const response = await buildApp(base).request(`/api/webhooks/stripe/${acme.id}`, {
+        method: 'POST', headers: signatureHeader === undefined ? {} : { 'stripe-signature': signatureHeader }, body: payload,
+      });
+      return { response, record, resolve, enqueue, error };
+    };
+
+    it('keeps the refusal for Stripe, records the event and queues the staff e-mail when the signature verifies', async () => {
+      const { response, record, enqueue, error } = await deliver(signed('plaintext'));
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Stripe checkout metadata is missing productId' } });
+      expect(record).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
+        eventId: 'evt_refused_paid', checkoutSessionId: 'cs_refused_paid', reasonCode: 'validation',
+      }));
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+        id: paymentEventRejectedOutboxId(acme.id, 'evt_refused_paid', 'owner@togethercommunity.app'), to: 'owner@togethercommunity.app',
+        payload: expect.objectContaining({ kind: 'm2m-transactional' }), sourceApp: 'payment-event-rejections',
+      }));
+      expect(error).toHaveBeenCalledWith(`[payment-webhook-rejected] tenant=${acme.id} event=evt_refused_paid type=checkout.session.completed reason=validation`);
+    });
+
+    it('keeps the 500 for Stripe and records the event with the masked reason when processing throws', async () => {
+      const { response, record, enqueue } = await deliver(signed('plaintext'), (base) => {
+        base.processedPaymentEvents = {
+          ...base.processedPaymentEvents,
+          claim: async () => { throw new Error('connection reset while reading buyer@togethercommunity.app'); },
+        };
+      });
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal' } });
+      expect(record).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
+        eventId: 'evt_refused_paid', reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly',
+      }));
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(enqueue.mock.calls)).not.toContain('buyer@togethercommunity.app');
+    });
+
+    it.each<[string, string | undefined]>([
+      ['a missing signature header', undefined],
+      ['a forged signature', `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`],
+      ['a signature made with another secret', 'wrong-secret'],
+    ])('records nothing and e-mails nobody for %s', async (_label, header) => {
+      const { response, record, resolve, enqueue, error } = await deliver(header === 'wrong-secret' ? signed('whsec_someone_else') : header);
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(record).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(error.mock.calls.flat().join('\n')).not.toContain('[payment-webhook-rejected]');
+    });
+  });
+
   it('acknowledges a verified stripe webhook for an ignored event type', async () => {
     const base = deps({ tenants: [acme] });
     const app = buildApp(base);
@@ -9514,6 +10362,40 @@ describe('impersonation HTTP surface', () => {
     });
   });
 
+  it('refuses the owner change proposal routes while the owner views as a member', async () => {
+    const store = createChangeProposalStoreFake();
+    const list = vi.spyOn(store.repository, 'list');
+    const findById = vi.spyOn(store.repository, 'findById');
+    const transition = vi.spyOn(store.repository, 'transition');
+    const findGroup = vi.spyOn(store.groups, 'findById');
+    const transitionGroup = vi.spyOn(store.groups, 'transition');
+    const { app } = impersonatingApp({ changeProposals: store.repository, changeProposalEvents: store.events, changeProposalGroups: store.groups });
+    const started = await app.request(API_PATHS.impersonationStart, {
+      method: 'POST', headers, body: JSON.stringify({ memberId: 'member-1' }),
+    });
+    expect(started.status).toBe(200);
+    const impersonated = { ...headers, cookie: cookieOf(started) };
+    for (const [method, path] of [
+      ['GET', API_PATHS.changeProposals],
+      ['GET', API_PATHS.changeProposal.replace(':id', 'proposal-1')],
+      ['POST', API_PATHS.changeProposalReject.replace(':id', 'proposal-1')],
+      ['POST', API_PATHS.changeProposalApprove.replace(':id', 'proposal-1')],
+      ['GET', API_PATHS.changeProposalGroup.replace(':id', 'group-1')],
+      ['POST', API_PATHS.changeProposalGroupApprove.replace(':id', 'group-1')],
+      ['POST', API_PATHS.changeProposalGroupReject.replace(':id', 'group-1')],
+    ] as const) {
+      const body = path.endsWith('/groups/group-1/approve') ? { itemIds: ['proposal-1'] } : {};
+      const response = await app.request(path, { method, headers: impersonated, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect(await response.json(), `${method} ${path}`).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+    }
+    expect(list).not.toHaveBeenCalled();
+    expect(findById).not.toHaveBeenCalled();
+    expect(transition).not.toHaveBeenCalled();
+    expect(findGroup).not.toHaveBeenCalled();
+    expect(transitionGroup).not.toHaveBeenCalled();
+  });
+
   it('withholds the parcel locker map token from the member view of an impersonating owner', async () => {
     const base = deps();
     const { app } = impersonatingApp({ tenants: { ...base.tenants, findSettings: async (tenantId) => {
@@ -9633,7 +10515,7 @@ describe('impersonation HTTP surface', () => {
     expect(mutations.length).toBeGreaterThan(100);
     for (const route of mutations) {
       const path = route.path.replaceAll(/:[^/]+/g, 'x').replaceAll('*', 'x');
-      const requestHeaders = route.path === API_PATHS.operatorTenantProvision
+      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
         ? { ...impersonated, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
         : impersonated;
       const response = await app.request(path, { method: route.method, headers: requestHeaders });
@@ -9837,14 +10719,14 @@ describe('staff member self-service routes', () => {
       Object.assign(row, patch);
       return row;
     };
-    const saveProgress = vi.fn(base.progress.update);
+    const saveLastViewed = vi.fn(base.progress.setLastViewed);
     const app = buildApp({
       ...base,
       marketing: marketingDeps(),
       authPort: { ...base.authPort, getAuthenticatedUser: async () => user, ensureUser: async () => ({ userId: user.userId, created: false }) },
       tenantAccess: {
         ...base.tenantAccess,
-        findStaffGrant: async () => ({ tenant: acme, staffRole }),
+        findStaffGrant: async () => ({ tenant: acme, staffRole, source: 'direct' }),
         findMember: async (tenantId, userId) => rows.find((row) => row.tenantId === tenantId && row.userId === userId) ?? null,
       },
       members: {
@@ -9855,7 +10737,7 @@ describe('staff member self-service routes', () => {
       },
       courses: { ...base.courses, list: async () => [course], findById: async () => course },
       modules: { ...base.modules, list: async () => [module] },
-      progress: { ...base.progress, update: saveProgress },
+      progress: { ...base.progress, setLastViewed: saveLastViewed },
     });
     const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
     const profile = await app.request(API_PATHS.meProfile, {
@@ -9879,12 +10761,14 @@ describe('staff member self-service routes', () => {
       [API_PATHS.studentLastViewed, { courseId: course.id, lessonId: 'lesson-1' }],
       [API_PATHS.studentLessonComplete, { lessonId: 'lesson-1' }],
       [API_PATHS.studentLessonUncomplete, { lessonId: 'lesson-1' }],
+      [API_PATHS.studentLessonComplete, { lessonId: 'lesson-1', courseId: course.id }],
+      [API_PATHS.studentLessonUncomplete, { lessonId: 'lesson-1', courseId: course.id }],
     ] as const) {
       const response = await app.request(path, { method: 'POST', headers, body: JSON.stringify(body) });
       expect(response.status, path).toBe(200);
       expect(await response.json()).toMatchObject({ data: { progress: { courseId: course.id } } });
     }
-    expect(saveProgress).toHaveBeenCalledWith(acme.id, expect.objectContaining({ memberId: ownMember?.id, lastViewedLessonId: 'lesson-1' }));
+    expect(saveLastViewed).toHaveBeenCalledWith(acme.id, expect.objectContaining({ memberId: ownMember?.id, lessonId: 'lesson-1' }));
     expect(createMember).toHaveBeenCalledOnce();
   });
 });
@@ -10285,12 +11169,12 @@ describe('Stripe subscription adoption authorization', () => {
       });
       const retrieve = vi.fn(async () => ok({
         id: payload.subscriptionId, status: 'active', currentPeriodEnd: '1998-08-01T00:00:00.000Z',
-        cancelAtPeriodEnd: false, customerEmail: 'buyer@example.com',
+        cancelAtPeriodEnd: false, customerId: 'cus_existing', customerEmail: 'buyer@example.com', metadataTenantId: null,
         price: { id: 'price_existing', amountCents: 3500, currency: 'EUR' as const, interval: 'month' as const, intervalCount: 1 },
       }));
       const list = vi.fn(async () => ok({ subscriptions: [
-        { id: 'sub_existing', status: 'active', providerPriceId: 'price_existing' },
-        { id: 'sub_unadopted', status: 'active', providerPriceId: 'price_other' },
+        { id: 'sub_existing', status: 'active', providerPriceId: 'price_existing', customerId: 'cus_existing', metadataTenantId: null },
+        { id: 'sub_unadopted', status: 'active', providerPriceId: 'price_other', customerId: 'cus_other', metadataTenantId: acme.id },
       ], nextCursor: null }));
       base.payment.retrieveStripeSubscription = retrieve;
       base.payment.listStripeSubscriptions = list;
@@ -10613,6 +11497,31 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
+it('asks the carrier once for the parcel locker of a simulated purchase through the HTTP route', async () => {
+  const h = simulatedBundleApp();
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Expected the printed item');
+  print.deliveryMethod = 'shipping';
+  h.base.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: acme.name, billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+    { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true },
+  ] });
+  const directory = createPickupPointDirectoryFake();
+  h.base.pickupPoints = directory;
+  const missingPhone = await purchase(h.app, { host: 'acme.localhost' }, {
+    productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test',
+    shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
+  });
+  expect(await missingPhone.json()).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
+  expect(h.orders).toHaveLength(0);
+  const response = await purchase(h.app, { host: 'acme.localhost' }, {
+    productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test',
+    shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
+  });
+  expect(await response.json()).toMatchObject({ ok: true, data: { orderId: expect.any(String) } });
+  expect(directory.lookups).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ shipping: { pickupPoint: { code: 'WAW01M', name: 'Next to the main entrance' } } });
+});
+
 it.each(['consent capture', 'coupon session'] as const)('releases the simulated coupon stock hold when the %s write fails', async (stage) => {
   const h = simulatedBundleApp();
   const stock = createStockRepositoryFake();
@@ -10746,6 +11655,8 @@ it('exposes only public sales-link fields and accepts its slug for checkout', as
   const body = envelopeSchema(salesLinkContracts.getPublicSalesLink.output).parse(await response.json());
   if (!body.ok) throw new Error(body.error.message);
   expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null });
+  expect(response.headers.has('etag')).toBe(false);
+  expect(response.headers.get('cache-control')).toBe('no-store');
   const raw = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
   expect((await raw.json()).data.salesLink).toEqual(body.data.salesLink);
   const purchaseResponse = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkSlug: 'bundle', email: 'buyer@example.test' });
@@ -10873,7 +11784,7 @@ describe('cart checkout over the public checkout routes', () => {
   const foreignLamp = '00000000-0000-4000-8000-0000000000b1';
   const unknownProduct = '00000000-0000-4000-8000-0000000000c1';
   const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
-  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string } = {}) => {
+  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
     const catalogue: Product[] = [
       { ...product({ id: poster, tenantId: acme.id, title: 'Poster', published: true }), type: 'physical', vatRate: 8 },
       { ...product({ id: mug, tenantId: acme.id, title: 'Mug', published: true }), type: 'physical', vatRate: 23 },
@@ -10891,7 +11802,8 @@ describe('cart checkout over the public checkout routes', () => {
       .map((item): ProductPrice => ({ id: `price-${item.title.toLowerCase()}`, productId: item.id, tenantId: item.tenantId, amountCents: amounts[item.id] ?? 0, currency: item.currency, kind: 'one_time', interval: null, active: true, createdAt: now }));
     const settings = base.tenants.findSettings;
     base.tenants.findSettings = async (tenantId) => {
-      const stored = await settings(tenantId);
+      const found = await settings(tenantId);
+      const stored = found === null || options.legalUrls !== true ? found : { ...found, termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy' };
       const withOrigins = stored === null || options.returnOrigins === undefined ? stored : { ...stored, checkoutReturnOrigins: options.returnOrigins };
       return withOrigins === null || options.deliveryCents === undefined ? withOrigins : { ...withOrigins, shippingRates: [
         { id: 'courier', label: 'Courier', amountCents: options.deliveryCents, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
@@ -10926,6 +11838,16 @@ describe('cart checkout over the public checkout routes', () => {
   const cartLines = [{ productId: poster, quantity: 2 }, { productId: mug, quantity: 1 }];
   const sessionBody = { lines: cartLines, email: 'buyer@example.test', termsAccepted: true, couponCode: 'CART' };
   const couponBody = { lines: cartLines, email: 'buyer@example.test', couponCode: 'CART' };
+
+  it('keeps the terms on the cart page when the workspace has legal URLs', async () => {
+    const h = cartApp({ legalUrls: true });
+    const refused = await h.post(API_PATHS.checkoutSession, { lines: cartLines, email: 'buyer@example.test' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Accepting the terms and privacy policy is required' } });
+    expect(h.createCheckoutSession).not.toHaveBeenCalled();
+    expect((await h.post(API_PATHS.checkoutSession, { lines: cartLines, email: 'buyer@example.test', termsAccepted: true })).status).toBe(200);
+    expect(h.createCheckoutSession.mock.calls[0]?.[0]).not.toHaveProperty('stripeTerms');
+  });
 
   it('starts one payment for the cart lines at their quantities and holds stock per line quantity', async () => {
     const h = cartApp();
@@ -11291,7 +12213,7 @@ describe('stock-tracked sales links', () => {
     const page = await h.app.request('/offer/bundle', { headers: { host: 'acme.localhost' } });
     expect(page.status).toBe(409);
     const html = await page.text();
-    expect(html).toContain('Checkout is unavailable');
+    expect(html).toContain(`<p role="status">${directSalesLinkCopyEn.soldOut}</p>`);
     expect(html).not.toContain('<form');
     const checkout = await h.app.request('/api/public/sales-links/bundle/checkout', {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({}),
@@ -11492,7 +12414,8 @@ describe('direct public sales-link checkout', () => {
     const html = await response.text();
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('<html lang="pl">');
-    expect(html).toContain(`<p role="status">${directSalesLinkCopyPl.checkoutUnavailable}</p>`);
+    expect(html).toContain(`<p role="status">${directSalesLinkCopyPl.unavailable}</p>`);
+    expect(html).toMatch(new RegExp(`<a href="https?://acme\\.localhost[^"]*/">${directSalesLinkCopyPl.homeLink}</a>`));
     expect(html).not.toContain('<script');
     expect(html).not.toContain('<form');
     expect(h.create).not.toHaveBeenCalled();
@@ -11506,7 +12429,8 @@ describe('direct public sales-link checkout', () => {
     expect(response.headers.get('content-type')).toContain('text/html');
     const html = await response.text();
     expect(html).toContain('<html lang="pl">');
-    expect(html).toContain(`<p role="status">${directSalesLinkCopyPl.legalUrlsMissing}</p>`);
+    expect(html).toContain(`<p role="status">${directSalesLinkCopyPl.unavailable}</p>`);
+    expect(html).not.toMatch(/terms/i);
     expect(h.create).not.toHaveBeenCalled();
   });
 
@@ -11671,7 +12595,7 @@ describe('direct public sales-link checkout', () => {
     const h = await directSalesLinkApp();
     const authenticated = vi.fn(async () => actor === 'anonymous' ? null : ({ sessionId: 'session-1', userId: 'staff-user', email: 'staff@example.test', name: 'Staff', emailVerified: true, image: null }));
     h.base.authPort.getAuthenticatedUser = authenticated;
-    const staffGrant = vi.fn(async () => actor === 'revoked' ? null : ({ tenant: acme, staffRole: 'admin' as const }));
+    const staffGrant = vi.fn(async () => actor === 'revoked' ? null : ({ tenant: acme, staffRole: 'admin' as const, source: 'direct' as const }));
     h.base.tenantAccess.findStaffGrant = staffGrant;
     const decrypt = vi.fn((stored: { ciphertext: string }) => ok(stored.ciphertext));
     h.base.secretCrypto.decrypt = decrypt;
@@ -11779,7 +12703,7 @@ describe('direct public sales-link checkout', () => {
     expect(item.checkoutConsentDefinitionIds ?? []).toEqual([]);
     item.compliance = {
       manufacturerName: 'Maker', manufacturerAddress: 'Main Street 1, Warsaw', manufacturerEmail: 'maker@example.com',
-      modelIdentifier: 'M-1', safetyWarnings: 'Keep away from fire.',
+      manufacturerOutsideEu: false, modelIdentifier: 'M-1', safetyWarnings: 'Keep away from fire.',
     };
     h.app.get('/offer/:slug', (c) => c.html('<main>Existing checkout</main>'));
     const response = await h.app.request('/offer/bundle?utm_source=meta', { headers: { host: 'acme.localhost' } });
@@ -11787,6 +12711,20 @@ describe('direct public sales-link checkout', () => {
     expect(response.headers.get('location')).toBe('/offer/bundle?utm_source=meta&checkout=together');
     const page = await h.app.request('/offer/bundle?checkout=together', { headers: { host: 'acme.localhost' } });
     expect(await page.text()).toBe('<main>Existing checkout</main>');
+    const handoff = await h.app.request('/api/public/sales-links/bundle/checkout', { method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}' });
+    expect(handoff.status).toBe(400);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps offers with a personalisation on the Together checkout instead of the Stripe handoff', async () => {
+    const h = await directSalesLinkApp();
+    const item = h.products[0];
+    if (item === undefined) throw new Error('Missing test product');
+    item.personalization = { label: 'Add an engraving', description: '', inputLabel: 'Engraving text', maxLength: 200, condition: null };
+    h.app.get('/offer/:slug', (c) => c.html('<main>Existing checkout</main>'));
+    const response = await h.app.request('/offer/bundle?utm_source=meta', { headers: { host: 'acme.localhost' } });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('/offer/bundle?utm_source=meta&checkout=together');
     const handoff = await h.app.request('/api/public/sales-links/bundle/checkout', { method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}' });
     expect(handoff.status).toBe(400);
     expect(h.create).not.toHaveBeenCalled();
@@ -11865,7 +12803,7 @@ describe('direct public sales-link checkout', () => {
   it.each([false, true])('never provisions the supplied third-party identity with the staff test switch enabled: %s', async (enabled) => {
     const h = await directSalesLinkApp();
     h.base.authPort.getAuthenticatedUser = async () => ({ sessionId: 'session-1', userId: 'staff-user', email: 'staff@example.test', name: 'Staff', emailVerified: true, image: null });
-    h.base.tenantAccess.findStaffGrant = async () => ({ tenant: acme, staffRole: 'admin' });
+    h.base.tenantAccess.findStaffGrant = async () => ({ tenant: acme, staffRole: 'admin', source: 'direct' });
     h.base.secretCrypto.encrypt = (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' });
     h.base.secretCrypto.decrypt = (stored) => ok(stored.ciphertext);
     h.base.tenantSecrets.findByKey = async (tenantId, key) => ({ id: key, tenantId, key, ciphertext: key.startsWith('stripe.test') ? 'rk_test_slot' : 'rk_live_slot', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: h.base.clock.nowIso() });
@@ -11909,7 +12847,8 @@ describe('direct public sales-link checkout', () => {
       const response = await h.app.request(`/offer/bundle${query}`, { headers });
       expect(response.status).toBe(503);
       const html = await response.text();
-      expect(html).toContain('terms and privacy URLs');
+      expect(html).toContain(`<p role="status">${directSalesLinkCopyEn.unavailable}</p>`);
+      expect(html).not.toContain('terms and privacy URLs');
       expect(html).not.toContain('<script');
       expect(html).not.toContain('<form');
     }
@@ -11925,6 +12864,163 @@ describe('direct public sales-link checkout', () => {
     expect(createMember).not.toHaveBeenCalled();
     expect(h.orders).toHaveLength(0);
     expect(h.grants).toHaveLength(0);
+  });
+});
+
+describe('workspace checkout terms collected by Stripe', () => {
+  const headers = { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json' };
+  const stripeTerms = {
+    termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy',
+    termsAcceptanceMessage: 'I accept the [Terms](https://acme.example/terms) and the [Privacy policy](https://acme.example/privacy).',
+  };
+  const billing = { nip: '5260250274', companyName: 'Buyer Company', address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const start = (h: Awaited<ReturnType<typeof directSalesLinkApp>>, body: Record<string, unknown>, extra: Record<string, string> = {}) =>
+    h.app.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
+
+  it.each([
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['single product', { productId: 'digital' }],
+  ])('starts the %s checkout without page terms or an email and lets Stripe collect both', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    const capture = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    const response = await start(h, { ...selection, billing, marketingConsentDefinitionIds: ['marketing'] });
+    expect(response.status).toBe(200);
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'live', stripeTerms, checkoutConsentCaptureId: expect.any(String) }));
+    expect(h.create.mock.calls[0]?.[0]).not.toHaveProperty('customerEmail');
+    expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
+      id: h.create.mock.calls[0]?.[0].checkoutConsentCaptureId,
+      capture: expect.objectContaining({ termsAccepted: false, selectedDefinitionIds: ['marketing'], billing }),
+    }));
+  });
+
+  it('passes Stripe terms and captures legal URLs for a staff test-mode sales-link checkout', async () => {
+    const h = await directSalesLinkApp();
+    h.base.authPort.getAuthenticatedUser = async () => ({ sessionId: 'session-1', userId: 'staff-user', email: 'staff@example.test', name: 'Staff', emailVerified: true, image: null });
+    h.base.tenantAccess.findStaffGrant = async () => ({ tenant: acme, staffRole: 'admin', source: 'direct' });
+    h.base.secretCrypto.encrypt = (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' });
+    h.base.secretCrypto.decrypt = (stored) => ok(stored.ciphertext);
+    h.base.tenantSecrets.findByKey = async (tenantId, key) => ({ id: key, tenantId, key, ciphertext: key.startsWith('stripe.test') ? 'rk_test_slot' : 'rk_live_slot', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: h.base.clock.nowIso() });
+    const capture = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    const enabled = await h.app.request(API_PATHS.stripeTestSession, { method: 'POST',
+      headers: { ...headers, cookie: 'session=staff' }, body: '{"enabled":true}' });
+    expect(enabled.status).toBe(200);
+    const cookie = enabled.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const response = await start(h, { productId: 'print', salesLinkSlug: 'bundle' }, { cookie });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true });
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      mode: 'test', salesLinkId: 'bundle-link', customerEmail: 'staff@example.test', stripeTerms,
+      checkoutConsentCaptureId: expect.any(String),
+    }));
+    expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
+      id: h.create.mock.calls[0]?.[0].checkoutConsentCaptureId,
+      capture: expect.objectContaining({ termsAccepted: false, termsUrl: stripeTerms.termsUrl, privacyUrl: stripeTerms.privacyUrl }),
+    }));
+    expect(h.orders).toMatchObject([{ mode: 'test', status: 'pending', salesLinkId: 'bundle-link' }]);
+  });
+
+  it('writes the terms text in the checkout language', async () => {
+    const h = await directSalesLinkApp();
+    expect((await start(h, { productId: 'print', salesLinkSlug: 'bundle', language: 'pl' })).status).toBe(200);
+    expect(h.create).toHaveBeenCalledWith(expect.objectContaining({ stripeTerms: { ...stripeTerms,
+      termsAcceptanceMessage: directSalesLinkCopyPl.termsAcceptanceMessage({ termsUrl: stripeTerms.termsUrl, privacyUrl: stripeTerms.privacyUrl }) } }));
+  });
+
+  it.each([
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['single product', { productId: 'digital' }],
+  ])('passes the signed-in buyer email to Stripe on the %s checkout', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    h.base.authPort.getAuthenticatedUser = async () => ({ sessionId: 'session-1', userId: 'buyer-user', email: 'member@example.test', name: 'Member', emailVerified: true, image: null });
+    expect((await start(h, selection, { cookie: 'session=buyer' })).status).toBe(200);
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stripeTerms, customerEmail: 'member@example.test' }));
+  });
+
+  it('keeps an email the buyer typed over the signed-in one', async () => {
+    const h = await directSalesLinkApp();
+    h.base.authPort.getAuthenticatedUser = async () => ({ sessionId: 'session-1', userId: 'buyer-user', email: 'member@example.test', name: 'Member', emailVerified: true, image: null });
+    expect((await start(h, { productId: 'digital', email: 'gift@example.test' }, { cookie: 'session=buyer' })).status).toBe(200);
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customerEmail: 'gift@example.test' }));
+  });
+
+  it.each([
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['single product', { productId: 'digital' }],
+  ])('answers a Stripe account without a Dashboard terms URL on the %s checkout so the page can collect the terms, releasing the stock hold', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    const stock = createStockRepositoryFake();
+    stock.track(acme.id, selection.productId, 1);
+    h.base.stock = stock.repository;
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(stripeTermsUrlMissing()));
+    const refused = await start(h, selection);
+    expect(refused.status).toBe(412);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'integration_not_configured', details: { paymentRefusal: 'stripe_terms_url_missing' } } });
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stripeTerms }));
+    expect(stock.levels.get(acme.id, selection.productId)).toMatchObject({ onHand: 1, reserved: 0 });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`Stripe refused to collect the terms without a Dashboard terms URL; the page collects them instead tenant=${acme.id}`));
+    const unaccepted = await start(h, { ...selection, termsOnPage: true, email: 'buyer@example.test' });
+    expect(unaccepted.status).toBe(400);
+    expect(await unaccepted.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Accepting the terms and privacy policy is required' } });
+    expect(h.create).toHaveBeenCalledTimes(1);
+    const capture = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    const retried = await start(h, { ...selection, termsOnPage: true, termsAccepted: true, email: 'buyer@example.test' });
+    expect(retried.status).toBe(200);
+    expect(h.create).toHaveBeenCalledTimes(2);
+    expect(h.create.mock.calls[1]?.[0]).not.toHaveProperty('stripeTerms');
+    expect(h.create.mock.calls[1]?.[0]).toMatchObject({ customerEmail: 'buyer@example.test', checkoutConsentCaptureId: expect.any(String) });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
+      id: h.create.mock.calls[1]?.[0].checkoutConsentCaptureId,
+      capture: expect.objectContaining({ termsAccepted: true }),
+    }));
+    expect(stock.levels.get(acme.id, selection.productId)).toMatchObject({ onHand: 1, reserved: 1 });
+  });
+
+  it('refuses the page-terms flag on a cart checkout', async () => {
+    const h = await directSalesLinkApp();
+    const refused = await start(h, { lines: [{ productId: 'digital', quantity: 1 }], email: 'buyer@example.test', termsAccepted: true, termsOnPage: true });
+    expect(refused.status).toBe(400);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['script', 'application/json', JSON.stringify({ attribution: { utmSource: 'newsletter' } })],
+    ['form', 'application/x-www-form-urlencoded', 'utm_source=newsletter'],
+  ])('sends a %s direct handoff refused for a missing Dashboard terms URL to the workspace checkout page in page-terms mode', async (_case, contentType, body) => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(stripeTermsUrlMissing()));
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': contentType }, body,
+    });
+    const target = contentType === 'application/json'
+      ? z.object({ data: z.object({ url: z.string() }) }).parse(await response.json()).data.url : response.headers.get('location') ?? '';
+    expect(response.status).toBe(contentType === 'application/json' ? 200 : 303);
+    const url = new URL(target);
+    expect(url.pathname).toBe('/offer/bundle');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ utm_source: 'newsletter', checkout: 'together', terms: 'page' });
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ directCheckout: expect.objectContaining({ termsUrl: stripeTerms.termsUrl }) }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[direct-checkout] Stripe refused to collect the terms without a Dashboard terms URL; sending the buyer to the workspace checkout page tenant=${acme.id}`));
+  });
+
+  it('keeps the terms on the page for a workspace with only one legal URL', async () => {
+    const h = await directSalesLinkApp();
+    h.base.tenants.findSettings = async () => ({ ...h.settings, termsUrl: 'https://acme.example/terms', privacyUrl: null });
+    const refused = await start(h, { productId: 'digital' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Accepting the terms and privacy policy is required' } });
+    expect(h.create).not.toHaveBeenCalled();
+    expect((await start(h, { productId: 'digital', termsAccepted: true })).status).toBe(200);
+    expect(h.create.mock.calls[0]?.[0]).not.toHaveProperty('stripeTerms');
+  });
+
+  it('keeps a workspace without legal URLs on its terms-free checkout', async () => {
+    const h = await directSalesLinkApp();
+    h.base.tenants.findSettings = async () => ({ ...h.settings, termsUrl: null, privacyUrl: null });
+    h.base.authPort.getAuthenticatedUser = async () => ({ sessionId: 'session-1', userId: 'buyer-user', email: 'member@example.test', name: 'Member', emailVerified: true, image: null });
+    expect((await start(h, { productId: 'digital' }, { cookie: 'session=buyer' })).status).toBe(200);
+    expect(h.create.mock.calls[0]?.[0]).not.toHaveProperty('stripeTerms');
+    expect(h.create.mock.calls[0]?.[0]).not.toHaveProperty('customerEmail');
   });
 });
 
@@ -12037,6 +13133,7 @@ describe('image upload publication boundary', () => {
     ['logo', 'owner', API_PATHS.brandingAssetUpload, API_PATHS.brandingAssetComplete],
     ['course-cover', 'staff', API_PATHS.courseCoverUpload, API_PATHS.courseCoverComplete],
     ['product-cover', 'staff', API_PATHS.productCoverUpload, API_PATHS.productCoverComplete],
+    ['product-image', 'staff', API_PATHS.productImageUpload, API_PATHS.productImageComplete],
     ['avatar', 'member', API_PATHS.avatarUpload, API_PATHS.avatarComplete],
   ] as const)('keeps %s candidates private and publishes only server-owned bytes', async (kind, role, uploadPath, completePath) => {
     const base = deps();
@@ -12315,4 +13412,124 @@ it.each([false, true])('routes a variant offer to Together even when its saved f
   expect(crawler.status).toBe(200);
   expect(crawler.headers.get('location')).toBeNull();
   expect(h.create).not.toHaveBeenCalled();
+});
+
+describe('checkout personalisation through the public routes', () => {
+  const setting = { label: 'Add an engraving', description: '', inputLabel: 'Engraving text', maxLength: 20, condition: 'I understand a personalised item is made to my order.' };
+  const personalizedApp = () => {
+    const h = simulatedBundleApp();
+    const print = h.products[0];
+    if (print === undefined) throw new Error('Missing test product');
+    print.personalization = setting;
+    const captures = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    return { ...h, captures };
+  };
+  const checkout = (app: ReturnType<typeof buildApp>, body: Record<string, unknown>) => app.request(API_PATHS.checkoutSession, {
+    method: 'POST', headers: { 'content-type': 'application/json', host: 'acme.localhost' }, body: JSON.stringify(body),
+  });
+
+  it.each([
+    ['a product without a setting', [{ productId: 'digital', text: 'Hi', conditionAccepted: true }]],
+    ['an unaccepted condition', [{ productId: 'print', text: 'Hi', conditionAccepted: false }]],
+    ['an overlong text', [{ productId: 'print', text: 'x'.repeat(21), conditionAccepted: true }]],
+  ])('refuses %s with 400 before capturing consent or a snapshot', async (_case, personalizations) => {
+    const h = personalizedApp();
+    const response = await checkout(h.app, { productId: 'print', salesLinkSlug: 'bundle', email: 'buyer@example.test', termsAccepted: true, personalizations });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.captures).not.toHaveBeenCalled();
+    expect(h.snapshots.size).toBe(0);
+  });
+
+  it('refuses a cart request that carries personalisations', async () => {
+    const h = personalizedApp();
+    const response = await checkout(h.app, { lines: [{ productId: 'print', quantity: 1 }], email: 'buyer@example.test', termsAccepted: true, personalizations: [{ productId: 'print', text: 'Hi', conditionAccepted: true }] });
+    expect(response.status).toBe(400);
+    expect(h.captures).not.toHaveBeenCalled();
+  });
+
+  it('records the personalisation on the order of a free checkout', async () => {
+    const h = await directSalesLinkApp();
+    for (const item of h.products) item.priceCents = 0;
+    const print = h.products[0];
+    if (print === undefined) throw new Error('Missing test product');
+    print.personalization = { ...setting, condition: null };
+    const response = await checkout(h.app, {
+      productId: 'print', salesLinkSlug: 'bundle', email: 'buyer@example.test', termsAccepted: true,
+      personalizations: [{ productId: 'print', text: 'For Alex', conditionAccepted: false }],
+    });
+    expect(await response.json()).toMatchObject({ ok: true, data: { free: true } });
+    expect(h.orders[0]?.lines?.[0]).toMatchObject({ productId: 'print', personalization: { text: 'For Alex', condition: null, conditionAcceptedAt: null } });
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('records the personalisation on the order of a simulated purchase', async () => {
+    const h = personalizedApp();
+    const response = await purchase(h.app, { host: 'acme.localhost' }, {
+      productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test',
+      personalizations: [{ productId: 'print', text: ' For Alex ', conditionAccepted: true }],
+    });
+    expect(response.status).toBe(200);
+    expect(h.orders[0]?.lines?.[0]).toMatchObject({ productId: 'print', personalization: { ...setting, text: 'For Alex', requestedAt: h.base.clock.nowIso(), conditionAcceptedAt: h.base.clock.nowIso() } });
+    expect(h.orders[0]?.lines?.[1]).not.toHaveProperty('personalization');
+  });
+});
+
+describe('saved list layout routes', () => {
+  const headers = { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json', [LIST_LAYOUT_EXPECTED_USER_HEADER]: 'user-1' };
+  const path = API_PATHS.getListLayout.replace(':listId', 'orders');
+  const layout = { version: 1, columns: [{ field: 'createdAt', visible: true, width: 180 }], sort: null, filters: { billing: 'requested' } };
+  const storeApp = (scope: 'member' | 'staff') => {
+    const rows = new Map<string, unknown>();
+    const listLayouts: AppDeps['listLayouts'] = {
+      get: async (tenantId, userId, listId) => {
+        const stored = rows.get(`${tenantId}|${userId}|${listId}`);
+        return stored === undefined ? null : listLayoutSchema.parse(stored);
+      },
+      put: async (tenantId, userId, listId, value) => { rows.set(`${tenantId}|${userId}|${listId}`, value); },
+      delete: async (tenantId, userId, listId) => { rows.delete(`${tenantId}|${userId}|${listId}`); },
+    };
+    return { app: scopedApp(scope, { overrides: { listLayouts } }), rows };
+  };
+
+  it('saves, reads and resets the signed-in staff user\'s layout in this workspace', async () => {
+    const { app, rows } = storeApp('staff');
+    expect(await (await app.request(path, { headers })).json()).toEqual({ ok: true, data: { layout: null } });
+    const saved = await app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout }) });
+    expect(saved.status).toBe(200);
+    expect([...rows.keys()]).toHaveLength(1);
+    expect([...rows.keys()]).toEqual([`${acme.id}|user-1|orders`]);
+    expect(await (await app.request(path, { headers })).json()).toEqual({ ok: true, data: { layout } });
+    expect((await app.request(path, { method: 'DELETE', headers })).status).toBe(200);
+    expect(rows.size).toBe(0);
+  });
+
+  it('rejects every operation when the expected account does not match the signed-in user', async () => {
+    const { app, rows } = storeApp('staff');
+    const body = JSON.stringify({ layout });
+    expect((await app.request(path, { method: 'PUT', headers, body })).status).toBe(200);
+    const attemptedHeaders = { ...headers, [LIST_LAYOUT_EXPECTED_USER_HEADER]: 'user-2' };
+    const requests = [
+      { method: 'GET', headers: attemptedHeaders },
+      { method: 'PUT', headers: attemptedHeaders, body: JSON.stringify({ layout: { ...layout, filters: {} } }) },
+      { method: 'DELETE', headers: attemptedHeaders },
+    ];
+    for (const request of requests) {
+      const response = await app.request(path, request);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    }
+    expect([...rows.entries()]).toEqual([[`${acme.id}|user-1|orders`, layout]]);
+  });
+
+  it('refuses a member, an unknown list and a malformed layout', async () => {
+    const member = storeApp('member');
+    expect((await member.app.request(path, { headers })).status).toBe(403);
+    expect((await member.app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout }) })).status).toBe(403);
+    const staff = storeApp('staff');
+    expect((await staff.app.request(API_PATHS.getListLayout.replace(':listId', 'members'), { headers })).status).toBe(400);
+    expect((await staff.app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout: { ...layout, version: 2 } }) })).status).toBe(400);
+    expect((await staff.app.request(path, { method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify({ layout }) })).status).toBe(400);
+    expect(member.rows.size + staff.rows.size).toBe(0);
+  });
 });

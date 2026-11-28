@@ -5,7 +5,7 @@ import { randomInt } from 'node:crypto';
 
 import {
   adoptionRefusal,
-  collectedShippingFromStripe,
+  checkoutShippingFromStripe,
   orderBillingDataSchema,
   nipSchema,
   err,
@@ -13,9 +13,19 @@ import {
   orderLineQuantity,
   refundCoverage,
   SHIPPING_ALLOWED_COUNTRIES,
+  redactProviderCredentials,
+  refundFailure,
   stripeCancelErrorSchema,
-  stripeCheckoutShippingSchema,
+  stripeRequestErrorSchema,
+  stripeTermsUrlMissing,
+  stripePermissionMissing,
+  stripeRefundFailure,
+  stripeRefundObjectSchema,
+  REFUND_REQUEST_MAX_NETWORK_RETRIES,
+  REFUND_REQUEST_TIMEOUT_MS,
+  REFUND_REQUEST_WORST_CASE_MS,
   stripeAdoptionObjectSchema,
+  stripeSubscriptionListEntrySchema,
   stripeSubscriptionSnapshotSchema,
   stripeChargeObjectSchema,
   stripeDisputeObjectSchema,
@@ -26,7 +36,7 @@ import {
   stripeKeyModeConflicts,
   type AppError,
   type CheckoutBranding,
-  type CollectedShipping,
+  type ProviderRefund,
   type Result,
   type StripePermissionCheck,
 } from '#core/domain/index.js';
@@ -57,6 +67,14 @@ export const stripeCancelAlreadySettled = (cause: unknown): boolean => {
   );
 };
 
+const stripeRefusedTermsWithoutUrl = (cause: unknown): boolean => {
+  const parsed = stripeRequestErrorSchema.safeParse(cause);
+  if (!parsed.success || parsed.data.rawType !== 'invalid_request_error') return false;
+  const { message, param } = parsed.data;
+  return /terms of service/i.test(message) &&
+    (param === 'consent_collection[terms_of_service]' || /dashboard|public (business )?details|settings\/public/i.test(message));
+};
+
 const localeFor = (language: string | undefined): Stripe.Checkout.SessionCreateParams.Locale | undefined =>
   language === 'pl' ? 'pl' : language === 'en' ? 'en' : undefined;
 
@@ -66,6 +84,8 @@ export interface StripePaymentProviderConfig {
 }
 
 export const STRIPE_WEBHOOK_EVENTS = STRIPE_WEBHOOK_EVENT_TYPES satisfies readonly Stripe.WebhookEndpointCreateParams.EnabledEvent[];
+
+export const STRIPE_WEBHOOK_API_VERSION: Stripe.LatestApiVersion = '2025-09-30.clover';
 
 type CreateCheckoutSessionRequest = Parameters<PaymentProvider['createCheckoutSession']>[0];
 type EnsureCouponRequest = Parameters<NonNullable<PaymentProvider['ensureCouponPromotion']>>[0];
@@ -102,15 +122,6 @@ const checkoutShippingParams = (
         }),
       },
     }],
-  };
-};
-
-const checkoutShipping = (session: unknown): { shipping: CollectedShipping | null; shippingCostCents: number | null } => {
-  const parsed = stripeCheckoutShippingSchema.safeParse(session);
-  if (!parsed.success) return { shipping: null, shippingCostCents: null };
-  return {
-    shipping: collectedShippingFromStripe(parsed.data, parsed.data.customer_details?.phone ?? null),
-    shippingCostCents: parsed.data.shipping_cost?.amount_total ?? null,
   };
 };
 
@@ -182,12 +193,14 @@ export const stripeCheckoutSessionParams = (
     if (productList.length <= 500) productMetadata['productIds'] = productList;
     else for (let offset = 0; offset < productList.length; offset += 500) productMetadata[`productIds_${offset / 500}`] = productList.slice(offset, offset + 500);
   }
+  const terms = input.directCheckout ?? input.stripeTerms;
   const metadata = {
     ...attribution,
-    ...(input.directCheckout === undefined ? {} : {
-      directCheckout: 'true',
-      ...legalUrlMetadata('termsUrl', input.directCheckout.termsUrl),
-      ...legalUrlMetadata('privacyUrl', input.directCheckout.privacyUrl),
+    ...(input.directCheckout === undefined ? {} : { directCheckout: 'true' }),
+    ...(input.directCheckout !== undefined || input.stripeTerms === undefined ? {} : { stripeTerms: 'true' }),
+    ...(terms === undefined ? {} : {
+      ...legalUrlMetadata('termsUrl', terms.termsUrl),
+      ...legalUrlMetadata('privacyUrl', terms.privacyUrl),
     }),
     ...(input.salesLinkId === undefined ? {} : { salesLinkId: input.salesLinkId }),
     ...(input.checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId: input.checkoutSnapshotId }),
@@ -216,13 +229,15 @@ export const stripeCheckoutSessionParams = (
     } : {
       subscription_data: { billing_mode: { type: 'classic' as const }, metadata: { tenantId: input.tenantId } },
     }),
-    ...(input.directCheckout === undefined ? {} : {
+    ...(terms === undefined ? {} : {
       consent_collection: { terms_of_service: 'required' as const },
       custom_text: {
-        terms_of_service_acceptance: { message: input.directCheckout.termsAcceptanceMessage },
-        ...(input.promotionCodeId === undefined || input.directCheckout.disclosureMessage === undefined
+        terms_of_service_acceptance: { message: terms.termsAcceptanceMessage },
+        ...(input.promotionCodeId === undefined || input.directCheckout?.disclosureMessage === undefined
           ? {} : { submit: { message: input.directCheckout.disclosureMessage } }),
       },
+    }),
+    ...(input.directCheckout === undefined ? {} : {
       tax_id_collection: { enabled: true },
       ...(input.promotionCodeId === undefined ? { allow_promotion_codes: false } : {}),
     }),
@@ -249,6 +264,11 @@ export const stripeCheckoutSessionParams = (
 
 const epochToIso = (seconds: number | null | undefined): string | null =>
   seconds == null ? null : new Date(seconds * 1000).toISOString();
+
+const metadataTenantId = (metadata: Record<string, string> | null | undefined): string | null => {
+  const tenantId = metadata?.['tenantId'];
+  return tenantId === undefined || tenantId.length === 0 ? null : tenantId;
+};
 
 const idOrNull = (value: unknown): string | null => {
   if (typeof value === 'string') return value;
@@ -296,12 +316,12 @@ const toCheckoutSessionEvent = (
     invoiceId: idOrNull(session.invoice),
     amountTotalCents: session.amount_total,
     discountTotalCents: session.total_details?.amount_discount ?? null,
-    ...checkoutShipping(session),
+    ...checkoutShippingFromStripe(session),
     metadata: {
       attribution: attributionFromMetadata(session.metadata),
       tenantId: session.metadata?.tenantId ?? null,
-      ...(session.metadata?.directCheckout !== 'true' ? {} : {
-        directCheckout: true,
+      ...(session.metadata == null || (session.metadata.directCheckout !== 'true' && session.metadata.stripeTerms !== 'true') ? {} : {
+        ...(session.metadata.directCheckout === 'true' ? { directCheckout: true } : { stripeTerms: true }),
         termsUrl: legalUrlFromMetadata(session.metadata, 'termsUrl'),
         privacyUrl: legalUrlFromMetadata(session.metadata, 'privacyUrl'),
       }),
@@ -420,6 +440,51 @@ const webhookSlotOf = (webhookUrl: string): string | null => {
   }
 };
 
+const REFUND_LIST_LIMIT = 100;
+const REFUND_LIST_MAX_PAGES = 10;
+const REFUND_LIST_INCOMPLETE = 'refund_list_incomplete';
+const REFUND_REQUEST_OPTIONS = { timeout: REFUND_REQUEST_TIMEOUT_MS, maxNetworkRetries: REFUND_REQUEST_MAX_NETWORK_RETRIES } as const;
+
+const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
+  const parsed = stripeRefundObjectSchema.safeParse(raw);
+  if (!parsed.success) return err(refundFailure('transient', 'Stripe returned a refund in an unexpected shape', null, true));
+  return ok({
+    refundId: parsed.data.id,
+    paymentIntentId: idOrNull(parsed.data.payment_intent),
+    amountCents: parsed.data.amount,
+    status: parsed.data.status,
+    failureReason: parsed.data.failure_reason == null ? null : redactProviderCredentials(parsed.data.failure_reason),
+    orderId: parsed.data.metadata?.['orderId'] ?? null,
+    reason: parsed.data.metadata?.['reason'] ?? null,
+    ...(parsed.data.metadata?.['refundJobId'] === undefined ? {} : { refundJobId: parsed.data.metadata['refundJobId'] }),
+  });
+};
+
+const PROBE_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+// Several times every published minimum charge, including after conversion to the account's settlement currency.
+const PROBE_CHECKOUT_PRICE = { currency: 'pln', unitAmount: 1000 } as const;
+
+const REFUND_PROBE_CHECK = { resource: 'Charges and Refunds', permission: 'write' } as const;
+
+const refundProbePermissionMissing = (failure: { code?: string | undefined; message?: string | undefined }): boolean =>
+  failure.code === 'more_permissions_required' || stripePermissionMissing({ code: failure.code, message: failure.message });
+
+const probeRefundPermission = async (client: Stripe, tenantId: string): Promise<StripePermissionCheck> => {
+  const suffix = Array.from({ length: 24 }, () => PROBE_ID_ALPHABET[randomInt(PROBE_ID_ALPHABET.length)]).join('');
+  try {
+    await client.refunds.update(`re_togetherprobe${suffix}`, { metadata: { togetherProbe: '1', tenantId } });
+  } catch (cause) {
+    const parsed = stripeCancelErrorSchema.safeParse(cause);
+    const failure = parsed.success ? parsed.data : {};
+    if (refundProbePermissionMissing(failure)) return { ...REFUND_PROBE_CHECK, status: 'missing', detail: failure.message ?? 'Stripe refused the refund permission' };
+    if (failure.statusCode === 404 && failure.code === 'resource_missing') return { ...REFUND_PROBE_CHECK, status: 'ok' };
+    const detail = failure.message ?? (cause instanceof Error ? cause.message : String(cause));
+    return { ...REFUND_PROBE_CHECK, status: 'error', detail };
+  }
+  return { ...REFUND_PROBE_CHECK, status: 'error', detail: 'Stripe updated a refund that should not exist' };
+};
+
 export const createStripePaymentProvider = (config: StripePaymentProviderConfig): PaymentProvider => {
   const createClient = config.clientFactory ?? ((restrictedKey: string) => new Stripe(restrictedKey));
   const clientFor = async (tenantId: string, mode: 'live' | 'test' = 'live'): Promise<Result<Stripe, AppError>> => {
@@ -427,6 +492,36 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     if (!key.ok) return key;
     if (stripeKeyModeConflicts(key.value, mode)) return err(validation('Stripe key mode does not match the requested mode'));
     return ok(createClient(key.value));
+  };
+
+  const listRefundPages = async (input: { mode: 'live' | 'test'; tenantId: string; paymentIntentId: string; deadlineAt?: number }): Promise<Result<ProviderRefund[], AppError>> => {
+    const client = await clientFor(input.tenantId, input.mode);
+    if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
+    const refunds: ProviderRefund[] = [];
+    let startingAfter: string | undefined;
+    for (let pageCount = 0; pageCount < REFUND_LIST_MAX_PAGES; pageCount += 1) {
+      if (pageCount > 0 && input.deadlineAt !== undefined && Date.now() + REFUND_REQUEST_WORST_CASE_MS > input.deadlineAt) {
+        return err(refundFailure('transient', 'The refund list of the payment could not be read in full before the run deadline', null, false, false, { token: REFUND_LIST_INCOMPLETE }));
+      }
+      let page: { data: unknown[]; has_more: boolean };
+      try {
+        page = await client.value.refunds.list({
+          payment_intent: input.paymentIntentId,
+          limit: REFUND_LIST_LIMIT,
+          ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
+        }, REFUND_REQUEST_OPTIONS);
+      } catch (cause) {
+        return err(stripeRefundFailure('Stripe could not list the refunds', cause));
+      }
+      for (const raw of page.data) {
+        const refund = providerRefund(raw);
+        if (!refund.ok) return refund;
+        refunds.push(refund.value);
+      }
+      startingAfter = refunds.at(-1)?.refundId;
+      if (!page.has_more || startingAfter === undefined) return ok(refunds);
+    }
+    return err(refundFailure('transient', `The refund list of the payment is longer than ${String(REFUND_LIST_MAX_PAGES * REFUND_LIST_LIMIT)} refunds and could not be read in full`, null, false, false, { token: REFUND_LIST_INCOMPLETE }));
   };
 
   return {
@@ -439,8 +534,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const parsed = stripeCancelErrorSchema.safeParse(cause);
         const detail = parsed.success && parsed.data.message !== undefined
           ? parsed.data.message : cause instanceof Error ? cause.message : String(cause);
-        const missing = parsed.success && (parsed.data.statusCode === 403 || parsed.data.code === 'permission_denied')
-          || detail.toLowerCase().includes('does not have the required permissions');
+        const missing = stripePermissionMissing({ ...(parsed.success ? parsed.data : {}), message: detail });
         return { resource, permission, status: missing ? 'missing' : 'error', detail };
       };
       const probe = async (resource: StripePermissionCheck['resource'], permission: StripePermissionCheck['permission'], operation: () => Promise<void>): Promise<void> => {
@@ -492,7 +586,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           const session = await client.checkout.sessions.create({
             ...checkoutBrandingParams(input.checkoutBranding),
             mode: 'payment',
-            line_items: [{ price_data: { currency: 'pln', unit_amount: 100, product_data: { name: 'Together permission probe' } }, quantity: 1 }],
+            line_items: [{ price_data: { currency: PROBE_CHECKOUT_PRICE.currency, unit_amount: PROBE_CHECKOUT_PRICE.unitAmount, product_data: { name: 'Together permission probe' } }, quantity: 1 }],
             success_url: `${input.origin}/`, cancel_url: `${input.origin}/`,
             expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
             metadata: { togetherProbe: '1', tenantId: input.tenantId },
@@ -502,6 +596,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           if (sessionId !== undefined) await client.checkout.sessions.expire(sessionId);
         }
       });
+      checks.push(await probeRefundPermission(client, input.tenantId));
       return ok(checks);
     },
     retrieveStripeSubscription: async (tenantId, subscriptionId) => {
@@ -527,7 +622,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       return ok(stripeSubscriptionSnapshotSchema.parse({
         id: parsed.data.id, status: parsed.data.status,
         currentPeriodEnd: epochToIso(periodEnd), cancelAtPeriodEnd: parsed.data.cancel_at_period_end,
+        customerId: parsed.data.customer.id,
         customerEmail: parsed.data.customer.email ?? null,
+        metadataTenantId: metadataTenantId(parsed.data.metadata),
         price: { id: item.price.id, amountCents: item.price.unit_amount,
           currency: item.price.currency.toUpperCase(), interval: item.price.recurring.interval,
           intervalCount: item.price.recurring.interval_count },
@@ -541,9 +638,11 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           status: input.status ?? 'all', limit: 100,
           ...(input.startingAfter === undefined ? {} : { starting_after: input.startingAfter }),
         });
-        return ok({ subscriptions: page.data.map((subscription) => ({
+        return ok({ subscriptions: page.data.map((subscription) => stripeSubscriptionListEntrySchema.parse({
           id: subscription.id, status: subscription.status,
           providerPriceId: subscription.items.data[0]?.price.id ?? null,
+          customerId: typeof subscription.customer === 'string' ? subscription.customer : subscription.customer.id,
+          metadataTenantId: metadataTenantId(subscription.metadata),
         })), nextCursor: page.has_more ? page.data.at(-1)?.id ?? null : null });
       } catch (cause) {
         return err(asDiagnostic('Stripe rejected the subscription listing', cause));
@@ -561,6 +660,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         );
         for (const endpoint of stale) await webhookEndpoints.del(endpoint.id);
         const endpoint = await webhookEndpoints.create({
+          api_version: STRIPE_WEBHOOK_API_VERSION,
           url: input.webhookUrl,
           enabled_events: [...STRIPE_WEBHOOK_EVENTS],
           description: 'Together payment fulfillment',
@@ -648,6 +748,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         }
         return ok({ url: session.url, sessionId: session.id });
       } catch (cause) {
+        if ((input.stripeTerms !== undefined || input.directCheckout !== undefined) && stripeRefusedTermsWithoutUrl(cause)) {
+          return err(stripeTermsUrlMissing());
+        }
         return err(asDiagnostic('Stripe rejected the checkout request', cause));
       }
     },
@@ -678,6 +781,45 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return err(asDiagnostic('Stripe could not cancel the subscription', cause));
       }
     },
+    createRefund: async (input) => {
+      if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) {
+        return err(refundFailure('refund_failed', 'Refund amount must be a positive whole number of minor units'));
+      }
+      if (input.idempotencyKey.trim() === '') return err(refundFailure('refund_failed', 'Refund idempotency key is required'));
+      const client = await clientFor(input.tenantId, input.mode);
+      if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
+      let raw: unknown;
+      try {
+        raw = await client.value.refunds.create(
+          {
+            payment_intent: input.paymentIntentId,
+            amount: input.amountCents,
+            metadata: {
+              tenantId: input.tenantId,
+              orderId: input.metadata.orderId,
+              reason: input.metadata.reason,
+              ...(input.metadata.reason === 'staff' ? { refundJobId: input.metadata.refundJobId } : {}),
+            },
+          },
+          { ...REFUND_REQUEST_OPTIONS, idempotencyKey: input.idempotencyKey },
+        );
+      } catch (cause) {
+        return err(stripeRefundFailure('Stripe rejected the refund', cause));
+      }
+      return providerRefund(raw);
+    },
+    getRefund: async (input) => {
+      const client = await clientFor(input.tenantId, input.mode);
+      if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
+      let raw: unknown;
+      try {
+        raw = await client.value.refunds.retrieve(input.refundId, {}, REFUND_REQUEST_OPTIONS);
+      } catch (cause) {
+        return err(stripeRefundFailure('Stripe could not read the refund', cause));
+      }
+      return providerRefund(raw);
+    },
+    listRefunds: listRefundPages,
     verifyWebhookEvent: async (input): Promise<Result<PaymentWebhookEvent, AppError>> => {
       // constructEvent verifies the HMAC locally and never calls the API, so a
       // throwaway key is enough to build the instance for signature checking.

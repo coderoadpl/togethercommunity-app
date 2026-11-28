@@ -28,8 +28,9 @@ and hashes that exact copy and privacy URL. Switching locale fetches a distinct
 status query, and a stale text version is rejected before the first decision. The default describes purchase
 value, ad click and browser identifiers, hashed email, IP, user agent and country;
 Meta Platforms Ireland; measurement, optimization, matching and personalization;
-voluntary consent; and withdrawal without promising deletion of already delivered
-events. The checkout response supplies the privacy-policy URL separately. The
+voluntary consent; and withdrawal on the purchase confirmation page or in the
+account settings' Notifications tab, without promising deletion of already
+delivered events. The checkout response supplies the privacy-policy URL separately. The
 workspace must identify the controller and publish its applicable privacy notice
 before enabling the feature.
 
@@ -76,7 +77,7 @@ A failed write shows an error and clears the session dismissal marker so that
 reloading can retry with fresh consent text. Browser pixel behavior is unchanged.
 
 Members can review decisions per order and withdraw under **Account →
-Notifications → Purchase sharing with Meta**; the card appears only once the
+Notifications → Sending purchase data to Meta**; the card appears only once the
 member has at least one recorded decision, or with an error and a retry action
 when the decision list cannot be loaded. Guests return to the original
 purchase-success link containing `session_id` to withdraw: while the workspace
@@ -133,7 +134,8 @@ through the public endpoint. Withdrawal does not claim to recall data from Meta.
 ## Delivery and fields
 
 The existing authenticated per-minute `GET /api/internal/dispatch-email` tick
-also drains CAPI after email dispatch. It retains the existing bearer cron-secret
+also drains CAPI after email dispatch and the order refund dispatch (see
+[the shop guide](../shop.md)). It retains the existing bearer cron-secret
 check. Self-hosted Node servers also invoke the same isolated runner from the
 email ticker; CAPI cycles for the same runtime dependencies cannot overlap in
 one process, including a concurrent cron request. A tick handles at most 20 jobs

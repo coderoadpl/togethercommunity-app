@@ -367,7 +367,7 @@ const publicNavigationSchema = z.object({
     lockedSpaces: z.array(z.object({ id: z.string(), productIds: z.array(z.string()) })),
   }),
 });
-const publicThreadSchema = z.object({
+const threadSchema = z.object({
   discussion: z.object({
     threads: z.array(z.object({ id: z.string(), replyCount: z.number() })),
   }),
@@ -782,7 +782,7 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
   const shippedPurchase = simulatePurchaseSchema.parse(expectOk(
     await cli([
       '--json', '--api-url', url, '--tenant', 'acme', 'simulate-purchase', '--email', shippedBuyer, '--product', shippedProduct.product.id,
-      '--shipping-rate', 'smoke-locker', '--pickup-point', 'waw01m',
+      '--shipping-phone', '+48 500 000 000', '--shipping-rate', 'smoke-locker', '--pickup-point', 'waw01m',
     ], anonHome),
     'shipping: simulated shipped purchase',
   ));
@@ -1141,6 +1141,8 @@ const driveStudentFlow = async (port: number, homes: string[]): Promise<void> =>
     'lesson editions: list accessible editions',
   ));
   assert(editions.editions.length === 1, 'only the explicitly marked snapshot is reader-visible');
+  assert(editions.currentEdition === '2.1', 'an edition marked from the live content is reported as current');
+  assert(editions.editions[0]?.matchesLive === true, 'an edition marked from the live content matches the live lesson');
   const earlierLesson = lessonSchema.parse(expectOk(
     await acme(['student', 'edition', lessonOne.lesson.id, '2.1'], studentHome),
     'lesson editions: read marked content',
@@ -1565,6 +1567,16 @@ const driveEventsFlow = async (port: number, homes: string[]): Promise<void> => 
     ),
   ).event;
   assert(created.discussionRootPostId !== null, 'creating an event should open its discussion thread');
+  const eventThread = threadSchema.parse(
+    expectOk(
+      await studio(['space', 'thread', '--space', space.id, '--post', created.discussionRootPostId], followerHome),
+      'events: member reads the event discussion by its root id',
+    ),
+  );
+  assert(
+    eventThread.discussion.threads[0]?.id === created.discussionRootPostId,
+    'the event discussion should be readable by its root id',
+  );
   expectError(
     await studio(
       ['event', 'create', '--space', space.id, '--title', 'Odwrotnie', '--starts-at', '2099-07-12T20:00:00.000Z', '--ends-at', '2099-07-12T18:00:00.000Z'],
@@ -1911,7 +1923,7 @@ const driveAnonymousPublicFlow = async (port: number, homes: string[]): Promise<
     feed.items.every((item) => item.reactions.every((reaction) => !reaction.viewerReacted)),
     'public: an anonymous reader must never own a reaction',
   );
-  const thread = publicThreadSchema.parse(
+  const thread = threadSchema.parse(
     await publicData(
       await publicGet(
         API_PATHS.publicSpaceThread

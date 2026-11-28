@@ -4,8 +4,9 @@ A physical product is either collected in person or shipped by parcel. This
 page covers shipping: delivery methods, delivery options (rates), the parcel
 locker flow, what an order stores, fulfilment (packing and marking orders as
 shipped), InPost ShipX shipments and labels, product safety information,
-product variants, the content security policy for the parcel locker map, and
-the CLI. The last section covers stock tracking with checkout reservations.
+product variants, product photos, the content security policy for the parcel
+locker map, and the CLI. The last section covers stock tracking with checkout
+reservations.
 
 ## Delivery methods
 
@@ -55,22 +56,211 @@ products with purchase consent checkboxes: it keeps the Together page at
 `?checkout=together`, and `POST /api/public/sales-links/<slug>/checkout` refuses
 the link.
 
-The checkout page renders a **Delivery** step above the pay button with the
-active options and their prices. For a parcel locker option it shows a
-**Parcel locker code** input (upper-cased, 4–12 letters or digits) and the
-InPost map under the rule in
-[Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map).
-Choosing a locker on the map fills the code and shows the locker name and
-address. The pay button stays disabled until an option, and a valid code when
-the option needs one, is chosen.
-The locker name and address stored on the order are as entered by the buyer;
-only the code is validated, and staff pack by the code. When the buyer reaches
+The checkout page renders a **Delivery** section with the active options and
+their prices directly under the order summary, the variant chips and the price
+choice, before the personalisation, the invoice and discount code rows and the
+pay button. For a parcel locker option it shows, under the chosen option, a filled
+**Choose a parcel locker** button with a map pin that opens the
+[parcel locker picker](#parcel-locker-picker) with the InPost map (under the
+rule in
+[Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map)),
+and a small **I know the code** toggle with a chevron that reveals the
+**Parcel locker code** input (upper-cased, 4–12 letters or digits). Once a
+locker is chosen on the map the option shows a check with **Selected parcel
+locker**, the code, name and address and a **Change** button that reopens the
+picker, and the typed-code field closes. Without a map (no Geowidget token, a staff session or test mode, or
+a map that failed to load) the option shows the code input directly, with one
+short reason when there is one. Both checkout layouts show a mobile phone
+field for any selected InPost rate. The pay button stays disabled until the
+buyer has chosen a delivery option and supplied a valid locker code and Polish
+mobile number when required. The single-product form names the missing
+requirement below the pay button; the cart form names a missing phone or a
+rejected locker.
+
+A typed code is checked at the carrier through the
+[parcel locker lookup](#parcel-locker-lookup-at-the-carrier) when the buyer
+leaves the code field and again when the form is submitted, through the bound
+`actions.publicParcelLocker` query (no vendor script, so the check works the
+same for staff sessions and test mode). A polite live region under the field
+(`role="status"`) says **Checking the parcel locker code…** while the carrier
+is asked, then shows **Parcel locker found** with the code, the locker name and
+its address, or one error, behind an exclamation-circle glyph, for a code the
+carrier does not know, a point where parcels cannot be collected, or a locker
+that is not operating. While that line is shown it is the first line under the
+field and the example hint is hidden; the hint is shown for an empty field,
+before the code is checked, or when the carrier cannot be asked, and becomes
+the format error for a
+malformed code. The field's `aria-describedby` names only the line that is
+shown. On an error the field and its label turn red and the field is marked
+`aria-invalid`, the pay button stays disabled and the line under it reads
+**Choose another parcel locker or type another code to go to payment.** (the
+hosted cart page shows the same line under its button); editing the code
+clears the verdict, and so does an answer for a code the field no longer shows. When the carrier cannot be
+asked (it is down, the lookup is rate-limited or the workspace answer is
+refused) the page shows nothing and lets the buyer pay, because the server
+accepts the code as unverified. The page asks its own server once per lookup,
+without retries. A code chosen on the map is never looked up by the page. When
+the server still refuses the locker on checkout start or on a simulated
+purchase, the page shows its reason once: under the field, or under the
+selected point for a map choice (a `role="alert"` line, and the box takes the
+error border), never again in an alert by the pay button. A preview answer that
+arrives after that refusal does not replace it. The pay button stays disabled
+until the buyer changes the locker. The submit-time check runs only when the chosen
+delivery option needs a locker. While it runs the form is locked and the pay
+button shows its pending label; the payment then starts from the form as it is
+at that moment, and does not start when the locker, the form, the payable
+amount, the currency or the payment mode changed. The page waits at most five
+seconds for that check; after that it leaves the decision to the server and
+starts the payment, and a later answer never starts it again. The lookup runs
+also when the browser reports being offline, so the check never pauses. Focus
+and keyboard rules of the page do not change: Enter in the code field still
+does not submit the form.
+
+### Parcel locker picker
+
+The map never sits inside the checkout page. `LockerPicker` in
+`apps/web/src/features/checkout/` is shared by the product checkout, the sales
+link checkout and the hosted cart page through `DeliveryStep`:
+
+- On a phone or a short screen (narrower than the `md` breakpoint or lower than
+  600 px) it is a full-screen view of `100dvh` that respects the safe-area
+  insets; on a desktop it is a large dialog. The page behind it does not scroll
+  and is hidden from assistive technology.
+- A fixed header holds the title, one line of guidance (**Tap a point, then
+  the yellow “Select” button.**), an **I know the code** action and the way
+  out. In the full-screen view the way out is a **Back** control with an arrow
+  on the left, away from the map's own close buttons at the top right; the
+  desktop dialog keeps a close button. On a phone narrower than the `sm`
+  breakpoint the header has two rows, **Back** and **I know the code** above
+  the guidance line, and the title stays in the page only as the dialog's
+  heading for assistive technology; wider screens show **Back**, the title
+  with the guidance line and **I know the code** in one row. The map fills all
+  the remaining space down to the bottom edge, without a scrolling container
+  around it and without a footer, and the full-screen view has no rounded
+  corners or border.
+- **I know the code** in the header closes the picker the same way as
+  **Back**, opens the **Parcel locker code** field on the page and moves focus
+  into it. When the field already holds a code, that code is selected, so the
+  first key replaces it (the same after **Type the code**).
+- One tap chooses the locker. InPost's map reports a point only when the buyer
+  taps the map's own yellow select button in the point's card or details
+  panel; tapping a marker, a list item or the map's details link only shows
+  the point. The picker therefore commits the reported point at once,
+  closes, returns focus to **Change** and announces the chosen locker in a
+  polite live region on the page ("Parcel locker WAW01M chosen: Example
+  Street 5, 00-001 Warsaw."). There is no second confirm button: it would mean
+  the same as the map's own select button, and the map shows no feedback
+  after it, so our page closing is the feedback.
+- Reopening the picker with a locker already chosen asks the map to show that
+  locker (`showPoint` on the handle from `inpost.geowidget.init`). The call is
+  guarded: a missing handle, a missing method, a thrown error or a rejected
+  promise is ignored, and the map then starts at its own default spot. InPost
+  ignores such calls silently until the token is registered for the exact
+  domain.
+- **Back**, the close button, Escape (also from inside the map, which reports it with the
+  `inpost.geowidget.escape` event, on the map element or on the document) and
+  the phone's back gesture close the picker and keep the previous choice.
+- Opening the picker adds one browser history entry for the same address, so
+  the back gesture closes the picker instead of leaving the checkout; closing
+  it in any other way, or choosing a locker, removes that entry again without
+  leaving the page.
+- Focus moves to the picker title when it opens, stays inside it, and returns to
+  **Choose a parcel locker** or **Change** when it closes (to the code input
+  after **I know the code**, **Type the code** or a map failure). The guidance
+  line describes the dialog and is a polite live region, so a map failure is
+  read out. Enter inside the picker never submits the checkout.
+- The map element is created only while the picker is open and removed when it
+  closes. When the map script fails to load (for example a content security
+  policy kept from an in-app navigation), the picker says so in the guidance
+  line and again above **Try again** and **Type the code** in the map area
+  (that copy is hidden from assistive technology, so the failure is read out
+  once). The header then shows no **I know the code**, so **Type the code** is
+  the only code exit. **Try again** clears the failure, brings **I know the
+  code** back, moves focus to the picker title and mounts the map again with a
+  fresh script.
+  After **Type the code** the option shows the code input with the reason for
+  the rest of the page's life. A script that fails
+  while the picker is closed is removed, so the next opening loads it again.
+  A token InPost rejects (for example one issued for another domain) loads the
+  map with InPost's own red access-denied banner, a watermark and no points;
+  the page cannot detect that inside the cross-origin frame, so the buyer uses
+  **I know the code** in the picker header.
+
+### Layout of the Together checkout page
+
+`/checkout/<productRef>` and `/offer/<slug>?checkout=together` show one short
+step before Stripe and keep only what Stripe Checkout does not show:
+
+1. A step indicator, `1 Delivery · 2 Details and payment`, or `1 Your order`
+   when nothing is shipped. It is shown only when the order continues to
+   Stripe.
+2. The offer title and one summary row, `N items · total`, with the total after
+   the discount code and the delivery fee. **Details and VAT** opens the cover,
+   the description and, for a sales link, the per-line net amount, VAT rate,
+   VAT amount and gross amount.
+3. The variant chips, the price choice when a product has several prices, the
+   delivery options with the parcel locker picker under the locker option, and
+   the personalisation rows.
+4. Two collapsed rows: **I need an invoice** (the invoice data stays on the
+   page because Stripe's tax ID form does not guarantee an address for the
+   invoice) and **I have a discount code** (the coupon rules and the lowest
+   price in the last 30 days are shown before payment).
+5. The workspace purchase consents, the staff test-mode switch for staff, and
+   the compact [product safety line](#product-safety-information-gpsr).
+6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
+   bottom of the screen, a line that names what Stripe asks for next (email,
+   delivery address, terms) and, when the button is disabled, the reason under
+   it.
+
+The email and the terms acceptance move to Stripe when the workspace has both a
+terms URL and a privacy URL (see
+[Payments](payments.md#terms-acceptance-on-the-together-checkout-page)). The page
+asks for the email only for a discount code with a per-person limit (the field
+appears inside the code row after the server asks for it, with a line saying that
+without it the buyer pays the full price), and for the email and the terms for
+an order with nothing to pay, which never reaches Stripe. A code from the
+checkout link keeps its discount while the address in the code row is edited and
+is validated again for the new complete address; once that address is cleared
+or no longer complete, the discount is dropped, the pay button shows the full
+amount and sends no code, and the code is validated again by itself when the
+address is complete. A
+signed-in buyer is never asked for the email: the account email is sent with the
+request. A workspace without both legal URLs, and the development simulated
+payment, keep the email field and, when a URL is set, the terms checkbox on the
+page. When the workspace's Stripe account has no terms URL in its Dashboard public
+details, Stripe refuses to collect the terms; the page then shows the email field
+and the terms checkbox itself, keeps everything the buyer chose and asks once to
+accept the terms there (see
+[Payments](payments.md#stripe-accounts-without-a-dashboard-terms-url)). Expandable parts are buttons with `aria-expanded` and `aria-controls`;
+their panels open below the button, so nothing above them moves.
+
+The shared parts (`CheckoutSteps`, `CheckoutSummaryRow`, `CheckoutDisclosureRow`
+and `CheckoutPayBar` in `apps/web/src/components/ui/CheckoutStepParts.tsx`, and
+`ProductSafetySummary` in `apps/web/src/features/checkout/`) take plain props so
+the cart checkout can adopt them; the cart page uses `CheckoutPriceBreakdown`
+for its summary above the pay button, so its coupon panel (`breakdown="discount"`
+on `CouponField`) shows only the discount and the lowest price of the last 30
+days, and otherwise keeps its own layout, a
+plain list of delivery options with the parcel locker block (**Choose a parcel
+locker** or the chosen locker, and **I know the code**) directly under the
+locker option, before the next option.
+The locker stored on the order carries the carrier's canonical code, name and
+address whenever the carrier answered, see
+[Parcel locker lookup at the carrier](#parcel-locker-lookup-at-the-carrier). When the buyer reaches
 the checkout page through an in-app navigation from another page, the document
-keeps that page's content security policy, the map does not load, and the code
-input remains the way to choose a locker.
+keeps that page's content security policy, the map does not load, the picker
+says so, and the code input remains the way to choose a locker.
 
 The checkout request carries
-`shipping: { rateId, pickupPoint?: { provider: 'inpost', code, name?, address? } }`.
+`shipping: { rateId, phone?, pickupPoint?: { provider: 'inpost', code, name?, address? } }`
+for both single-product and cart checkout. `shipping.phone` is required for
+every rate with `carrier: 'inpost'` (parcel locker and courier). Enter a Polish
+mobile number: nine digits, optionally prefixed with `+48`, `0048` or `48`;
+spaces and dashes are accepted. The phone string is limited to 40 characters
+after trimming. Together stores it as `+48XXXXXXXXX` and uses it on the order
+instead of the number entered in Stripe. Stripe still collects a phone for one
+release so a rollback can fulfil existing checkouts. Other carriers do not
+require `shipping.phone` and still use the number from Stripe.
 The server validates it again:
 
 | Situation | Result |
@@ -79,7 +269,11 @@ The server validates it again:
 | no selected product ships and `shipping` is present | `validation` |
 | unknown or inactive option | `validation` |
 | locker option without a locker, or address option with one | `validation` |
+| missing or invalid Polish mobile number for an InPost rate after schema validation | `locker_phone_invalid` (HTTP 400, CLI exit 33) |
 | locker code not matching `^[A-Z0-9]{4,12}$` after trimming and upper-casing | `validation` |
+| locker code the carrier does not know | `validation` with the message `No InPost parcel locker has this code` and `details.pickupPointReason: 'not_found'` |
+| carrier point that is not a parcel locker or cannot hold parcels for collection | `validation`, `This InPost point cannot hold parcels for collection`, `not_usable` |
+| carrier point that is not operating | `validation`, `This InPost parcel locker is not operating`, `not_operating` |
 | order total, shipping fee included, is zero (a free or fully discounted product with a zero-fee option) | `validation` with the message `Delivery is not available for free orders`, returned before any checkout snapshot or coupon session is written; the checkout page shows it as a localized message |
 
 The zero-total rule exists because a free order never reaches Stripe, so
@@ -101,27 +295,135 @@ as `display_name`, `tax_behavior: 'inclusive'` and the optional business-day
 estimate), plus `shipping_address_collection` limited to the allowed countries
 and `phone_number_collection`. See [Payments](payments.md#shipping-in-stripe-checkout).
 
+### Parcel locker lookup at the carrier
+
+Every checkout path that accepts a parcel locker (single product, sales link and
+cart, which meet in `withCheckoutShipping` in
+`core/server/usecases/checkout-selection.ts`, and the simulated purchase) asks
+the carrier about the code through the `PickupPointDirectory` port before any
+checkout snapshot, consent capture, coupon session, stock reservation or payment
+session is written. Coupon validation previews and the direct sales-link
+handoff ignore delivery and never ask the carrier; the direct handoff refuses
+shipped products anyway.
+
+The production adapter (`adapters/shipx/points.ts`) calls the public ShipX
+Points resource `GET https://api-shipx-pl.easypack24.net/v1/points/<code>`,
+which needs no authentication, with a fixed host for live and test mode alike
+(the codes are real lockers), the normalized code URL-encoded as the only
+variable part, a 3-second timeout, no retries and no redirects. Carrier
+documentation:
+[Points 1.23.0](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/28639230/1.23.0+Points)
+and [the points field reference](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153470);
+the newer token-gated `api.inpost.pl` points gateways are not used. The adapter
+parses the answer strictly: only a body `{"status":404,"key":"point_not_found"}`
+means not found, whether it comes with HTTP 200 (what the carrier sends for an
+unknown code) or HTTP 404. Any other HTTP 404, such as the
+`{"status":404,"error":"routing_not_found"}` answer the host gives for a path it
+does not route, any other status, a timeout, a network error, a body that is
+not valid UTF-8 or does not parse, a body with a key or text value PostgreSQL
+cannot store in `jsonb` (U+0000 or an unpaired surrogate half, in any field,
+checked before the body is read as not found) or an answer for another point
+mean the carrier is unavailable.
+Recorded answers live in `adapters/shipx/fixtures/`: `point-operating.json`,
+`point-not-found.json` and `routing-not-found.json` keep the recorded shape of real answers with every
+human-language value (address, location description, display name, error
+message) replaced by an English placeholder, and the `point-*.derived.json`
+files change only `status`, `type` or `functions`.
+
+A point is usable only when `status` is `Operating`, its `type` includes
+`parcel_locker` and its `functions` include `parcel_collect`
+(`inpostPointRejection` in `core/domain/shipping.ts`). These three rules match
+what the map offers with `config="parcelCollect"`. Only the statuses known to
+be negative refuse the sale with `not_operating`: `NonOperating` and
+`Disabled`, which the field reference lists, and `Removed`, which the field
+reference does not list and which is refused as before. Any other status is read
+as if the carrier could not be asked (`withKnownPointStatus`): the page answers
+`unavailable`, the sale goes on with `verified: false`, and the status string
+itself is never stored. InPost partner pickup points that hold parcels for
+collection (`partner_id` 33, typed `parcel_locker` as well as `pop`)
+would pass these three rules. They cannot be chosen today, though: every partner
+pickup point is named like `POP-ABC1`, which the code pattern `^[A-Z0-9]{4,12}$`
+refuses, so a map choice of one is ignored (`parseGeowidgetPoint`) and a typed
+one is refused as malformed before the carrier is asked. If they are allowed
+later, the shipment still requests `inpost_locker_standard`, and InPost switches
+a partner pickup point target to `inpost_locker_customer_service_point` on its
+side. A usable point replaces what
+the client sent with the carrier's canonical code, the location description as
+the name and `address.line1, address.line2` as the address, built by
+`pickupPointDetails`, the same function that reads a map choice.
+
+When the carrier cannot be asked, the sale is not blocked: the code is kept as
+the buyer typed it, with the map's name and address when the page sent them (a
+name or address with U+0000 or an unpaired surrogate half is dropped by
+`checkoutShippingInputSchema`, so it can never fail the snapshot write), and
+the stored pickup point gains `verified: false`, which
+Studio shows as **Locker not verified**. There is no staff e-mail for new
+orders, so the note appears only in Studio. Alternative considered: block
+payment when the locker cannot be verified.
+
+The page uses `GET /api/public/parcel-lockers/<code>`: it resolves the workspace
+like the other public checkout routes, refuses a code that does not match the
+pattern with `validation` before any carrier call, answers `not_found` without
+a carrier call when the workspace has no active parcel locker option, and
+otherwise returns `{ status: 'found', code, name, address, usable, reason }`,
+`{ status: 'not_found' }` or `{ status: 'unavailable' }` with
+`Cache-Control: no-store`. It never forwards a query string or another path. It
+is same-origin only (no open CORS) and limited per client address (30 per
+minute in production), per workspace (600 per minute) and across the platform
+(1,200 per minute for every carrier call, of which the page's lookups may use
+600), see
+[Security](security.md#parcel-locker-lookup).
+
+The directory follows the payment provider: a deployment with
+`PAYMENT_PROVIDER=stripe` (production and any staging that runs Stripe test
+mode) asks InPost, and one with `PAYMENT_PROVIDER=fake` (development,
+end-to-end runs and the smoke gate) uses the fake directory in
+`adapters/shipx/fake.ts`: `WAW01M`, `WAW02M` and `WAW03M` are operating lockers,
+`CLOSED01` is not operating, `SENDONLY1` is a send-only point, `OUTAGE01`
+simulates the carrier being down, and every other code, such as `MISSING1`, is
+not found. The lookup limits above follow the directory too: every deployment
+that asks InPost, staging included, uses the production figures, and only one
+with the fake directory uses the higher development values.
+
 ## Order data
 
 The checkout snapshot appends a shipping line after the product lines:
 `productType: 'shipping'`, `productId: 'shipping:<rateId>'`, the option label as
 its name, gross, net and VAT split at the option's VAT rate and
 `issuedCount: null`. `checkout_snapshots.shipping` freezes the option
-(`rateId`, `label`, `amountCents`, `vatRatePercent`, `carrier`, `pickupPoint`)
-and the allowed countries at checkout start, so later edits to the option do not
+(`rateId`, `label`, `amountCents`, `vatRatePercent`, `carrier`, `pickupPoint`),
+the canonical `phone` for an InPost rate and the allowed countries at checkout
+start, so later edits to the option do not
 change an order in flight.
 
-When Stripe reports the completed session, the webhook requires the collected
-shipping cost to equal the shipping line and a delivery address in an allowed
-country; otherwise the event is rejected as a validation failure. The total check
-compares `amount_total + amount_discount` with the sum of all snapshot lines,
-shipping included. The paid order stores:
+When Stripe reports the completed session, the webhook requires a shipping fee
+reported by the event (`shipping_cost.amount_total`, or
+`total_details.amount_shipping` in older API versions) to equal the shipping line,
+and a delivery address in an allowed country; otherwise the event is rejected as
+a validation failure. When the event reports no fee, the session is accepted only
+when its total matches every snapshot line, and a session without `amount_total`
+is rejected (see [Webhook API version](payments.md#webhook-api-version)). The
+total check compares `amount_total + amount_discount` with the sum of all
+snapshot lines, shipping included. The paid order stores:
 
 - `orders.lines` with the shipping line last;
-- `orders.shipping`: the frozen option, the pickup point or `null`, the
+- `orders.shipping`: the frozen option, the pickup point or `null` (with
+  `verified: false` only when the carrier could not be asked), the
   delivery address (`name`, `line1`, `line2`, `postalCode`, `city`, `country`)
-  and the phone number collected by Stripe;
+  and the canonical phone from the checkout snapshot, falling back to the
+  Stripe phone for older snapshots without a stored phone and for other carriers;
 - `orders.fulfilment_status = 'to_pack'`. Orders without shipping keep `null`.
+
+Rollback: the unverified mark is one optional key, written only when the carrier
+could not be asked, in the same JSONB pickup point object of
+`checkout_snapshots.shipping` and `orders.shipping`. This release also adds
+optional `checkout_snapshots.shipping.phone` and `orders.shipping.corrections`
+without a migration. The previous release can read the snapshots and orders,
+ignores these extra fields and continues to use the phone collected by Stripe
+when fulfilling a snapshot. E-mail payloads carry neither the pickup point's
+verification mark nor the correction history.
+`core/domain/shipping-rollback.test.ts` holds a literal copy of the previous
+release's shipping schemas and proves they parse what this release writes.
 
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
@@ -139,14 +441,16 @@ details because the session status endpoint returns no order data to buyers.
 
 Staff test purchases store the same snapshot and the pending test order
 receives the shipping data when the test session completes. Simulated
-purchases accept the same `shipping` input and use a fixed Polish address and
-phone number in place of the data Stripe would collect.
+purchases accept the same `shipping` input and use a fixed Polish address.
+They use the required checkout phone for InPost rates and a fixed phone for
+other carriers.
 
 Member erasure replaces the delivery name and street lines with the deleted
-member label and clears the phone number; the option, amounts, locker, postal
-code, city and country stay with the order. The delivery address in queued and
-sent purchase confirmation e-mails is pseudonymised the same way. See
-[Member erasure](member-erasure.md).
+member label and removes the order phone and delivery correction history. It
+also removes the checkout phone from snapshots linked to the erased member;
+the option, amounts, locker, postal code, city and country stay with the order.
+The delivery address in queued and sent purchase confirmation e-mails is
+pseudonymised the same way. See [Member erasure](member-erasure.md).
 
 My products shows a shipped physical purchase as "Will be shipped to" the
 locker code or, for address delivery, the city, until the order is shipped;
@@ -156,13 +460,67 @@ is shown below that line, see [Fulfilment](#fulfilment).
 ## Studio
 
 The order detail page shows a **Delivery** card (option, price, locker,
-address, phone) and a fulfilment chip (**To pack** or **Shipped**). The orders
-list has a **Fulfilment** filter (all orders, `to_pack` or `shipped`, sent as
-`fulfilmentStatus`) and a **Fulfilment** column with the same chips. CSV and
+address, phone, and a **Locker not verified** warning for a pickup point stored
+with `verified: false`) and a fulfilment chip (**To pack**, **Label ready** or **Shipped**). The orders
+list has a **Fulfilment** filter under **Add filter** (all orders, `to_pack` or
+`shipped`, sent as `fulfilmentStatus`), also offered in the **Fulfilment**
+column's menu while that grid column is visible, and shows the same chips in
+that column and on the phone order cards. CSV and
 JSON exports add the columns `shipping_rate`, `shipping_point`, `shipping_name`,
 `shipping_phone`, `shipping_address`, `shipping_postal_code`, `shipping_city`,
 `shipping_country` and `fulfilment_status`, followed by `client_reference`
-(the storefront's `clientReference`, empty when the checkout had none).
+(the storefront's `clientReference`, empty when the checkout had none),
+`personalization` (see [Personalisation](#personalisation)) and `cancel_reason`:
+`out_of_stock` for an order cancelled because its goods sold out before the
+payment arrived, empty otherwise. `cancel_reason` is the last column so the
+earlier column positions stay unchanged, and `status` keeps the payment status.
+The JSON export carries the same value as `cancelReason`. The staff JSON export
+also carries `shipping.corrections` (see
+[Correct delivery details](#correct-delivery-details)); shop-key exports omit it.
+
+### Correct delivery details
+
+An owner or admin with `order:write` can correct the phone, recipient name,
+address or existing parcel locker in the **Delivery** card before dispatch.
+The delivery option, price, country and member e-mail cannot be changed here.
+The replacement locker must be verified by InPost, and a replacement InPost
+phone follows the [checkout format](#checkout).
+
+`POST /api/orders/:orderId/delivery-details` is a staff-session route. The path
+supplies the order ID. Send at least one changed field and the corresponding
+previous value in `expected`, for example:
+
+```json
+{ "phone": "500 000 000", "expected": { "phone": null } }
+```
+
+Other editable fields are `recipientName`, `address` (any of `line1`,
+`line2`, `postalCode`, `city`) and `pickupPoint: { code }`. For a locker
+change, `expected.pickupPoint` is the stored locker code, not an object. For an
+address change, put the previous values for the same fields in
+`expected.address`. A `null` or empty `address.line2` clears that line.
+Success returns `data.order` with the updated delivery details and the staff
+history in `shipping.corrections`. The history is capped at 50 entries and is
+not returned to shop management keys. The correction does not send an e-mail
+or create a new label; subsequent dispatch uses the updated details.
+
+If an active shipment already has a provider ID, handle the change in InPost
+Manager. An active or unresolved creation attempt without an ID must be
+refreshed or discarded first. A recorded canceled label does not block a
+correction; saving does not replace it.
+
+| Situation | Error code | HTTP | CLI exit |
+|---|---|---|---|
+| Invalid InPost phone | `locker_phone_invalid` | 400 | 33 |
+| Order already dispatched | `delivery_correction_shipped` | 409 | 34 |
+| Non-canceled shipment already bought | `delivery_correction_shipment_bought` | 409 | 35 |
+| Non-canceled shipment exists or creation is active or unresolved | `delivery_correction_shipment_exists` | 409 | 36 |
+| Member erased | `delivery_correction_member_erased` | 409 | 37 |
+| Stored details differ from `expected`; reload the order before retrying | `delivery_correction_conflict` | 409 | 38 |
+| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), the address country is outside the allowed delivery countries (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
+
+An order that is not paid, has nothing to pack or has no delivery details is a
+`validation` error (400, exit 2).
 
 ## Fulfilment
 
@@ -190,6 +548,10 @@ e-mail is queued. A unique index on the order and event type keeps one shipped
 event per order. Two concurrent requests serialize on the order row: one ships
 the order, the other returns `fulfilment_conflict` and queues nothing.
 
+A bought InPost label leaves the stored status `to_pack`; its derived
+**Label ready** display changes no fulfilment event. Use the same ship route
+with the label's stored tracking number when the parcel is dispatched.
+
 The tracking link is derived from the carrier and the number by
 `shipmentTrackingUrl` in `core/domain/fulfilment.ts`: InPost parcels link to
 `https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>`; `other` shows
@@ -197,12 +559,19 @@ the number without a link. A new carrier is one entry in that map.
 
 ### Shipment e-mail
 
+Creating or refreshing a label sends no buyer e-mail. The message below is
+queued only by **Mark as shipped**, including the explicit `markShipped`
+opt-in during label creation.
+
 The buyer receives the `order-shipped` e-mail at the member e-mail address:
-"Your order <number> has been shipped — <workspace>" with the order number, the
-shipped items (product lines, not the delivery line; a line above one unit is
-named "<units> × <name>"), the delivery option with
-the locker code and details or the postal address, the carrier, the tracking
-number and, for InPost, the tracking link. The language follows the member's
+"Order shipped — <workspace> (#<reference>)", where the reference is the first
+eight characters of the order id, upper-cased. Directly under the first sentence
+comes the tracking link (InPost), then the shipped items (product lines, not the
+delivery line; a line above one unit is named "<units> × <name>"), the delivery
+option with the locker code and details or the postal address (a locker name
+that repeats its code is printed once, the country by name), and one block with
+the full order number, the carrier (left out for `other`) and the tracking
+number. The language follows the member's
 language, then the workspace default. Test-mode orders send no e-mail, like
 other purchase e-mails. The message is queued in the same transaction as the
 shipment and dispatched right after commit; it uses the workspace transport
@@ -224,8 +593,9 @@ orders page; with the **All** payment-mode filter it sends `live` and shows
 `delivery`, `pickup_point_code`, `pickup_point_address`, `shipping_name`,
 `address_line1`, `address_line2`, `postal_code`, `city`, `country`, `items`
 (`name × <units>; name × <units>`, product lines only), an empty `notes` column
-and `quantity`, the total units of the product lines. `quantity` is the last
-column so the earlier column positions stay unchanged. Every
+`quantity`, the total units of the product lines, and `personalization`
+(see [Personalisation](#personalisation)). New columns are added at the end so
+the earlier column positions stay unchanged. Every
 cell is quoted and cells starting with `=`, `+`, `-`, `@`, a tab or a carriage
 return are prefixed with an apostrophe so spreadsheets do not run them as
 formulas; a phone number such as `+48…` therefore appears as `'+48…`.
@@ -262,31 +632,62 @@ works as before.
    at `https://sandbox-manager.paczkomaty.pl`; sandbox credentials do not work in
    production and the other way round. Locker shipments need funds on the
    account; the sandbox account is topped up virtually under **Payments**.
-2. In **Studio → Settings → Shipping → InPost ShipX** the owner chooses the
-   environment (`sandbox` by default, or `production`), enters the organization
-   id and the token and fills in the sender block: name, optional company,
-   e-mail, phone (a Polish 9-digit number, `+48` accepted), street, building
-   number, city and post code (`00-000`). The sender country is always `PL`.
-3. The card says **Ready** once the organization id, the token and the sender
-   are saved.
+2. In **Studio → Settings → Shipping → InPost ShipX** the owner fills in two
+   connections, each with its own organization id and token: **Production**
+   serves paid orders, **Sandbox** serves test-mode orders, the way Stripe keeps
+   a live and a test key. Each connection shows **Connected** once its
+   organization id and token are saved, and has its own **Remove credentials**
+   action. A workspace may connect one of them, both or none.
+3. The sender block below the connections is shared by both and optional:
+   name, optional company, e-mail, phone (a Polish 9-digit number, `+48`
+   accepted), street, building number, city and post code (`00-000`). The
+   sender country is always `PL`.
 
-The environment selects the API base URL: `https://api-shipx-pl.easypack24.net/v1`
+Each connection selects its API base URL: `https://api-shipx-pl.easypack24.net/v1`
 for production and `https://sandbox-api-shipx-pl.easypack24.net/v1` for the
 sandbox (both from the authorization page of the ShipX API documentation).
 Only the ShipX HTTP adapter (`adapters/shipx/http.ts`) knows these
 URLs.
 
-The organization id and the token are stored like the Stripe keys: encrypted
-tenant secrets (`shipx.organizationId`, `shipx.token`) that are write-only in
+The organization ids and the tokens are stored like the Stripe keys: encrypted
+tenant secrets (`shipx.production.organizationId`, `shipx.production.token`,
+`shipx.sandbox.organizationId`, `shipx.sandbox.token`) that are write-only in
 Studio and the CLI, which only show a masked preview. They never appear in the
 public payment configuration or in tenant settings, and the server decrypts
-them only for the ShipX call. The environment and the sender block are stored
-on the workspace (`tenants.shipx_environment`, `tenants.shipx_sender`) and are
-read through `GET /api/integrations/shipx`, never through the tenant settings
-that members can read. Reading needs `tenant:secret:read` (owners and admins);
-saving with `POST /api/integrations/shipx/configure` needs `tenant:secret:write`
-(owners). `clearCredentials: true` removes the organization id and the token
-and keeps the sender.
+them only for the ShipX call. The sender block is stored on the workspace
+(`tenants.shipx_sender`). Both are read through `GET /api/integrations/shipx`,
+never through the tenant settings that members can read: the answer carries the
+sender and, per connection, the masked organization id, the masked token and
+`configured` (both stored). Reading needs `tenant:secret:read` (owners and
+admins); saving with `POST /api/integrations/shipx/configure` needs
+`tenant:secret:write` (owners). The body is strict:
+
+```json
+{
+  "sender": { "name": "Anna Sender", "email": "shop@example.com", "phone": "500600700", "street": "Example Street", "buildingNumber": "7", "city": "Warsaw", "postCode": "00-001" },
+  "production": { "organizationId": "1234", "token": "<ShipX token>" },
+  "sandbox": { "clearCredentials": true }
+}
+```
+
+Every part is optional and a part left out changes nothing: `sender: null`
+removes the sender, `production` and `sandbox` each take `organizationId`,
+`token` or `clearCredentials: true` (not together with new credentials).
+Saving or clearing one connection never reads, writes or deletes the other
+connection's secrets. The single-connection fields of the earlier body
+(`environment`, top-level `organizationId`, `token` and `clearCredentials`) are
+refused with `validation`.
+
+The sender is optional because InPost does not require it: the ShipX
+documentation of the `sender` attribute on shipment creation says that when no
+sender data are given, the data of the organization the shipment is created in
+are used
+([ShipX documentation: creating a shipment](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731061)).
+Without a saved sender the request leaves `sender` out entirely. A saved sender
+is sent as it is, and since InPost validates a sender object with its e-mail
+and a 9-digit phone
+([ShipX documentation: sender form](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731043)),
+Studio, the CLI and the API refuse a sender without them.
 
 ### Parcel size
 
@@ -308,32 +709,95 @@ current size.
 
 ### Which ShipX client answers
 
-The workspace's ShipX environment decides which client serves an order, so the
-whole flow can be tried against the sandbox with test orders before any paid
-order reaches InPost:
+The order's payment mode picks the connection, so the whole flow can be tried
+against the sandbox with test orders while paid orders ship through
+production:
 
-| Deployment | Environment | Test-mode order | Live (paid) order |
-|---|---|---|---|
-| `PAYMENT_PROVIDER=stripe` | `sandbox` | the real client against the ShipX sandbox | refused with `validation`: "ShipX is configured for the sandbox; switch to production before shipping paid orders" |
-| `PAYMENT_PROVIDER=stripe` | `production` | the deterministic fake client | the real client against ShipX production |
-| `PAYMENT_PROVIDER=fake` | either | the fake client | the fake client |
+| Deployment | Order mode | Connection | Client | Connection not saved |
+|---|---|---|---|---|
+| `PAYMENT_PROVIDER=stripe` | test | `sandbox` | the real client against the ShipX sandbox | `credentials_missing` for `sandbox` |
+| `PAYMENT_PROVIDER=stripe` | live | `production` | the real client against ShipX production | `credentials_missing` for `production` |
+| `PAYMENT_PROVIDER=fake` | test | `sandbox` | the deterministic fake client | `credentials_missing` for `sandbox` |
+| `PAYMENT_PROVIDER=fake` | live | `production` | the deterministic fake client | `credentials_missing` for `production` |
 
-The rule is `shipxClientKind` in `core/domain/shipx.ts`; `composition.ts` passes
-no real client in deployments with `PAYMENT_PROVIDER=fake` (local development,
-the smoke gate and the end-to-end scripts), so they never contact InPost. The
-order page hides **Create InPost shipment** for a live order while the
-environment is the sandbox and says why (`reason: 'sandbox_environment'`).
+The rule is `shipxEnvironmentForMode` in `core/domain/shipx.ts` (live →
+`production`, test → `sandbox`), and every ShipX use case (view, create,
+refresh, discard, label) resolves the organization id and the token of that
+connection only. A test-mode order never reaches production credentials or the
+production URL, and a paid order never reaches the sandbox ones. A missing
+connection affects only the orders of its mode: the order view answers
+`available: false` with `reason: 'credentials_missing'` and
+`environment` naming the connection, and create answers
+`integration_not_configured` with `details.state: 'setup_missing'` and the same
+`environment`. The order page then says which connection to save, for a
+test-mode order: connect the sandbox in **Settings → Shipping**.
 
-The fake client (`adapters/shipx/fake.ts`) answers with an id and a 24-digit
-tracking number derived from the order id and a one-page PDF, charges nothing
-and, like every test-mode shipment, sends no e-mail.
+`composition.ts` passes no real client in deployments with
+`PAYMENT_PROVIDER=fake` (local development, the smoke gate and the end-to-end
+scripts), so they never contact InPost; they still need the connection of the
+order's mode to be saved, with any placeholder values. The fake client
+(`adapters/shipx/fake.ts`) answers with an id and a 24-digit tracking number
+derived from the order id and a one-page PDF, charges nothing and, like every
+test-mode shipment, sends no e-mail. A deployment with a real client never uses
+the fake client.
 
 Every `order_shipments` row stores the environment and the organization id it
-was created with. Reads, purchases and label downloads for that shipment use
-the stored environment and organization with the current token. When the
-current settings name another environment or organization, the request answers
-`conflict` and calls nothing: switch the settings back, or finish the shipment
-in Manager Paczek. Opening the order then shows the stored status.
+was created with. Reads, purchases and label downloads for a stored shipment use
+the connection of the order's mode. When the row's environment is not that
+connection (for example a test-mode shipment that the fake client created
+before the two connections existed, while the workspace was set to
+production), the request answers `conflict` with
+`details.state: 'environment_mismatch'` and calls nothing; when the row's
+organization id differs from the connection's current one, it answers
+`conflict` with `details.state: 'organization_mismatch'`. Restore the
+organization id of that connection, or finish the shipment in Manager Paczek.
+Opening the order still shows the stored status.
+
+### Upgrade from the single connection
+
+Before the two connections, a workspace had one organization id and token
+(`shipx.organizationId`, `shipx.token`) and a switch
+(`tenants.shipx_environment`) that named their environment. There is no data
+migration: the stored single connection keeps serving the connection that the
+stored switch names until that connection is saved or cleared. Each of the two
+values is read from the connection's own row and, only when that row does not
+exist and the stored switch names the same connection, from the legacy row.
+This applies to resolving the credentials of an order, to the readiness of the
+order view and to the masked previews and the `configured` flag of the settings, so
+Studio shows the stored values under that connection and the other connection as
+not connected. A connection row that exists but cannot be decrypted never falls
+back to the legacy row. A test-mode order of a workspace whose switch names
+production never reads a legacy row, and the reverse.
+
+Saving a value writes only the connection's own row, which then wins over the
+legacy row for that value; the other value keeps coming from the legacy row
+until it is saved too. Removing the credentials of the connection that the
+stored switch names also deletes the legacy rows, so nothing resolves
+afterwards. The previous release keeps reading its own rows, the switch and the
+sender (which it still requires). Removing the legacy rows, their key names and
+the column is a later change.
+
+Rollback: the previous release cannot list a workspace's secrets while rows
+named `shipx.sandbox.*` or `shipx.production.*` exist, because it parses every
+secret key against a fixed list; such rows exist only after an owner saved a
+connection under this release. Before rolling back, check what is stored, by key
+name and count only, never values:
+
+```sql
+SELECT key, count(*) FROM tenant_secrets WHERE key LIKE 'shipx.%' GROUP BY key;
+```
+
+and remove the connection rows:
+
+```sql
+DELETE FROM tenant_secrets WHERE key LIKE 'shipx.sandbox.%' OR key LIKE 'shipx.production.%';
+```
+
+The legacy rows then serve the previous release with the values stored before
+this release. Values saved since then and a connection removed since then (the
+one the switch named, whose legacy rows were deleted with it) are not restored,
+and a sender removed since then stops the previous release with
+`sender_missing`.
 
 ### Creating the shipment
 
@@ -342,8 +806,9 @@ delivery option has the carrier `inpost`, when the staff role has `order:write`
 and the workspace is ready. The service follows the option: a parcel locker
 option sends `inpost_locker_standard` with the locker code as `target_point`,
 an address option sends `inpost_courier_standard` with the delivery address.
-The confirmation names the service, the parcel size and the buyer e-mail, and
-offers **Parcel size for this shipment**: **Automatic** (the largest product
+The confirmation names the service and parcel size. It offers an unchecked
+**Mark as shipped right away and e-mail the buyer** checkbox (test orders say
+that no e-mail is sent), and **Parcel size for this shipment**: **Automatic** (the largest product
 size, the default) or one of the three sizes. The chosen size is sent as the
 optional `parcelTemplate` (`small`, `medium` or `large`) in the body of
 `POST /api/orders/<orderId>/shipx`, or with
@@ -356,8 +821,9 @@ ShipX already has, and **Discard the attempt and create again** offers the same
 choice for the new shipment. The receiver is the delivery name (split into
 first and last name at the last space), the member e-mail and the delivery phone. For courier shipments the
 street line is split into street and building number; an address without a
-building number is refused with a validation message so staff can dispatch it
-manually. ShipX e-mail and SMS notifications (`additional_services`) stay off
+building number is refused with a validation message. Staff can
+[correct the delivery address](#correct-delivery-details) when no shipment
+blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off
 because Together sends its own shipment e-mail. The ShipX `reference` is the
 order id (cut to 100 characters).
 
@@ -386,15 +852,56 @@ order id (cut to 100 characters).
    (`offers_prepared` or `offer_selected` without a running or successful
    transaction) is paid with the selected or the matching available offer
    (`POST /v1/shipments/<id>/buy`), at most once per request;
-4. stores the tracking number and the purchase time and calls the existing
-   **Mark as shipped** use-case with the carrier `inpost` and the tracking
-   number, so the fulfilment event, the shipment projection and the buyer
-   e-mail come from the same code path as a manual shipment. That step is a
-   conditional transition inside the fulfilment transaction: when staff marked
-   the order as shipped by hand in the meantime, the ShipX shipment stays
-   stored and the request answers `fulfilment_conflict` with the tracking
-   number in the message and in `details`, so staff can reconcile the two in
-   Manager Paczek.
+4. stores the tracking number and the purchase time, then returns `{ order,
+   shipment }`. **The default changed: creating a label no longer marks the
+   order as shipped.** The order stays `to_pack`, no fulfilment event is
+   written and no buyer e-mail is queued. `markShipped: true` in the API body
+   or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
+   restores the one-step flow: the existing **Mark as shipped** use-case runs
+   with `inpost` and the stored tracking number. Its conditional transaction
+   writes the fulfilment event and queues the buyer e-mail. In either create
+   mode, if another request dispatched the same InPost label meanwhile, the
+   request returns the shipped order without queuing another e-mail. If the
+   other request used a different carrier or tracking number, create returns
+   `fulfilment_conflict` with `details.state: 'manual_shipped'`, `trackingNumber`
+   and `shipxShipmentId` for reconciliation in Manager Paczek. If the order
+   instead left the packing list while the shipment was bought, create returns
+   `conflict` with `details: { trackingNumber, shipxShipmentId }` and tells staff
+   to cancel the label in Manager Paczek. Both conflicts preserve the bought
+   shipment and record the operation outcome as `bought`. If the stored or
+   newly read status of the label is `canceled`, with or without a tracking
+   number, both create modes return `conflict` with
+   `details.state: 'label_canceled'`, `trackingNumber` (or `null`) and
+   `shipxShipmentId`, without waiting for a payment. The operation ends as `failed`, with no dispatch or
+   e-mail. Staff must create a new label in Manager Paczek and mark the order
+   as shipped by hand.
+
+**Label ready** is a display state, never a stored fulfilment status. It means
+`to_pack` with a stored ShipX id, valid tracking number and status past
+`offer_selected`, excluding a known `canceled` status. Order list and detail
+responses add an optional `label` object (`{ carrier: 'inpost', trackingNumber }`), or `null`;
+older clients can keep parsing the response. These orders stay in the `to_pack` filter and
+packing list. Studio shows an info-coloured chip, carrier status, tracking
+number, **Print label** and one primary **Mark as shipped** action. The
+shipping form prefills the carrier and tracking number. Staff can replace both
+if they canceled a label in Manager Paczek. The confirmation says that the
+buyer e-mail will be sent now (never for test orders). Studio shows no shipped
+date or staff name until dispatch, and no second **Create InPost shipment**
+button. A stale ShipX view cannot hide a label already stored on the order
+unless it reports `canceled`, in which case Studio warns staff and clears the
+tracking prefill; on an order that is no longer to pack the warning only says
+that the original label was canceled. Cancellation is only known here if a ShipX read recorded it
+before purchase completed in Together; status changes after purchase are not
+tracked yet.
+When the ShipX view discovers a label that the order detail did not have,
+Studio invalidates the sales order lists without calling the ShipX refresh
+again.
+
+A create request for an already bought label still takes and finishes its
+claim but makes no ShipX call or purchase. Unless the label is known to be
+canceled, the request returns the current order and shipment without writing
+fulfilment or sending e-mail by default; with `markShipped: true` it runs the
+same one-time dispatch transition.
 
 The request has one deadline, 20 seconds from its start, checked before the
 create, before each read and before the purchase, and once before the
@@ -406,7 +913,9 @@ attempt, and the last status, and the order stays to pack. A row that holds
 neither yet (the deadline passed before the create was recorded) is deleted,
 so the next click starts over with the current settings. `GET /api/orders/<orderId>/shipx`
 (`order:read`) returns the readiness and the stored shipment without calling
-ShipX or writing. `POST /api/orders/<orderId>/shipx/refresh` (`order:write`, CLI
+ShipX or writing. The stored shipment carries `operationClaimed: true` while a
+request holds its creation claim; such a shipment blocks a
+[delivery correction](#correct-delivery-details). `POST /api/orders/<orderId>/shipx/refresh` (`order:write`, CLI
 `order shipx refresh <orderId>`) returns the same view after reading the live
 ShipX status once for a stored shipment that is not bought yet and storing it.
 When staff who may ship open the order, Studio loads the view through the
@@ -454,7 +963,11 @@ one conditional `UPDATE` that succeeds only when `operation_started_at` is
 `NULL` or older than the lease of 90 seconds; a request that finds the claim
 held answers `fulfilment_conflict` ("Another request is creating the InPost
 shipment for this order; refresh the order in a moment") without calling
-ShipX. The lease is longer than the slowest request: the 20-second deadline
+ShipX. Taking the claim first locks the order row (`SELECT … FOR UPDATE`, the
+lock a staff refund takes) and re-reads it; an order that is no longer paid and
+`to_pack`, for example because a staff refund took it off the packing list
+after the request read it, is refused with `conflict` and no claim is taken.
+The lease is longer than the slowest request: the 20-second deadline
 plus the last ShipX step: one call of at most 5 seconds, since no call in this
 flow is retried, or the reconciliation lookup of at most 5 pages of 5 seconds
 each.
@@ -477,6 +990,10 @@ changes a bought row, so a slow read cannot overwrite a purchase that a
 concurrent click confirmed.
 
 ### Shipment history
+
+The `bought` operation outcome means the carrier label is paid, not that the
+order was dispatched. It stays `bought` for both label-only creation and the
+explicit one-step flow; no history enum or stored status changed.
 
 Every ShipX attempt step is recorded with the staff user who caused it in the
 append-only `order_shipment_events` table, written in the same transaction as
@@ -517,7 +1034,11 @@ ShipX webhooks.
 
 ### Label
 
-**Print label** appears once the shipment has a tracking number. Studio calls
+**Print label** appears for a bought label with a tracking number unless its
+stored status is `canceled`. For an already shipped order, Studio shows it
+only if the actual dispatch is InPost with the same tracking number (ignoring
+surrounding whitespace). The download refuses a known canceled label with a
+`validation` error without calling ShipX. Otherwise Studio calls
 `POST /api/orders/<orderId>/shipx/label` (`order:write`) with the API client,
 checks that the answer is `application/pdf` and saves it as a file; an error
 answer is shown under the button instead of being saved. The route asks ShipX
@@ -532,13 +1053,13 @@ paid yet.
 
 | Situation | Result |
 |---|---|
-| credentials or sender missing | `integration_not_configured` (HTTP 412, CLI exit 8) |
-| live order while the environment is the sandbox | `validation` (HTTP 400, CLI exit 2) |
+| the connection of the order's mode is not saved | `integration_not_configured` (HTTP 412, CLI exit 8) naming the connection |
 | order not to pack, or already shipped | `validation` or `fulfilment_conflict` |
 | delivery option not InPost, phone not a Polish number, building number missing | `validation` |
 | another request holds the order's claim, or took it over during the request | `fulfilment_conflict` (HTTP 409, CLI exit 27) |
-| the order was marked as shipped by hand while the shipment was bought | `fulfilment_conflict` with the tracking number |
-| the stored shipment belongs to another environment or organization | `conflict` (HTTP 409, CLI exit 6) |
+| another request marked the order as shipped with a different carrier or tracking number while the shipment was bought | `fulfilment_conflict` with `details.state: 'manual_shipped'`, `trackingNumber` and `shipxShipmentId` |
+| the order left the packing list while the shipment was bought | `conflict` with `trackingNumber` and `shipxShipmentId`; cancel the label in Manager Paczek |
+| the stored shipment belongs to another connection than the order's mode uses, or to another organization | `conflict` (HTTP 409, CLI exit 6) |
 | an earlier attempt is unconfirmed and ShipX lists no shipment for the order | `conflict` |
 | ShipX refuses the request (4xx), the payment fails or the offer is unavailable or expired | `shipx_rejected` (HTTP 422, CLI exit 29) with the ShipX `error` key, a description of at most 300 characters and the field keys of `details`; the raw body is never stored or logged |
 | ShipX does not answer within 5 seconds (body included), answers 5xx, or the shipment is not bought before the 20-second deadline | `shipx_unavailable` (HTTP 503, CLI exit 28) |
@@ -555,7 +1076,7 @@ reason under the button; the order stays to pack.
 
 These details are taken from the ShipX documentation and are not yet confirmed
 against the sandbox. The owner checks them on the first run with the sandbox
-account, with a test-mode order and the environment set to `sandbox`:
+connection and a test-mode order:
 
 - the label request with `format: "Pdf"` and numeric `shipment_ids` returns a
   PDF (`application/pdf`);
@@ -586,27 +1107,93 @@ physical goods:
 | `manufacturerName` | 1–200 characters |
 | `manufacturerAddress` | 1–300 characters, postal address |
 | `manufacturerEmail` | contact e-mail |
+| `manufacturerOutsideEu` | `true` when the manufacturer is not established in the EU, `false` by default |
+| `responsiblePersonName` | 1–200 characters, the responsible person in the EU |
+| `responsiblePersonAddress` | 1–300 characters, its postal address |
+| `responsiblePersonEmail` | its contact e-mail |
 | `modelIdentifier` | 1–100 characters, model or type |
 | `batchIdentifier` | optional, 1–100 characters |
 | `safetyWarnings` | 0–5000 characters of Markdown, empty by default |
 | `instructionsUrl` | optional HTTPS URL |
+
+When `manufacturerOutsideEu` is `true`, the three responsible-person fields are
+required, and each missing one fails validation with
+`<field> is required when the manufacturer is outside the EU`. When it is
+`false` they are optional, but given together or not at all, and the offer
+does not show them. Safety information stored before these fields existed
+reads as a manufacturer in the EU without a responsible person.
 
 The field is accepted on every product type through the API, the CLI and the
 import API; Studio shows the expandable **Product safety (GPSR)** section in the
 product editor for physical products only. The workspace is responsible for the
 content; the platform only validates the shape.
 
+In that section the **The manufacturer is established outside the EU** switch,
+its hint and, while it is on, the three responsible-person fields sit in one
+group under a left rule. The name field says the responsible person is usually
+the importer or the manufacturer's authorised representative in the EU, and the
+address field asks for the country. Saving checks the draft against the same
+schema: when a responsible-person field fails, the editor asks to fill in or
+correct the responsible person and marks the failing fields; when another field
+fails, it shows the manufacturer message; both show when both fail. While the
+switch is off, the hidden responsible-person texts do not count, so clearing
+every visible field removes the safety information.
+
 The public offer returns `compliance` for each product with
 `safetyWarningsHtml`, the warnings rendered by the server-side Markdown renderer
 used for sales-link descriptions (links, emphasis and lists only; HTML and
-images are escaped or dropped). The Together checkout page shows the section
-**Product safety information** directly under the description and renders the
-warnings through the product description sanitiser. For physical products the
-section is always expanded; for other product types it is collapsed until
-opened. Public sales-link offers carry `compliance` on each line the same way,
-and the sales-link checkout shows one section per product with safety
-information, titled with the product name when the link sells more than one
-product. A sales link with any product that carries safety information never
+images are escaped or dropped). Public sales-link offers carry `compliance` and
+the product `coverUrl` on each line the same way. Both leave out
+`responsiblePersonName`, `responsiblePersonAddress` and `responsiblePersonEmail`
+while `manufacturerOutsideEu` is off; the stored values stay visible to staff in
+Studio and the management API.
+
+Regulation (EU) 2023/988 art. 19 says an online offer "shall clearly and
+visibly indicate at least":
+
+- (a) the manufacturer's name, registered trade name or trade mark, with its
+  postal and electronic address;
+- (b) where the manufacturer is not established in the Union, the name, postal
+  and electronic address of the responsible person;
+- (c) "information allowing the identification of the product, including a
+  picture of it, its type and any other product identifier";
+- (d) "any warning or safety information" to be affixed to the product or its
+  packaging or included in an accompanying document, in a language consumers
+  can easily understand.
+
+The Together checkout page shows a compact **Product safety information**
+section above the pay button, for every product type with `compliance`. Without
+a click it shows, per manufacturer, the name, the postal address, the contact
+e-mail and, when the offer sells more than one product, `applies to N products`
+(a); for a manufacturer outside the EU, a **Responsible person in the EU** line
+right under it with that person's name, postal address and e-mail (b), and when
+the section shows a responsible person every manufacturer name in it carries a
+**Manufacturer** label in the same form, the label in the line colour and the
+name in the primary colour; then,
+for each product of that manufacturer, a 40 px picture from the product cover
+with the product title as its alternative text when the product has a cover,
+the product title when the offer sells more than one product, the model
+identifier (c), and the safety warnings as plain text when the workspace
+entered any (d), so the section covers (a) to (d) without a click. A warning
+longer than 280 characters shows its first three
+lines with **Show more**, which extends the same text; while it is collapsed
+the paragraphs of the warning sit without a gap, so the third line is never cut.
+Screen readers read the whole warning either way. Products without warnings show
+no warning line. When at least one product of a manufacturer has a picture, the
+rows without one keep an empty 40 px slot hidden from assistive technology, so
+the texts of one manufacturer start at the same edge.
+Products whose manufacturer name, address and e-mail and whose responsible
+person are identical share one manufacturer line.
+
+**Details**, after a manufacturer's product rows and directly above its panel,
+holds only what goes beyond that minimum: per product the batch and the
+instructions link, with the product's title only when more than one product of
+that manufacturer has them. A manufacturer whose products have neither shows no
+**Details**. The cart checkout keeps one section per product, expanded for
+physical products, with the responsible person under the manufacturer when it
+applies, in the manufacturer's shape: a label, name and address row, then its
+contact row right under it.
+A sales link with any product that carries safety information never
 takes the automatic `/offer/<slug>` handoff to Stripe: like shipped and
 consent-bound products it stays on the Together page at `?checkout=together`,
 so the section is shown before payment, and
@@ -615,7 +1202,31 @@ confirmation e-mail does not include it.
 
 Product snapshots carry the descriptive fields, so the field was added in
 product snapshot version 8 (`core/domain/snapshots/product/v8.ts`); version 7
-snapshots read unchanged because the field is optional.
+snapshots read unchanged because the field is optional. The responsible-person
+fields were added in version 11 (`core/domain/snapshots/product/v11.ts`); older
+snapshots read with `manufacturerOutsideEu: false` and no responsible person.
+The `compliance` column is JSON, so no migration was needed.
+
+Rollback: the release before the responsible-person fields reads `compliance`
+with a strict schema that knows none of `manufacturerOutsideEu`,
+`responsiblePersonName`, `responsiblePersonAddress` and
+`responsiblePersonEmail`, and every product read parses the row with it. Every
+write of a product (Studio, the API, the CLI, the import API, change proposals
+and restores) therefore stores none of the four keys while the switch is off
+and no responsible-person field is given, so that release reads those products
+unchanged; the domain and every API output still carry
+`manufacturerOutsideEu: false`. A product with the switch on, or with a
+responsible-person field, stores the four keys, and that release cannot read
+it: reading that product, and every product list that includes it, fails.
+Before rolling back to that release, find every product whose `compliance`
+holds any of the four keys, whatever their values, and remove them; for a
+product with the switch on, keep the responsible person's details elsewhere
+first. Change proposals record safety information in the same stored form, so
+a pending proposal on a product with the switch off applies under either
+release; one on a product with the switch on is reported as stale after the
+rollback and has to be submitted again. Product content versions written by
+this release are snapshot version 11; that release refuses to open or restore
+them as newer than its version 10 and leaves the rows intact.
 
 ## Product variants
 
@@ -626,15 +1237,15 @@ products of one workspace; `variantLabel` (1–60 characters, for example
 editor of physical products; the API, the CLI and the import API accept them on
 every product.
 
-The public offer returns `variants: [{ productId, slug, label, soldOut }]` for a
+The public offer returns `variants: [{ productId, slug, label, soldOut, available }]` for a
 product whose group has at least two published products, including the product
 itself, in creation order; otherwise the list is empty. A variant without a
-label uses its title. The checkout page renders the variants as chips above the
-price: the current product is selected, the others link to their own checkout
+label uses its title. The checkout page renders the variants as chips under the
+order summary row: the current product is selected, the others link to their own checkout
 page (campaign parameters are kept), and a sold-out variant is disabled with
-"Sold out". The sold-out flag is the public stock flag of the sibling: a
-tracked variant without an available piece is sold out, an untracked one never
-is. The offer reads the stock of the offered products and of every published
+"Sold out". The sold-out flag and the `available` count are the public stock
+of the sibling: a tracked variant without an available piece is sold out, an
+untracked one never is and has `available: null`. The offer reads the stock of the offered products and of every published
 sibling in their groups in one query.
 
 A sibling sold only through sales links (sales channel `sales_links_only`) is
@@ -659,20 +1270,183 @@ cancellation and Retry. Chip navigation reloads the form; typed details and
 consent ticks are not preserved. See [Sales links](sales-links.md) for request
 validation and checkout behaviour.
 
+## Product photos
+
+A product shows its cover (`coverUrl`) and an ordered gallery of up to 12
+further photos (`images`, each `{ "url", "alt" }` with alternative text of up
+to 250 characters). Storefronts read both from the public offer and fall back
+to the cover when the gallery is empty. Gallery photos are uploaded with the
+`product-image` asset kind and attached by a product update that lists the
+whole gallery; the field rules, upload steps and rollback notes are in
+[Products: Gallery](products.md#gallery) and
+[Shop integration: Product gallery](shop-integration.md#product-gallery).
+Studio has no gallery editor yet; saving a product in Studio keeps its gallery.
+
+## Personalisation
+
+A product may offer one optional request the buyer can add at checkout, with
+text the buyer types, such as a dedication in a printed book or an engraving.
+The seller decides whether asking for it carries a condition the buyer must
+accept before paying. There is no surcharge, no stock effect and one request
+per order line, not one per unit.
+
+### Setting
+
+`products.personalization` (migration 0160, nullable `jsonb`) holds
+`{ label, description, inputLabel, maxLength, condition }` or `null`
+(`productPersonalizationSchema` in `core/domain/personalization.ts`):
+
+| Field | Rule |
+|---|---|
+| `label` | 1–80 characters, trimmed; the text next to the buyer's checkbox, for example "Add an engraving" |
+| `description` | 0–1000 characters of plain text, default empty |
+| `inputLabel` | 1–80 characters, trimmed; the label of the text field, for example "Engraving text" |
+| `maxLength` | whole number 1–500, default 200; the longest text the buyer may type |
+| `condition` | 1–1000 characters, trimmed, or `null` (default); when set, the buyer must tick it, for example "I understand a personalised item is made to my order." |
+
+Unknown fields are refused. The seller's texts are stored as entered, in one
+language, as plain text: never Markdown or HTML. A membership cannot offer a
+personalisation (`validation` on every editing surface). `POST /api/products`
+and `POST /api/products/update`, the keyed `/api/m2m/shop/products` routes,
+the [import API](import-api.md#product) and the
+[shop manifest](shop-manifest.md) accept `personalization`; an update without
+the field keeps the stored value and `null` removes it. Studio shows the
+section **Personalisation** in the product editor (not for memberships) and
+sends the field only after the seller has edited the section.
+
+The setting is checkout configuration, not product content: like stock it is
+not part of the product snapshot (`core/domain/snapshots/product`), so
+restoring a product version never changes or removes it.
+
+The public offer and the sales-link offer expose it per product (per line) as
+`personalization: { label, description, inputLabel, maxLength, condition } | null`.
+
+### The Together checkout page is required
+
+`requiresWorkspaceCheckout` (`core/domain/shipping.ts`) is true for a product
+with a personalisation, as it is for shipped products, products with safety
+information and products with purchase consents. A sales link with such a
+product keeps `/offer/<slug>?checkout=together` instead of the automatic Stripe
+handoff, and `POST /api/public/sales-links/<slug>/checkout` refuses it with
+`validation` ("This sales link requires the workspace checkout page"). On the
+Together page each line that offers a personalisation shows one checkbox with
+the seller's label and description; ticking it reveals the text field with the
+seller's input label, a character counter and, when a condition is set, a
+second checkbox with the condition text.
+
+### Checkout request
+
+`POST /api/public/checkout/session` takes optional
+`personalizations: [{ productId, text, conditionAccepted }]`, at most 20
+entries, each strict. One entry means the buyer ticked the option for that
+product; for a sales link with variant choices `productId` is the chosen
+product. The single-product, sales-link and simulated checkouts validate it
+with the current product setting before any checkout snapshot, consent capture,
+coupon session, stock reservation or Stripe session is written:
+
+| Request | Result |
+|---|---|
+| no `personalizations`, or an empty array | the checkout of today, unchanged |
+| entry for a product outside the selection | `validation` |
+| two entries for the same product | `validation` |
+| entry for a product without a current setting | `validation` |
+| trimmed text empty or longer than the current `maxLength` | `validation` |
+| condition set and `conditionAccepted` not `true` | `validation` |
+| `personalizations` on a cart request (`lines`) | `validation` |
+| `personalizations` with a recurring (subscription) price | `validation`; the checkout page does not offer the option while a recurring price is selected |
+
+The cart is out of scope: a cart with a personalisable product checks out as
+before, without the option. The text never goes to Stripe (neither line items
+nor metadata), application logs, telemetry attributes or analytics events.
+
+### Proof on the snapshot and the order
+
+The checkout snapshot line (`checkout_snapshots.lines`, `OrderLine`) receives
+`personalization`:
+
+| Field | Value |
+|---|---|
+| `text` | the trimmed buyer text |
+| `label`, `description`, `inputLabel`, `condition`, `maxLength` | the wording of the product setting at that moment |
+| `requestedAt` | server time of the request |
+| `conditionAcceptedAt` | server time when a condition existed and was accepted, otherwise `null` |
+| `originalText`, `editedAt`, `editedBy` | set only after a staff correction |
+
+A later edit of the product setting does not change a captured line. The
+consent capture row of the same request already holds the buyer's IP address
+and user agent; the personalisation adds no consent definition. Every path that
+creates an order from a checkout copies the snapshot line onto the order line:
+the Stripe webhook, free and coupon-claimed orders, staff test-mode purchases
+and the simulated purchase.
+
+### Orders
+
+Order list and detail answers, the keyed shop order routes and the
+[order change feed](shop-integration.md#follow-order-changes) return
+`lines[].personalization`. The orders list in Studio marks such orders with a
+**Personalised** chip (derived from the lines; the list adds no separate
+field), and the order detail shows a **Personalisation** block under the line
+with the seller label, the text, the accepted condition and its time
+(Europe/Warsaw) and, after a correction, the original text, the correction time
+and the staff user id.
+
+The packing list ends with a `personalization` column, the CSV export carries it just before `cancel_reason`, and
+the JSON export adds a `personalization` field: one `<line name>: <text>` per
+personalised line, joined with `; `, empty otherwise. CSV cells go through the
+same formula guard as every other cell.
+
+### Staff correction
+
+`POST /api/orders/<orderId>/personalization` with `{ productId, text }` needs
+`order:write`, the capability of marking an order as shipped. The text is
+trimmed and must have 1 to the stored `maxLength` characters. In one
+transaction the order row is locked, `originalText` is set on the first
+correction only and never overwritten, and `text`, `editedAt` and `editedBy`
+(the staff user id) are set. A line without a personalisation is `validation`,
+an unknown order `not_found`. The update of the order row produces an order
+change feed entry through the existing trigger. The condition and its
+acceptance cannot be edited. To edit shipping rather than personalisation, use
+[Correct delivery details](#correct-delivery-details).
+
+### Purchase confirmation
+
+The purchase block of the `welcome-sign-in` e-mail shows, after the items, one
+paragraph per personalised line with the heading "Personalisation: <line
+name>", the text and, when a condition existed, "Condition you accepted:
+<condition>"; the Polish labels are the `purchase.personalization` and
+`purchase.personalizationCondition` keys of the Polish e-mail dictionary. All values are
+escaped like the other e-mail values.
+
+### Erasure
+
+[Member erasure](member-erasure.md) replaces `text` and `originalText` with the
+deleted-member label on the member's order lines, on the checkout snapshots
+bound to those orders' checkout sessions, and in the purchase confirmation
+payloads of queued and sent e-mails to the member, like the delivery name. An
+abandoned checkout snapshot is bound to no member and keeps its text.
+
+### Wording
+
+Platform wording around the option gives instructions and data labels only. It
+never states a legal rule, such as a return or withdrawal right: such wording
+belongs in the seller's `condition`.
+
 ## Content security policy for the parcel locker map
 
 Following the owner decision of 2026-11-05, the page injects
 `https://geowidget.inpost.pl/inpost-geowidget.js` (with `defer`) and
 `https://geowidget.inpost.pl/inpost-geowidget.css` on demand, only when all of
 these hold: the workspace has a Geowidget token, the buyer has chosen a parcel
-locker option, the checkout runs in live mode (the Stripe test-mode switch is
-off), and the viewer holds no staff session (owner or admin) for the workspace.
+locker option and opened the parcel locker picker, the checkout runs in live
+mode (the Stripe test-mode switch is off), and the viewer holds no staff session
+(owner or admin) for the workspace.
 The page learns the last two from `GET /api/public/payment-config`: `canTest`
 is true for a signed-in owner or admin of the workspace, and `testEnabled` for
 the session-bound test-mode switch. Owners and admins, who use `/checkout/*`
 and `/offer/*?checkout=together` for test-mode purchases, never load the map:
-their delivery step shows only the locker code input with the hint "The
-parcel-locker map is available to buyers; enter the locker code." As defence in
+their delivery step uses the typed locker code input instead of the map, with
+the hint "The parcel-locker map is available to buyers; enter the locker
+code." The InPost mobile number is still required. As defence in
 depth the endpoint itself returns `inpostGeowidgetToken: null` with
 `inpostGeowidgetWithheld: true` to a staff session, and to an owner or admin
 viewing the workspace as a member (impersonation), so the page shows the same
@@ -691,7 +1465,7 @@ document keeps its base value, `'self' https:` on `/checkout/*` documents and in
 the static hosting headers, and `'self' https://*.sentry.io` on `/offer/*`
 server responses. On a server-rendered `/offer/*` form document the map may
 therefore fail to reach InPost's API; the buyer then enters the locker code in
-the typed input, which the delivery step always shows. `img-src` already allows
+the typed input, which the delivery step always offers. `img-src` already allows
 `https:`. Success documents keep the
 analytics policy described in [Security](security.md) and never allow the map
 origin. No other document allows it; `vercel.json` keeps its policy entries
@@ -701,8 +1475,12 @@ document.
 The injected script cannot be unloaded, so once the map has been shown, leaving
 the form document by an in-app link, programmatic navigation or browser history
 step becomes a full document navigation (the same guard as the analytics success
-document). The guard stays in place after the buyer switches to another
-delivery option, so the map code never runs in sign-in or signed-in views.
+document). The guard stays in place after the buyer closes the picker or
+switches to another delivery option, so the map code never runs in sign-in or
+signed-in views. The page keeps one such guard however often the picker is
+opened. The history entry the open picker adds keeps the same address,
+so the back gesture that closes the picker is not a navigation away from the
+form document.
 
 Follow-up: a browser check on staging lists the exact origins the map calls;
 any `connect-src` change for them needs a separate owner decision.
@@ -719,48 +1497,94 @@ pnpm --silent run cli --tenant acme product create --title 'Printed holder' \
   --type physical --delivery-method shipping --price-cents 4900
 pnpm --silent run cli --tenant acme product update <id> --delivery-method pickup
 pnpm --silent run cli --tenant acme checkout session --product <id> \
-  --shipping-rate locker --pickup-point WAW01M
+  --shipping-rate locker --pickup-point WAW01M --shipping-phone "+48 500 000 000"
 pnpm --silent run cli --tenant acme checkout session --line <id>:2 --line <other-id>:1 \
-  --shipping-rate locker --pickup-point WAW01M
+  --shipping-rate locker --pickup-point WAW01M --shipping-phone "+48 500 000 000"
 pnpm --silent run cli --tenant acme simulate-purchase --email buyer@example.com \
-  --product <id> --shipping-rate locker --pickup-point WAW01M
+  --product <id> --shipping-rate locker --pickup-point WAW01M --shipping-phone "+48 500 000 000"
 pnpm --silent run cli --tenant acme orders list --fulfilment to_pack
 pnpm --silent run cli --tenant acme orders packing-list --format csv --out packing-list.csv
 pnpm --silent run cli --tenant acme orders packing-list --format csv --mode test
 pnpm --silent run cli --tenant acme orders ship <orderId> --carrier inpost --tracking 520000011395200025754311
 pnpm --silent run cli --tenant acme orders list --fulfilment shipped
-pnpm --silent run cli --tenant acme tenant shipx-set --environment sandbox \
-  --organization-id 1234 --token '<ShipX token>' \
+pnpm --silent run cli --tenant acme order delivery <orderId> --phone '+48 500 000 000'
+pnpm --silent run cli --tenant acme order delivery <orderId> --line1 'Example Street 2' --postal-code '00-001' --city 'Warsaw'
+pnpm --silent run cli --tenant acme tenant shipx-set --slot sandbox \
+  --organization-id 1234 --token-env SHIPX_SANDBOX_TOKEN
+pnpm --silent run cli --tenant acme tenant shipx-set --slot production \
+  --organization-id 5678 --token-stdin < shipx-production-token.txt
+pnpm --silent run cli --tenant acme tenant shipx-set \
   --sender '{"name":"Anna Sender","email":"shop@example.com","phone":"500600700","street":"Example Street","buildingNumber":"7","city":"Warsaw","postCode":"00-001"}'
+pnpm --silent run cli --tenant acme tenant shipx-set --slot sandbox --clear-credentials
 pnpm --silent run cli --tenant acme tenant shipx
 pnpm --silent run cli --tenant acme product update <id> --parcel-template large
 pnpm --silent run cli --tenant acme --json order shipx show <orderId>
 pnpm --silent run cli --tenant acme --json order shipx refresh <orderId>
 pnpm --silent run cli --tenant acme --json order shipx create <orderId>
+pnpm --silent run cli --tenant acme --json order shipx create <orderId> --mark-shipped
 pnpm --silent run cli --tenant acme order shipx label <orderId> --out label.pdf
 pnpm --silent run cli --tenant acme order shipx discard <orderId>
 pnpm --silent run cli --tenant acme product update <id> \
   --compliance '{"manufacturerName":"Example Workshop","manufacturerAddress":"Example Street 1, 00-001 Warsaw","manufacturerEmail":"safety@example.com","modelIdentifier":"STAND-1"}' \
   --variant-group printed-stand --variant-label 'Black · ASA'
+pnpm --silent run cli --tenant acme product update <id> --personalization-file engraving.json
+pnpm --silent run cli --tenant acme product image-upload ./front.png
+pnpm --silent run cli --tenant acme product update <id> --images-file images.json
+pnpm --silent run cli --tenant acme product update <id> --no-personalization
+pnpm --silent run cli --tenant acme checkout session --sales-link <link-id> --product <id> \
+  --personalization '<id>:For Ann' --accept-condition
+pnpm --silent run cli --tenant acme orders personalization <orderId> <productId> --text 'For Anna'
 ```
+
+`order delivery` reads the current order and sends expected previous values with
+the [delivery corrections](#correct-delivery-details). `--line1`, `--postal-code`
+and `--city` must be given together; `--line2` is optional, stays unchanged
+when omitted and is cleared with an empty string. If an active shipment already
+has an InPost ID, change the receiver in
+InPost Manager. If a creation attempt is in progress or unresolved and no ID
+exists, refresh the shipment or discard the attempt before correcting the
+details. A known canceled label does not block corrections, and saving a
+correction does not replace it.
 
 `--shipping-rates` replaces the whole list; an empty string for
 `--inpost-geowidget-token` clears the token. `--checkout-return-origins` replaces
 the list of shop origins that checkout return and cancel addresses may use
 (see [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses));
 an empty string clears it. `--pickup-point` needs
-`--shipping-rate`. `checkout session --line <product-id>:<quantity>` posts a
+`--shipping-rate`. Every InPost rate also requires `--shipping-phone` (a Polish
+mobile number, for example `+48 500 000 000`). `checkout session --line <product-id>:<quantity>` posts a
 cart; repeat it once per product and leave out `--product` and `--sales-link`
 (see [Cart: several products and quantities](shop-integration.md#cart-several-products-and-quantities)).
 For an order with a line above one unit, `orders list` shows its product lines
-as `2 × Title; Title`; other orders keep the product title. `--compliance null` removes the safety information and
+as `2 × Title; Title`; other orders keep the product title. For a manufacturer
+outside the EU, `--compliance` adds `"manufacturerOutsideEu":true` with
+`responsiblePersonName`, `responsiblePersonAddress` and
+`responsiblePersonEmail`. `--compliance null` removes the safety information and
 `--clear-variant` removes the variant group and label. `product create|update
 --sales-channel sales_links_only` limits a product to sales links (see
 [Products sold only through sales links](sales-links.md#products-sold-only-through-sales-links));
-`--sales-channel any` lifts the limit. `order` is an alias of
-`orders`. `tenant shipx-set --clear-credentials` removes the ShipX organization
-id and token; `--sender null` removes the sender. Passing the token as a flag
-puts it in the shell history: prefer entering it in Studio.
+`--sales-channel any` lifts the limit. `product create|update
+--personalization-file <path>` sets the [personalisation](#personalisation)
+from a JSON file (`{ "label", "description", "inputLabel", "maxLength",
+"condition" }`, validated before the request) and `--no-personalization`
+removes it; the two flags exclude each other. `product image-upload <file>`
+uploads a gallery photo and prints its URL; `product create|update
+--images-file <path>` sets the ordered [gallery](products.md#gallery) from a
+JSON array of `{ "url", "alt" }` objects (`-` reads stdin, `[]` removes every
+photo). `checkout session` and
+`simulate-purchase` take a repeatable `--personalization <product-id>:<text>`
+(the text is everything after the first colon) and `--accept-condition`, which
+accepts the condition of every entry; `checkout session --line` refuses
+`--personalization`. `orders personalization <orderId> <productId> --text
+<text>` corrects the text of an order line. `order` is an alias of
+`orders`. `tenant shipx-set --slot <sandbox|production>` names the connection
+that `--organization-id`, `--token-env`, `--token-stdin` and
+`--clear-credentials` change, and is required with them; the other connection
+stays as it is. The token is read from the named environment variable or from
+stdin, never from a flag, so it does not reach the shell history.
+`--sender` needs no slot, and `--sender null` removes the sender so InPost uses
+the organization data. `tenant shipx` prints both connections with masked
+credentials and the sender.
 
 ## Stock
 
@@ -773,7 +1597,9 @@ API accepts tracking for any product type; Studio shows the section only for
 physical products. Tracking cannot be switched off once enabled; the count is
 corrected with an adjustment. Counts are capped at 1,000,000 pieces. An
 adjustment may lower `on_hand` below the pieces reserved by open checkouts (for
-example damaged goods); a later commit then records `oversold` and alerts.
+example damaged goods); a later commit of a live hold then records `oversold`
+and alerts, while a late payment that no longer fits cancels the order (see
+Payment and expiry).
 
 ### Model
 
@@ -855,9 +1681,288 @@ transaction that records the order:
   recorded as a `committed` reservation of that quantity;
 - an order without a checkout snapshot is committed late once: a retry finds
   the earlier commit event of that order and changes nothing;
-- when `on_hand` would go below zero it is clamped at zero, an `oversold` event
-  is appended, a warning is logged and the low-stock e-mail carries the
-  oversold flag.
+- when `on_hand` would go below zero for a line held by the snapshot's own
+  `active` reservation it is clamped at zero, an `oversold` event is appended,
+  a warning is logged and the low-stock e-mail carries the oversold flag.
+
+Before any of this, still inside the payment transaction and before the buyer
+is enrolled, `StockRepository.lockForCommit` locks the snapshot's reservations
+and the stock rows in product-id order and checks every tracked line that is
+not covered by the snapshot's own `active` or `committed` reservation (a
+`released` reservation, a line without one, an order without a snapshot)
+against `on_hand - reserved`. The locks stay held until the payment transaction
+ends, so two payments for the last piece are serialized. When any line is
+short the whole order is cancelled and nothing is decremented:
+
+- the order is recorded as `paid` with `cancel_reason = 'out_of_stock'`
+  (the money arrived) and without a fulfilment status, so it never reaches the
+  packing list or a ShipX shipment;
+- every reservation of the snapshot that is still `active` (a line that fitted
+  while another did not) is released with reason `out_of_stock`, so the public
+  available count shows those pieces again at once instead of after the hold
+  expires;
+- the buyer becomes a member because the order needs one, but no product is
+  granted, no purchase or welcome e-mail is queued, no automatic invoice job is
+  queued and the order is never eligible for Meta conversions;
+- one `order_refund_jobs` row is inserted in the same transaction (`pending`,
+  the full paid amount, base idempotency key `oos-refund-<orderId>`, unique per
+  order); an order paid with zero gets no job;
+- staff get the `order-out-of-stock` e-mail (support address, or every staff
+  member in their language) with the short products, the amount being refunded
+  (or that nothing was charged, for an order paid with zero) and a Studio link
+  to the order;
+- the buyer gets the `order-sold-out-refund` e-mail (see Buyer communication
+  below), queued in the same transaction.
+
+A later event for a checkout session whose order is already cancelled changes
+nothing. Recurring prices keep the commit above.
+
+#### Automatic refund of a cancelled order
+
+`dispatchOrderRefundJobs` runs on the existing minute tick (the
+`/api/internal/dispatch-email` cron route and the Node ticker) after e-mail
+dispatch has finished and before the Meta CAPI dispatch, so a slow or failing
+refund run never holds e-mail back, and is also started right after a webhook
+queues a refund job; a failing kick or tick is logged and never fails the
+webhook response, the e-mail dispatch or the Meta CAPI dispatch. It handles at
+most 25 due jobs per run (one on the cron tick, see below) and claims a job only
+when the worst case of that job still ends before the run's deadline; jobs it
+did not claim stay due for the next tick. When a run stops with due jobs left,
+whether the job cap or the deadline stopped it, it logs one warning naming the
+reason and their number (`[order-refund] run stopped by <cap|deadline>, <n> due
+refund jobs left for the next run`); a run that leaves no due job logs nothing. The minute tick sets the deadline 45 seconds after the tick request
+started, so the notification fan-out, the stock sweep and the e-mail dispatch
+that run first use part of it; a run started any other way (the kick after a
+webhook, the Node ticker) gets 30 seconds from its own start.
+
+The worst case of a job: a job makes at most two Stripe calls (the refund list
+and the create call, or one refund list for a status read) while the payment
+has at most 100 refunds. A longer refund list is read page by page (100
+refunds a page, at most 10 pages), one more call per page, and never past a
+deadline: the job's deadline is the run's deadline, and on the cron tick at
+most 21 seconds after the job was claimed. The first page is read at once (claiming
+the job already made room for it); the list stops before any further page that
+could not end by that deadline less the worst case of the create call (a status
+read keeps no time for one), so the job still ends by its deadline. A list cut
+short this way, or longer than 1,000 refunds, counts as a list that could not
+be read (a temporary failure, retried on the schedule below), never as Stripe
+refusing the refund, for sold-out and staff refunds alike (decision D-Q3'): no
+refund is created, reopened or settled from it. On the cron tick this leaves a
+payment with more than 100 refunds to be refunded by the kick after a webhook,
+the kick after a staff refund request or the Node ticker, whose 30-second runs
+leave room for more pages. A staff refund of a payment whose refunds no run can
+read in full ends when its retries end: `unconfirmed` with the staff alert when
+a create call may have reached Stripe, otherwise `failed` with nothing refunded;
+it never pays twice. Every refund call has a 5-second
+timeout and no network retry (the SDK's per-request `timeout` and
+`maxNetworkRetries: 0`). stripe-node still repeats a request once when its
+connection was reset (`ECONNRESET` or `EPIPE`), after a 0.5-second pause, so a
+call takes at most 2 × 5 s + 0.5 s = 10.5 s and a job at most 2 × 10.5 s =
+21 s. The Meta CAPI dispatch that follows on the cron tick has its own
+20-second budget (it starts a Meta request only while its 5-second timeout fits
+in it). Two refund jobs (2 × 21 s = 42 s) plus that budget would already
+outlast the 60-second function limit, and a refund backlog that kept every tick
+busy until the 45-second deadline would leave Meta CAPI no time on any tick, so
+the cron tick claims at most one refund job: with the fan-out, the stock sweep
+and the e-mail dispatch taking t seconds, the refunds end by t + 21 s and Meta
+CAPI by t + 41 s, inside the 60 seconds while t stays under 19 seconds. A job
+is still claimed only when its worst case ends by the 45-second deadline (at
+most 24 seconds after the tick started); when the work before the refunds
+takes longer, the tick claims no refund job. Further due jobs wait for the next
+minute or are taken by the kick after a webhook (up to 25 jobs in 30 seconds).
+The Node ticker has no function limit and keeps the 25-job cap. Network retries
+stay at 0 because any further SDK retry may wait for a `Retry-After` of up to
+60 seconds. On Node the SDK's timeout restarts at each
+stage of a request (connecting, sending, waiting for the answer), so a call
+that is slow at every stage can outlast its 5 seconds; the arithmetic counts
+one timeout per request. A refund request that gets no answer has an unknown
+outcome and is retried with the same key. Each job is claimed with `FOR UPDATE SKIP LOCKED`
+and a conditional update (`pending` becomes `running` with a 10-minute lease and
+one more attempt), so two runs never work on the same job; a `running` job
+whose lease expired goes back to `pending` and is retried with the same key.
+
+For each claimed job the dispatcher reads the order of that workspace again:
+
+- it lists the payment intent's refunds (`GET /v1/refunds`, covered by the
+  Charges and Refunds permission). A listed refund whose metadata names this
+  order (`orderId`) and the job's reason (`reason`) was issued by the job
+  itself, for example by a call whose answer never arrived; every other listed
+  refund was made outside the job, such as by hand in the Stripe Dashboard;
+- it adds up every listed refund that is not `failed` or `canceled`. The
+  refund list decides, not the order status. When that sum covers the job's
+  amount, no refund call is made: the job ends as `skipped_refunded` only when
+  refunds with the status `succeeded` cover the whole amount and none of them
+  is the job's own; when the job's own refund is among them it takes that
+  refund over (stores its Stripe id and status) and becomes `succeeded`, or
+  `submitted` while any refund it relies on is still `pending` or
+  `requires_action`. A job that relies on such a refund made outside the job
+  becomes `submitted` without a Stripe refund id of its own and is watched by
+  the status reads below like its own refund. A job's own refund that is
+  `failed` or `canceled` ends the job as `failed` with a staff alert;
+- when the sum falls short, it refunds the remainder through `POST /v1/refunds`
+  with the payment intent, the workspace's restricted key in the order's mode
+  and the job's current idempotency key, stores the Stripe refund id and status
+  and marks the job `succeeded` (or `submitted` while Stripe reports that
+  refund, or a refund made outside the job that the job relies on, as pending).
+  When staff refunded part of the payment by hand, or a hand refund failed
+  later, only the remainder is refunded. When the job's own refund is already
+  listed but no longer covers the remainder (a hand refund failed after it was
+  made), the remainder is refunded under the next key generation. A list call
+  that fails is settled like a failed refund call (retried, blocked, or
+  `failed` with a staff alert), also for an order already `refunded`. The
+  existing `charge.refunded` handler marks the order `refunded`;
+- a temporary Stripe failure or a short available balance is retried 1 min,
+  5 min, 30 min, 2 h and 6 h later, then every 12 h until seven days after the
+  job was queued; the job then ends as `failed`. The delay follows the number
+  of consecutive temporary failures (`transient_failure_streak`), not the
+  number of attempts: any other outcome, such as a missing permission, resets
+  it, so the first temporary failure after hourly permission refusals is
+  retried a minute later;
+- a charge Stripe reports as already refunded (`charge_already_refunded`) is
+  watched like a job that relies on a refund made outside the job: it becomes
+  `submitted` and the status reads decide from the refund list; a missing
+  payment intent, a refund Stripe rejects for good or an order that is
+  not cancelled ends as `failed` at once;
+- a key without the Charges and Refunds (write) permission moves the job to
+  `blocked_permission` and retries it every hour for 72 hours from the first
+  refusal; adding the permission in the Stripe Dashboard lets the next hourly
+  attempt pay the refund. After 72 hours the job ends as `failed`, except when
+  the order is already `refunded` (a `charge.refunded` reported a full refund
+  made outside the platform) and the key either may not list the payment's
+  refunds or the list shows no failed or canceled refund that would explain
+  the shortfall: the job then ends as `unconfirmed` with the `unconfirmed`
+  alert, because the platform cannot tell whether that refund succeeded and
+  staff check it in the Stripe Dashboard. When the list shows that the hand
+  refund failed, the job ends as `failed` as usual. The time of the first refusal
+  (`permission_blocked_at`) is kept until a refund is issued, so a refusal
+  after a temporary failure neither restarts the 72 hours nor sends a second
+  alert.
+
+Idempotency keys: the job keeps a key generation, starting at 0. Generation 0
+sends `oos-refund-<orderId>`, generation n sends `oos-refund-<orderId>-<n>`.
+Stripe saves the first response under a key once the endpoint starts executing,
+errors included, and keeps keys for at least 24 hours, so resending a key after
+an error answer only replays that error. The dispatcher therefore keeps the
+same key only when the outcome of the last call is unknown: no HTTP answer
+(timeout, connection error, an aborted request or a lease that expired while a
+call was running) or a `409 idempotency_key_in_use`, which means the first
+request with that key is still executing. After any other error answer the
+next attempt uses the next generation. A second refund cannot follow: every
+attempt first lists the payment's refunds, takes over one the job issued under
+any key generation and subtracts the others, and Stripe never refunds more than
+the charge (`charge_already_refunded` makes the job watch the refund list). The
+same key is never sent with a different amount: a refund call that is retried
+with the same key is preceded by a refund list, and when that list shows the
+job's own refund from the unanswered call, or a status read sends the job back
+to refund the remainder, the next key generation is used. Should Stripe still
+answer an `idempotency_error` (the key was sent before with other parameters,
+for example after a crash between the refund call and saving its result while
+a hand refund changed the remainder), the job is not failed: it stays
+`pending`, moves to the next key generation and tries again at once, after a
+fresh refund list.
+
+Staff get the `order-refund-alert` e-mail (support address, or every staff
+member in their language) on the first failed attempt, on the first missing
+permission (add the permission; waiting refunds are paid by the next hourly
+attempt), when a job ends as `failed` (a separate message when the permission
+was still missing after 72 hours), when a refund fails after it was issued and
+when a refund ends `unconfirmed`. The alert rows are written to the e-mail
+outbox in the same database transaction that saves the job's new state, under
+the outbox id `order-refund-alert:<jobId>:<alert>:<attempt>:<recipient index>`.
+When the staff lookup or the outbox write fails, nothing of that settlement is
+saved: the job keeps its previous state, is due again a minute later and the
+Stripe call or status read is repeated with the same idempotency key, so the
+state change and its alert are saved together on a later tick. Studio shows
+the job state, attempts, next attempt, Stripe refund and last error on the
+order page. A `failed` job is resolved by refunding the payment by hand in the
+Stripe Dashboard (the order then becomes `refunded`). Requeueing a failed job
+from Studio is not available yet.
+
+When `charge.refunded` reports a full refund of a cancelled order, the same
+payment transaction marks the order `refunded`, moves a `failed` job to
+`resolved_externally`, and makes a `pending` job and a `blocked_permission` job
+without a Stripe refund of its own due at once (their next attempt time
+becomes now, their status stays) and starts the dispatcher, whose refund list
+then decides: a hand refund that already `succeeded` ends the job as
+`skipped_refunded`, one still `pending` makes the job watch it (and reopen it
+should that refund fail), and the job's own refund is taken over. The event
+itself never ends a `pending` or `blocked_permission` job, because a hand
+refund it reports may still be pending when the event fires and fail later; a
+key that may list refunds but not create them still settles the job from the
+list. A `failed` job is resolved because the dispatcher never picks a failed
+job again either, so without this the order page in Studio would keep showing
+the failed refund after staff refunded the payment by hand. Every other job is
+left as it is: a `submitted` or `succeeded` job keeps its scheduled status
+reads, a `running` job keeps its lease, and a `blocked_permission` job that
+already holds a Stripe refund of its own is settled by its next hourly
+attempt, whose refund list tells the job's own refund (taken over and tracked)
+from one made by hand (subtracted from the amount to refund). A refund or
+dispute of a cancelled order revokes no access, because the cancelled order
+granted none.
+
+A cancelled order never counts as a purchase: it keeps no access when another
+order for the same product is refunded, is not listed under My products, is
+not reported by order reconciliation as a paid order missing its grant, is
+never the order a download copy is attributed to, is left out of the Studio
+30-day revenue summary from the moment it is cancelled, cannot be invoiced by
+hand (requesting or sending an invoice is refused with a `conflict` error), and
+its physical lines cannot be handed over at pickup (the verification page shows
+the cancellation and no issue button).
+
+Stripe does not send `refund.failed` to the platform (the event is not
+subscribed), so the dispatcher reads the payment's refunds again 24 hours and
+7 days after the job issued its refund or started relying on a refund made
+outside the job. Each read lists every refund of the payment intent, not only
+the job's own:
+
+- the job's own refund reported as `failed` or `canceled` marks the job
+  `failed` and alerts staff to return the money another way;
+- when a refund made outside the job failed or was canceled and the refunds
+  that are not `failed` or `canceled` no longer cover the job's amount, the
+  job goes back to `pending`, due at once, and refunds the remainder under the
+  next key generation (a new 24-hour and 7-day read schedule follows);
+- when refunds with the status `succeeded` cover the amount, the job is
+  `succeeded` (with its own refund) or ends as `skipped_refunded` (refunds made
+  outside the job only);
+- a refund the job relies on that is still `pending` or `requires_action` at
+  the 7-day read, and refund lists that keep failing (retried hourly) until
+  8 days after the job issued or observed the refund, end the job as
+  `unconfirmed`: staff get an alert to check the refunds in the Stripe
+  Dashboard and return the money another way if one failed, and the
+  dispatcher stops reading them.
+
+#### Buyer communication for a cancelled order
+
+The buyer's `order-sold-out-refund` e-mail is queued with the order in the
+payment transaction under the outbox id
+`order-sold-out-refund:<workspaceId>:<orderId>`, so it is sent once per
+cancelled order: a repeated or later event for the same session queues nothing
+new. It goes to the member's address in the member's language, then the
+checkout language, then the workspace default (English or Polish), with the
+workspace branding. It says the whole order was cancelled because the goods
+sold out before the payment completed, lists the sold-out products and says a
+full refund of the paid amount was started automatically, with the usual
+timing by payment method from Stripe's documentation: a card refund made soon
+after the payment usually shows as a reversal, otherwise as a separate credit
+after about 5-10 business days; BLIK about 120 minutes; Przelewy24 a separate
+transfer within 3 business days; other methods depend on the provider. An order
+paid with zero says nothing was charged instead.
+
+`GET /api/public/checkout/session-status` returns
+`{ "status": "cancelled", "charged": true }` for such an order, whether it is
+still `paid` or already `refunded`, without the purchase analytics payload and
+without the Meta conversion consent payload; `charged` is `false` for an order
+paid with zero. The hosted success page (`status=success`) then stops polling
+and shows the sold-out message without the sign-in button, saying that the
+refund was started, or that nothing was charged when `charged` is `false`, with
+a "Back to shop" link to the workspace home (a full document navigation) and,
+when the workspace has a support address, a "Contact the seller" link; it
+sends no purchase event. The
+document keeps its script policy: the analytics libraries may still load as on
+any success return, and the full-navigation exit rule is unchanged.
+
+Studio shows a "Cancelled: sold out" badge, with the state of the automatic
+refund job, in the order list (status column) and on the order page.
 
 `checkout.session.expired` is not handled. The expiry sweep
 `releaseExpiredStockReservations` runs on the existing minute tick (the
@@ -866,8 +1971,348 @@ dispatch. It releases at most 100 expired `active` reservations per run, oldest
 first, each in its own transaction, and logs one line when it released any. A
 failing sweep is logged and never stops that tick's e-mail dispatch.
 
-Refunds never change stock. Staff put goods back with an adjustment whose
+Refunds never change stock, except a full staff refund with stock return (see
+Staff refunds below). Staff put goods back with an adjustment whose
 reason is `returned` (recorded as a `returned` event).
+
+#### Staff refunds
+
+An owner or admin can refund a paid order from Studio or the CLI, in full or in
+part, through the workspace's own Stripe key of the order's mode. The refund
+runs through the same dispatcher, idempotency keys, retries, permission
+handling, staff alerts and status reads as the sold-out refund above; there is
+no second refund path. Staff refunds are stored in their own table,
+`order_staff_refunds`, which the previous release never reads, so a rollback
+cannot stop the sold-out refunds; staff refunds waiting to reach Stripe then
+wait until the release is back.
+
+An order can be refunded by staff when it is `paid` or `partially_refunded`,
+was paid through Stripe with a payment intent, was paid more than zero, was not
+cancelled because its goods sold out (its own job refunds it) and something is
+left to refund. Anything else is refused with `conflict` or
+`validation` and a sentence naming the reason. The refundable remainder is the
+paid amount minus the larger of the refunds Stripe lists for the payment (not
+`failed` or `canceled`) and the staff refunds the platform recorded that may
+still move money; when Stripe's list cannot be read, the platform's records
+decide and the preview says so, and Stripe still refuses anything above the
+charge. An order marked `refunded` is never refunded from Studio or the CLI
+(decision D-Q4'): it was refunded in full, refunded outside the platform or
+disputed, and the refusal says so. When a full staff refund fails at Stripe
+after `charge.refunded` marked the order refunded, the staff alert tells staff
+to refund the payment in the Stripe Dashboard.
+
+- **Every staff refund issues exactly its stored amount, once.** Its own
+  Stripe refund is the one whose metadata `refundJobId` names the staff refund,
+  or whose id was stored. A staff refund never re-derives its amount from other
+  refunds, never pays another refund's shortfall and never reopens because
+  another refund failed; a staff refund that fails alerts staff about its own
+  amount.
+- **Full refund** (no amount): the remainder computed under the order lock when
+  it is requested, stored as a remainder refund (`kind = remainder`, which
+  offers the stock and packing choices below). The request names the remainder
+  staff confirmed in `expectedAmountCents`; when the remainder changed since
+  (another refund failed, was issued or was made in the Stripe Dashboard), the
+  request is refused with `conflict`, a message naming the current remainder
+  and `details.remainderCents`, and nothing is stored. A dashboard refund made
+  after the request that leaves less on the charge than the stored amount makes
+  Stripe refuse the refund: it ends `failed`, nothing is refunded, no buyer
+  e-mail is sent and the staff alert names the stored amount and says nothing
+  was refunded. A dashboard refund that fails after a staff refund was
+  paid is not paid again by the platform.
+- **Partial refund** (any typed amount, also one equal to the remainder):
+  stored as an amount refund; `expectedAmountCents` may be left out or must
+  equal the amount. Partial refunds may follow each other.
+- **Remainder seen**: every new request names the remainder staff saw in
+  `expectedRemainderCents` (a full refund may name it in `expectedAmountCents`
+  alone; when it sends both they must be equal). Under the order lock a request
+  whose remainder differs is refused with `conflict`, a message naming the
+  current remainder and `details.remainderCents`, and nothing is stored, so a
+  typed amount that a dashboard refund made after the preview turned into the
+  whole remainder never ends access or a subscription without staff seeing it.
+  Studio reloads the preview; the CLI sends the remainder its operator
+  confirmed with `--remainder`, never one it read itself, and prints the new
+  preview. A request without
+  the field is refused with `validation`, except a replay of a stored refund by
+  its request key.
+- **Already refunded**: when Stripe answers that the charge is already refunded
+  (dashboard refunds cover it), the staff refund has no refund of its own and
+  keeps watching. Once dashboard refunds that have succeeded cover the whole
+  charge it ends `skipped_refunded`; while such a dashboard refund is still
+  pending it keeps watching, and it issues its own amount if that refund fails,
+  waiting an hour at a time while another staff refund of the order is waiting
+  to reach Stripe.
+- **Unknown outcomes**: before every create call the dispatcher saves, under
+  the job's lease, that a create attempt is under way
+  (`create_outcome_unknown`) together with the key generation it uses; a worker
+  lost after Stripe accepted the refund therefore leaves the attempt recorded,
+  and a dispatcher that lost the lease sends no request. A staff refund whose
+  create call got no answer, a `409 idempotency_key_in_use` or a Stripe server
+  error (`5xx`) keeps its key generation, so the next attempt either replays
+  the refund Stripe made or makes it once; that attempt lists the payment's
+  refunds first and takes over its own by `refundJobId`. The record is cleared
+  only when its own Stripe refund is seen (in a list or returned by the create
+  call) or when a list that shows none was followed by a create call Stripe
+  answered with a refusal. While it is set, no failed refund list (not found,
+  missing permission or any other answer) counts as Stripe refusing the refund:
+  the read is retried, and a refund whose retries end while its refunds cannot
+  be read ends `unconfirmed` with the `unconfirmed` alert, never `failed`, and
+  still counts against the remainder and in the refunded totals. Sold-out jobs
+  record no attempt and move to the next key generation after a server error,
+  as before.
+- **One at a time**: at most one staff refund of an order may wait to reach
+  Stripe (`pending`, `running`, `blocked_permission`); a second one is refused
+  with `conflict` until the first is accepted or failed. Every request carries
+  a `requestKey`: the same key for the same order returns the existing refund
+  when the amount and choices match, and `conflict` otherwise, so a double
+  click or a retried request never refunds twice.
+- **Packing and label state**: the preview names whether the order is on the
+  packing list and whether it has a shipment or bought label, and the request
+  sends that state back in `expectedShipmentState`
+  (`{ onPackingList, hasShipmentOrLabel }`). When the state read under the
+  order lock differs (a label was bought or the order was packed after the
+  preview), the request is refused with `conflict`, a message asking to check
+  the refund again and `details.shipmentState` naming the current state, and
+  nothing is stored or moved. Studio reloads the preview with its new choices
+  and defaults and the CLI sends the state of the preview it just read. A
+  request without the field (an older CLI) is not checked.
+- **Stock and packing**: a full refund of an order that is `to_pack` without a
+  shipment or label returns its committed stock (a `returned` stock event per
+  product with `reference = { orderId, reason: "staff_refund" }`) and takes the
+  order off the packing list by default; staff may untick either. Goods
+  returned to stock cannot stay on the packing list: returning stock while
+  keeping a `to_pack` order on the list is refused with `validation` (put the
+  order back later with Ship anyway, which takes the stock back). With a
+  shipment or bought label, stock return defaults to off and the label is not
+  cancelled; any carrier shipment row of the order counts as a bought label,
+  also a claim the carrier has not been called for yet (an attempt that failed
+  or was given up is deleted). The carrier claim and the refund serialise on the
+  order row: the InPost create use-case takes its claim only after re-reading the
+  order under `SELECT … FOR UPDATE` and refuses with `conflict` before any
+  carrier call when the order is no longer `to_pack` (a staff refund took it off
+  the packing list), and a refund that runs after the claim sees the claim. A
+  `shipped` order is never moved. A typed amount that covers the
+  whole remainder when it is requested gets the same stock and packing choices
+  and defaults; any smaller amount changes no stock, packing or access, and
+  asking for either change with it is refused. Both
+  choices apply when the refund is requested; a refund that later fails leaves
+  them as chosen and the staff alert says so. "Ship anyway"
+  (`POST /api/orders/:orderId/packing-list`, `order ship-anyway`) puts an order
+  without fulfilment status back to `to_pack` and, in the same transaction,
+  takes back out of stock the units a staff refund returned (an `adjusted`
+  stock event with `reference = { orderId, reason: "staff_refund_ship_anyway" }`),
+  once. It takes back only units on hand that no other checkout has reserved
+  (`on_hand - reserved`); when fewer are free than it must take back, it is
+  refused with `conflict` naming the products, and staff adjust the stock
+  first.
+- **Access and subscriptions**: the existing `charge.refunded` handler marks a
+  fully refunded order `refunded` and revokes the grants of its products unless
+  another purchase keeps them; a partial refund changes no grant. When the
+  order is the latest invoice of a subscription that is still running, the
+  handler also cancels that subscription at Stripe; the preview says so
+  (`cancelsSubscription`) and the dialog and the CLI preview name it for a full
+  refund. The handler also
+  makes the order's waiting staff refunds due at once, so Studio shows the
+  outcome within a minute. Access revoked that way is not given back when the
+  refund fails later: the `failed_after_submission` alert of a staff refund and
+  Studio's refund history tell staff to check the member's access and restore
+  it only if it was revoked and should be restored (a partial refund never ends
+  access, and another purchase may have kept it) and, because an order marked
+  refunded cannot be refunded again here, to refund the payment in the Stripe
+  Dashboard. A partial refund keeps access and the subscription, but
+  the dialog and the CLI preview say that when the payment ends fully refunded
+  (for example through another refund, also one made in the Stripe Dashboard)
+  access may end and the subscription stops, as for a full refund.
+- **Buyer e-mail**: one refund notice per staff refund (outbox id
+  `order-refund-issued:<refundId>`), queued in the transaction that records
+  that Stripe holds the platform's own refund as `pending` or `succeeded`; a
+  refund that `requires_action` sends it at the status read that first sees it
+  `pending` or `succeeded`, the last scheduled one included, even when that
+  read ends the refund `unconfirmed` for staff because it is still awaited. It is rendered when it is queued from the
+  `order-refund-issued` template, in the language and branding of the sold-out
+  e-mail, and stored pre-rendered as an `m2m-transactional` message (subject,
+  HTML and text) with source `staff-refunds` and no tenant transport
+  requirement, the shape the previous release renders and lists, so a rollback
+  neither drops it nor cuts the paging of older e-mails in Sent e-mails
+  (decision D10'). It names the amount of the platform's own Stripe refund in
+  the currency's own minor units (a zero-decimal currency such as JPY is not
+  divided by 100), the short order reference and the usual arrival time; never
+  a provider id or the staff note.
+- **Staff alerts**: a staff refund raises the alerts of the sold-out refund
+  (retrying, blocked by the permission, still blocked after 72 hours, failed,
+  failed after it was issued, not confirmed) on the same outbox id scheme
+  (`order-refund-alert:<refundId>:<alert>:<attempt>:<recipient>`) and attempt
+  rules, but with wording of its own: a staff member asked to refund the amount
+  of the order, what state it is in, whether anything was refunded, the stock
+  and packing changes that stay for a refund that is no longer tried, the
+  access guidance for a refund that failed after it was issued (check the
+  member's access and restore it only if it was revoked and should be
+  restored) and the last error. The `failed` alert and the one still blocked
+  after 72 hours, where nothing was refunded, tell staff to refund the requested
+  amount again from the order page as a partial refund, not the whole
+  remainder, or at most that amount by hand in the Stripe Dashboard. A retry whose request got an
+  answer says the refund has not reached Stripe yet; a retry after an unknown
+  outcome has a subject of its own ("outcome not known yet") and says Stripe
+  may already have received the request, which the retries repeat, so the
+  order is never refunded twice. An `unconfirmed` alert names why (the request
+  may have reached Stripe but its refunds could not be read, Stripe still had
+  the refund in progress at the last check, a full refund made outside the
+  platform the key could not confirm, or no confirmation) and tells staff to
+  check the refund of the requested amount in the Stripe Dashboard and act on
+  the status shown there: `Succeeded` needs nothing more; `Pending` must not be
+  refunded again and is followed there to a final status, since automatic
+  checks have stopped; `Requires action` is completed there; and `Failed`,
+  `Canceled` or a refund that is not listed means refunding there only the
+  unpaid part of the amount this refund requested, never more than Stripe shows
+  as left to refund on the payment; the order is updated once Stripe reports
+  the refund. The `failed_after_submission` alert of an order already marked
+  refunded gives the same guidance; the one of any other order tells staff to
+  refund the requested amount again from the order page as a partial refund,
+  not the whole remainder. Whether the order is already marked refunded is read
+  when the alert is written, after the call to Stripe, so a `charge.refunded`
+  that lands during the call is taken into account. The explanation of a staff refund
+  in the alerts and in Studio's refund history is derived in the reader's
+  language from the refund's status and flags (`create_outcome_unknown`,
+  `provider_refund_status`, `permission_blocked_at`) and from the order's
+  status; `last_error` keeps only Stripe's own words, without the adapter's
+  English description of the call, or a short neutral token when the message
+  was written by the platform (for example `waiting_for_other_refund`,
+  `refund_pending` or `refund_list_incomplete`).
+  Each alert is rendered per recipient in the recipient's language when it is
+  queued and stored pre-rendered as an `m2m-transactional` message with source
+  `staff-refunds`, like the buyer notice, so the previous release renders and
+  lists it. Sold-out alerts keep the `order-refund-alert` payload and wording. A refund that never reached Stripe or failed sends none, and
+  neither does a test-mode order, whose checkout sent no buyer e-mail either. A
+  test-mode order never took stock, so restocking it returns nothing.
+- **Audit**: each row keeps who requested it (`requested_by_user_id`,
+  `requested_by_email`), the amount, the staff-only note (at most 500
+  characters; control characters other than line breaks and tabs are refused
+  with `validation`) and the time. The server logs one line per new request with the
+  workspace, order, refund id, actor id and amount, without e-mail addresses or
+  Stripe ids. The dispatcher's log lines replace Stripe object ids and keys in
+  Stripe's messages with `[provider id]`; the refund keeps the message with its
+  object ids for Studio and the staff alert, but every refund failure message
+  has Stripe API keys and webhook secrets (`sk_`, `rk_`, `pk_`, `ek_` live or
+  test keys and `whsec_` secrets) replaced with `[credential]` before it is
+  stored, shown or e-mailed; so is the `failure_reason` of every refund object
+  Stripe returns, before the refund that failed after it was issued stores it.
+  The log line written when `charge.refunded` makes
+  staff refunds due names no Stripe event id. Stripe metadata carries `tenantId`, `orderId`, `reason: staff` and
+  `refundJobId` only.
+
+Routes (session only, `order:refund`, see [the route table](route-table.md)):
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/orders/:orderId/refund-preview` | Paid amount, the refunds observed (`refundedCents`: the committed refunds in Stripe's list when it was read, else the platform's staff and sold-out refunds with a Stripe refund of their own in `submitted`, `succeeded` or `unconfirmed`) and the remainder staff may refund (`remainderCents`, zero for an order that cannot be refunded; `refundedAmountUnknown` when an order marked refunded has observed refunds below the paid amount), currency, mode, whether the remainder came from Stripe, the staff refunds Stripe's list shows (`providerListedRefundIds`, matched by the refund's Stripe id or the `refundJobId` metadata), the part of Stripe's committed refunds that is not final yet (`providerNotFinalCents`: every committed refund Stripe lists except `succeeded` ones, including `pending`, `requires_action` and refunds with no status, dashboard refunds included; 0 when the list could not be read), stock a full refund can return, packing list, shipment or label, invoice, whether the order gives access (`grantsAccess`), whether a full refund cancels a subscription, the default choices and any refund still waiting. An order marked refunded is previewed too, read-only |
+| `POST /api/orders/:orderId/refunds` | `{ requestKey, amountCents?, expectedAmountCents?, expectedRemainderCents?, reason?, restock?, removeFromPackingList?, expectedShipmentState? }` (`expectedAmountCents` required without `amountCents`, `expectedRemainderCents` with it) → `{ refund, created }` |
+| `POST /api/orders/:orderId/packing-list` | Ship anyway |
+
+The routes follow the origin and CSRF policy of other Studio writes and are
+rate-limited with the shared limiter per staff member and per workspace: 10 and
+60 requests a minute for refunds and ship anyway, 60 and 300 for previews; a
+refused request answers `429 rate_limited` with `Retry-After`. The order detail
+(`GET /api/orders/:orderId`) carries `staffRefunds` (newest first) and
+`refundTotals` (paid, refunded, remaining). The Studio orders list
+(`GET /api/orders`) carries `staffRefundStatus` and `staffRefundAmountCents`,
+the state and amount of the order's latest staff refund while it is unsettled; `refundJobStatus` keeps meaning only the
+sold-out refund job, and the shop key order list and the order feed carry no
+staff refund state. The orders export gains a
+trailing `refunded_amount` column (CSV, minor units) and `refundedCents` (JSON):
+the staff and sold-out refunds the platform saw reach Stripe (`submitted`,
+`succeeded` or `unconfirmed` with a Stripe refund of their own), never inferred
+from a `refunded` status; refunds made outside the platform, disputes, refunds
+only requested (`pending`, `running`, `blocked_permission`) and refunds with no
+Stripe refund of their own (a worker lost before it called Stripe, or a refund
+only watching a refusal as already refunded) are not in it, although the last
+ones stay reserved against a second refund. For an order cancelled because its
+goods sold out, the sold-out job counts with its target, the whole payment it
+refunds, also when refunds made outside the platform already paid part of it
+and the job's own Stripe refund paid only the shortfall: the job and those
+refunds together returned the payment, so the column says how much of the
+order was refunded, not how much the job's own refund paid. The order detail
+totals and the preview without Stripe's list count it the same way. The
+shop integration order feed is unchanged. An invoiced order gets no automatic
+correcting invoice; the preview says the order has one.
+
+In Studio the order detail shows a **Payment** card with the paid, refunded and
+remaining amounts. Refunded counts only observed refunds; with Stripe's totals
+it names the part Stripe has not finished ("of which X not final at Stripe",
+from `providerNotFinalCents`, also for a dashboard refund no staff refund
+belongs to), and with the platform's records the staff refunds Stripe has not
+confirmed yet, a sold-out refund job with a Stripe refund included until it
+succeeds; "The whole amount was refunded" appears only when none of it is
+left unfinished and never while the order's sold-out refund job has not
+succeeded. With Stripe's totals a staff refund counts in them only when
+the preview says Stripe's list shows it, and with the platform's only when it
+has a Stripe refund of its own. Any other refund still waiting, one whose
+request may have reached Stripe without an answer, or one only watching other
+refunds after Stripe answered that the charge is already refunded, is listed
+apart as a requested refund, one line per state: "may already be at Stripe"
+when its request may have reached Stripe, "being sent to Stripe now" while the
+dispatcher is calling Stripe, "not sent to Stripe yet", "waiting for the
+permission" with a warning, and "held until other refunds at Stripe settle"
+for a watching refund, which is reserved and so appears on the card too. With
+Stripe's totals a watching refund is not another deduction: the refunds Stripe
+lists already cover it, so it appears as a note below the balance ("A requested
+refund of X is held until other refunds at Stripe settle; ... not deducted
+again") instead of a requested line.
+Whenever the refund preview loaded, the card takes its amounts from the
+preview (Stripe's list, or the platform's records with a note saying Stripe's
+list could not be read), so a refund made in the Stripe Dashboard shows as
+Stripe holds it; only when the preview itself failed does it show the order
+detail's totals and say so, and when neither is available it shows the paid
+amount and says the refund totals are not available instead of a remainder.
+The preview is loaded for an order marked refunded too, so a full refund made
+in the Stripe Dashboard shows the amount Stripe lists; the Refund action stays
+hidden there. An order marked refunded whose observed refunds do not cover the
+payment (refunded outside the platform or disputed) shows "not known here"
+instead of a refunded amount, with a note that nothing more can be refunded
+there,
+a **Refund history** with each refund's amount, requester, time, staff-only
+reason and state (a refund waiting for the refund permission also names its
+attempts, the next attempt and the last possible one, 72 hours after the first
+refusal, from the view's `permissionBlockedAt`), and **Ship anyway** in the delivery card of an order a refund
+took off the packing list. The **Refund** action appears only to an owner or
+admin with a verified e-mail outside impersonation, for an order the preview
+can refund; while another refund of the order waits for Stripe it stays
+disabled with the reason. The dialog refunds the whole remainder it shows by
+default and sends that remainder as `expectedAmountCents`, and with a partial
+amount too as `expectedRemainderCents`; when the server answers that the
+remainder changed, the dialog reloads the preview, names the new remainder and
+lets staff confirm it, with the consequences of the new remainder (a typed
+amount that now covers it says access ends). When it answers that the packing list
+or label changed, the dialog reloads the preview, resets the stock and packing
+choices to the new defaults, says what happened and lets staff confirm again.
+The consequences say that access ends unless another purchase keeps it and,
+for the latest invoice of a running subscription, that a full refund cancels
+the subscription too; for a smaller partial amount on an order with access or
+such a subscription they add that access may end and the subscription stop
+once the payment ends fully refunded. Another refund still waiting for
+Stripe disables the refund button and offers Close; any other `conflict`
+(nothing left, an order that can no longer be refunded, a request key used for
+other values) shows the server's message the same way;
+Ticking the stock option ticks and locks the packing-list option with a hint
+that returned goods cannot stay on the list.
+**Partial amount** takes a decimal amount in the order's currency and names the
+remainder when the amount is refused; it always asks to keep stock and the
+packing list as they are, so a remainder that shrank after the dialog opened
+never turns it into a full refund's choices. Every field is locked while the
+request is in flight, and a refusal stays pinned above the buttons. The stock option is hidden when nothing
+can return to stock (a test-mode order). One request key is generated per
+opening of the dialog and reused on a retry, so a double click or a repeated
+request returns the same refund. On a phone the dialog opens as a bottom sheet
+with the actions pinned below the scrolling content, the primary button first
+in both reading and focus order. The orders list shows the
+amount and state of the latest unsettled staff refund next to the order status;
+on a phone it shows one card per order instead of the table, and a tap anywhere
+on a card opens the order while the buyer name still opens the member.
+
+```bash
+pnpm --silent run cli --tenant acme order refund-preview <orderId>
+pnpm --silent run cli --tenant acme order refund <orderId> --yes --remainder 40.99
+pnpm --silent run cli --tenant acme order refund <orderId> --amount 12.50 --remainder 40.99 --reason 'Damaged cover' --yes
+pnpm --silent run cli --tenant acme order ship-anyway <orderId>
+```
 
 ### Low-stock e-mail
 
@@ -893,14 +2338,27 @@ The e-mail is queued in the payment transaction.
 
 ### Public offer
 
-The public offer exposes per product `stock: { tracked, soldOut, low }` and never
-the exact count. `low` means a threshold is set and availability reached it. The
-offer ETag includes a hash of these flags, so a product selling out or running
-low revalidates cached offers while count changes alone do not. A sales link is
-sold out when any of its products is: the direct handoff page shows the
-"checkout unavailable" state (HTTP 409) instead of posting to Stripe, while
-crawlers still receive the preview metadata, and the Together checkout page
-disables the pay button with a "Sold out" label.
+The public offer exposes per product `stock: { tracked, soldOut, low, available }`.
+`available` is the number of pieces a buyer can take now (on hand minus the
+pieces held by open checkouts, never below zero) for a tracked product and
+`null` for an untracked one; the stored on-hand and reserved counts are never
+public. `low` means a threshold is set and availability reached it. Each product
+also carries `maxQuantity`, the largest quantity one checkout line accepts right
+now: `0` when sold out, otherwise the rule bound of its checkout path (10 for a
+physical product in the cart, 1 for every other type) capped by `available`. A
+membership is never a cart line: its `maxQuantity` of 1 is the single-product
+checkout at `/checkout/<product-id>`. The offer ETag
+includes a hash of the available count and the low flag of every tracked
+product the standalone offer can show: published products with `salesChannel: 'any'`.
+A sale, reservation, release or adjustment that changes one of those counts
+revalidates cached offers.
+
+A sales link is sold out when any of its products is: the direct handoff page
+shows the "checkout unavailable" state (HTTP 409) instead of posting to Stripe,
+while crawlers still receive the preview metadata, and the Together checkout
+page disables the pay button with a "Sold out" label. The public sales-link
+offer carries the number of whole sets left and a `maxQuantity` per line; see
+[Public offer](sales-links.md#public-offer).
 
 ### Studio and CLI
 

@@ -44,6 +44,7 @@ export const providerDiagnosticSchema = z.object({
   code: providerDiagnosticCodeSchema,
   message: z.string().min(1),
   details: z.object({ transport: z.string().min(1) }).optional(),
+  signedResponseOverrides: z.enum(['honoured', 'ignored', 'refused']).optional(),
 });
 
 export type ProviderDiagnostic = z.infer<typeof providerDiagnosticSchema>;
@@ -55,7 +56,7 @@ export const stripeProbePermissionsInputSchema = z.object({ mode: stripeModeSche
 export type StripeProbePermissionsInput = z.infer<typeof stripeProbePermissionsInputSchema>;
 
 const stripePermissionCheckSchema = z.object({
-  resource: z.enum(['Webhook Endpoints', 'Subscriptions', 'Coupons', 'Promotion Codes', 'Checkout Sessions']),
+  resource: z.enum(['Webhook Endpoints', 'Subscriptions', 'Coupons', 'Promotion Codes', 'Checkout Sessions', 'Charges and Refunds']),
   permission: z.enum(['write', 'read']),
   status: z.enum(['ok', 'missing', 'error']),
   reason: z.enum(['coupon-probe-failed']).optional(),

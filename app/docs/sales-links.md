@@ -104,6 +104,29 @@ fields reset. Cancellation and Retry retain variant parameters. The direct
 handoff POST does not accept selections and continues to sell the saved products;
 public listing cards also retain saved-product totals. See [Product variants](shop.md#product-variants).
 
+## Public offer
+
+`GET /api/public/sales-links/<slug>` answers anonymously and without caching
+(`cache-control: no-store`, no ETag), so its counts are current on every read.
+Besides the lines, the total and the workspace context it carries:
+
+- `soldOut`: `true` when any selected product is tracked and has no piece left.
+- `available`: how many whole sets a buyer can take now, the smallest available
+  count over the tracked selected products; `null` when no selected product is
+  tracked. It is `0` exactly when `soldOut` is `true`.
+- `lines[].maxQuantity`: the quantity of that product one checkout accepts, `1`,
+  or `0` when the product is sold out.
+- `lines[].coverUrl`: the product cover, or `null`; the checkout page shows it
+  as a small picture beside the product's safety information.
+- `lines[].variants[].available`: the available count of each eligible variant,
+  `null` for an untracked one, next to its `soldOut` flag.
+
+A checkout buys exactly one set, so a storefront shows `available` as a "sets
+left" line rather than a quantity picker; buying several sets means several
+checkouts. Counts follow the selected variants when the request carries
+`variant` parameters. See [Public offer](shop.md#public-offer) for the
+catalogue counterpart.
+
 ## Product VAT and physical items
 
 Products support 5%, 8%, 23%, or VAT exemption with a legal basis. New products
@@ -123,12 +146,28 @@ such order line starts with `issuedCount = 0` for the **issued N of Q** count, w
 Q is the line quantity (1 for every line without a stored quantity).
 Shipped by parcel (`shipping`) adds a delivery step to the Together checkout
 page: the buyer picks a workspace delivery option, and a parcel locker when the
-option needs one, before Stripe collects the address and phone number. A link
-with a shipped product, or with any product that carries product safety
-information, never hands off to Stripe automatically; it keeps the Together
-page at `?checkout=together`, like a link with purchase consent checkboxes. The
+option needs one. Every InPost option also requires a Polish mobile number
+before the handoff. Stripe collects the shipping address and still asks for a
+phone during the rollback window; the InPost order uses the phone entered on
+the Together page. A link with a shipped product, with any product that
+carries product safety information, or with any product that offers a
+personalisation, never hands off
+to Stripe automatically; it keeps the Together page at `?checkout=together`,
+like a link with purchase consent checkboxes, and
+`POST /api/public/sales-links/<slug>/checkout` refuses it. The
 delivery fee is a separate shipping line after the product lines. See
 [Shop](shop.md) for delivery options, the order data and the CLI.
+
+A product of the link may offer a personalisation: an optional request with
+text the buyer types, such as a dedication in a printed book, with an optional
+condition the buyer must accept. Each offer line carries
+`personalization: { label, description, inputLabel, maxLength, condition } | null`
+and the Together page shows the option under the line. The checkout request's
+`personalizations` entry names the chosen product when the line has variant
+choices. The text and the wording the buyer saw are stored on the checkout
+snapshot line and copied onto the order line. See
+[Personalisation](shop.md#personalisation) for validation, the order data,
+staff correction and erasure.
 
 ## Checkout and accounting
 
@@ -205,10 +244,35 @@ and preserves the other collected fields. A NIP is optional; the B2B-only scope
 continues to skip orders without one. iFirma supports domestic addresses only.
 Stripe requires terms acceptance; Together records that acceptance with the
 exact terms and privacy URLs stored in session metadata. Set a valid account
-terms URL once in the Stripe Dashboard. Together supplies a per-session agreement
+terms URL once in the Stripe Dashboard (**Settings → Business → Public details →
+Terms of service**, in live and in test mode). Until it is set Stripe refuses the
+handoff, and the buyer lands on the Together page of the link with
+`?checkout=together&terms=page`, which collects the terms itself (see
+[Payments](payments.md#stripe-accounts-without-a-dashboard-terms-url)). Together supplies a per-session agreement
 linking the tenant's terms and privacy URLs. A tenant missing either legal URL
-receives an error page without a checkout session, including on the Together
-fallback; its checkout endpoint also enforces both URLs.
+gets no checkout session, including on the Together fallback; buyers see the
+neutral "not available right now" state described below, the configuration
+cause is logged, and the checkout endpoint also enforces both URLs.
+
+The offer page names the offer and its total under the workspace name while it
+hands off. It answers with buyer-facing states instead of a bare sentence: an
+unknown, inactive or expired link (and a workspace without legal URLs) says the
+offer has ended or is not available right now; a sold-out bundle without a
+variant choice says it is sold out; both show a link to the workspace home page.
+When the payment handoff fails in the browser, the page says a temporary problem
+stopped the payment and offers "Try again", which repeats the handoff, and the
+link to the home page; a refusal because the bundle sold out or the link ended
+meanwhile shows that state instead, without "Try again". The ended and sold-out
+states still name the offer when it is known.
+
+On the Together page of a sales link (`?checkout=together`), a sold-out bundle
+shows a notice above the summary: when another variant of each sold-out line is
+still available it asks the buyer to choose another variant, otherwise it names
+the lines that ran out. An offer that is not available, or a workspace without
+legal URLs, shows "Offer not available" with a link to the workspace home
+instead of the form. In the details panel each line leads with its gross price
+on the name row, followed by a caption with the product type and, for physical
+items, how they are delivered, and a caption with net, VAT rate and VAT amount.
 
 A coupon code given in the offer URL as `?code=<code>` is validated server-side,
 previewed on the offer page as the discount, the amount to pay and the lowest
@@ -243,6 +307,21 @@ coupons remain available; a product-scoped coupon must cover every included
 product. Success and cancellation return to the Together page without restarting
 the automatic handoff.
 
+On that Together page Stripe collects the terms acceptance and, unless Together
+already knows it, the buyer email, with the same per-session agreement as the
+direct handoff. The page keeps only what Stripe does not show: the delivery and
+parcel-locker choice, the invoice data, the coupon, the purchase consent
+checkboxes and the product safety information. It asks for the email only for a
+coupon with a per-member limit, and for the email and the terms only for an order
+with nothing to pay, which never reaches Stripe. The webhook fulfils a paid
+Together session only with Stripe's terms evidence; the marketing consents and the
+invoice data come from the capture the page stored before the session started.
+See [Payments](payments.md#terms-acceptance-on-the-together-checkout-page).
+The page is one short step: a one-row order summary with the per-line VAT
+details behind **Details and VAT**, the delivery choice, collapsed invoice and
+discount code rows, a compact product safety line and a pay button with the
+total; see [Layout of the Together checkout page](shop.md#layout-of-the-together-checkout-page).
+
 Owners configure **Integrations → Stripe → Checkout appearance**: display name,
 HTTPS logo and icon URLs, background and button hex colours, font and corners.
 Empty overrides use the tenant branding in Settings (name, logo, accent colour
@@ -258,11 +337,17 @@ of sale. See [Invoicing](invoicing.md).
 
 ## Purchase confirmation and collection
 
-The existing `welcome-sign-in` email also serves as the purchase confirmation;
-its timing and number of messages do not change. With a purchase block, its
-subject is "Purchase confirmation <order number> — <workspace name>" in English
-or the equivalent in Polish. Without a purchase block, the account-ready subject
-is unchanged. It lists the order number, then a table of purchased item names (a line above
+The `welcome-sign-in` outbox kind also carries the purchase confirmation; its
+timing and number of messages do not change. With a purchase block it renders
+its own template instead of the account-ready welcome: the subject is
+"Purchase confirmation — <workspace name> (#<reference>)" in English or the
+equivalent in Polish, where the reference is the first eight characters of the
+order id, upper-cased. The body opens with the heading "Thank you for your
+purchase" and one sentence that the payment for order #<reference> on the
+workspace was received, followed by the next step for each product type in the
+order (a course or files in the account, an active membership, an e-mail when a
+parcel is on its way, or, for a physical order without delivery, collection in
+person with the QR code). It then shows the full order id on the order-number line, a full-width table of purchased item names (a line above
 one unit is named "<units> × <name>"),
 gross amounts formatted in the order currency, and VAT rates (5, 8 or 23 percent,
 or a localized exemption label). The amounts use the same discount allocation
@@ -270,13 +355,21 @@ as invoice positions and sum to the paid total. VAT treatment uses explicit
 line rates or exemptions. A line without a rate takes the first line's explicit
 treatment when present, otherwise the tenant default, matching invoice positions.
 An unresolved rate shows a dash in the VAT cell and no VAT parentheses
-in the text version. A final bold total row shows the paid amount. The text
+in the text version. A final bold total row, with a top border, shows the paid amount; amounts are
+right-aligned under the header "Amount (gross)". The text
 version lists each item with its amount and resolved VAT, followed by the total.
 Legacy outbox rows with string lines or without currency and total retain the
-item-name list. Both versions add the localized sentence: "This purchase
-confirmation is not an invoice. If you need an invoice, contact us."
-The purchase block is followed by the plain localized verification label
-"Order verification code for the seller" above the QR image. The image has the
+item-name list. Personalisations and the delivery block follow (a parcel-locker
+name that repeats the locker code is printed once; the country is printed by
+name). Then come the sign-in action, the sentence that the link is valid for one
+hour and a permanent link to the workspace sign-in page. Both versions then say
+"This confirmation is not an invoice." and, when the workspace has a contact,
+"If you need one, contact the shop." with a link: the account page with its
+support form opened (`/account?support=open`) when the workspace has a support
+e-mail, otherwise the workspace support page; without either, no contact is
+promised. The localized instruction "QR code for the seller: show it if the
+seller asks you to confirm the order." stands above the QR image; the text
+version says where to find the code instead. The image has the
 localized alt text "Order QR code", is unlinked and still encodes the staff
 verification URL, `https://<workspace host>/panel/orders/verify/<token>`, for scanning. Neither
 email version displays that URL. Social links remain after the verification block.
@@ -322,7 +415,10 @@ Create and update accept `--input` JSON; update includes `id` and
 `expectedRevision`. The JSON can include `cancelReturnUrl` as an HTTPS address
 or `null` to clear it. Activate and deactivate preserve the configured address.
 `checkout session` and the local `simulate-purchase` command
-accept `--sales-link <id>` with `--product <first-product-id>`. Product commands and import records accept product VAT and the sales channel.
+accept `--sales-link <id>` with `--product <first-product-id>`. If the selected
+shipping rate uses InPost, pass `--shipping-phone` with the buyer's Polish
+mobile number. Product commands and import records accept product VAT and the
+sales channel.
 See [Import API](import-api.md).
 
 The `orders verify <reference>` command accepts the same token or order number

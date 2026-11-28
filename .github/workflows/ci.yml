@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: app
@@ -70,7 +70,7 @@ jobs:
             echo "No workflow changes; ruleset drift check skipped"
           fi
       - run: pnpm run db:migrate
-      - run: TOGETHER_TEST_SERIAL=1 pnpm run check
+      - run: pnpm run check
       - name: Determine whether the dependency audit is required
         id: audit-policy
         env:
@@ -280,7 +280,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [auth, team-admins, poc, subs, marketing, coupon, public-authz, member-activity, member-shell, impersonation, two-factor, image-assets, custom-domain]
+        suite: [auth, team-admins, poc, subs, marketing, coupon, public-authz, member-activity, member-shell, impersonation, two-factor, image-assets, custom-domain, meta-capi]
     defaults:
       run:
         working-directory: app
@@ -313,12 +313,12 @@ jobs:
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - if: matrix.suite == 'auth' || matrix.suite == 'team-admins' || matrix.suite == 'marketing' || matrix.suite == 'coupon' || matrix.suite == 'public-authz' || matrix.suite == 'member-activity' || matrix.suite == 'member-shell' || matrix.suite == 'impersonation' || matrix.suite == 'two-factor' || matrix.suite == 'image-assets' || matrix.suite == 'custom-domain'
+      - if: matrix.suite == 'auth' || matrix.suite == 'team-admins' || matrix.suite == 'marketing' || matrix.suite == 'coupon' || matrix.suite == 'public-authz' || matrix.suite == 'member-activity' || matrix.suite == 'member-shell' || matrix.suite == 'impersonation' || matrix.suite == 'two-factor' || matrix.suite == 'image-assets' || matrix.suite == 'custom-domain' || matrix.suite == 'meta-capi'
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd # v2.1.2
         with:
           chrome-version: 151.0.7922.47
-      - if: matrix.suite == 'auth' || matrix.suite == 'team-admins' || matrix.suite == 'marketing' || matrix.suite == 'coupon' || matrix.suite == 'public-authz' || matrix.suite == 'member-activity' || matrix.suite == 'member-shell' || matrix.suite == 'impersonation' || matrix.suite == 'two-factor' || matrix.suite == 'image-assets' || matrix.suite == 'custom-domain'
+      - if: matrix.suite == 'auth' || matrix.suite == 'team-admins' || matrix.suite == 'marketing' || matrix.suite == 'coupon' || matrix.suite == 'public-authz' || matrix.suite == 'member-activity' || matrix.suite == 'member-shell' || matrix.suite == 'impersonation' || matrix.suite == 'two-factor' || matrix.suite == 'image-assets' || matrix.suite == 'custom-domain' || matrix.suite == 'meta-capi'
         run: '"$CHROME_PATH" --version'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
@@ -396,9 +396,25 @@ jobs:
           VERSION: ${{ steps.derive.outputs.version }}
         run: |
           tag="v$VERSION"
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "$tag already exists — release tags are immutable, nothing to do"
+          response="$RUNNER_TEMP/existing-tag.http"
+          if gh api --include "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$response"; then
+            object="$(sed '1,/^\r\{0,1\}$/d' "$response" | jq -ce '.object')"
+            type="$(jq -er '.type' <<< "$object")"
+            sha="$(jq -er '.sha' <<< "$object")"
+            while [ "$type" = "tag" ]; do
+              object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object)"
+              type="$(jq -er '.type' <<< "$object")"
+              sha="$(jq -er '.sha' <<< "$object")"
+            done
+            if [ "$type" != "commit" ] || [ "$sha" != "$GITHUB_SHA" ]; then
+              echo "::error::$tag resolves to $type $sha, not commit $GITHUB_SHA; release tags are immutable"
+              exit 1
+            fi
+            echo "$tag already exists at $GITHUB_SHA — nothing to do"
             exit 0
+          elif ! head -n 1 "$response" | grep -Eq '^HTTP/[0-9.]+ 404([[:space:]]|$)'; then
+            echo "::error::Could not check whether $tag exists"
+            exit 1
           fi
           changelog="$RUNNER_TEMP/CHANGELOG.md"
           pnpm --silent exec tsx scripts/changelog.ts --version "$VERSION" > "$changelog"

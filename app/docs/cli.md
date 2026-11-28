@@ -80,13 +80,150 @@ prints the hosted checkout URL; `simulate-purchase` calls the dev purchase
 endpoint for the selected tenant. A workspace with a terms or privacy URL
 refuses either request until the buyer accepts the terms: pass
 `--accept-terms` to send `termsAccepted: true`. Without the flag the request
-carries no terms field.
+carries no terms field. For single-product, sales-link, cart and simulated
+checkout, pass `--shipping-rate` for products that ship and `--shipping-phone`
+for every InPost rate, including courier. The phone must be a Polish mobile
+number; `locker_phone_invalid` exits with code 33 (HTTP 400). A locker rate
+also needs `--pickup-point`.
 
 ```bash
 pnpm --silent run cli --tenant studio checkout session --product product-id \
-  --email buyer@example.test --shipping-rate courier --accept-terms
+  --email buyer@example.test --shipping-rate courier --shipping-phone "+48 500 000 000" --accept-terms
 pnpm --silent run cli --tenant studio simulate-purchase --product product-id \
   --email buyer@example.test --accept-terms
+```
+
+## Product gallery
+
+A product has a cover and an ordered gallery of at most 12 images, each with a
+URL and alternative text (see [Products: Gallery](products.md#gallery)).
+`product image-upload <file>` uploads a PNG, JPEG, WebP or SVG file of up to
+5 MiB to the workspace storage and prints its URL; the upload alone does not
+change any product. `product create|update --images-file <path>` then sets the
+whole gallery, in order, from a JSON array (`-` reads it from stdin). An update
+without the flag keeps the stored gallery and `[]` removes every image.
+Unknown fields, more than 12 entries, a URL listed twice or an alternative text
+longer than 250 characters fail before the request.
+
+```bash
+pnpm --silent run cli --tenant acme product image-upload ./front.png
+pnpm --silent run cli --tenant acme product image-upload ./back.webp
+pnpm --silent run cli --tenant acme product update <product-id> --images-file images.json
+```
+
+with `images.json`:
+
+```json
+[
+  { "url": "/api/public/assets/product-image/<front-file>.png", "alt": "Printed holder, front" },
+  { "url": "/api/public/assets/product-image/<back-file>.webp", "alt": "" }
+]
+```
+
+With a [shop management key](shop-management-keys.md#product-covers-gallery-images-and-sales-links)
+the same steps are `shop images upload <file>` and
+`shop products create|update --images-file <path>`.
+
+## Correct order delivery details
+
+`order delivery <orderId>` (also `orders delivery <orderId>`) needs an owner
+or admin session. Use `--phone`, `--recipient-name`, `--locker` or address
+flags. Give `--line1`, `--postal-code` and `--city` together. Omitting
+`--line2` leaves it unchanged; `--line2 ''` clears it. The command reads the
+order first and sends the previous values it expects to replace. If the order
+changes before the correction is saved, it exits with code 38
+(`delivery_correction_conflict`). See
+[Correct delivery details](shop.md#correct-delivery-details) for other refusals.
+
+## InPost labels and dispatch
+
+`order shipx create <orderId>` creates and pays for the label, stores the
+tracking number and leaves the order **to pack**. This default changed: label
+creation no longer marks an order as shipped or e-mails the buyer.
+`order shipx create <orderId> --mark-shipped` restores the one-step flow.
+The shop management key command has the same opt-in:
+`shop orders shipx create <orderId> --mark-shipped`.
+
+In plain mode both create commands print one line on success, based on the
+returned order:
+
+- `shipped: <orderId> (<dispatch carrier> <dispatch tracking>)`
+- `label ready; order still to pack: <orderId> (inpost <label tracking>)`
+- `label bought, but its tracking number cannot be used for dispatch; check Manager Paczek: <orderId> (inpost <shipment tracking>)` when the order explicitly returns `label: null`.
+
+If an older server omits `label`, the CLI derives it from the returned ShipX
+shipment. If no usable label can be derived, it reports
+`label bought; order still to pack: <orderId> (inpost <shipment tracking>)`.
+
+If another request dispatched the order with the same InPost label, the
+command reports `shipped` and does not send another e-mail. If the order was
+shipped meanwhile with a different carrier or tracking number, the command
+fails with `fulfilment_conflict` (`details.state: 'manual_shipped'`, exit 27).
+If the order left the packing list while the label was being bought, the
+command fails with `conflict` (exit 6). In plain mode both errors go to stderr;
+with `--json` they are returned in the error envelope on stdout.
+
+The plain session `orders list` output has a fulfilment column immediately
+after the status column. Scripts that read columns by position must adjust.
+Plain `shop orders list` keeps its existing fulfilment column. Both show
+`label_ready` in that column for a to-pack order with a bought label. Use
+`--fulfilment to_pack` to include these orders; the stored status is still
+`to_pack`.
+
+Without the `--mark-shipped` flag, dispatch the parcel later with
+`order ship <orderId> --carrier inpost --tracking <storedTrackingNumber>`
+(or `shop orders ship` with a key). Only dispatch writes the fulfilment event
+and queues the buyer's shipment e-mail; test orders never send it. Repeating
+label creation on an already bought label makes no second carrier call or
+purchase, and `--mark-shipped` can dispatch that label once. Both actions
+require `order:write`, or `shop:fulfilment:write` for a shop key. See
+[Creating the shipment](shop.md#creating-the-shipment) for retries and leases.
+
+## Staff refunds
+
+`order refund-preview <orderId>` prints the paid amount, the amount refunded
+as far as the platform sees it and the remainder that can still be refunded,
+whether they were read from Stripe, the stock a full refund can return and the
+packing, shipment, invoice and subscription consequences; for an order marked
+refunded whose observed refunds do not cover the payment (refunded outside the
+platform or disputed) it prints "not known here" instead of the refunded
+amount, and for an order with access or a running subscription it says that a
+partial refund may still end them once the payment ends fully refunded. An
+order marked refunded cannot be refunded here. `order refund <orderId>`
+refunds the whole remainder; `--amount <decimal>` refunds part of it in the
+order's currency (whole numbers for zero-decimal currencies) and always keeps
+stock and the packing list as they are. Every confirmed refund, partial and
+full, needs `--remainder <decimal>`, the remainder you confirm: without it, or
+without `--yes`, the command refuses, prints the preview and the exact command
+to confirm with, and never confirms a remainder it just read. The amount it
+warns about and the remainder in that command both come from the remainder it
+just read; when a given `--remainder` differs from it, the refusal starts with
+"The remainder changed from X to Y". The request
+carries that remainder, and when it changed in the meantime the server refuses
+with `conflict` naming the current remainder and nothing is refunded; the
+command then reads the preview again and prints it (with `--json`, under
+`error.details.preview`). It also carries the packing-list and label state of
+the preview the command read, and the server refuses with `conflict` when a
+label was bought or the order was packed since. `--reason <text>`
+keeps a staff-only note, `--no-restock` turns off the stock return of a full
+refund, and `--keep-on-packing-list` keeps the order on the packing list; it
+needs `--no-restock`, because returned goods cannot stay on the list.
+`--request-key <key>` makes a retry safe: the same key never refunds twice.
+With `--json` the command requires `--request-key` and refuses before any
+request without it, so automation keeps the key before it sends a refund.
+Without `--json` and without a key the CLI generates one and prints it on
+stderr before it sends the request; after a network error or a lost answer,
+re-run the command with `--request-key <key>` and it returns the refund the
+first run created instead of a second one. The refund cannot be undone, so the
+command refuses without `--yes`. `order ship-anyway <orderId>` puts a refunded
+order that was taken off the packing list back on it. Each command prints one
+envelope with `--json`; exit codes follow `EXIT_CODE_BY_ERROR_CODE`. The rules
+are in [the shop guide](shop.md#staff-refunds).
+
+```bash
+pnpm --silent run cli --tenant acme order refund-preview order-id
+pnpm --silent run cli --tenant acme order refund order-id --amount 12.50 --remainder 40.99 --reason 'Damaged cover' --yes
+pnpm --silent run cli --tenant acme --json order refund order-id --remainder 40.99 --request-key refund-2026-11-23-1 --yes
 ```
 
 ## CLI parity inventory
@@ -108,9 +245,13 @@ pnpm --silent run cli --tenant studio api-keys create Reporting --scope report:r
 scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 `api-keys revoke <id>`. Studio integrations also supports report keys.
 
-`api-keys shop-management create <name> --scope <shop:*...> --expires-at <ISO>`
+`api-keys shop-management create <name> --scope <shop:*...> --expires-at <ISO> [--mode direct|propose]`
 creates a [shop management key](shop-management-keys.md); it requires `shop:*`
-scopes and an expiry at most 30 days ahead. `api-keys shop-management list` and
+scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
+writes become [change proposals](change-proposals.md) instead of live changes;
+each write scope of such a key needs its read scope (`shop:catalog:write` with
+`shop:catalog:read`, `shop:settings:write` with `shop:settings:read`); `direct`
+is the default. `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
 `api-keys shop-management purge --yes` deletes every shop management key of the
@@ -118,9 +259,109 @@ workspace, revoked or not, and prints the count; it refuses without `--yes`.
 `api-keys shop-management events [--key <id>] [--cursor <event-id>] [--limit <n>]`
 lists the workspace's shop management key history (creation, revocation, purge
 and keyed mutating requests handed to a shop route handler), newest first.
-The `shop products|prices|stock|orders|settings|branding|cover|sales-links|integrations` commands use such a key from the environment
+The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals` commands use such a key from the environment
 variable named by `--api-key-env` (default `TOGETHER_SHOP_KEY`) and never send
-the stored session; see the guide for the full command list.
+the stored session; see the guide for the full command list. With a
+propose-mode key the catalogue, `shop settings set` and
+`shop sales-links create|update|delete` commands print the proposal receipt and
+exit `0` when the server answers `202`, and `shop proposals list|show|withdraw`
+reach that key's own proposals; the receipt of an applied proposal shows the
+resource it created or changed, to name in a follow-up proposal.
+With such a key `shop cover upload <productId> <file>` uploads the cover into
+the key's private quarantine and proposes attaching it, printing the receipt
+and the address the image takes once approved; `shop branding upload <kind>
+<file>` prints that address and the `shop settings set` command that proposes
+it, or proposes the settings change itself with `--attach`. Both accept
+`--group <id>`, and the image stays private until the owner approves.
+With a direct-mode key `shop files upload <productId> <file> [--replaces <assetId>] [--note <text>]`
+checks the product, uploads the file (streamed from disk, at most 256 MiB, the
+type taken from its extension), completes it and attaches it as a new file or
+the next version of `--replaces`, refusing before the upload a `--note` over
+500 characters or a `--replaces` that is not a ready file of the product; `shop files copy <fromProductId> <assetId> <toProductId>`
+copies a ready file on the server and attaches the copy to the other product;
+`shop files list <productId>`, `shop files remove <productId> <assetId>`,
+`shop files staged` and `shop files discard <id>` list a product's files, remove
+a version, and list or discard the key's staged files. With a propose-mode key
+`shop files upload` and `shop files copy` stage the file the same way and
+propose attaching it, printing the receipt, the staged file (with `kept while
+the proposal is pending` in place of its 7-day staging expiry) and that it stays
+private until the owner approves, and `shop files remove` proposes the
+removal of a ready file; all three accept `--group <id>`, and with it `upload` and `copy` do
+not check a `'$proposal:<id>'` product first; see
+[Download files](shop-management-keys.md#download-files).
+`shop products access <productId>` states the whole new list of what a product
+grants in one command: `--course <id>` alone, repeatable, grants whole courses;
+with exactly one `--course`, `--module <id>` and `--lesson <id>` (each
+repeatable) grant those modules and lessons instead of the whole course, each
+wherever it is used, and `--exclude-module <id>` grants the whole course without
+those modules; `--access-items <json>` states a list of any other shape, and
+`--clear` a list with nothing in it. A combination that states no list or
+mixes these forms is refused before any request. With a propose-mode key it
+prints the proposal receipt and accepts `--group <id>`, and the product may be
+a `'$proposal:<id>'`; a direct-mode key gets `forbidden` from the server and
+changes nothing ([What a product grants](shop-management-keys.md#what-a-product-grants)).
+`proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
+`proposals show <id>`, `proposals approve <id>` and
+`proposals reject <id> [--note <text>]` let the owner,
+in their own session, read every change proposal of the workspace with its
+before/after effect, approve it or reject it. `proposals show` and
+`proposals group show` print, under `names:`, the title of every course, module
+and lesson of a `product.set-access` proposal, or `no longer exists` for an id
+that no longer names one. `proposals show` also lists the
+staged file a download file proposal attaches, where a copy comes from and,
+while the proposal is pending, whether it still holds the file and the command
+that downloads it: `proposals file <id> <file id> --out <path> [--force]` asks the
+server for a 60-second link and streams the file from the storage, without
+printing the link, through `fetchProposedFile` of `core/client` (no
+credentials, no redirect followed, and no failure message that repeats the
+link), into a new temporary file next to `--out`
+(`.<name>.partial-<random>`, opened exclusively with mode `0600`, so only the
+account that runs the command can read it, whatever the umask, and so can the
+file moved onto `--out`, also one that replaces a file of another mode with
+`--force`), writing every byte of each
+chunk and counting the bytes written; a chunk that would take the count past
+the announced size is not written, and the download stops there, so the
+temporary file never holds more than the announced size. Only when that count
+is the announced size does it move the file onto `--out`: without `--force` an `--out` that
+exists, also one that appeared during the download, is refused and left as it
+is; with `--force` it is replaced in one rename. A download that breaks off, a
+write that makes no progress and a size that is not the announced one remove
+only the temporary file, so an existing `--out` is never truncated or removed.
+`proposals approve` prints the
+outcome first: `applied` exits `0` and names the resource by the operation
+(`applied: price <id>` for a new price, `applied: sales link <id>`,
+`applied: file <id>` for an attached file, `applied: settings`); `stale` (the live state changed since the
+proposal was made, or an image or file it attaches is no longer available, in
+which case it prints that reason from the proposal's history without its code,
+`stale: The proposed file <id> is no longer available, …`) and `failed` (the live use-case refused the stored change,
+with its error code and message) apply nothing and exit `6`, the conflict exit
+code, as does approving a proposal that is no longer pending.
+Proposals that depend on each other go into a
+[group](change-proposals.md#groups) the owner decides as one unit. The key runs
+`shop proposals group create --title <title>`, then any proposing command with
+`--group <id>`, and reads or withdraws the group with
+`shop proposals group show|withdraw <id>`. An id argument or JSON field of a
+later item names what an earlier item of the same group creates as
+`$proposal:<proposal id>` (the receipt prints that form only for an item that
+creates something: a product, a price or a sales link), quoted so the shell
+leaves the `$` alone, for
+example `shop prices add --product '$proposal:<id>' --kind one_time --price 49 --group <group id>`.
+The owner runs `proposals group show <id>` (the items in order with their
+effects and, for an item that attaches a staged file, the same file lines as
+`proposals show`: the file, whether it is a copy of a version of another
+product, whether the item still holds it and the `proposals file` command; then
+the items digest and the exact approve command; `itemsDigest` and
+`approveCommand` with `--json`),
+`proposals group approve <id> --items-digest <digest>` (the digest that `show`
+printed is required; the command reads the group again and, when its items
+changed since, prints the current items with their new digest and exits `6`
+without sending anything; otherwise it prints those items with the same file
+lines and approves exactly them: `0` when every item was applied, `6` when the
+group ends `stale` or `failed`, as for a single approval, with
+`stale: item <n>: <reason>` when an item's file or image is gone) and
+`proposals group reject <id> [--note <text>]`; `proposals list --group <id>`
+lists one group and `proposals list` shows the group and position of each
+grouped item. A grouped item cannot be approved, rejected or withdrawn alone.
 
 Supply the secret through an environment variable, using the same
 `--api-key-env <name>` mechanism as marketing commands. Reports default to
@@ -143,3 +384,170 @@ string cells are neutralised with a leading apostrophe, like the member export;
 numeric values are unchanged. Errors retain the normal CLI taxonomy and produce
 no partial CSV.
 See [report definitions and limitations](reports-api.md).
+
+## Organizations
+
+An organization sits above workspaces. Only the instance operator creates one,
+for an existing account with a verified e-mail address, and sets how many
+workspaces it may hold. Both commands read the secret from `OPERATOR_SECRET`:
+
+```bash
+OPERATOR_SECRET=... pnpm --silent run cli --json operator org create \
+  --slug holding --name 'Holding' --owner-email owner@example.test --max-workspaces 3
+OPERATOR_SECRET=... pnpm --silent run cli --json operator org limits <organization-id> --max-workspaces 5
+```
+
+Creation is idempotent by slug for the same owner (`created: false` on replay);
+the same slug for another owner is a `conflict`. An unknown and an unverified
+owner produce the same validation error.
+
+An organization holds at most `max_workspaces` workspaces, whether they are
+linked now or created in it later. The limit defaults to 0 until the operator
+raises it with `operator org limits`. Linking a workspace that would exceed it
+is refused with `workspace_quota_exceeded` (HTTP 409, CLI exit 31) and changes
+nothing; linking a workspace that is already in the organization does not count
+it twice.
+
+Members read their organizations with their usual session. `--org` accepts the
+organization ID or slug and falls back to `TOGETHER_CLI_ORG`:
+
+```bash
+pnpm --silent run cli org list
+pnpm --silent run cli org show --org holding
+pnpm --silent run cli org member list --org holding
+pnpm --silent run cli org audit --org holding --limit 50
+```
+
+Organization owners and admins can read; an organization that the caller does
+not belong to answers `not_found`, whether or not it exists.
+
+Organization owners manage members. Only an existing account with a verified
+e-mail address can be added; no invitation is sent, so create the account
+first. Members are named by e-mail address and hold the role `owner` or
+`admin`:
+
+```bash
+pnpm --silent run cli org member add admin@example.test --role admin --org holding
+pnpm --silent run cli org member role admin@example.test --role owner --org holding
+pnpm --silent run cli org member remove admin@example.test --org holding
+```
+
+Adding a member who already holds the requested role, or setting the role a
+member already has, reports `changed: false`; adding a member with another role
+is a `conflict` (change the role instead). An unknown and an unverified account
+produce the same validation error. The last owner can be neither demoted nor
+removed (`conflict`), including by themselves. An organization admin is
+`forbidden`. A removed member loses organization access on the next request.
+Each change is recorded in the organization audit as `member.added`,
+`member.role_changed` or `member.removed`.
+
+Members also hold a role in every workspace linked to the organization, without
+a workspace grant: an organization `owner` acts as a workspace `owner` and an
+organization `admin` as a workspace `admin`. A member who also holds a direct
+grant in the workspace gets the higher of the two roles; on a tie the direct
+grant counts. The role is read on every request, so removing a member, changing
+their role, unlinking the workspace or suspending the organization takes effect
+on the next request. A suspended organization gives no workspace role; its own
+routes keep their reads and refuse every write with `forbidden`, while the
+`operator org` commands and `tenant organization unlink` keep working. No
+command changes an organization's status.
+
+Adding a member needs no invitation because a member reaches only the
+workspaces that were linked with a direct owner's consent (below), and any
+direct owner of such a workspace can take it out of the organization again.
+
+An owner whose workspace role comes from the organization can use the
+workspace like a direct owner, with three exceptions that need a direct owner
+grant in the workspace: `api-key create` (tenant API keys), `team add` and
+`team remove`, and `tenant organization unlink`; each is `forbidden` otherwise.
+Shop management keys stay open to such an owner because every request with the
+key checks the issuer's role again. `team list` shows the direct team and, for a
+workspace of an active organization, a read-only `organization` section with
+each member's derived role and `source: "organization"`. `team remove` for a
+user whose only access comes from the organization answers
+`organization_managed` (HTTP 409, CLI exit 32): change it with
+`org member role` or `org member remove` instead. Staff notifications go to the
+direct team only.
+
+An organization owner links a workspace in which they also hold a direct owner
+grant. The workspace is named by its slug and resolved from the caller's staff
+workspaces:
+
+```bash
+pnpm --silent run cli org workspace list --org holding
+pnpm --silent run cli org workspace link acme --org holding
+pnpm --silent run cli org workspace unlink acme --org holding
+```
+
+Linking gives every current and future owner of the organization owner-level
+access to the workspace, and every current and future organization admin
+admin-level access, for as long as the workspace stays linked. Organization
+owners add and promote members without asking the workspace, so link only a
+workspace whose access you want the organization's owners to control.
+
+Linking changes nothing in the workspace's settings, secrets, payments or
+checkout. Linking a workspace that is already in the organization reports
+`changed: false`. A workspace that belongs to another organization is a
+`conflict`; an organization admin, or an owner who is only a workspace admin, is
+`forbidden` to link. Both changes are recorded in the organization audit and in
+the workspace audit.
+
+Unlinking needs either side. Any organization owner can unlink a linked
+workspace with `org workspace unlink`, without a grant in it; to an owner
+without a direct owner grant, a workspace outside the organization is
+`not_found`. A direct owner of the
+workspace can take the active workspace out of its organization, whether or not
+they belong to the organization:
+
+```bash
+pnpm --silent run cli tenant organization unlink
+```
+
+An owner whose role comes only from the organization is `forbidden` there.
+Unlinking ends every organization-derived role in the workspace on the next
+request; derived staff cannot be removed one by one (`organization_managed`).
+
+Unlinking is a `conflict` on both routes while the workspace takes any
+configuration group from the organization. `org workspace sources` lists the six groups of a linked
+workspace (`payments_live`, `payments_test`, `invoicing`, `email_transport`,
+`telemetry`, `shipping_carrier`) and whether each comes from the `workspace`
+(the default) or the `organization`; owners and admins can read it:
+
+```bash
+pnpm --silent run cli org workspace sources acme --org holding
+```
+
+Organization owners keep the company identity and the settings that inheriting
+workspaces will use. An empty `--legal-name` or `--legal-address`, and
+`--invoicing-provider none` or `--shipx-sender none`, clear the value; an update
+that changes nothing reports `changed: false`. Each change is recorded as
+`organization.updated` with the names of the changed fields only:
+
+```bash
+pnpm --silent run cli org update --org holding --legal-name "Holding Ltd" \
+  --legal-address "1 Main Street, Warsaw" --invoicing-provider ksef --ksef-submission-mode manual
+pnpm --silent run cli org update --org holding --shipx-environment production \
+  --shipx-sender '{"name":"Warehouse","email":"warehouse@example.test","phone":"500600700","street":"Main","buildingNumber":"1","city":"Warsaw","postCode":"00-001"}'
+```
+
+Organization secrets are encrypted like workspace secrets. Owners and admins
+list them with masked previews only; owners set and delete them. A value is
+read from the environment variable named by `--value-env` or, without it, from
+stdin, and never from a command-line argument:
+
+```bash
+pnpm --silent run cli org secret list --org holding
+pnpm --silent run cli org secret set ifirma.invoiceApiKey --value-env IFIRMA_INVOICE_KEY --org holding
+pnpm --silent run cli org secret set smtp.password --org holding < smtp-password.txt
+pnpm --silent run cli org secret delete smtp.password --org holding
+```
+
+The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
+The Stripe keys and the telemetry connection are stored only through their
+dedicated flows, and webhook secrets, endpoint ids, storage, video and Meta
+conversions credentials stay per workspace, so these are `validation` errors.
+Deleting a secret is a `conflict` while a workspace of the organization takes
+that key's group from the organization. Each change is recorded as `secret.set`
+or `secret.deleted` with the key name and its configuration group, never any
+character of the value. A masked preview shows the last four characters only
+for a value of at least twelve characters; a shorter value shows only the mask.

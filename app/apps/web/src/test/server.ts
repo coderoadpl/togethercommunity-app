@@ -4,6 +4,9 @@ import { setupServer } from 'msw/node';
 import pkg from '../../../../package.json' with { type: 'json' };
 
 export const server = setupServer(
+  http.get('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { layout: null } })),
+  http.put('*/api/panel/list-layouts/:listId', async ({ request }) => HttpResponse.json({ ok: true, data: await request.json() })),
+  http.delete('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { reset: true } })),
   http.get('*/api/me/meta-capi/consents', () => HttpResponse.json({ ok: true, data: { consents: [] } })),
   http.get('*/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
   http.get('*/api/my/products', () =>
@@ -13,7 +16,10 @@ export const server = setupServer(
     HttpResponse.json({ ok: true, data: { versions: [] } }),
   ),
   http.get('*/api/student/lessons/:lessonId/editions', () =>
-    HttpResponse.json({ ok: true, data: { editions: [] } }),
+    HttpResponse.json({ ok: true, data: { editions: [], currentEdition: null } }),
+  ),
+  http.get('*/api/change-proposals/summary', () =>
+    HttpResponse.json({ ok: true, data: { pending: 0, pendingGroups: 0, hasProposals: false } }),
   ),
   http.get('*/api/messages/unread-count', () =>
     HttpResponse.json({ ok: true, data: { unread: 0 } }),
@@ -34,13 +40,23 @@ export const server = setupServer(
     HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }),
   ),
   http.get('*/api/integrations/shipx', () =>
-    HttpResponse.json({ ok: true, data: { environment: 'sandbox', sender: null, organizationId: null, token: null, configured: false } }),
+    HttpResponse.json({ ok: true, data: {
+      sender: null,
+      sandbox: { organizationId: null, token: null, configured: false },
+      production: { organizationId: null, token: null, configured: false },
+    } }),
+  ),
+  http.get('*/api/orders/rejected-payments', () =>
+    HttpResponse.json({ ok: true, data: { rejections: [] } }),
   ),
   http.get('*/api/orders/:orderId/shipx', () =>
-    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', service: null, parcelTemplate: 'medium', shipment: null } }),
+    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, parcelTemplate: 'medium', shipment: null } }),
   ),
   http.post('*/api/orders/:orderId/shipx/refresh', () =>
-    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', service: null, parcelTemplate: 'medium', shipment: null } }),
+    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, parcelTemplate: 'medium', shipment: null } }),
+  ),
+  http.get('*/api/public/parcel-lockers/:code', () =>
+    HttpResponse.json({ ok: true, data: { status: 'unavailable' } }),
   ),
   http.get('*/api/public/payment-config', () =>
     HttpResponse.json({ ok: true, data: { stripeConfigured: false, simulatedPaymentsEnabled: false } }),

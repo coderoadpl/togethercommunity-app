@@ -7,8 +7,11 @@ import {
   normalizeShipxPhone,
   sanitizeShipxError,
   shipxAttemptUnconfirmed,
-  shipxClientKind,
+  SHIPX_LEGACY_SECRET_KEYS,
+  SHIPX_SLOT_SECRET_KEYS,
   shipxCreateInputSchema,
+  shipxEnvironmentForMode,
+  shipxLabelUsable,
   shipxOfferToBuy,
   shipxPurchaseFailure,
   shipxReference,
@@ -47,10 +50,12 @@ describe('ShipX domain', () => {
   });
 
   it('accepts an optional parcel template from the known templates when creating a shipment', () => {
-    expect(shipxCreateInputSchema.parse({ orderId: 'order-1' })).toEqual({ orderId: 'order-1' });
-    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', parcelTemplate: 'large' })).toEqual({ orderId: 'order-1', parcelTemplate: 'large' });
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1' })).toEqual({ orderId: 'order-1', markShipped: false });
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', parcelTemplate: 'large' })).toEqual({ orderId: 'order-1', parcelTemplate: 'large', markShipped: false });
     expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', parcelTemplate: 'huge' }).success).toBe(false);
     expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', parcelTemplate: null }).success).toBe(false);
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', markShipped: true }).markShipped).toBe(true);
+    expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', markShipped: 'true' }).success).toBe(false);
   });
 
   it('derives the service from the carrier and pickup point', () => {
@@ -65,6 +70,14 @@ describe('ShipX domain', () => {
     expect(normalizeShipxPhone('500-600-700')).toBe('500600700');
     expect(normalizeShipxPhone('+49 1512 3456789')).toBeNull();
     expect(normalizeShipxPhone('12345')).toBeNull();
+    expect(normalizeShipxPhone('500000000')).toBe('500000000');
+    expect(normalizeShipxPhone('+48 500 000 000')).toBe('500000000');
+    expect(normalizeShipxPhone('0048500000000')).toBe('500000000');
+    expect(normalizeShipxPhone('48 500-000-000')).toBe('500000000');
+    expect(normalizeShipxPhone('+44 7700 900000')).toBeNull();
+    expect(normalizeShipxPhone('50000000')).toBeNull();
+    expect(normalizeShipxPhone('+44 7700900')).toBeNull();
+    expect(normalizeShipxPhone('abc500000000')).toBeNull();
   });
 
   it('splits names and street lines', () => {
@@ -126,6 +139,11 @@ describe('ShipX domain', () => {
     });
   });
 
+  it('builds a request without a sender when the workspace saved none', () => {
+    expect(buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping(), sender: null, parcelTemplate: 'small' }))
+      .toMatchObject({ ok: true, value: { sender: null, receiver: { phone: '500000000' } } });
+  });
+
   it('refuses requests ShipX cannot accept', () => {
     const input = { orderId: 'order-1', memberEmail: 'buyer@example.org', sender, parcelTemplate: 'small' as const };
     expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ phone: null }) })).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -142,6 +160,14 @@ describe('ShipX domain', () => {
     expect(shipxShipmentBought(remote({ status: 'confirmed' }))).toBe(false);
   });
 
+  it('keeps a canceled label bought but not usable', () => {
+    const canceled = remote({ status: 'canceled', trackingNumber: '6001' });
+    expect(shipxShipmentBought(canceled)).toBe(true);
+    expect(shipxLabelUsable(canceled)).toBe(false);
+    expect(shipxLabelUsable({ ...canceled, status: 'confirmed' })).toBe(true);
+    expect(shipxLabelUsable({ ...canceled, status: 'offer_selected' })).toBe(false);
+  });
+
   it('chooses an offer to buy only when no purchase is running', () => {
     const selected = { id: '7', status: 'selected', service: 'inpost_locker_standard' };
     expect(shipxOfferToBuy(remote({ status: 'offer_selected', selectedOffer: selected, transactions: [{ status: 'failure' }] }), 'inpost_locker_standard')).toBe('7');
@@ -153,14 +179,18 @@ describe('ShipX domain', () => {
     expect(shipxOfferToBuy(remote({ status: 'confirmed', selectedOffer: selected }), 'inpost_locker_standard')).toBeNull();
   });
 
-  it('selects the ShipX client from the environment and the order mode', () => {
-    expect(shipxClientKind('sandbox', 'test')).toEqual({ ok: true, value: 'real' });
-    expect(shipxClientKind('sandbox', 'live')).toEqual({
-      ok: false,
-      error: { code: 'validation', message: 'ShipX is configured for the sandbox; switch to production before shipping paid orders', details: { state: 'setup_missing', reason: 'sandbox_environment' } },
+  it('maps a live order to the production slot and a test-mode order to the sandbox slot', () => {
+    expect(shipxEnvironmentForMode('live')).toBe('production');
+    expect(shipxEnvironmentForMode('test')).toBe('sandbox');
+  });
+
+  it('keeps the secret names of the two slots apart from each other and from the legacy names', () => {
+    const names = [SHIPX_SLOT_SECRET_KEYS.sandbox, SHIPX_SLOT_SECRET_KEYS.production, SHIPX_LEGACY_SECRET_KEYS].flatMap((keys) => [keys.organizationId, keys.token]);
+    expect(new Set(names).size).toBe(names.length);
+    expect(SHIPX_SLOT_SECRET_KEYS).toEqual({
+      sandbox: { organizationId: 'shipx.sandbox.organizationId', token: 'shipx.sandbox.token' },
+      production: { organizationId: 'shipx.production.organizationId', token: 'shipx.production.token' },
     });
-    expect(shipxClientKind('production', 'live')).toEqual({ ok: true, value: 'real' });
-    expect(shipxClientKind('production', 'test')).toEqual({ ok: true, value: 'fake' });
   });
 
   it('recognises an attempt that ShipX never confirmed and keeps the reference within the ShipX limit', () => {
@@ -218,9 +248,19 @@ describe('ShipX domain', () => {
     expect(sender.phone).toBe('+48 500 600 700');
     expect(shipxSenderSchema.safeParse({ ...sender, phone: '123' }).success).toBe(false);
     expect(shipxSenderSchema.safeParse({ ...sender, postCode: '00001' }).success).toBe(false);
-    expect(configureShipxInputSchema.safeParse({ organizationId: '12a' }).success).toBe(false);
-    expect(configureShipxInputSchema.safeParse({ environment: 'staging' }).success).toBe(false);
+    expect(configureShipxInputSchema.safeParse({ production: { organizationId: '12a' } }).success).toBe(false);
     expect(configureShipxInputSchema.safeParse({ unexpected: true }).success).toBe(false);
-    expect(configureShipxInputSchema.parse({ organizationId: ' 1234 ', token: ' abc ' })).toEqual({ organizationId: '1234', token: 'abc' });
+    expect(configureShipxInputSchema.safeParse({ sandbox: { environment: 'production' } }).success).toBe(false);
+    expect(configureShipxInputSchema.parse({ sandbox: { organizationId: ' 1234 ', token: ' abc ' } })).toEqual({ sandbox: { organizationId: '1234', token: 'abc' } });
+    expect(configureShipxInputSchema.parse({ sender: null, production: { clearCredentials: true } })).toEqual({ sender: null, production: { clearCredentials: true } });
+  });
+
+  it.each([
+    ['environment', { environment: 'production' }],
+    ['organizationId', { organizationId: '1234' }],
+    ['token', { token: 'abc' }],
+    ['clearCredentials', { clearCredentials: true }],
+  ])('refuses the previous top-level %s field', (_field, input) => {
+    expect(configureShipxInputSchema.safeParse(input).success).toBe(false);
   });
 });

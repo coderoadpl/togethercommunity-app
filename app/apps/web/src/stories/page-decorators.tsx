@@ -10,7 +10,7 @@ import { RegisterRoute } from '../routes/register.js';
 import { LoginRoute } from '../routes/login.js';
 import { ForgotPasswordRoute } from '../routes/forgot-password.js';
 import { ResetPasswordRoute } from '../routes/reset-password.js';
-import { CheckoutRoute } from '../routes/checkout.js';
+import { CartCheckoutRoute, CheckoutRoute, SalesLinkOfferRoute } from '../routes/checkout.js';
 import { HomeRoute } from '../routes/home.js';
 import { CommunityRoute, CourseRoute, CourseStructureRoute, LessonPlayerRoute, MemberAccountRoute, MemberShellRoute, MyCoursesRoute, MyProductsRoute, SearchRoute, SpaceFeedRoute, StartRoute, validateAccountSearch, validateLessonSearch } from '../routes/member.js';
 import { TenantBrandingBoundary } from '../branding.js';
@@ -29,7 +29,7 @@ import { PanelLayout } from '../features/home/PanelLayout.js';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
 import { usePanelContext } from '../features/home/panel-context.js';
 import { StudioChecklistDock, StudioChecklistPanel } from '../features/onboarding/index.js';
-import { PanelMemberDetailRoute, PanelCouponCreateRoute, PanelCouponDetailRoute, PanelCouponsRoute, PanelCourseDetailRoute, PanelIntegrationsRoute, PanelLessonEditRoute, PanelOrderDetailRoute, PanelProductDetailRoute, PanelProductsRoute, PanelRedirectsRoute, PanelSettingsRoute, PanelSpacesRoute } from '../features/home/panel-routes.js';
+import { PanelMemberDetailRoute, PanelCouponCreateRoute, PanelCouponDetailRoute, PanelCouponsRoute, PanelCourseDetailRoute, PanelIntegrationsRoute, PanelLessonEditRoute, PanelOrderDetailRoute, PanelProductDetailRoute, PanelProductsRoute, PanelProposalsRoute, PanelRedirectsRoute, PanelSalesRoute, PanelSettingsRoute, PanelSpacesRoute } from '../features/home/panel-routes.js';
 import { CampaignsPanel, CampaignCreatePage, CampaignDetailPage } from '../features/home/marketing/CampaignsPanel.js';
 import { ConsentsPanel } from '../features/home/marketing/ConsentsPanel.js';
 import { DocumentsPanel } from '../features/home/marketing/DocumentsPanel.js';
@@ -48,7 +48,7 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
     const fixture = selectFixture(parameters.fixture);
     const location = new URL(window.location.href);
     const routeLocation = new URL(fixture.route, location.origin);
-    for (const key of ['token', 'error', 'status', 'purchase_kind', 'code']) {
+    for (const key of ['token', 'error', 'status', 'purchase_kind', 'code', 'lines']) {
       location.searchParams.delete(key);
       const value = routeLocation.searchParams.get(key);
       if (value !== null) location.searchParams.set(key, value);
@@ -65,7 +65,9 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => root, path: '/login', component: LoginRoute }),
       createRoute({ getParentRoute: () => root, path: '/forgot-password', component: ForgotPasswordRoute }),
       createRoute({ getParentRoute: () => root, path: '/reset-password', component: ResetPasswordRoute }),
+      createRoute({ getParentRoute: () => root, path: '/checkout/cart/pay', component: CartCheckoutRoute }),
       createRoute({ getParentRoute: () => root, path: '/checkout/$productRef', component: CheckoutRoute }),
+      createRoute({ getParentRoute: () => root, path: '/offer/$slug', component: SalesLinkOfferRoute }),
     ];
     const shell = createRoute({ getParentRoute: () => root, id: 'member-shell', component: MemberShellRoute });
     const memberRoutes = [
@@ -98,8 +100,10 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => panel, path: 'spaces', component: PanelSpacesRoute }),
       createRoute({ getParentRoute: () => panel, path: 'products', component: PanelProductsRoute }),
       createRoute({ getParentRoute: () => panel, path: 'products/$productId', component: PanelProductDetailRoute }),
+      createRoute({ getParentRoute: () => panel, path: 'proposals', component: PanelProposalsRoute }),
       createRoute({ getParentRoute: () => panel, path: 'courses/$courseId', component: PanelCourseDetailRoute }),
       createRoute({ getParentRoute: () => panel, path: 'lessons/$lessonId', component: PanelLessonEditRoute }),
+      createRoute({ getParentRoute: () => panel, path: 'sales', component: PanelSalesRoute }),
       createRoute({ getParentRoute: () => panel, path: 'sales/coupons', component: PanelCouponsRoute }),
       createRoute({ getParentRoute: () => panel, path: 'sales/coupons/new', component: PanelCouponCreateRoute }),
       createRoute({ getParentRoute: () => panel, path: 'sales/coupons/$couponId', component: PanelCouponDetailRoute }),
@@ -149,7 +153,7 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
         <LanguageProvider><ToastProvider><AppChromeProvider>
           <CssBaseline />
           <NotificationsTransportProvider><TenantBrandingBoundary>
-          <TenantGate><RouterProvider router={state.router} /></TenantGate>
+          <TenantGate pathname={new URL(parameters.fixture.route, 'http://localhost').pathname}><RouterProvider router={state.router} /></TenantGate>
         </TenantBrandingBoundary></NotificationsTransportProvider></AppChromeProvider></ToastProvider></LanguageProvider>
       </ThemeModeProvider>
     </QueryClientProvider>
@@ -181,6 +185,11 @@ const Preview = ({ parameters, children }: { parameters: z.infer<typeof paramete
   </ThemeProvider>;
 };
 export const withAccountPreview: Decorator = (Story, context) => <Preview key={context.id} parameters={parametersSchema.parse(context.parameters)}><Story /></Preview>;
+const QueryPreview = ({ children }: { children: ReactNode }) => {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }));
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+};
+export const withQueryClient: Decorator = (Story, context) => <QueryPreview key={context.id}><Story /></QueryPreview>;
 export const idleOperation = { pending: false, success: false, error: null, run: () => undefined };
 export const previewFailure = new Error('Preview operation failed');
 

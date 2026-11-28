@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { QueryClient } from '@tanstack/query-core';
 
 import {
   lessonPlaybackVideoSchema,
@@ -7,7 +8,8 @@ import {
 } from '#core/contract/index.js';
 import { ok, type AppError, type Result } from '#core/domain/index.js';
 
-import { ApiError, createApiClient, unwrap } from './http.js';
+import { ApiError, apiFailureSource, createApiClient, unwrap } from './http.js';
+import { publicParcelLockerQuery } from './queries.js';
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -28,6 +30,41 @@ describe('createApiClient', () => {
       ? await client.archiveCourse({ courseId: 'course-1' })
       : await client.restoreCourse({ courseId: 'course-1' });
     expect(result).toEqual({ ok: false, error: { code: 'validation', message: 'Referenced by Sample product' } });
+  });
+
+  it('posts a personalisation correction to the order route and surfaces a validation refusal', async () => {
+    const fetchImpl: typeof fetch = async (input, init) => {
+      expect(input).toBe('https://api.example.test/api/orders/order%2F1/personalization');
+      expect(init?.method).toBe('POST');
+      expect(init?.body).toBe(JSON.stringify({ orderId: 'order/1', productId: 'book', text: 'For Alex' }));
+      return jsonResponse({ ok: false, error: { code: 'validation', message: 'This order line has no personalisation' } }, 400);
+    };
+    const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+    expect(await client.correctOrderPersonalization({ orderId: 'order/1', productId: 'book', text: 'For Alex' }))
+      .toEqual({ ok: false, error: { code: 'validation', message: 'This order line has no personalisation' } });
+  });
+
+  it('posts delivery corrections to the tenant order route', async () => {
+    const fetchImpl: typeof fetch = async (input, init) => {
+      expect(input).toBe('https://api.example.test/api/orders/order%2F1/delivery-details');
+      expect(init?.method).toBe('POST');
+      expect(init?.body).toBe(JSON.stringify({ orderId: 'order/1', expected: { phone: null }, phone: '500000000' }));
+      return jsonResponse({ ok: false, error: { code: 'delivery_correction_shipment_bought', message: 'Already bought' } }, 409);
+    };
+    const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+    expect(await client.correctOrderDelivery({ orderId: 'order/1', expected: { phone: null }, phone: '500000000' }))
+      .toEqual({ ok: false, error: { code: 'delivery_correction_shipment_bought', message: 'Already bought' } });
+  });
+
+  it('parses a successful delivery correction with just the updated order', async () => {
+    const order = {
+      id: 'order-1', tenantId: 'tenant-1', memberId: 'member-1', productId: 'book', priceId: null, mode: 'live', kind: 'one_time',
+      status: 'paid', amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: {}, couponId: null, discountCents: 0,
+      createdAt: '2026-11-25T10:00:00.000Z', memberEmail: 'buyer@example.org', memberName: 'Buyer', productTitle: 'Book', couponCode: null,
+    };
+    const fetchImpl: typeof fetch = async () => jsonResponse({ ok: true, data: { order } });
+    const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+    await expect(client.correctOrderDelivery({ orderId: 'order-1', expected: { phone: null }, phone: '500000000' })).resolves.toEqual(ok({ order }));
   });
 
   it('selects archived courses without changing the active list request', async () => {
@@ -678,6 +715,46 @@ it.each(['pending', 'paid'] as const)('requests public checkout status %s with a
     .resolves.toEqual(ok({ status }));
 });
 
+it('looks a parcel locker up by its encoded code alone', async () => {
+  const fetchImpl: typeof fetch = async (input, init) => {
+    expect(input).toBe('https://api.example.test/api/public/parcel-lockers/WAW01M%3Fx%3D1');
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeNull();
+    return jsonResponse({ ok: true, data: { status: 'unavailable' } });
+  };
+  const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+
+  await expect(client.publicParcelLocker('WAW01M?x=1')).resolves.toEqual(ok({ status: 'unavailable' }));
+});
+
+it('marks a parcel locker lookup that never reached the server as a network-stage failure and a server refusal as server-stage', async () => {
+  const offline = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async () => { throw new TypeError('Failed to fetch'); } });
+  const unreachable = await offline.publicParcelLocker('WAW01M');
+  expect(unreachable.ok ? null : apiFailureSource(unreachable.error)).toBe('network');
+  const refusing = createApiClient({
+    baseUrl: 'https://api.example.test',
+    fetchImpl: async () => jsonResponse({ ok: false, error: { code: 'rate_limited', message: 'Slow down' } }, 429),
+  });
+  const refused = await refusing.publicParcelLocker('WAW01M');
+  expect(refused.ok ? null : apiFailureSource(refused.error)).toBe('server');
+});
+
+it('asks for a failed parcel locker lookup once even when the query client retries by default', async () => {
+  let requests = 0;
+  const client = createApiClient({
+    baseUrl: 'https://api.example.test',
+    fetchImpl: async () => {
+      requests += 1;
+      throw new TypeError('Failed to fetch');
+    },
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 0 } } });
+  const lookup = publicParcelLockerQuery(client, 'WAW01M');
+  expect(lookup.meta).toEqual({ background: true });
+  await expect(queryClient.fetchQuery(lookup)).rejects.toThrow();
+  expect(requests).toBe(1);
+});
+
 it('rejects checkout status responses containing extra data', async () => {
   const client = createApiClient({
     baseUrl: 'https://api.example.test',
@@ -778,5 +855,40 @@ it('sends source filters for order listing and export and parses tenant source o
     'https://api.example.test/api/orders/export?format=csv&source=none&sourceMatch=exact',
     'https://api.example.test/api/orders?fulfilmentStatus=to_pack',
     'https://api.example.test/api/orders/export?format=csv&fulfilmentStatus=to_pack',
+  ]);
+});
+
+it('sends the invoice, billing and sort parameters to the order list and the export alike', async () => {
+  const urls: string[] = [];
+  const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async (input) => {
+    urls.push(String(input));
+    return String(input).includes('/export')
+      ? jsonResponse({ ok: true, data: { filename: 'orders.csv', mimeType: 'text/csv', content: '' } })
+      : jsonResponse({ ok: true, data: { orders: [], total: 0, page: 1, pageSize: 20, sources: [] } });
+  } });
+  const filters = { invoice: 'without', billing: 'company', sortBy: 'amountCents', sortDirection: 'asc' } as const;
+  await client.listOrders(filters);
+  await client.exportOrders({ ...filters, format: 'csv' });
+  expect(urls).toEqual([
+    'https://api.example.test/api/orders?invoice=without&billing=company&sortBy=amountCents&sortDirection=asc',
+    'https://api.example.test/api/orders/export?format=csv&invoice=without&billing=company&sortBy=amountCents&sortDirection=asc',
+  ]);
+});
+
+it('reads, saves and resets a saved list layout on the panel route', async () => {
+  const layout = { version: 1 as const, columns: [{ field: 'createdAt', visible: true }], sort: null, filters: {} };
+  const calls: Array<{ url: string; method: string | undefined; expectedUserId: string | null; body: unknown }> = [];
+  const answers = [{ layout: null }, { layout }, { reset: true }];
+  const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, expectedUserId: new Headers(init?.headers).get('X-Expected-User-Id'), body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
+    return jsonResponse({ ok: true, data: answers.shift() });
+  } });
+  expect(await client.getListLayout({ listId: 'orders', expectedUserId: 'user-1' })).toEqual({ ok: true, value: { layout: null } });
+  expect(await client.saveListLayout({ listId: 'orders', expectedUserId: 'user-1', layout })).toEqual({ ok: true, value: { layout } });
+  expect(await client.resetListLayout({ listId: 'orders', expectedUserId: 'user-1' })).toEqual({ ok: true, value: { reset: true } });
+  expect(calls).toEqual([
+    { url: 'https://api.example.test/api/panel/list-layouts/orders', method: 'GET', expectedUserId: 'user-1', body: null },
+    { url: 'https://api.example.test/api/panel/list-layouts/orders', method: 'PUT', expectedUserId: 'user-1', body: { layout } },
+    { url: 'https://api.example.test/api/panel/list-layouts/orders', method: 'DELETE', expectedUserId: 'user-1', body: null },
   ]);
 });

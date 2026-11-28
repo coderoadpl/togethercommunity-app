@@ -53,6 +53,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/student/lessons/:lessonId` | public | read | Free lesson preview |
 | `GET /api/public/checkout/session-status` | public | read | Rate-limited checkout payment confirmation with opt-in purchase analytics and, for Meta conversions, the order consent state with locale-resolved consent copy; no buyer name, email or address |
 | `GET /api/public/payment-config` | public | read | Checkout capability discovery |
+| `GET /api/public/parcel-lockers/:code` | public | read | Rate-limited same-origin parcel locker lookup at the carrier for a workspace with a locker delivery option; code pattern-checked before the call |
 | `POST /api/public/checkout/coupon` | public | read | Read-only coupon validation |
 | `POST /api/public/checkout/session` | public | mutating | Checkout session start |
 | `GET /api/public/auth-config` | public | read | Login capability discovery |
@@ -80,6 +81,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/webhooks/stripe/:tenantId` | public | mutating | Stripe payment webhook |
 | `POST /api/internal/tenants/provision` | self-authenticating | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | read | operator tenant readiness |
+| `POST /api/internal/organizations` | self-authenticating | mutating | operator organization create |
+| `POST /api/internal/organizations/:organizationId/limits` | self-authenticating | mutating | operator organization limits |
 | `POST /api/internal/dispatch-email` | self-authenticating | mutating | email dispatch |
 | `GET /api/internal/dispatch-email` | self-authenticating | read | api internal dispatch-email |
 | `POST /api/internal/dispatch-auto-invoices` | self-authenticating | mutating | auto invoice dispatch |
@@ -163,6 +166,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/products/publish` | self-authenticating | mutating | api m2m shop products publish |
 | `POST /api/m2m/shop/products/unpublish` | self-authenticating | mutating | api m2m shop products unpublish |
 | `POST /api/m2m/shop/products/delete` | self-authenticating | mutating | api m2m shop products delete |
+| `POST /api/m2m/shop/products/access` | self-authenticating | mutating | api m2m shop products access |
 | `GET /api/m2m/shop/products/:productId/prices` | self-authenticating | read | api m2m shop products productId prices |
 | `POST /api/m2m/shop/products/prices` | self-authenticating | mutating | api m2m shop products prices |
 | `POST /api/m2m/shop/products/prices/deactivate` | self-authenticating | mutating | api m2m shop products prices deactivate |
@@ -188,11 +192,22 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/image-assets/branding/complete` | self-authenticating | mutating | api m2m shop image-assets branding complete |
 | `POST /api/m2m/shop/image-assets/product-cover/upload` | self-authenticating | mutating | api m2m shop image-assets product-cover upload |
 | `POST /api/m2m/shop/image-assets/product-cover/complete` | self-authenticating | mutating | api m2m shop image-assets product-cover complete |
+| `POST /api/m2m/shop/image-assets/product-image/upload` | self-authenticating | mutating | api m2m shop image-assets product-image upload |
+| `POST /api/m2m/shop/image-assets/product-image/complete` | self-authenticating | mutating | api m2m shop image-assets product-image complete |
 | `GET /api/m2m/shop/sales-links` | self-authenticating | read | api m2m shop sales-links |
 | `GET /api/m2m/shop/sales-links/:id` | self-authenticating | read | api m2m shop sales-links id |
 | `POST /api/m2m/shop/sales-links` | self-authenticating | mutating | api m2m shop sales-links |
 | `POST /api/m2m/shop/sales-links/:id` | self-authenticating | mutating | api m2m shop sales-links id |
 | `DELETE /api/m2m/shop/sales-links/:id` | self-authenticating | mutating | api m2m shop sales-links id |
+| `POST /api/m2m/shop/downloads/upload` | self-authenticating | mutating | api m2m shop downloads upload |
+| `POST /api/m2m/shop/downloads/complete` | self-authenticating | mutating | api m2m shop downloads complete |
+| `POST /api/m2m/shop/downloads/copy` | self-authenticating | mutating | api m2m shop downloads copy |
+| `GET /api/m2m/shop/downloads/staged` | self-authenticating | read | api m2m shop downloads staged |
+| `DELETE /api/m2m/shop/downloads/staged/:id` | self-authenticating | mutating | api m2m shop downloads staged id |
+| `GET /api/m2m/shop/products/:productId/downloads` | self-authenticating | read | api m2m shop products productId downloads |
+| `POST /api/m2m/shop/products/downloads` | self-authenticating | mutating | api m2m shop products downloads |
+| `POST /api/m2m/shop/products/downloads/replace` | self-authenticating | mutating | api m2m shop products downloads replace |
+| `POST /api/m2m/shop/products/downloads/remove` | self-authenticating | mutating | api m2m shop products downloads remove |
 | `GET /api/m2m/shop/integrations/secrets` | self-authenticating | read | api m2m shop integrations secrets |
 | `POST /api/m2m/shop/integrations/secrets` | self-authenticating | mutating | api m2m shop integrations secrets |
 | `DELETE /api/m2m/shop/integrations/secrets/:key` | self-authenticating | mutating | api m2m shop integrations secrets key |
@@ -201,6 +216,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/integrations/storage/configure` | self-authenticating | mutating | api m2m shop integrations storage configure |
 | `GET /api/m2m/shop/integrations/shipx` | self-authenticating | read | api m2m shop integrations shipx |
 | `POST /api/m2m/shop/integrations/shipx/configure` | self-authenticating | mutating | api m2m shop integrations shipx configure |
+| `GET /api/m2m/shop/proposals` | self-authenticating | read | api m2m shop proposals |
+| `GET /api/m2m/shop/proposals/:id` | self-authenticating | read | api m2m shop proposals id |
+| `POST /api/m2m/shop/proposals/:id/withdraw` | self-authenticating | mutating | api m2m shop proposals id withdraw |
+| `POST /api/m2m/shop/proposals/groups` | self-authenticating | mutating | api m2m shop proposals groups |
+| `GET /api/m2m/shop/proposals/groups/:id` | self-authenticating | read | api m2m shop proposals groups id |
+| `POST /api/m2m/shop/proposals/groups/:id/withdraw` | self-authenticating | mutating | api m2m shop proposals groups id withdraw |
 | `GET /api/marketing/consent-definitions` | authenticated | read | marketing consent definitions |
 | `GET /api/marketing/scheduler-runs` | authenticated | read | tenant scheduler runs |
 | `GET /api/marketing/scheduler-runs/:id` | authenticated | read | tenant scheduler run |
@@ -245,6 +266,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `DELETE /api/surveys/:id` | authenticated | mutating | delete survey |
 | `GET /api/surveys/:id/results` | authenticated | read | get survey results |
 | `GET /api/surveys/:id/export` | authenticated | read | export survey responses |
+| `GET /api/panel/list-layouts/:listId` | authenticated | read | get list layout |
+| `PUT /api/panel/list-layouts/:listId` | authenticated | mutating | save list layout |
+| `DELETE /api/panel/list-layouts/:listId` | authenticated | mutating | reset list layout |
 | `GET /api/sales-links` | authenticated | read | list sales links |
 | `GET /api/sales-links/:id` | authenticated | read | get sales link |
 | `POST /api/sales-links` | authenticated | mutating | create sales link |
@@ -257,6 +281,21 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/me/meta-capi/withdraw` | authenticated | mutating | withdraw meta capi consent |
 | `GET /api/orders/packing-list` | authenticated | read | orders packing list |
 | `POST /api/orders/:orderId/ship` | authenticated | mutating | ship order |
+| `POST /api/orders/:orderId/delivery-details` | authenticated | mutating | correct order delivery |
+| `POST /api/orders/:orderId/personalization` | authenticated | mutating | correct order personalization |
+| `GET /api/orders/:orderId/refund-preview` | authenticated | read | order refund preview |
+| `POST /api/orders/:orderId/refunds` | authenticated | mutating | order refund create |
+| `POST /api/orders/:orderId/packing-list` | authenticated | mutating | order ship anyway |
+| `GET /api/change-proposals` | authenticated | read | change proposals |
+| `GET /api/change-proposals/summary` | authenticated | read | change proposal summary |
+| `GET /api/change-proposals/:id` | authenticated | read | change proposal |
+| `POST /api/change-proposals/:id/reject` | authenticated | mutating | change proposal reject |
+| `POST /api/change-proposals/:id/approve` | authenticated | mutating | change proposal approve |
+| `GET /api/change-proposals/:id/assets/:digest` | authenticated | read | change proposal image |
+| `GET /api/change-proposals/:id/files/:fileId` | authenticated | read | change proposal file |
+| `GET /api/change-proposals/groups/:id` | authenticated | read | change proposal group |
+| `POST /api/change-proposals/groups/:id/reject` | authenticated | mutating | change proposal group reject |
+| `POST /api/change-proposals/groups/:id/approve` | authenticated | mutating | change proposal group approve |
 | `GET /api/orders/changes` | authenticated | read | order changes |
 | `GET /api/integrations/shipx` | authenticated | read | shipx settings |
 | `POST /api/integrations/shipx/configure` | authenticated | mutating | shipx configure |
@@ -265,6 +304,22 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/orders/:orderId/shipx` | authenticated | mutating | shipx create |
 | `POST /api/orders/:orderId/shipx/discard` | authenticated | mutating | shipx discard |
 | `POST /api/orders/:orderId/shipx/label` | authenticated | mutating | shipx label |
+| `GET /api/organizations` | authenticated | read | organizations |
+| `GET /api/organizations/:organizationId` | authenticated | read | organization |
+| `POST /api/organizations/:organizationId/update` | authenticated | mutating | organization update |
+| `GET /api/organizations/:organizationId/secrets` | authenticated | read | organization secrets |
+| `POST /api/organizations/:organizationId/secrets` | authenticated | mutating | organization secret set |
+| `DELETE /api/organizations/:organizationId/secrets/:key` | authenticated | mutating | organization secret delete |
+| `GET /api/organizations/:organizationId/members` | authenticated | read | organization members |
+| `POST /api/organizations/:organizationId/members` | authenticated | mutating | organization member add |
+| `POST /api/organizations/:organizationId/members/role` | authenticated | mutating | organization member role |
+| `POST /api/organizations/:organizationId/members/remove` | authenticated | mutating | organization member remove |
+| `GET /api/organizations/:organizationId/audit-events` | authenticated | read | organization audit events |
+| `GET /api/organizations/:organizationId/workspaces` | authenticated | read | organization workspaces |
+| `POST /api/organizations/:organizationId/workspaces/link` | authenticated | mutating | organization workspace link |
+| `POST /api/organizations/:organizationId/workspaces/unlink` | authenticated | mutating | organization workspace unlink |
+| `POST /api/tenant/organization/unlink` | authenticated | mutating | tenant organization unlink |
+| `GET /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | read | organization workspace sources |
 | `POST /api/marketing/consent-definitions` | authenticated | mutating | marketing consent definitions create |
 | `GET /api/marketing/consent-definitions/:id` | authenticated | read | marketing consent definition |
 | `POST /api/marketing/consent-definitions/update` | authenticated | mutating | marketing consent definition update |
@@ -330,6 +385,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/image-assets/course-cover/complete` | authenticated | mutating | course cover complete |
 | `POST /api/image-assets/product-cover/upload` | authenticated | mutating | product cover upload |
 | `POST /api/image-assets/product-cover/complete` | authenticated | mutating | product cover complete |
+| `POST /api/image-assets/product-image/upload` | authenticated | mutating | product image upload |
+| `POST /api/image-assets/product-image/complete` | authenticated | mutating | product image complete |
 | `POST /api/image-assets/branding/upload` | authenticated | mutating | branding asset upload |
 | `POST /api/image-assets/branding/complete` | authenticated | mutating | branding asset complete |
 | `GET /api/my/products` | authenticated | read | my products |
@@ -409,6 +466,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/products/prices/deactivate` | authenticated | mutating | product price deactivate |
 | `GET /api/orders` | authenticated | read | orders |
 | `GET /api/orders/reconciliation` | authenticated | read | orders reconciliation |
+| `GET /api/orders/rejected-payments` | authenticated | read | payment event rejections |
 | `GET /api/orders/consumer-sales-summary` | authenticated | read | consumer sales summary |
 | `GET /api/orders/export` | authenticated | read | orders export |
 | `GET /api/orders/:orderId` | authenticated | read | order |
@@ -472,6 +530,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `DELETE /api/posts/:postId/permanent` | authenticated | mutating | posts purge |
 | `DELETE /api/posts/:postId` | authenticated | mutating | posts delete |
 | `GET /api/discussion` | authenticated | read | discussion |
+| `GET /api/discussion/threads/:postId` | authenticated | read | discussion thread |
 | `POST /api/discussion/subscribe` | authenticated | mutating | thread subscribe |
 | `POST /api/discussion/mute` | authenticated | mutating | thread mute |
 | `GET /api/posts/search` | authenticated | read | posts search |

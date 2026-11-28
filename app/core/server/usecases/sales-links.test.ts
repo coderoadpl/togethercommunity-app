@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ok, productSchema, salesLinkSchema, type Product } from '#core/domain/index.js';
+import { ok, productSchema, salesLinkOfferSchema, salesLinkSchema, type Product } from '#core/domain/index.js';
 import type { Ctx } from '../context.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
+import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createSalesLink, deleteSalesLink, getPublicSalesLink, getSalesLink, listSalesLinks, updateSalesLink } from './sales-links.js';
 
 const now = '2026-10-08T12:00:00.000Z';
@@ -86,10 +87,104 @@ it('exposes only public sales-link fields', async () => {
   expect(result.ok && result.value.salesLink).toEqual({ slug: link.slug, heading: link.heading, description: link.description, validFrom: null, validTo: null });
 });
 
-it('carries the product safety information of each line with the warnings rendered', async () => {
-  const compliance = { manufacturerName: 'Example Workshop', manufacturerAddress: 'Example Street 1, Warsaw', manufacturerEmail: 'safety@example.com', modelIdentifier: 'PRINT-1', safetyWarnings: 'Keep **dry**.' };
+it('leaves the stored responsible person out of a line whose manufacturer is in the EU', async () => {
+  const compliance = {
+    manufacturerName: 'Example Workshop', manufacturerAddress: '1 Example Road, Example City', manufacturerEmail: 'safety@example.com', manufacturerOutsideEu: false,
+    responsiblePersonName: 'Example EU Representative', responsiblePersonAddress: 'Example Street 1, Warsaw', responsiblePersonEmail: 'eu-rep@example.com',
+    modelIdentifier: 'PRINT-1', safetyWarnings: '',
+  };
+  findByIds.mockResolvedValue(products.map((product) => product.id === 'print' ? { ...product, compliance } : product));
+  const result = await getPublicSalesLink('workspace', link.slug, deps);
+  if (!result.ok) throw new Error('offer failed');
+  expect(Object.keys(result.value.lines[0]?.compliance ?? {}).filter((key) => key.startsWith('responsiblePerson'))).toEqual([]);
+  expect(result.value.lines[0]?.compliance).toMatchObject({ manufacturerName: 'Example Workshop', manufacturerOutsideEu: false, modelIdentifier: 'PRINT-1' });
+});
+
+it('carries the product safety information of each line with the responsible person and the warnings rendered', async () => {
+  const compliance = {
+    manufacturerName: 'Example Workshop', manufacturerAddress: '1 Example Road, Example City', manufacturerEmail: 'safety@example.com', manufacturerOutsideEu: true,
+    responsiblePersonName: 'Example EU Representative', responsiblePersonAddress: 'Example Street 1, Warsaw', responsiblePersonEmail: 'eu-rep@example.com',
+    modelIdentifier: 'PRINT-1', safetyWarnings: 'Keep **dry**.',
+  };
   findByIds.mockResolvedValue(products.map((product) => product.id === 'print' ? { ...product, compliance } : product));
   const result = await getPublicSalesLink('workspace', link.slug, deps);
   if (!result.ok) throw new Error('offer failed');
   expect(result.value.lines.map((line) => line.compliance)).toEqual([{ ...compliance, safetyWarningsHtml: '<p>Keep <strong>dry</strong>.</p>\n' }, null]);
+});
+
+it('carries the cover of each line so the offer can show the product picture beside its safety information', async () => {
+  findByIds.mockResolvedValue(products.map((product) => product.id === 'print' ? { ...product, coverUrl: 'https://cdn.example.com/print.jpg' } : product));
+  const result = await getPublicSalesLink('workspace', link.slug, deps);
+  if (!result.ok) throw new Error('offer failed');
+  expect(result.value.lines.map((line) => line.coverUrl)).toEqual(['https://cdn.example.com/print.jpg', null]);
+  expect(salesLinkOfferSchema.parse(result.value).lines.map((line) => line.coverUrl)).toEqual(['https://cdn.example.com/print.jpg', null]);
+});
+
+it('carries the ordered gallery of each line in the same address form as its cover, and an empty gallery for a line without one', async () => {
+  const coverUrl = '/api/public/assets/product-cover/00000000-0000-4000-8000-000000000001.png';
+  const gallery = [
+    { url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000003.webp', alt: 'Back' },
+    { url: 'https://cdn.example.com/front.jpg', alt: '' },
+  ];
+  findByIds.mockResolvedValue(products.map((product) => product.id === 'print' ? { ...product, coverUrl, images: gallery } : product));
+  const result = await getPublicSalesLink('workspace', link.slug, deps);
+  if (!result.ok) throw new Error('offer failed');
+  expect(result.value.lines.map((line) => [line.coverUrl, line.images])).toEqual([[coverUrl, gallery], [null, []]]);
+  const parsed = salesLinkOfferSchema.parse(result.value);
+  expect(parsed.lines.map((line) => line.images)).toEqual([gallery, []]);
+  const withoutGallery = { ...result.value, lines: result.value.lines.map((line) => Object.fromEntries(Object.entries(line).filter(([key]) => key !== 'images'))) };
+  expect(salesLinkOfferSchema.parse(withoutGallery).lines.map((line) => line.images)).toEqual([[], []]);
+});
+
+it('carries the personalisation setting of each offer line and parses through the offer schema', async () => {
+  const personalization = { label: 'Add an engraving', description: '', inputLabel: 'Engraving text', maxLength: 200, condition: null };
+  findByIds.mockResolvedValue(products.map((product) => product.id === 'print' ? { ...product, personalization } : product));
+  const result = await getPublicSalesLink('workspace', link.slug, deps);
+  if (!result.ok) throw new Error('offer failed');
+  expect(result.value.lines.map((line) => line.personalization)).toEqual([personalization, null]);
+  expect(salesLinkOfferSchema.parse(result.value).lines.map((line) => line.personalization)).toEqual([personalization, null]);
+});
+
+describe('how many sets a buyer can take', () => {
+  const offer = async (setUp: (stock: ReturnType<typeof createStockRepositoryFake>) => void) => {
+    const stock = createStockRepositoryFake();
+    setUp(stock);
+    const result = await getPublicSalesLink('workspace', link.slug, { ...deps, stock: stock.repository });
+    if (!result.ok) throw new Error('offer failed');
+    return { soldOut: result.value.soldOut, available: result.value.available, maxQuantities: result.value.lines.map((line) => line.maxQuantity) };
+  };
+
+  it('has no count and one unit per line when no product is tracked', async () => {
+    expect(await offer(() => undefined)).toEqual({ soldOut: false, available: null, maxQuantities: [1, 1] });
+  });
+
+  it('is the smallest available count over the tracked lines', async () => {
+    expect(await offer((stock) => {
+      stock.track('workspace', 'print', 7);
+      stock.track('workspace', 'digital', 3);
+      const held = stock.levels.get('workspace', 'print');
+      if (held !== null) held.reserved = 5;
+    })).toEqual({ soldOut: false, available: 2, maxQuantities: [1, 1] });
+  });
+
+  it('ignores an untracked line', async () => {
+    expect(await offer((stock) => stock.track('workspace', 'digital', 4))).toEqual({ soldOut: false, available: 4, maxQuantities: [1, 1] });
+  });
+
+  it('is zero and sold out when one tracked line has nothing left', async () => {
+    const result = await offer((stock) => {
+      stock.track('workspace', 'print', 5);
+      stock.track('workspace', 'digital', 0);
+    });
+    expect(result).toEqual({ soldOut: true, available: 0, maxQuantities: [1, 0] });
+  });
+});
+
+it('parses an offer recorded before the counts with one unit per line and no set count', () => {
+  const recorded = { salesLink: { slug: 'collection', heading: 'Your collection', description: '', validFrom: null, validTo: null }, descriptionHtml: '', currency: 'PLN', totalCents: 1050,
+    lines: [{ productId: 'print', name: 'Printed item', type: 'physical', grossCents: 1050, netCents: 1000, vatCents: 50, vatRate: 5, vatExemptionBasis: null }] };
+  const parsed = salesLinkOfferSchema.parse(recorded);
+  expect({ soldOut: parsed.soldOut, available: parsed.available, maxQuantity: parsed.lines[0]?.maxQuantity }).toEqual({ soldOut: false, available: null, maxQuantity: 1 });
+  expect(salesLinkOfferSchema.safeParse({ ...recorded, available: -1 }).success).toBe(false);
+  expect(salesLinkOfferSchema.safeParse({ ...recorded, lines: [{ ...recorded.lines[0], maxQuantity: -1 }] }).success).toBe(false);
 });

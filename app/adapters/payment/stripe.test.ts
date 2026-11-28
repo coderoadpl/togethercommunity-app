@@ -1,11 +1,12 @@
 import { configureStripe, probeStripePermissions } from '#core/server/index.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
-import { err, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
+import { err, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
 
 import {
+  STRIPE_WEBHOOK_API_VERSION,
   STRIPE_WEBHOOK_EVENTS,
   createStripePaymentProvider,
   stripeCancelAlreadySettled,
@@ -14,6 +15,10 @@ import {
 } from './stripe.js';
 import type { PaymentProvider } from '#core/server/index.js';
 import { HANDLED_EVENT_TYPES } from '#core/server/index.js';
+import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-paid.json' with { type: 'json' };
+import oldApiLockerFree from './fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
+import cloverAddressPaid from './fixtures/checkout-completed-2025-09-30-address-paid.json' with { type: 'json' };
+import cloverLockerFree from './fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
 
 const webhookSecret = 'whsec_test_secret';
 const stripe = new Stripe('sk_test_unused');
@@ -135,7 +140,12 @@ describe('configureWebhook', () => {
     const body = new URLSearchParams(await request.text());
     expect(body.get('url')).toBe(webhookUrl);
     expect(body.get('metadata[tenantId]')).toBe('tenant-1');
+    expect(body.get('api_version')).toBe('2025-09-30.clover');
     expect(STRIPE_WEBHOOK_EVENTS.every((event) => [...body.values()].includes(event))).toBe(true);
+  });
+
+  it('pins new endpoints to the API version of the installed Stripe library', () => {
+    expect(STRIPE_WEBHOOK_API_VERSION).toBe(Stripe.API_VERSION);
   });
 
   it('replaces the tenant endpoints of the same slot and preserves the other slot and other tenants', async () => {
@@ -1146,11 +1156,49 @@ it('reads adoption state using the tenant key without mutating Stripe', async ()
   });
   const result = await adoptionProvider.retrieveStripeSubscription?.('tenant-1', 'sub_existing');
   expect(result).toMatchObject({ ok: true, value: { id: 'sub_existing', status: 'past_due', cancelAtPeriodEnd: true,
+    customerId: 'cus_existing', metadataTenantId: null,
     price: { id: 'price_existing', amountCents: 3500, currency: 'EUR', interval: 'week', intervalCount: 2 } } });
   expect(resolved).toEqual(['tenant-1']);
   expect(requests.map((request) => request.method)).toEqual(['GET']);
   expect(requests[0]?.headers.get('authorization')).toBe('Bearer rk_live_tenant');
   expect(requests[0]?.url).toContain('/v1/subscriptions/sub_existing');
+});
+
+it('reads the subscription metadata tenant for adoption', async () => {
+  const httpClient = Stripe.createFetchHttpClient(async () => stripeJson({ id: 'sub_owned', status: 'active',
+    cancel_at_period_end: false, metadata: { tenantId: 'tenant-2' },
+    customer: { id: 'cus_owned', email: 'buyer@example.com' },
+    items: { data: [{ current_period_end: 904608000, price: { id: 'price_owned', unit_amount: 3500,
+      currency: 'eur', recurring: { interval: 'month', interval_count: 1 } } }] } }));
+  const adoptionProvider = createStripePaymentProvider({
+    resolver: { resolve: async () => ok('rk_live_tenant') },
+    clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
+  });
+  expect(await adoptionProvider.retrieveStripeSubscription?.('tenant-1', 'sub_owned'))
+    .toMatchObject({ ok: true, value: { customerId: 'cus_owned', metadataTenantId: 'tenant-2' } });
+});
+
+it('lists subscriptions with their customer and metadata tenant and the raw page cursor', async () => {
+  const requests: Request[] = [];
+  const httpClient = Stripe.createFetchHttpClient(async (input: string | URL | Request, init?: RequestInit) => {
+    requests.push(new Request(input, init));
+    return stripeJson({ object: 'list', has_more: true, url: '/v1/subscriptions', data: [
+      { id: 'sub_owned', object: 'subscription', status: 'active', customer: 'cus_owned', metadata: { tenantId: 'tenant-1' },
+        items: { object: 'list', data: [{ price: { id: 'price_owned' } }] } },
+      { id: 'sub_legacy', object: 'subscription', status: 'past_due', customer: { id: 'cus_legacy', object: 'customer' }, metadata: {},
+        items: { object: 'list', data: [] } },
+    ] });
+  });
+  const listingProvider = createStripePaymentProvider({
+    resolver: { resolve: async () => ok('rk_live_tenant') },
+    clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
+  });
+  expect(await listingProvider.listStripeSubscriptions?.('tenant-1', { startingAfter: 'sub_previous' })).toEqual(ok({ subscriptions: [
+    { id: 'sub_owned', status: 'active', providerPriceId: 'price_owned', customerId: 'cus_owned', metadataTenantId: 'tenant-1' },
+    { id: 'sub_legacy', status: 'past_due', providerPriceId: null, customerId: 'cus_legacy', metadataTenantId: null },
+  ], nextCursor: 'sub_legacy' }));
+  expect(requests.map((request) => request.method)).toEqual(['GET']);
+  expect(requests[0]?.url).toContain('starting_after=sub_previous');
 });
 
 it('reports a permission failure as an integration diagnostic instead of throwing', async () => {
@@ -1217,7 +1265,15 @@ const permissionProbeHarness = (failures: Record<string, { status: number; messa
         if (request.method === 'GET') return stripeJson({ object: 'list', data: [], has_more: false });
         if (path === '/v1/coupons') return stripeJson({ id: 'coupon_probe', object: 'coupon' });
         if (path === '/v1/promotion_codes') return stripeJson({ id: 'promo_probe', object: 'promotion_code' });
-        if (path === '/v1/checkout/sessions') return stripeJson({ id: 'cs_probe', object: 'checkout.session' });
+        if (path === '/v1/checkout/sessions') {
+          const body = new URLSearchParams(await request.clone().text());
+          const belowPlnMinimum = body.get('line_items[0][price_data][currency]') === 'pln'
+            && Number(body.get('line_items[0][price_data][unit_amount]')) < 200;
+          return belowPlnMinimum
+            ? stripeJson({ error: { type: 'invalid_request_error', message: "The Checkout Session's total amount due must add up to at least PLN 2.00" } }, 400)
+            : stripeJson({ id: 'cs_probe', object: 'checkout.session' });
+        }
+        if (path.startsWith('/v1/refunds/')) return stripeJson({ error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such refund' } }, 404);
         return stripeJson({ id: 'probe_cleanup' });
       }),
     }),
@@ -1270,11 +1326,13 @@ describe('probeStripePermissions with an injected Stripe client', () => {
       { resource: 'Coupons', permission: 'write', status: 'ok' },
       { resource: 'Promotion Codes', permission: 'write', status: 'ok' },
       { resource: 'Checkout Sessions', permission: 'write', status: 'ok' },
+      { resource: 'Charges and Refunds', permission: 'write', status: 'ok' },
     ] } });
     expect(h.operations()).toEqual([
       'GET /v1/webhook_endpoints', 'GET /v1/subscriptions', 'POST /v1/coupons',
       'POST /v1/promotion_codes', 'POST /v1/promotion_codes/promo_probe',
       'DELETE /v1/coupons/coupon_probe', 'POST /v1/checkout/sessions', 'POST /v1/checkout/sessions/cs_probe/expire',
+      expect.stringMatching(/^POST \/v1\/refunds\/re_togetherprobe[A-Za-z0-9]{24}$/),
     ]);
     expect(h.requests.every((request) => request.headers.get('authorization') === `Bearer rk_${mode}_probe`)).toBe(true);
     expect(new URL(h.requests[0]?.url ?? '').searchParams.get('limit')).toBe('1');
@@ -1299,10 +1357,23 @@ describe('probeStripePermissions with an injected Stripe client', () => {
       'branding_settings[display_name]': 'Store', 'branding_settings[logo][type]': 'url',
       'branding_settings[logo][url]': 'https://acme.example.test/logo.png',
       'branding_settings[button_color]': '#112233', 'branding_settings[background_color]': '#ffffff',
-      'line_items[0][price_data][currency]': 'pln', 'line_items[0][price_data][unit_amount]': '100',
+      'line_items[0][price_data][currency]': 'pln', 'line_items[0][price_data][unit_amount]': '1000',
       'line_items[0][price_data][product_data][name]': 'Together permission probe', 'line_items[0][quantity]': '1',
       'metadata[togetherProbe]': '1', 'metadata[tenantId]': 'tenant-1',
     });
+  });
+
+  it('creates the probe checkout at or above the provider minimum charge for PLN', async () => {
+    const h = permissionProbeHarness();
+    const result = await h.run();
+    expect(result).toMatchObject({ ok: true, value: { checks: expect.arrayContaining([
+      { resource: 'Checkout Sessions', permission: 'write', status: 'ok' },
+    ]) } });
+    const request = h.requests.find((candidate) => new URL(candidate.url).pathname === '/v1/checkout/sessions');
+    if (request === undefined) throw new Error('Checkout probe request missing');
+    const body = new URLSearchParams(await request.text());
+    expect(body.get('line_items[0][price_data][currency]')).toBe('pln');
+    expect(Number(body.get('line_items[0][price_data][unit_amount]'))).toBeGreaterThanOrEqual(200);
   });
 
   it('reports a coupon 403, skips promotion codes and still probes checkout', async () => {
@@ -1310,7 +1381,7 @@ describe('probeStripePermissions with an injected Stripe client', () => {
     const result = await h.run();
     expect(result).toMatchObject({ ok: true, value: { allOk: false, checks: [
       { status: 'ok' }, { status: 'ok' }, { resource: 'Coupons', status: 'missing', detail: 'Coupon write denied' },
-      { resource: 'Promotion Codes', status: 'error', reason: 'coupon-probe-failed' }, { status: 'ok' },
+      { resource: 'Promotion Codes', status: 'error', reason: 'coupon-probe-failed' }, { status: 'ok' }, { resource: 'Charges and Refunds', status: 'ok' },
     ] } });
     if (!result.ok) throw new Error('Probe failed');
     expect(result.value.checks.find((check) => check.resource === 'Promotion Codes')).not.toHaveProperty('detail');
@@ -1327,7 +1398,7 @@ describe('probeStripePermissions with an injected Stripe client', () => {
     const h = permissionProbeHarness({ 'POST /v1/checkout/sessions': { status, message, ...(code === undefined ? {} : { code }) } });
     expect(await h.run()).toMatchObject({ ok: true, value: { allOk: false, checks: [
       { status: 'ok' }, { status: 'ok' }, { status: 'ok' }, { status: 'ok' },
-      { resource: 'Checkout Sessions', status: expected, detail: message },
+      { resource: 'Checkout Sessions', status: expected, detail: message }, { resource: 'Charges and Refunds', status: 'ok' },
     ] } });
     expect(h.operations()).toContain('DELETE /v1/coupons/coupon_probe');
     expect(h.operations()).not.toContain('POST /v1/checkout/sessions/cs_probe/expire');
@@ -1337,7 +1408,7 @@ describe('probeStripePermissions with an injected Stripe client', () => {
     const h = permissionProbeHarness({ [operation]: { status: 400, message: 'Promotion failed' } });
     expect(await h.run()).toMatchObject({ ok: true, value: { allOk: false, checks: [
       { status: 'ok' }, { status: 'ok' }, { status: 'ok' },
-      { status: 'error', detail: 'Promotion failed' }, { status: 'ok' },
+      { status: 'error', detail: 'Promotion failed' }, { status: 'ok' }, { resource: 'Charges and Refunds', status: 'ok' },
     ] } });
     expect(h.operations()).toContain('DELETE /v1/coupons/coupon_probe');
     expect(h.operations()).toContain('POST /v1/checkout/sessions/cs_probe/expire');
@@ -1424,6 +1495,52 @@ it('maps customer details, Polish VAT ID and accepted consent directly from a si
     billing: { companyName: 'Example Company', address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL', nip: '5260250274' },
     metadata: { directCheckout: true, termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' },
   } } });
+});
+
+it.each([undefined, 'month'] as const)('lets Stripe collect the terms for a workspace checkout (%s) without tax IDs, coupons or a prefilled email', (recurringInterval) => {
+  const message = 'I accept the [Terms](https://example.com/terms) and the [Privacy policy](https://example.com/privacy).';
+  const params = stripeCheckoutSessionParams({
+    tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900,
+    currency: 'PLN', language: 'en', successUrl: 'https://alpha.example.com/success', cancelUrl: 'https://alpha.example.com/',
+    ...(recurringInterval === undefined ? {} : { recurringInterval }),
+    checkoutConsentCaptureId: 'capture-1',
+    stripeTerms: { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: message },
+  });
+  expect(params.consent_collection).toEqual({ terms_of_service: 'required' });
+  expect(params.custom_text).toEqual({ terms_of_service_acceptance: { message } });
+  expect(params.mode).toBe(recurringInterval === undefined ? 'payment' : 'subscription');
+  expect(params).not.toHaveProperty('customer_email');
+  expect(params).not.toHaveProperty('tax_id_collection');
+  expect(params).not.toHaveProperty('allow_promotion_codes');
+  expect(params.metadata).toEqual({ tenantId: 'tenant-a', productId: 'product-1', priceId: '', memberEmail: '', language: 'en',
+    stripeTerms: 'true', termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', checkoutConsentCaptureId: 'capture-1' });
+});
+
+it('prefills a known buyer email on a workspace checkout that collects the terms in Stripe', () => {
+  const params = stripeCheckoutSessionParams({
+    tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900,
+    currency: 'PLN', successUrl: 'https://alpha.example.com/success', cancelUrl: 'https://alpha.example.com/',
+    customerEmail: 'member@example.test',
+    stripeTerms: { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: 'I accept the terms.' },
+  });
+  expect(params).toMatchObject({ customer_email: 'member@example.test', consent_collection: { terms_of_service: 'required' },
+    metadata: { memberEmail: 'member@example.test', stripeTerms: 'true' } });
+});
+
+it.each([['accepted', true], [null, false]] as const)('maps the Stripe terms evidence of a workspace checkout (%s)', async (consent, termsAccepted) => {
+  const result = await verify(JSON.stringify({
+    id: 'evt_workspace', type: 'checkout.session.completed', data: { object: {
+      id: 'cs_workspace', customer_details: { email: 'buyer@example.test', name: 'Buyer' },
+      consent: { terms_of_service: consent }, metadata: { tenantId: 'tenant-a', productId: 'product-1',
+        stripeTerms: 'true', termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', checkoutConsentCaptureId: 'capture-1' },
+    } },
+  }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: {
+    email: 'buyer@example.test', termsAccepted, billing: null,
+    metadata: { stripeTerms: true, termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', checkoutConsentCaptureId: 'capture-1' },
+  } } });
+  if (!result.ok) throw new Error('Expected a parsed event');
+  expect(result.value.checkoutSession?.metadata).not.toHaveProperty('directCheckout');
 });
 
 it.each([
@@ -1568,6 +1685,48 @@ it.each([
   expect(body.has('billing_address_collection')).toBe(false);
 });
 
+const STRIPE_TERMS_URL_REFUSAL = 'You cannot collect consent to your terms of service unless a URL is set in the Stripe Dashboard. Update your public business details in the Dashboard https://dashboard.stripe.com/settings/public with a Terms of service URL to collect terms of service consent.';
+
+const refusingCheckoutProvider = (error: { type: string; message: string; param?: string }) => createStripePaymentProvider({
+  resolver: { resolve: async () => ok('rk_live_unused') },
+  clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ error }, 400)) }),
+});
+
+const termsCheckout = {
+  tenantId: 'tenant-a', productId: 'product-1', productName: 'Course', priceCents: 4900, currency: 'PLN',
+  successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
+};
+const legal = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: 'I accept the terms.' };
+
+it.each([
+  ['workspace', { stripeTerms: legal }],
+  ['direct', { directCheckout: legal }],
+])('maps the Stripe refusal of a %s terms checkout without a Dashboard terms URL to a typed error', async (_case, terms) => {
+  const result = await refusingCheckoutProvider({ type: 'invalid_request_error', message: STRIPE_TERMS_URL_REFUSAL })
+    .createCheckoutSession({ ...termsCheckout, ...terms });
+  expect(result).toEqual(err(stripeTermsUrlMissing()));
+  if (result.ok) throw new Error('Expected a refusal');
+  expect(isStripeTermsUrlMissing(result.error)).toBe(true);
+});
+
+it('maps a terms refusal that names the consent parameter', async () => {
+  const result = await refusingCheckoutProvider({ type: 'invalid_request_error', param: 'consent_collection[terms_of_service]', message: 'A terms of service URL is required.' })
+    .createCheckoutSession({ ...termsCheckout, stripeTerms: legal });
+  expect(result).toEqual(err(stripeTermsUrlMissing()));
+});
+
+it.each([
+  ['another invalid request', { type: 'invalid_request_error', param: 'custom_text[terms_of_service_acceptance][message]', message: 'custom_text[terms_of_service_acceptance] can only be set when consent_collection[terms_of_service] is required.' }, { stripeTerms: legal }],
+  ['an invalid currency', { type: 'invalid_request_error', param: 'line_items[0][price_data][currency]', message: 'Invalid currency: xyz' }, { stripeTerms: legal }],
+  ['an API error with the same wording', { type: 'api_error', message: STRIPE_TERMS_URL_REFUSAL }, { stripeTerms: legal }],
+  ['the same wording on a checkout that asked for no terms', { type: 'invalid_request_error', message: STRIPE_TERMS_URL_REFUSAL }, {}],
+])('keeps %s as a plain Stripe diagnostic', async (_case, error, terms) => {
+  const result = await refusingCheckoutProvider(error).createCheckoutSession({ ...termsCheckout, ...terms });
+  expect(result).toEqual(err(validation(`Stripe rejected the checkout request: ${error.message}`)));
+  if (result.ok) throw new Error('Expected a refusal');
+  expect(isStripeTermsUrlMissing(result.error)).toBe(false);
+});
+
 it('pins the Stripe SDK to the Clover API release or later for native checkout branding', () => {
   expect(Stripe.API_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}\.[a-z]+$/);
   expect(Stripe.API_VERSION >= '2025-09-30.clover').toBe(true);
@@ -1622,14 +1781,14 @@ it('applies the direct checkout promotion and redemption metadata with manual co
   expect(params.metadata).toMatchObject({ directCheckout: 'true', salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1' });
 });
 
-it('collects a Polish shipping address and phone with exactly one inclusive fixed shipping option', () => {
+it('collects a Polish shipping address with one fixed option and a phone only for couriers', () => {
   const params = stripeCheckoutSessionParams({
     tenantId: 'tenant-a', productId: 'accessory', productName: 'Printed accessory', priceCents: 4900, currency: 'PLN',
     successUrl: 'https://alpha.example.com/success', cancelUrl: 'https://alpha.example.com/cancel', checkoutSnapshotId: 'snapshot-1',
-    shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Parcel locker', amountCents: 1499, currency: 'PLN', deliveryEstimateDays: { min: 1, max: 2 } } },
+    shipping: { allowedCountries: ['PL'], phone: false, option: { label: 'Parcel locker', amountCents: 1499, currency: 'PLN', deliveryEstimateDays: { min: 1, max: 2 } } },
   });
   expect(params.shipping_address_collection).toEqual({ allowed_countries: ['PL'] });
-  expect(params.phone_number_collection).toEqual({ enabled: true });
+  expect(params.phone_number_collection).toEqual({ enabled: false });
   expect(params.shipping_options).toEqual([{ shipping_rate_data: {
     type: 'fixed_amount', fixed_amount: { amount: 1499, currency: 'pln' }, display_name: 'Parcel locker', tax_behavior: 'inclusive',
     delivery_estimate: { minimum: { unit: 'business_day', value: 1 }, maximum: { unit: 'business_day', value: 2 } },
@@ -1641,6 +1800,7 @@ it('collects a Polish shipping address and phone with exactly one inclusive fixe
     successUrl: 'https://alpha.example.com/success', cancelUrl: 'https://alpha.example.com/cancel',
     shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Courier', amountCents: 1999, currency: 'PLN' } },
   });
+  expect(withoutEstimate.phone_number_collection).toEqual({ enabled: true });
   expect(withoutEstimate.shipping_options).toEqual([{ shipping_rate_data: {
     type: 'fixed_amount', fixed_amount: { amount: 1999, currency: 'pln' }, display_name: 'Courier', tax_behavior: 'inclusive',
   } }]);
@@ -1688,6 +1848,40 @@ it.each([
     shippingCostCents: 1499,
     shipping: { name: 'Jane Buyer', phone: '+48600100200', address: { line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL', state: null } },
   } } });
+});
+
+const recordedCheckouts: Record<string, unknown> = {
+  '2020-03-02-locker-free': oldApiLockerFree,
+  '2020-03-02-address-paid': oldApiAddressPaid,
+  '2025-09-30-locker-free': cloverLockerFree,
+  '2025-09-30-address-paid': cloverAddressPaid,
+};
+const lockerDelivery = { name: 'Test Buyer', phone: '+48500100200', address: { line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL', state: null } };
+const addressDelivery = { name: 'Test Buyer', phone: '+48500100300', address: { line1: 'Market Square 1', line2: 'Flat 2', postalCode: '31-001', city: 'Cracow', country: 'PL', state: null } };
+const lockerSession = {
+  email: 'test.buyer@example.com', termsAccepted: true, paymentStatus: 'paid', amountTotalCents: 8800, discountTotalCents: 0, shippingCostCents: 0, shipping: lockerDelivery,
+  metadata: { tenantId: 'tenant-a', productId: 'product-course', salesLinkId: 'link-book-bundle', directCheckout: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy' },
+};
+const addressSession = {
+  email: 'test.buyer@example.com', termsAccepted: true, paymentStatus: 'paid', amountTotalCents: 9519, discountTotalCents: 880, shippingCostCents: 1599, shipping: addressDelivery,
+  customerName: 'Test Buyer', customerCountry: 'PL',
+  metadata: { tenantId: 'tenant-a', productId: 'product-course', salesLinkId: 'link-book-bundle', checkoutConsentCaptureId: 'capture-old-api-address' },
+};
+
+describe('checkout sessions rendered with an old and the current webhook API version', () => {
+  it.each([
+    ['2020-03-02', 'locker-free', { ...lockerSession, objectId: 'cs_test_old_api_locker', paymentIntentId: 'pi_test_old_api_locker', customerName: null, customerCountry: null, billing: null, checkoutSnapshotId: 'snapshot-old-api-locker' }],
+    ['2020-03-02', 'address-paid', { ...addressSession, objectId: 'cs_test_old_api_address', paymentIntentId: 'pi_test_old_api_address', checkoutSnapshotId: 'snapshot-old-api-address' }],
+    ['2025-09-30', 'locker-free', { ...lockerSession, objectId: 'cs_test_clover_locker', paymentIntentId: 'pi_test_clover_locker', customerName: 'Test Buyer', customerCountry: 'PL', checkoutSnapshotId: 'snapshot-clover-locker' }],
+    ['2025-09-30', 'address-paid', { ...addressSession, objectId: 'cs_test_clover_address', paymentIntentId: 'pi_test_clover_address', metadata: { ...addressSession.metadata, checkoutConsentCaptureId: 'capture-clover-address' }, checkoutSnapshotId: 'snapshot-clover-address' }],
+  ])('maps the delivery, its cost and the totals of a %s %s checkout session', async (version, kind, expected) => {
+    const { objectId, checkoutSnapshotId, ...session } = expected;
+    const result = await verify(JSON.stringify(recordedCheckouts[`${version}-${kind}`]));
+    expect(result).toMatchObject({ ok: true, value: {
+      type: 'checkout.session.completed', objectId, livemode: true,
+      checkoutSession: { ...session, metadata: { ...session.metadata, checkoutSnapshotId } },
+    } });
+  });
 });
 
 it('reports no shipping details for sessions that collected none', async () => {

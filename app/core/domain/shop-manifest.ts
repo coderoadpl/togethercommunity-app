@@ -2,9 +2,9 @@ import { z } from 'zod';
 import { checkoutAppearanceSchema } from './checkout-appearance.js';
 import { provisionTenantInputSchema } from './operator-tenant.js';
 import { stripeModeSchema } from './integration.js';
-import { configureShipxInputSchema, DEFAULT_PARCEL_TEMPLATE, shipxSenderSchema } from './shipx.js';
+import { DEFAULT_PARCEL_TEMPLATE, SHIPX_ENVIRONMENTS, shipxSenderSchema } from './shipx.js';
 import type { ProductPrice } from './commerce.js';
-import { newProductSchema, productSlugSchema, type Product } from './product.js';
+import { newProductSchema, productImageSchema, productImagesSchema, productSlugSchema, type Product } from './product.js';
 import { shippingRateSchema, SHIPPING_RATES_MAX } from './shipping.js';
 import { MAX_STOCK_QUANTITY, type ProductStock } from './stock.js';
 import { isReservedTenantSlug, SOCIAL_LINKS_MAX_COUNT, tenantSocialLinkSchema, updateTenantSettingsInputSchema } from './tenant.js';
@@ -39,7 +39,9 @@ export const shopManifestProductSchema = newProductSchema.omit({
   deliveryMethod: newProductSchema.shape.deliveryMethod.removeDefault().optional(),
   parcelTemplate: newProductSchema.shape.parcelTemplate.removeDefault().optional(),
   salesChannel: newProductSchema.shape.salesChannel.removeDefault().optional(),
+  personalization: newProductSchema.shape.personalization.removeDefault().optional(),
   coverUrl: newProductSchema.shape.coverUrl.removeDefault().optional(),
+  images: z.array(productImageSchema.strict()).pipe(productImagesSchema).optional(),
   price: z.object({ amountCents: z.number().int().nonnegative(), currency: newProductSchema.shape.currency.removeDefault() }).strict(),
   stock: z.object({ onHand: z.number().int().min(0).max(MAX_STOCK_QUANTITY) }).strict().optional(),
   published: z.boolean(),
@@ -64,23 +66,36 @@ const secretEnvironmentNameSchema = (namespace: RegExp, message: string) => z.st
   .regex(namespace, message)
   .refine((name) => !PUBLIC_MARKER.test(name), PUBLIC_MARKER_MESSAGE);
 const publicEnvironmentNameSchema = z.string().regex(PUBLIC_ENVIRONMENT_NAME, PUBLIC_NAME_MESSAGE);
+const carrierEnvironmentNameSchema = secretEnvironmentNameSchema(CARRIER_ENVIRONMENT_NAME, CARRIER_NAME_MESSAGE);
+
+const someFieldSet = (value: Record<string, unknown>): boolean => Object.values(value).some((field) => field !== undefined);
+
+const shipxSlotManifestSchema = z.object({
+  organizationIdEnv: carrierEnvironmentNameSchema.optional(),
+  tokenEnv: carrierEnvironmentNameSchema.optional(),
+}).strict().refine(someFieldSet, 'A ShipX connection must not be empty');
 
 const shopManifestIntegrationsShape = z.object({
   stripe: z.object({
     restrictedKeyEnv: secretEnvironmentNameSchema(PAYMENT_ENVIRONMENT_NAME, PAYMENT_NAME_MESSAGE), mode: stripeModeSchema,
   }).strict().nullable().optional(),
   shipx: z.object({
-    environment: configureShipxInputSchema.shape.environment,
     sender: shipxSenderSchema.strict().nullable().optional(),
-    organizationIdEnv: secretEnvironmentNameSchema(CARRIER_ENVIRONMENT_NAME, CARRIER_NAME_MESSAGE).optional(),
-    tokenEnv: secretEnvironmentNameSchema(CARRIER_ENVIRONMENT_NAME, CARRIER_NAME_MESSAGE).optional(),
-  }).strict().refine((value) => Object.values(value).some((field) => field !== undefined), 'ShipX settings must not be empty').nullable().optional(),
+    sandbox: shipxSlotManifestSchema.optional(),
+    production: shipxSlotManifestSchema.optional(),
+  }).strict().refine(someFieldSet, 'ShipX settings must not be empty').nullable().optional(),
   parcelLocker: z.object({ tokenEnv: publicEnvironmentNameSchema }).strict().nullable().optional(),
 }).strict();
 
+type ManifestShipx = z.output<typeof shopManifestIntegrationsShape>['shipx'];
+
+export const shipxCredentialReferences = (shipx: ManifestShipx): string[] =>
+  SHIPX_ENVIRONMENTS.flatMap((slot) => [shipx?.[slot]?.organizationIdEnv, shipx?.[slot]?.tokenEnv])
+    .filter((name) => name !== undefined);
+
 export const integrationReferenceError = (integrations: z.output<typeof shopManifestIntegrationsShape>): string | null => {
   const payment = integrations.stripe?.restrictedKeyEnv;
-  const carrier = [integrations.shipx?.organizationIdEnv, integrations.shipx?.tokenEnv].filter((name) => name !== undefined);
+  const carrier = shipxCredentialReferences(integrations.shipx);
   const publicToken = integrations.parcelLocker?.tokenEnv;
   const references = [payment, ...carrier, publicToken].filter((name) => name !== undefined);
   if (references.includes(SHOP_OPERATOR_SECRET_ENV)) return 'Integration variables must not reference the operator secret';
@@ -203,6 +218,8 @@ export const productVatConvergenceError = (product: Pick<ShopManifestProduct, 'v
   return product.vatRate === 'exempt' ? null : 'Product vatExemptionBasis requires vatRate "exempt"';
 };
 
+const STORED_PRODUCT_DEFAULTS: Record<string, unknown> = { parcelTemplate: DEFAULT_PARCEL_TEMPLATE, images: [] };
+
 export const diffManifestProduct = (
   desired: ShopManifestProduct,
   current: { product: Product; prices: ProductPrice[]; stock: ProductStock | null } | null,
@@ -210,7 +227,7 @@ export const diffManifestProduct = (
   const stored: Record<string, unknown> = current?.product ?? {};
   const managed = Object.entries(productMetadata(desired)).filter(([, value]) => value !== undefined);
   const fields = managed
-    .filter(([key, value]) => !manifestValuesEqual(value, stored[key] ?? (key === 'parcelTemplate' ? DEFAULT_PARCEL_TEMPLATE : null)))
+    .filter(([key, value]) => !manifestValuesEqual(value, stored[key] ?? STORED_PRODUCT_DEFAULTS[key] ?? null))
     .map(([key]) => key);
   const active = current?.prices.filter((price) => price.active) ?? [];
   const matching = active.find((price) => price.kind === 'one_time' && !price.imported &&

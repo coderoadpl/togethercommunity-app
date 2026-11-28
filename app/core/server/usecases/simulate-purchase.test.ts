@@ -12,8 +12,10 @@ import type {
 } from '#core/domain/index.js';
 
 import type { AuthPort, ProductRepository, PurchaseRepository, TenantRepository } from '../ports.js';
+import { createPickupPointDirectoryFake } from '../testing/pickup-point-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
-import { simulatePurchase, type SimulatePurchaseDeps } from './simulate-purchase.js';
+import { validateCheckoutSelection } from './checkout.js';
+import { simulatePurchase, simulateValidatedPurchase, type SimulatePurchaseDeps } from './simulate-purchase.js';
 
 const product = (id: string, tenantId: string, published: boolean): Product => ({
   id,
@@ -124,7 +126,7 @@ const fakeTenants = (): TenantRepository => ({
   findBySlug: async () => null,
   findSole: async () => null,
   findSettings: async () => null,
-  updateSettings: async (_tenantId, settings) => settings,
+  changeSettings: async () => null,
   createTenantWithOwnerGrant: async () => null,
   hasAny: async () => true,
 });
@@ -394,7 +396,7 @@ it('alerts staff about low stock from a simulated purchase like the paid webhook
   expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'committed']);
 });
 
-it('records the order before locking stock, in the same order as the paid webhook', async () => {
+it('locks stock before recording the order and taking the sales-link lock, in the same order as the paid webhook', async () => {
   const h = bundleHarness();
   const stock = createStockRepositoryFake();
   stock.track('workspace', 'print', 1);
@@ -407,7 +409,7 @@ it('records the order before locking stock, in the same order as the paid webhoo
     commit: async (tenantId, input) => { steps.push('commit'); return stock.repository.commit(tenantId, input); },
   };
   expect(await simulatePurchase('workspace', { email: 'buyer@example.test', productId: 'print', salesLinkId: 'link' }, h.deps)).toMatchObject({ ok: true });
-  expect(steps).toEqual(['order', 'reserve', 'commit']);
+  expect(steps).toEqual(['reserve', 'order', 'commit']);
   expect(stock.levels.get('workspace', 'print')).toMatchObject({ onHand: 0, reserved: 0 });
 });
 
@@ -420,16 +422,17 @@ describe('simulated shipped purchase', () => {
       findSettings: async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
         { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true },
       ] }),
-      updateSettings: async (_tenantId, value) => value, createTenantWithOwnerGrant: async () => { throw new Error('Unused'); }, hasAny: async () => true,
+      changeSettings: async () => null, createTenantWithOwnerGrant: async () => { throw new Error('Unused'); }, hasAny: async () => true,
     };
     h.deps.paymentTransaction = { run: async (operation) => operation({ members: h.deps.members, orders: h.deps.orders, grants: h.deps.grants, emailOutbox: { enqueue: async (message) => ok({ id: message.id }) } }) };
+    h.deps.pickupPoints = createPickupPointDirectoryFake();
     return h;
   };
 
   it('synthesises a Polish address and records the same shipped order shape as a paid checkout', async () => {
     const h = shippedHarness();
     const result = await simulatePurchase('t-acme', {
-      email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
+      email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
     }, h.deps);
     expect(result).toMatchObject({ ok: true, value: { alreadyOwned: false } });
     expect(h.orders).toHaveLength(1);
@@ -437,11 +440,23 @@ describe('simulated shipped purchase', () => {
       amountCents: 6399, fulfilmentStatus: 'to_pack',
       lines: [{ productId: 'accessory', productType: 'physical', grossCents: 4900 }, { productId: 'shipping:locker', productType: 'shipping', grossCents: 1499, vatRate: 23, issuedCount: null }],
       shipping: {
-        rateId: 'locker', label: 'Parcel locker', pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
-        address: { country: 'PL' }, phone: expect.any(String),
+        rateId: 'locker', label: 'Parcel locker', pickupPoint: { provider: 'inpost', code: 'WAW01M', name: 'Next to the main entrance', address: 'Main Street 1, 00-001 Warsaw' },
+        address: { country: 'PL' }, phone: '+48500000000',
       },
     });
     expect(h.grants.size).toBe(0);
+  });
+
+  it('executes an already validated selection without asking the carrier again', async () => {
+    const h = shippedHarness();
+    const directory = createPickupPointDirectoryFake();
+    h.deps.pickupPoints = directory;
+    const input = { email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost' as const, code: 'waw01m' } } };
+    const selection = await validateCheckoutSelection('t-acme', input, h.deps);
+    if (!selection.ok) throw new Error('Expected a valid selection');
+    expect(await simulateValidatedPurchase('t-acme', input, selection.value, h.deps)).toMatchObject({ ok: true });
+    expect(directory.lookups).toHaveLength(1);
+    expect(h.orders[0]).toMatchObject({ shipping: { pickupPoint: { code: 'WAW01M' } } });
   });
 
   it('requires a delivery choice for a shipped product', async () => {

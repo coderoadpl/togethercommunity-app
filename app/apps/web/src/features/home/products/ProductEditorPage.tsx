@@ -42,7 +42,8 @@ import {
 
 import { DeliveryMethodField } from './DeliveryMethodField.js';
 import { ParcelTemplateField } from './ParcelTemplateField.js';
-import { ProductComplianceFields, ProductVariantFields, complianceDraftFrom, complianceFromDraft } from './ProductComplianceFields.js';
+import { ProductComplianceFields, ProductVariantFields, complianceDraftFrom, complianceFromDraft, type ComplianceFailure } from './ProductComplianceFields.js';
+import { ProductPersonalizationFields, personalizationDraftFrom, personalizationFromDraft } from './ProductPersonalizationFields.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -68,8 +69,11 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const [deliveryMethod, setDeliveryMethod] = useState(product.deliveryMethod);
   const [parcelTemplate, setParcelTemplate] = useState(product.parcelTemplate ?? DEFAULT_PARCEL_TEMPLATE);
   const [compliance, setCompliance] = useState(complianceDraftFrom(product.compliance));
-  const [complianceInvalid, setComplianceInvalid] = useState(false);
+  const [complianceFailing, setComplianceFailing] = useState<ComplianceFailure>([]);
   const [variant, setVariant] = useState({ group: product.variantGroup ?? '', label: product.variantLabel ?? '' });
+  const [personalization, setPersonalization] = useState(personalizationDraftFrom(product.personalization));
+  const [personalizationTouched, setPersonalizationTouched] = useState(false);
+  const [personalizationInvalid, setPersonalizationInvalid] = useState(false);
   const save = useMutation({
     ...actions.updateProduct,
     onSuccess: async () => {
@@ -79,14 +83,17 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       ]);
       setVisibilityDraft(null);
       setSalesChannelDraft(null);
+      setPersonalizationTouched(false);
     },
   });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const parsedCompliance = complianceFromDraft(compliance);
-    setComplianceInvalid(!parsedCompliance.ok);
-    if (!parsedCompliance.ok) return;
+    setComplianceFailing(parsedCompliance.ok ? [] : parsedCompliance.failing);
+    const parsedPersonalization = personalizationTouched && product.type !== 'membership' ? personalizationFromDraft(personalization) : null;
+    setPersonalizationInvalid(parsedPersonalization?.ok === false);
+    if (!parsedCompliance.ok || parsedPersonalization?.ok === false) return;
     save.mutate({
       id: product.id,
       title: title.trim(),
@@ -101,6 +108,7 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
         variantGroup: variant.group.trim() === '' ? null : variant.group.trim(),
         variantLabel: variant.label.trim() === '' ? null : variant.label.trim(),
       } : {}),
+      ...(parsedPersonalization?.ok === true ? { personalization: parsedPersonalization.value } : {}),
       description,
       coverUrl: coverUrl.trim() === '' ? null : coverUrl.trim(),
     });
@@ -209,9 +217,16 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       {product.type === 'physical' ? (
         <>
           <ProductVariantFields group={variant.group} label={variant.label} onChange={(value) => { resetFeedback(); setVariant(value); }} />
-          <ProductComplianceFields value={compliance} invalid={complianceInvalid} onChange={(value) => { resetFeedback(); setComplianceInvalid(false); setCompliance(value); }} />
+          <ProductComplianceFields value={compliance} failing={complianceFailing} onChange={(value) => { resetFeedback(); setComplianceFailing([]); setCompliance(value); }} />
         </>
       ) : null}
+      {product.type === 'membership' ? null : (
+        <ProductPersonalizationFields
+          value={personalization}
+          invalid={personalizationInvalid}
+          onChange={(value) => { resetFeedback(); setPersonalizationInvalid(false); setPersonalizationTouched(true); setPersonalization(value); }}
+        />
+      )}
       {save.isSuccess ? <Alert severity="success">{t.products.detailsSaved}</Alert> : null}
       {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
     </SectionCard>

@@ -10,8 +10,10 @@ export interface PanelTenant {
 
 export interface PanelContextValue {
   tenant: PanelTenant;
+  userId?: string;
   email: string;
   emailVerified: boolean;
+  impersonating?: boolean;
 }
 
 const PanelContext = createContext<PanelContextValue | null>(null);

@@ -44,7 +44,15 @@ revocation and reauthentication. `logout` revokes and drops the stored session.
 
 The CLI supplies `Authorization: Bearer <session-token>` and `x-tenant: acme` on
 management calls. An independent backend HTTP client must supply its own bearer
-header from a protected secret store. Use the actual workspace origin, such as
+header from a protected secret store. An auth request that carries the session
+cookie counts as a browser, so a client with a cookie jar that still holds the
+session cookie gets no token (no `set-auth-token` header, no body `token`) on a
+later sign-in; it keeps using that cookie, or signs in from a client without a
+cookie jar to receive a token. A backend that signs in to obtain a bearer token
+gets none when that sign-in request carries `Sec-Fetch-Site` or a session
+cookie, the only two triggers of the strip, so it must send neither. Separately,
+do not forward any other browser metadata (the remaining `Sec-Fetch-*` headers)
+from a buyer's request either. Use the actual workspace origin, such as
 `https://acme.togethercommunity.app`, throughout this guide. The tenantless
 platform host intentionally ignores the tenant selector; a tenant header is not
 a substitute for selecting the correct workspace host.
@@ -64,7 +72,7 @@ Equivalent configuration reads include:
 | Request | Successful `data` |
 | --- | --- |
 | `GET /api/tenant/settings` with a staff bearer session | `settings` and `personalisationMaxBytes` |
-| Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates`, optional analytics configuration and Geowidget fields |
+| Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields |
 | Anonymous `GET /api/public/offer` | `tenant`, `contentVersion`, `products`, `salesLinks`, `previewLessons`, `shippingRates`, `inpostGeowidgetToken` |
 
 For a live paid checkout, `stripeConfigured` checks for the workspace's live
@@ -128,9 +136,11 @@ Shipping supports Poland and at most five uniquely identified rates. A rate uses
 (`none` or `inpost_locker`) and `active`. Only active rates are public; the public
 projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
-without ShipX credentials. An InPost locker rate requires a selected locker code;
-a typed code works without the optional map. A pickup product needs no shipping
-selection: publish practical pickup instructions in the product or storefront.
+without ShipX credentials. Every InPost rate (parcel locker or courier) also
+requires `shipping.phone` at checkout. A locker rate additionally requires a
+selected locker code; a typed code works without the optional map. A pickup
+product needs no shipping selection: publish practical pickup instructions in
+the product or storefront.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -151,7 +161,7 @@ replaces the whole list; `[]` removes every origin. The CLI form is
 and an empty string clears the list. Studio shows it under Settings → Shipping,
 "Return to your shop".
 
-## 4. Create a draft physical product and its cover
+## 4. Create a draft physical product, its cover and its gallery
 
 Use a staff bearer session. All JSON examples below are relative to the workspace
 origin, use `Content-Type: application/json`, and return the application envelope.
@@ -193,12 +203,16 @@ New products have `published: false`.
 The CLI equivalent starts with `product create --type physical --title Paperback
 --slug paperback --price-cents 4900 --currency PLN --vat-rate 5
 --delivery-method shipping --parcel-template small --cover-url '<https-url>'`;
-`--compliance '<json-object>'` accepts the safety fields above.
+`--compliance '<json-object>'` accepts the safety fields above. For a
+manufacturer not established in the EU, add `"manufacturerOutsideEu": true`
+with `responsiblePersonName`, `responsiblePersonAddress` and
+`responsiblePersonEmail` (see
+[Product safety information](shop.md#product-safety-information-gpsr)).
 
 ### Optional platform-hosted cover upload
 
-There is one cover, not a gallery. The protected backend can upload it without
-the UI:
+The cover is the product's main picture. The protected backend can upload it
+without the UI:
 
 1. `POST /api/image-assets/product-cover/upload` with this body:
 
@@ -226,6 +240,47 @@ Resolve a root-relative cover against the **workspace origin**, for example
 `new URL(product.coverUrl, workspaceOrigin).href`, before rendering it on a
 separate website. Public asset GETs redirect to storage; the JSON API's CORS
 policy does not promise cross-origin JavaScript byte access to those images.
+
+### Product gallery
+
+Besides the cover, a product holds an ordered gallery in `images`: an array of
+`{ "url": "<image-url>", "alt": "<alternative text>" }`, at most 12 entries,
+each URL at most once. `url` takes the same forms as `coverUrl` (an absolute
+HTTP(S) URL or a root-relative platform asset path); `alt` is trimmed text of 0
+to 250 characters and defaults to `""`. New products start with an empty
+gallery. `POST /api/products/update` with `images` replaces the whole list in
+the given order, `[]` removes every image, and an update without `images`
+keeps the stored gallery.
+
+Platform-hosted gallery images use the same four steps as the cover with the
+`product-image` kind: `POST /api/image-assets/product-image/upload` with
+`{ "kind": "product-image", ... }`, the `PUT` of the bytes, then
+`POST /api/image-assets/product-image/complete`. The same types (PNG, JPEG,
+WebP, SVG) and the 5 MiB limit apply. Completion only publishes the image under
+`/api/public/assets/product-image/<file>`; it joins the gallery when a product
+update lists it:
+
+```json
+{
+  "id": "<product-id>",
+  "images": [
+    { "url": "/api/public/assets/product-image/<front-file>", "alt": "Paperback, front cover" },
+    { "url": "/api/public/assets/product-image/<back-file>", "alt": "Paperback, back cover" }
+  ]
+}
+```
+
+The CLI equivalent is `product image-upload ./front.png` (prints the URL) and
+`product update <product-id> --images-file images.json`, where the file holds
+the array above; see [CLI](cli.md). Shop management keys use the
+`/api/m2m/shop/image-assets/product-image/*` routes and the `shop images upload`
+command; see [Shop management keys](shop-management-keys.md#product-covers-gallery-images-and-sales-links).
+
+The public offer returns `images` for every product, `[]` when the product has
+no gallery. Resolve each `url` against the workspace origin like `coverUrl`,
+show the images in the returned order, and fall back to `coverUrl` when
+`images` is empty or missing (an offer served by the previous release has no
+`images` field).
 
 ## 5. Add an active one-time price, stock and publication
 
@@ -258,8 +313,32 @@ Checkout atomically reserves available tracked stock. On-hand stock is deducted
 when paid checkout is fulfilled, **not** when staff marks a shipment. A cancelled
 or abandoned browser flow does not immediately release the hold; the expiry
 sweep releases expired reservations. Verify the sweep runs on the deployment.
-Late payments can produce an oversold event, so retain an operational response
-rather than promising that overselling is impossible.
+A late payment for goods that are gone is recorded as a paid order with
+`cancelReason: "out_of_stock"`, is never fulfilled and is queued for a full
+refund. Skip such orders when you ship, and do not promise that a paid order is
+always delivered.
+
+The whole order is cancelled when any tracked line no longer fits at payment,
+even if other lines are still available; nothing is taken from stock. Together
+then refunds the full amount automatically through Stripe, once per order, and
+sends the buyer one "sold out, refund" e-mail (English or Polish) in the
+member's saved language, otherwise the checkout language, otherwise the
+workspace default language. The e-mail says the order was cancelled because the
+goods sold out before the payment completed, that the full refund was started
+and how long it usually takes: a card refund made soon after the payment often shows as a
+reversal, otherwise as a credit after about 5-10 business days; a BLIK refund
+takes about 120 minutes; a Przelewy24 refund arrives as a separate transfer
+within 3 business days. The public session-status route reports such an order
+as `cancelled` (section 6), the hosted success page shows a sold-out message
+instead of the purchase confirmation and no purchase analytics event is sent.
+Studio marks the order "Cancelled: sold out" in the order list and on the order
+page, together with the state of its automatic refund.
+
+The automatic refund needs the Charges and Refunds (write) permission
+(`charge_write`) on the workspace's Stripe restricted key, in each mode you use.
+Without it staff get an alert e-mail and the refund is attempted again every
+hour for 72 hours, so adding the permission lets the next attempt pay it; after
+72 hours the refund has to be made by hand in the Stripe Dashboard.
 
 ## 6. Connect an anonymous storefront from another origin
 
@@ -269,17 +348,42 @@ allow open CORS without credentialed requests:
 | Route | Cross-origin method | Purpose |
 | --- | --- | --- |
 | `/api/public/offer` or `?productRef=paperback` | `GET`, `OPTIONS` | Listed catalog, or one published product by ID/slug |
-| `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability and active rates |
+| `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability, active rates and allowed shop origins |
 | `/api/public/sales-links/<slug>` | `GET`, `OPTIONS` | Active fixed bundle, VAT lines, total and public workspace context |
 | `/api/public/checkout/coupon` | `POST`, `OPTIONS` | Server-side coupon validation |
 | `/api/public/checkout/session` | `POST`, `OPTIONS` | Create the checkout handoff |
-| `/api/public/checkout/session-status?session_id=<stripe-session-id>` | `GET`, `OPTIONS` | `pending` or `paid` status, not buyer/address details |
+| `/api/public/checkout/session-status?session_id=<stripe-session-id>` | `GET`, `OPTIONS` | `pending`, `paid` or `cancelled` status, not buyer/address details |
+
+The parcel locker lookup the Together checkout page uses,
+`GET /api/public/parcel-lockers/<code>`, is same-origin only and not part of this
+table; a storefront on another origin sends the locker code with the checkout
+request and the server checks it there (see
+[the shop guide](shop.md#parcel-locker-lookup-at-the-carrier)).
 
 The allowed request headers are `x-tenant, content-type, if-none-match`, not
 Authorization or API-key headers. Never widen authenticated-origin rules or send
 a staff token to the storefront. The separate
 `POST /api/public/sales-links/<slug>/checkout` direct-checkout route is **not**
 opened cross-origin by the sales-link read CORS registration.
+
+Every offer product carries its public stock and the quantity a buyer can order:
+
+| Field | Meaning |
+| --- | --- |
+| `stock.tracked` | Stock tracking is enabled for the product |
+| `stock.available` | Pieces a buyer can take now (on hand minus pieces held by open checkouts); `null` when not tracked |
+| `stock.soldOut` | A tracked product with no available piece |
+| `stock.low` | A low-stock threshold is set and availability reached it |
+| `maxQuantity` | The largest quantity one checkout line accepts now: `0` when sold out, otherwise 10 for a physical product and 1 for any other type, capped by `stock.available`; a membership's 1 is its single-product checkout, never a cart line |
+| `variants[].available` | The same count for each variant, next to its `soldOut` flag |
+
+Use `maxQuantity` as the upper bound of a quantity picker and `stock.available`
+for an "N left" line. The offer ETag changes whenever a count changes, so a
+storefront that revalidates with `If-None-Match` never keeps a stale count, but
+a count can still drop between reading the offer and starting checkout: the
+session route then answers `sold_out` (409). The sales-link offer carries
+`available` (whole sets left) and `lines[].maxQuantity` and buys one set per
+checkout; see [Sales links: public offer](sales-links.md#public-offer).
 
 For the smallest custom UI, read the public offer, render its cover and active
 prices, then navigate the browser to the workspace's `/checkout/<product-id>`.
@@ -293,7 +397,8 @@ For a custom form on an external site, the following plain JavaScript runs in a
 `<script type="module">` element without any package. Call the session request
 only after the buyer accepted the displayed legal terms. This example selects
 the configured manual `courier` rate; choose an active rate from the offer in a
-real UI.
+real UI. The two request examples that follow use this manual rate, so they omit
+`shipping.phone`.
 
 ```js
 const workspaceOrigin = 'https://acme.togethercommunity.app';
@@ -312,6 +417,8 @@ const product = offer.products.find((item) => item.slug === 'paperback');
 const price = product?.prices.find((item) => item.kind === 'one_time');
 if (!product || !price || product.stock.soldOut) throw new Error('Product is unavailable');
 const coverUrl = product.coverUrl === null ? null : new URL(product.coverUrl, workspaceOrigin).href;
+const gallery = (product.images ?? []).map((image) => ({ src: new URL(image.url, workspaceOrigin).href, alt: image.alt }));
+const pictures = gallery.length > 0 ? gallery : coverUrl === null ? [] : [{ src: coverUrl, alt: product.title }];
 const session = await readData(await fetch(`${workspaceOrigin}/api/public/checkout/session`, {
   method: 'POST',
   credentials: 'omit',
@@ -352,6 +459,8 @@ const product = offer.data.products.find((item) => item.slug === 'paperback');
 const price = product?.prices.find((item) => item.kind === 'one_time');
 if (!product || !price || product.stock.soldOut) throw new Error('Product is unavailable');
 const coverUrl = product.coverUrl === null ? null : new URL(product.coverUrl, workspaceOrigin).href;
+const gallery = product.images.map((image) => ({ src: new URL(image.url, workspaceOrigin).href, alt: image.alt }));
+const pictures = gallery.length > 0 ? gallery : coverUrl === null ? [] : [{ src: coverUrl, alt: product.title }];
 const input = checkoutSessionRequestSchema.parse({
   productId: product.id,
   priceId: price.id,
@@ -372,13 +481,35 @@ if (!sessionResponse.ok) throw new Error('Checkout request failed');
 window.location.assign(session.data.url);
 ```
 
-`coverUrl` is ready for the storefront's image component. A pickup product omits
+`pictures` (the ordered gallery, or the cover when the gallery is empty) is
+ready for the storefront's image component. A pickup product omits
 `shipping`. For a locker rate, add `shipping.pickupPoint` with `provider: "inpost"`
 and the selected `code`; optional `name` and `address` are display metadata.
-The payment provider collects the shipping address/phone; do not invent an
-address field in this session request. Optional `email`, `billing`, `couponCode`
-and `marketingConsentDefinitionIds` must follow `checkoutSessionRequestSchema`.
+For any rate with `carrier: "inpost"`, collect the buyer's Polish mobile number
+in `shipping.phone`: nine digits with an optional `+48`, `0048` or `48` prefix.
+Spaces and dashes are accepted. Missing or invalid numbers return
+`locker_phone_invalid` (HTTP 400, CLI exit 33); a value longer than 40
+characters after trimming is a `validation` error (400). Together stores the number as
+`+48XXXXXXXXX` and uses it on the order. Stripe collects the shipping address
+and still asks for a phone for one release to support rollback; for other
+carriers the order still uses Stripe's number and no `shipping.phone` is
+required. Do not send a delivery address in the session request. Optional
+`email`, `billing`, `couponCode` and `marketingConsentDefinitionIds` must follow
+`checkoutSessionRequestSchema`.
 Display the returned consent wording and never preselect marketing consent.
+
+For example, if the buyer selects an InPost locker rate, send the
+following `shipping` object in either request form. Use the actual rate ID,
+number entered by the buyer and selected locker code. For an InPost courier
+rate, send the rate ID and phone but omit `pickupPoint`.
+
+```json
+{
+  "rateId": "locker",
+  "phone": "+48 500 000 000",
+  "pickupPoint": { "provider": "inpost", "code": "WAW01M" }
+}
+```
 
 Optional `clientReference` is the storefront's own reference for the checkout,
 such as its cart or order number: 1–200 printable ASCII characters (space to
@@ -390,6 +521,16 @@ in the session-status answer of a paid session. It is not sent to Stripe, it
 need not be unique, and it must not carry personal data. A request without it
 behaves as before, and its order has no `clientReference`.
 
+Optional `personalizations` carries the buyer's request for a product that
+offers a personalisation (`personalization` in the offer):
+`[{ productId, text, conditionAccepted }]`, at most one entry per product. The
+text is trimmed and must fit the product's `maxLength`, and a product with a
+`condition` needs `conditionAccepted: true`; otherwise the request is a
+`validation` error (400). Show the seller's `label`, `description`,
+`inputLabel` and `condition` as plain text. A cart request refuses the field.
+The order lines then carry `personalization`. See
+[Personalisation](shop.md#personalisation).
+
 For bundles the same session route takes `productId` equal to the bundle's first
 base product and `salesLinkSlug` (or `salesLinkId`, not both), without `priceId`.
 The server derives the product selection and amounts from the stored sales link.
@@ -400,7 +541,7 @@ selection is needed rather than guessing a payload.
 
 The same session route accepts a cart: several products, each with a quantity,
 paid in one payment. A body that has a `lines` field is a cart request; any other
-body is the single-product or sales-link request above, parsed exactly as before.
+body is the single-product or sales-link request above.
 With the `readData` helper and `workspaceOrigin` of the example above, a custom
 form sends:
 
@@ -433,7 +574,7 @@ one-time price of that product; without it the product needs exactly one).
 `email`, `language`, `termsAccepted`, `marketingConsentDefinitionIds`,
 `couponCode`, `billing`, `shipping`, `attribution` and `clientReference` work
 as in the single-product request. A cart request must not contain `productId`, `priceId`,
-`salesLinkId`, `salesLinkSlug` or `variantSelections`, and the cart schema is
+`salesLinkId`, `salesLinkSlug`, `variantSelections` or `personalizations`, and the cart schema is
 strict: an unknown field in the body or in a line, such as a price or an amount,
 is rejected, not ignored. The client sends product IDs and quantities only; the
 server sets every price from the stored prices. Stripe shows one line item per
@@ -456,6 +597,26 @@ The cart answers with the same error envelope as the other routes:
 | an unknown or unpublished product, a product sold only through sales links, an unknown or inactive `priceId` | `not_found` (404) |
 | a tracked product with fewer available pieces than its line quantity | `sold_out` (409) |
 | a shipped product without `shipping` | `shipping_required` (400) |
+| an InPost rate without a valid Polish mobile number in `shipping.phone` | `locker_phone_invalid` (400; CLI exit 33) |
+
+A custom cart form bounds each quantity picker by `maxQuantity` and shows the
+remaining count from `stock.available`. Membership products cannot join a cart
+(`validation`, 400); send the buyer to `/checkout/<product-id>` for them. With a
+product read from the offer as above:
+
+```js
+const quantityPicker = (product) => {
+  const picker = document.createElement('select');
+  for (let quantity = 1; quantity <= product.maxQuantity; quantity += 1) {
+    picker.append(new Option(String(quantity), String(quantity)));
+  }
+  picker.disabled = product.maxQuantity === 0;
+  const stockLine = document.createElement('p');
+  if (product.stock.soldOut) stockLine.textContent = 'Sold out';
+  else if (product.stock.available !== null) stockLine.textContent = `${product.stock.available} left`;
+  return { elements: [picker, stockLine], quantity: () => Number(picker.value) };
+};
+```
 
 A storefront without its own form can send the buyer to the hosted cart page
 instead: `/checkout/cart/pay?lines=<product-id>.2~<product-id>.1`, one
@@ -464,7 +625,18 @@ limits. The page reads product IDs in lower case, as the platform issues them,
 so an upper-case ID finds its product and two IDs that differ only in case are
 a duplicate. The page lets the buyer change the quantities within the limits or
 remove a line, and collects delivery, billing, consents and a coupon as the
-single-product page does. A malformed or empty `lines` parameter shows an error
+single-product page does. Each line's limit is the lower of its type rule and the
+offer's `maxQuantity`; when the stock is the lower one the line says how many
+pieces are left, even with one left, and that the quantity was lowered when the
+link asked for more. A line whose limit is 1 shows no quantity picker. A
+sold-out line asks to be removed before paying, as an unavailable one does, and
+its Remove button names the product. On a `sold_out` refusal the page reloads
+the offers and names the product. A discount counts only for the lines it was
+checked for: once a reload changes them, the summary and the pay button drop it
+until the code is checked again, which a code from the link does by itself. One
+summary above the pay button lists the products, the discount of an applied
+code, the delivery (with a placeholder until an option is chosen, when the cart
+ships) and the total to pay. A malformed or empty `lines` parameter shows an error
 and sends no request. The page picks each line's price by the session route's
 rule, so a product with one one-time and one recurring price is sold at its
 one-time price, while a membership or a product without exactly one active
@@ -477,7 +649,8 @@ single-product page for every product, including one whose slug is `cart`.
 
 The CLI posts the same cart with `checkout session --line '<product-id>:2'
 --line '<product-id>:1'`; repeat `--line` once per product and leave out
-`--product`. Both forms take `--client-reference '<reference>'`.
+`--product`. Both forms take `--client-reference '<reference>'` and require
+`--shipping-phone` when the selected delivery rate is InPost.
 
 ### Return and cancel addresses
 
@@ -489,7 +662,10 @@ two optional addresses on the shop's own site:
 - `returnUrl`: stored with the checkout for the "Back to shop" button on the
   workspace confirmation page (section 7). Payment success still returns to the
   workspace confirmation page; the success address sent to Stripe does not
-  change.
+  change. Without a `cancelUrl`, cart and standard single-product checkout
+  also keep the address on the workspace cancel URL and show it before payment
+  as a "Back to shop" link without checkout result parameters, so point
+  `returnUrl` at a page that works without them.
 
 Each address is accepted only when all of these hold; otherwise the answer is a
 `validation` error (400) and nothing is stored or sent to Stripe:
@@ -510,16 +686,25 @@ refused address. A request without either field behaves exactly as before.
 | not an absolute `https:` URL (`http:`, `javascript:`, `data:`, a relative path), longer than 2000 characters, or with a user name or password | `validation` (400), `details.fieldErrors.returnUrl` or `details.fieldErrors.cancelUrl` |
 | an origin that is not in the workspace's `checkoutReturnOrigins` | `validation` (400) |
 
+A storefront using the hosted cart page can append the URL-encoded address as
+`return`, for example
+`/checkout/cart/pay?lines=<product-id>.2&return=https%3A%2F%2Fshop.example.test%2Fcart`.
+The standard single-product page (`/checkout/<product-id>` or `/checkout/<slug>`)
+accepts the same parameter; `/offer/<slug>` does not. The hosted forms ignore
+invalid or disallowed addresses without an error. An accepted address becomes
+the checkout request's `returnUrl`; the forms do not send a `cancelUrl`.
+
 ### Errors, caching and retry behavior
 
 Application JSON responses are `{ "ok": true, "data": ... }` or
 `{ "ok": false, "error": { "code": ..., "message": ..., "details": ... } }`;
 `details` is optional. Treat transport/JSON/schema failures separately from an
 application error. Never fulfil an order after a failed or unparsed response.
-Useful error mappings are validation/shipping-required `400`, unauthorized
-`401`, forbidden `403`, not-found `404`, sold-out/fulfilment-conflict `409`,
-integration-not-configured `412`, rate-limited `429` and
-integration-unavailable `503`. Use the actual underscore-separated `error.code`
+Useful error mappings are `validation`, `shipping_required` and
+`locker_phone_invalid` (400), `unauthorized` (401), `forbidden` (403),
+`not_found` (404), `sold_out` and `fulfilment_conflict` (409),
+`integration_not_configured` (412), `rate_limited` (429) and
+`integration_unavailable` (503). Use the actual underscore-separated `error.code`
 from the contract, such as `sold_out` or `shipping_required`, in program logic.
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
@@ -540,8 +725,10 @@ returns to the hosted cart page `/checkout/cart/pay`; sales-link checkout
 returns to `/offer/<slug>`. Success uses `status=success` and, for paid
 Stripe sessions, `session_id`; cancellation uses `status=cancelled` (with
 `checkout=together` for the standard sales-link flow, and with the cart's
-`lines` for a cart, so the buyer can try the same cart again). Preserve the returned URL
-and its other query parameters. A validated `cancelUrl` (section 6, "Return and
+`lines` for a cart, so the buyer can try the same cart again). On the cart and
+standard single-product pages, the workspace cancel URL also preserves an
+accepted shop address as `return` so the buyer can retry. Preserve the returned
+URL and its other query parameters. A validated `cancelUrl` (section 6, "Return and
 cancel addresses") replaces only the cancel address. There is no `successUrl`
 field: success always returns to the workspace confirmation page.
 
@@ -553,12 +740,20 @@ it does not provide an external success return for shipped books. This guide
 does not change which documents load vendor scripts.
 
 A browser success URL is not proof of payment. The public session-status route
-returns `data.status` (`pending` or `paid`), for a paid session the
-`clientReference` sent with it, and may include optional analytics fields; use
-it for buyer display only. Fulfil from the authenticated paid-order
+returns `data.status` (`pending`, `paid` or `cancelled`), for a paid session the
+`clientReference` sent with it, and may include optional analytics fields with
+`paid` only; use it for buyer display only. `cancelled` means the payment
+arrived after the goods sold out: the order is cancelled and refunded
+automatically (section 5), and the response carries no analytics, Meta
+conversion data or shop return address. With `cancelled`, `data.charged` is
+`false` when the order was paid with zero, so there is nothing to refund. Fulfil from the authenticated paid-order
 ledger, not from a caller-supplied paid flag or a browser redirect.
 
 ### Back to shop
+
+The hosted cart and standard single-product forms show a "Back to shop" link
+before payment when `?return=` names an address on an allowed origin. Before
+payment it opens that address without adding any checkout result parameters.
 
 When the checkout carried a `returnUrl`, the session-status answer of that paid
 session also holds `returnUrl` and `checkoutRef` (the checkout snapshot id). The
@@ -661,7 +856,8 @@ Each `order` has the shape of an entry in `data.orders` of the order list, in
 its state at the time of the read, not at the time of the change. An order
 changed several times within one page appears once, at its latest cursor.
 Payment, refunds, collection, shipping and issuing or changing the invoice all
-produce a change. The member name and e-mail address, the product title and the
+produce a change, and so does every change of `refundJobStatus` on an order
+cancelled out of stock (`cancelReason: "out_of_stock"`). The member name and e-mail address, the product title and the
 sales link title (`memberName`, `memberEmail`, `productTitle`,
 `salesLinkTitle`) are read at fetch time, and editing them produces no entry.
 `limit` is 1–200 (default 100). `mode` behaves as in the list: `live` or `test`
@@ -724,6 +920,12 @@ the taxonomy exit code, for example `unauthorized` (3), `forbidden` (4),
 the cursor to continue from after the resync and exits with code 30 instead of
 polling again.
 
+Before dispatch, an owner or admin with a staff session can correct delivery
+details using `POST /api/orders/:orderId/delivery-details` or
+`order delivery <orderId>`, provided no active InPost shipment blocks the change. See
+[Correct delivery details](shop.md#correct-delivery-details) for the request,
+audit and error codes. Shop management keys cannot call this route.
+
 For shipping, select live, paid orders whose `fulfilmentStatus` is `to_pack`.
 Packing-list/export tools are also available, but they are not proof of carrier
 purchase. Arrange the physical shipment manually, then record its actual
@@ -761,9 +963,14 @@ return `validation` (HTTP 400) and issue nothing. Each order line in
 only when the goods actually change hands; neither verification nor the buyer's
 QR image alone records collection.
 
-Configured ShipX operations are a separate option. Creating/paying a real ShipX
-shipment is an external financial action requiring operational approval; a token
-or a test fixture is not that approval. Manual fulfilment needs no such purchase.
+Configured ShipX operations are a separate option. A workspace keeps two ShipX
+connections, `production` for live orders and `sandbox` for test-mode orders;
+the order's mode picks the connection, and an order whose connection is not
+saved answers `integration_not_configured` naming it (see
+[InPost ShipX](shop.md#inpost-shipx)). Creating/paying a real ShipX shipment for
+a live order is an external financial action requiring operational approval; a
+token or a test fixture is not that approval. Manual fulfilment needs no such
+purchase.
 
 ## 9. What the buyer receives
 
@@ -805,7 +1012,9 @@ or certify a live provider/KSeF submission.
   never in the listed catalogue. Sell it through its sales link (`salesLinkSlug`
   or `salesLinkId`, `/offer/<slug>`); see
   [Sales links](sales-links.md#products-sold-only-through-sales-links).
-- **One cover.** The product exposes `coverUrl`, not a product gallery.
+- **Cover and gallery.** The product exposes one `coverUrl` and an ordered
+  `images` gallery of at most 12 images with alternative text; there are no
+  per-variant galleries beyond each variant product's own fields.
 - **Delivery in Poland.** Shipping is limited to `PL`, with at most five rates.
   Pickup instructions remain seller/storefront content.
 - **Hosted confirmation.** Payment success returns to the workspace confirmation

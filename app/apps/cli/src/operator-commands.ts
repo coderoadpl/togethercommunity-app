@@ -2,14 +2,24 @@ import type { Command } from 'commander';
 import { z } from 'zod';
 
 import type { ApiClient } from '#core/client/index.js';
-import { operatorTenantSlugSchema, provisionTenantInputSchema, type OperatorTenantReadiness, type SecretFingerprints } from '#core/contract/index.js';
+import {
+  createOrganizationInputSchema,
+  operatorTenantSlugSchema,
+  organizationLimitsSchema,
+  provisionTenantInputSchema,
+  type OperatorTenantReadiness,
+  type SecretFingerprints,
+} from '#core/contract/index.js';
 import { err, internal, validation, type AppError, type Result } from '#core/domain/index.js';
 import { secureApiBaseUrl } from '#core/domain/network.js';
 
 import { emit } from './output.js';
 
 type OperatorCliContext = {
-  api: Pick<ApiClient, 'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'getSecretFingerprints'>;
+  api: Pick<
+    ApiClient,
+    'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'getSecretFingerprints' | 'operatorCreateOrganization' | 'operatorSetOrganizationLimits'
+  >;
   apiUrl: string;
   json: boolean;
 };
@@ -17,6 +27,11 @@ type OperatorCliContext = {
 const provisionOptionsSchema = z.object({
   slug: z.string(), name: z.string(), ownerEmail: z.string(), language: z.enum(['en', 'pl']).optional(),
 });
+
+const organizationCreateOptionsSchema = z.object({
+  slug: z.string(), name: z.string(), ownerEmail: z.string(), maxWorkspaces: z.coerce.number().optional(),
+});
+const organizationLimitsOptionsSchema = z.object({ maxWorkspaces: z.coerce.number() });
 
 const checklist = (readiness: OperatorTenantReadiness): string => [
   `tenantExists=${readiness.tenantExists}`,
@@ -41,8 +56,8 @@ export const registerOperatorCommands = (
   const operator = program.command('operator').description('Instance operator commands');
   const tenant = operator.command('tenant').description('Operator workspace provisioning and readiness');
   const withSecretFrom = (envName: 'OPERATOR_SECRET' | 'SECRET_FINGERPRINT_READ_SECRET') => (
-    action: (ctx: OperatorCliContext, secret: string, raw: unknown) => Promise<void>,
-  ) => async (raw: unknown) => {
+    action: (ctx: OperatorCliContext, secret: string, ...args: unknown[]) => Promise<void>,
+  ) => async (...args: unknown[]) => {
     const ctx = context();
     if (!ctx.ok) { emit(ctx, program.opts()['json'] === true, () => ''); return; }
     if (secureApiBaseUrl(ctx.value.apiUrl) === null) {
@@ -55,7 +70,7 @@ export const registerOperatorCommands = (
       return;
     }
     try {
-      await action(ctx.value, secret, raw);
+      await action(ctx.value, secret, ...args);
     } catch {
       emit(err(internal('Operator request failed')), ctx.value.json, () => '');
     }
@@ -97,4 +112,39 @@ export const registerOperatorCommands = (
     .command('fingerprints')
     .description('Print the HMAC fingerprint of every server secret, never a value; reads SECRET_FINGERPRINT_READ_SECRET, not OPERATOR_SECRET')
     .action(fingerprints);
+
+  const createOrganization = withOperatorSecret(async (ctx, secret, raw) => {
+    const options = organizationCreateOptionsSchema.safeParse(raw);
+    const parsed = options.success ? createOrganizationInputSchema.safeParse({
+      slug: options.data.slug, name: options.data.name, ownerEmail: options.data.ownerEmail,
+      ...(options.data.maxWorkspaces === undefined ? {} : { maxWorkspaces: options.data.maxWorkspaces }),
+    }) : options;
+    if (!parsed.success) {
+      emit(err(validation('Invalid organization payload')), ctx.json, () => '');
+      return;
+    }
+    emit(await ctx.api.operatorCreateOrganization(parsed.data, secret), ctx.json, (value) =>
+      `${value.organization.slug}: created=${value.created}\nid=${value.organization.id}\nmaxWorkspaces=${value.organization.maxWorkspaces}`);
+  });
+  const setOrganizationLimits = withOperatorSecret(async (ctx, secret, organizationId, raw) => {
+    const id = z.string().trim().min(1).safeParse(organizationId);
+    const options = organizationLimitsOptionsSchema.safeParse(raw);
+    const limits = options.success ? organizationLimitsSchema.safeParse(options.data) : options;
+    if (!id.success || !limits.success) {
+      emit(err(validation('Invalid organization limits')), ctx.json, () => '');
+      return;
+    }
+    emit(await ctx.api.operatorSetOrganizationLimits({ organizationId: id.data, ...limits.data }, secret), ctx.json,
+      (value) => `${value.organization.slug}: maxWorkspaces=${value.organization.maxWorkspaces}`);
+  });
+  const org = operator.command('org').description('Operator organization creation and limits');
+  org.command('create').description('Create an organization owned by an existing verified account')
+    .requiredOption('--slug <slug>', 'Organization slug')
+    .requiredOption('--name <name>', 'Organization name')
+    .requiredOption('--owner-email <email>', 'Verified owner email')
+    .option('--max-workspaces <n>', 'Maximum number of workspaces (default 0)')
+    .action(createOrganization);
+  org.command('limits <organizationId>').description('Set the workspace limit of an organization')
+    .requiredOption('--max-workspaces <n>', 'Maximum number of workspaces')
+    .action(setOrganizationLimits);
 };

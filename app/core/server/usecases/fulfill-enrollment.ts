@@ -1,6 +1,7 @@
 import {
   allocatePaidOrderLineGross,
   emailBrandingFrom,
+  emailContactUrl,
   err,
   notFound,
   ok,
@@ -12,6 +13,7 @@ import {
   type GrantSource,
   type Member,
   type Order,
+  type OrderLine,
   type Product,
   type Result,
   type Tenant,
@@ -91,6 +93,18 @@ export const fulfillEnrollment = async (
   return ok({ memberId: completed.value.member.id, grantId: completed.value.grant.grantId, renewed: completed.value.grant.renewed, magicLink, emailsQueued });
 };
 
+const purchasePersonalizations = (lines: readonly OrderLine[]) => {
+  const personalizations = lines.flatMap((line) => line.personalization === undefined ? [] : [{
+    name: line.name, text: line.personalization.text, condition: line.personalization.condition,
+  }]);
+  return personalizations.length === 0 ? {} : { personalizations };
+};
+
+const purchaseProductTypes = (lines: readonly OrderLine[]) => {
+  const productTypes = [...new Set(lines.flatMap((line) => line.productType === 'shipping' ? [] : [line.productType]))];
+  return productTypes.length === 0 ? {} : { productTypes };
+};
+
 export const queueEnrollmentWelcome = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   member: Member,
@@ -143,6 +157,10 @@ export const queueEnrollmentWelcome = async (
         currency: order.currency,
         totalCents: order.amountCents,
         ...(order.shipping == null ? {} : { delivery: orderDeliveryDetails(order.shipping) }),
+        ...purchasePersonalizations(order.lines ?? []),
+        ...purchaseProductTypes(order.lines ?? []),
+        signInPageUrl: new URL('/login', tenantBaseUrl).toString(),
+        contactUrl: emailContactUrl(settings, tenantBaseUrl),
       } }),
       ...(settings === null ? {} : { branding: emailBrandingFrom(settings, tenantBaseUrl) }),
     },

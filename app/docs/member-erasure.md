@@ -57,22 +57,42 @@ follow the same member-erasure selection as live orders.
   orders and from checkout snapshots bound to those orders' checkout sessions;
   copies in Stripe Checkout Session and PaymentIntent metadata are not erased;
 - replaces the delivery name and street lines (`line1`, `line2`) in the
-  member's `orders.shipping` with `deletedMemberDisplay()` and clears the phone
-  number; the delivery option, amounts, parcel locker, postal code, city and
-  country stay with the order, like the billing fields, and the copy collected
-  by Stripe on the Checkout Session is not erased; a stored address that is not
-  an object is replaced by the erased name and street lines, and a missing or
-  null address is left as it is;
+  member's `orders.shipping` with `deletedMemberDisplay()` and removes the
+  delivery phone and staff delivery-correction audit; the delivery option,
+  amounts, parcel locker, postal code, city and country stay with the order,
+  like the billing fields, and the copy collected by Stripe on the Checkout
+  Session is not erased; a stored address that is not an object is replaced by
+  the erased name and street lines, and a missing or null address is left as
+  it is;
+- removes the delivery phone from checkout snapshots bound to the member's
+  orders. For a checkout without an order, it removes the phone if a coupon
+  checkout record links the session to the member's e-mail in the same
+  workspace. Without such a link, the abandoned snapshot is left unchanged;
 - applies the same replacement to the delivery address in the purchase
   confirmation payload (`payload.purchase.delivery.address`) of every
   tenant-scoped `email_outbox` row addressed to the member's e-mail; that
   payload carries no phone number, and a parcel locker delivery stores no
   postal address there; the shipment e-mail payload
   (`payload.shipment.delivery.address`) receives the same replacement;
+- replaces the personalisation `text` and `originalText` with
+  `deletedMemberDisplay()` on the member's order lines, on the lines of checkout
+  snapshots bound to those orders' checkout sessions, and in the purchase
+  confirmation payload (`payload.purchase.personalizations`) of every
+  tenant-scoped `email_outbox` row addressed to the member's e-mail; the seller
+  wording, the condition and its acceptance time stay (see
+  [Personalisation](shop.md#personalisation)); an abandoned checkout snapshot
+  is bound to no order and keeps its text;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased
   recipients is scrubbed before persistence as well;
+- deletes the current tenant's `provider_customer_owners` rows written for the
+  member (`member_id`) or holding the member's Stripe customer identifier from
+  `external_customer_ids`, so that Stripe customer is unowned again and a later
+  subscription adoption follows the normal ownership rules; rows of other
+  tenants stay;
+- deletes the member's auth user's `staff_list_layouts` rows in the current
+  tenant before severing the user id;
 - replaces the member `userId` and e-mail with tombstone values;
 - clears the display name, tags, marketing-consent projection, external
   customer identifiers, legacy identifier, avatar URL, and ban state
@@ -82,13 +102,20 @@ follow the same member-erasure selection as live orders.
 The erasure response reports `deletedTeamInvitations`, the number of pending
 invitations deleted in the current tenant only. Invitations in other tenants
 remain unchanged and are never included in that count. Other memberships,
-staff grants, or pending administrator invitations retain the auth user; the
-transaction deletes the auth user only when none of these links remain.
+staff grants, pending administrator invitations, or organization memberships
+(`organization_members`, owner or admin) retain the auth user; the transaction
+deletes the auth user only when none of these links remain. An organization
+owner or admin who was also a buyer in a workspace therefore keeps the account
+and the organization membership, and keeps the workspace roles derived from the
+organization.
 Erasing a member therefore cannot silently revoke another tenant's pending
 administrator invitation. Migration
 `0147_tenant_admin_invitations.sql` creates the invitation table with an `ON DELETE CASCADE` foreign
 key as a safeguard for auth-user deletion through any other path. Invitation
 rows store pending state only; activation and revocation already remove them.
+Staff list layouts in other workspaces stay until their auth user is deleted,
+which cascades through the `user_id` foreign key in
+`0173_staff_list_layouts.sql`.
 
 The transaction returns the avatar URL it cleared, and `removeMember` then
 deletes the stored `image-assets/<tenantId>/avatar/<id>.webp` object through the
@@ -106,6 +133,23 @@ the `reason` inside a `member_events.payload` and `post_reports.note` keep
 their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
+
+Staff notifications queued in `email_outbox` keep the member's e-mail address
+in their payload after erasure. The scrub above matches rows addressed to the
+member, and these rows are addressed to staff: the support message
+(`payload.memberEmail`) and the staff e-mail about an order cancelled out of
+stock (`payload.buyerEmail`).
+
+Staff refunds (`order_staff_refunds`) are staff records and stay with the order
+after its buyer is erased: the requester's user id and e-mail address belong
+to the staff member, not the buyer, and the reason note is staff-only free text
+that is never sent to the buyer or the payment provider. Like
+`post_reports.note`, the transaction does not rewrite that note, so a note in
+which staff named the buyer keeps that text; the rows go only with the order
+or the workspace (both foreign keys cascade). The pre-rendered buyer refund
+notice and staff refund alerts (`m2m-transactional`, source `staff-refunds`)
+carry the workspace name, the order reference and the amount, and no buyer
+name, address or staff note.
 
 The staff member-detail surface preserves learning, grant, and e-mail history.
 It hides granting and renewal controls for a tombstoned member, while keeping

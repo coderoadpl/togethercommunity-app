@@ -1,3 +1,6 @@
+import type { OrderRefundAlert } from './order-refund-job.js';
+import type { StaffRefundReason } from './order-staff-refund.js';
+
 interface TransactionalEmailMessageContent {
   subject: string;
   html: string;
@@ -25,6 +28,10 @@ export interface TransactionalEmailMessages {
     hints: Record<NotificationFooterKind, string>;
   };
   purchase: {
+    heading: string;
+    paymentReceived: (orderReference: string, tenantName: string) => string;
+    collectInPerson: string;
+    nextSteps: Record<WelcomeSignInProductType, string>;
     orderNumber: string;
     lines: string;
     item: string;
@@ -33,23 +40,32 @@ export interface TransactionalEmailMessages {
     exempt: string;
     total: string;
     notInvoice: string;
-    subject: (orderNumber: string, tenantName: string) => string;
+    invoiceContact: (contact: string) => string;
+    contactLabel: string;
+    signInValidity: string;
+    signInLater: (signInPage: string) => string;
+    signInPageLabel: string;
+    subject: (orderReference: string, tenantName: string) => string;
     verification: string;
+    verificationText: string;
     qrAlt: string;
     delivery: string;
     pickupPoint: string;
+    personalization: string;
+    personalizationCondition: string;
   };
   orderShipped: {
     items: string;
     carrier: string;
     trackingNumber: string;
     trackLabel: string;
-    carriers: Record<'inpost' | 'other', string>;
+    carriers: Record<'inpost', string>;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;
-      orderNumber: string;
-      orderNumberHtml: string;
+      orderReference: string;
+      orderReferenceHtml: string;
+      track: RenderedTextParts;
       items: RenderedTextParts;
       delivery: RenderedTextParts;
       tracking: RenderedTextParts;
@@ -162,6 +178,8 @@ export interface TransactionalEmailMessages {
   };
   subscriptionPaymentFailed: {
     billingPortalLabel: string;
+    contactLabel: string;
+    workspaceLabel: (tenantName: string) => string;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;
@@ -171,6 +189,10 @@ export interface TransactionalEmailMessages {
       accessEndsAtHtml: string;
       billingPortalUrl: string | null;
       portal: string;
+      contactUrl: string | null;
+      contactLink: string | null;
+      workspaceUrl: string | null;
+      workspaceLink: string | null;
     }) => TransactionalEmailMessageContent;
   };
   subscriptionEnded: {
@@ -232,6 +254,95 @@ export interface TransactionalEmailMessages {
       windowEndHtml: string;
       dashboardUrl: string;
       dashboardUrlHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  orderOutOfStockEmail: {
+    render: (input: {
+      tenantName: string;
+      orderId: string;
+      orderIdHtml: string;
+      buyerEmail: string;
+      buyerEmailHtml: string;
+      refund: { amount: string; amountHtml: string } | null;
+      productTitles: string;
+      productTitlesHtml: string;
+      orderUrl: string;
+      orderUrlHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  orderSoldOutRefundEmail: {
+    shopLabel: string;
+    render: (input: BrandedInput & {
+      tenantName: string;
+      tenantNameHtml: string;
+      orderId: string;
+      orderIdHtml: string;
+      orderReference: string;
+      orderReferenceHtml: string;
+      productTitles: string;
+      productTitlesHtml: string;
+      refund: { amount: string; amountHtml: string } | null;
+      shopUrl: string;
+      shopLink: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  orderRefundIssuedEmail: {
+    shopLabel: string;
+    render: (input: BrandedInput & {
+      tenantName: string;
+      tenantNameHtml: string;
+      orderReference: string;
+      orderReferenceHtml: string;
+      amount: string;
+      amountHtml: string;
+      shopUrl: string;
+      shopLink: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  staffRefundAlertEmail: {
+    subjects: Record<OrderRefundAlert, string>;
+    retryingOutcomeUnknownSubject: string;
+    lastErrorLabel: string;
+    openOrder: string;
+    paragraphs: (input: {
+      alert: OrderRefundAlert;
+      amount: string;
+      orderId: string;
+      mayHaveRefunded: boolean;
+      reason: StaffRefundReason | null;
+      restocked: boolean;
+      removedFromPackingList: boolean;
+    }) => string[];
+  };
+  orderRefundAlertEmail: {
+    render: (input: {
+      tenantName: string;
+      alert: OrderRefundAlert;
+      orderId: string;
+      orderIdHtml: string;
+      amount: string;
+      amountHtml: string;
+      error: string;
+      errorHtml: string;
+      orderUrl: string;
+      orderUrlHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  paymentEventRejectedEmail: {
+    noCheckoutSession: string;
+    render: (input: {
+      tenantName: string;
+      reference: string;
+      eventId: string;
+      eventIdHtml: string;
+      checkoutSession: string;
+      checkoutSessionHtml: string;
+      reason: string;
+      reasonHtml: string;
+      firstSeenText: string;
+      firstSeenHtml: string;
+      studioUrl: string;
+      studioUrlHtml: string;
     }) => TransactionalEmailMessageContent;
   };
   stockLowEmail: {

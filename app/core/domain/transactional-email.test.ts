@@ -1,14 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
 import { contrastRatio, deriveLightAccent } from './color.js';
-import { emailOutboxPayloadSchema } from './email-outbox.js';
+import { emailOutboxPayloadSchema, prerenderedTransactionalPayload, renderEmailOutboxPayload } from './email-outbox.js';
 import { marketingConsentConfirmation } from './marketing-email.js';
-import { expectedPurchaseConfirmationPl, expectedPurchaseDeliveryPl, expectedTransactionalEmailPl, orderShippedFixturePl, purchaseDeliveryFixturesPl } from './transactional-email.expected.pl.js';
+import { ORDER_REFUND_ALERTS } from './order-refund-job.js';
+import type { StaffRefundReason } from './order-staff-refund.js';
+import {
+  expectedPurchaseConfirmationPl,
+  expectedPurchaseDeliveryPl,
+  expectedPurchasePersonalizationPl,
+  expectedStaffRefundAlertPl,
+  expectedTransactionalEmailPl,
+  orderShippedFixturePl,
+  purchaseDeliveryFixturesPl,
+} from './transactional-email.expected.pl.js';
 import { transactionalEmailMessagesEn } from './transactional-email.en.js';
 import { transactionalEmailMessagesPl } from './transactional-email.pl.js';
 import {
   directMessage,
   emailBrandingFrom,
+  emailContactUrl,
   emailTransportTest,
   lessonQuestion,
   magicLink,
@@ -19,6 +30,12 @@ import {
   spaceEvent,
   spacePost,
   stockLowEmail,
+  orderOutOfStockEmail,
+  orderRefundAlertEmail,
+  orderRefundIssuedEmail,
+  orderSoldOutRefundEmail,
+  paymentEventRejectedEmail,
+  staffRefundAlertEmail,
   subscriptionEnded,
   orderShipped,
   subscriptionPaymentFailed,
@@ -58,10 +75,34 @@ describe('subscription lifecycle emails', () => {
       ...input,
       billingPortalUrl: 'https://billing.example.com/portal',
     });
-    expect(en.subject).toContain('Payment failed');
+    expect(en.subject).toBe('Payment failed for Course "One" — Acme <Studio>');
     expect(en.html).toContain('https://billing.example.com/portal');
-    expect(en.html).toContain('Your access ends on 17 August 1998.');
-    expect(en.text).toContain('Your access ends on 17 August 1998.');
+    expect(en.html).toContain('Unless the payment goes through, your access ends on 17 August 1998.');
+    expect(en.text).toContain('Unless the payment goes through, your access ends on 17 August 1998.');
+    expect(en.text).not.toContain('settle the payment');
+  });
+
+  it('points to the workspace contact when the payment failure has no billing portal', () => {
+    const contactUrl = 'https://acme.example.com/account';
+    const en = subscriptionPaymentFailed('en', { ...input, billingPortalUrl: null, contactUrl });
+    expect(en.html).toContain('<p>To keep your access, contact Acme &lt;Studio&gt; to settle the payment.</p>');
+    expect(en.html).toContain(`<a href="${contactUrl}">Contact support</a>`);
+    expect(en.text).toContain(`To keep your access, contact Acme <Studio> to settle the payment.\n\nContact support: ${contactUrl}`);
+    expect(en.text).not.toMatch(/retr/i);
+
+    const pl = subscriptionPaymentFailed('pl', { ...input, billingPortalUrl: null, contactUrl });
+    expect(pl.subject.endsWith('” — Acme <Studio>')).toBe(true);
+    expect(pl.html).toContain(`<a href="${contactUrl}">${transactionalEmailMessagesPl.subscriptionPaymentFailed.contactLabel}</a>`);
+
+    const withWorkspace = subscriptionPaymentFailed('en', { ...input, billingPortalUrl: null, contactUrl: null, workspaceUrl: 'https://acme.example.com/' });
+    expect(withWorkspace.html).toContain('<p><a href="https://acme.example.com/">Open Acme &lt;Studio&gt;</a></p>');
+    expect(withWorkspace.text).toContain('settle the payment.\n\nOpen Acme <Studio>: https://acme.example.com/');
+    expect(subscriptionPaymentFailed('pl', { ...input, billingPortalUrl: null, contactUrl: null, workspaceUrl: 'https://acme.example.com/' }).html)
+      .toContain(`<a href="https://acme.example.com/">${transactionalEmailMessagesPl.subscriptionPaymentFailed.workspaceLabel('Acme &lt;Studio&gt;')}</a>`);
+
+    const withoutContact = subscriptionPaymentFailed('en', { ...input, billingPortalUrl: null, contactUrl: null });
+    expect(withoutContact.text).toContain('To keep your access, contact Acme <Studio> to settle the payment.');
+    expect(withoutContact.html).not.toContain('<a ');
   });
 
   it('renders ended subscription copy in both languages with an offer link', () => {
@@ -332,6 +373,8 @@ describe('notification opt-out footer', () => {
       `<a href="${replyInput.url}">Manage notifications</a> (you can mute this thread in the discussion)`,
     );
     expect(en.text).toContain(`Manage notifications (you can mute this thread in the discussion): ${replyInput.url}`);
+    expect(en.subject).toBe('New reply in the “Variables” discussion — Acme Courses');
+    expect(pl.subject.endsWith('„Variables” — Acme Courses')).toBe(true);
   });
 
   it('links space-unfollow management from the space-post mail in both languages', () => {
@@ -347,6 +390,8 @@ describe('notification opt-out footer', () => {
       `<a href="${postInput.url}">Manage notifications</a> (you can unfollow the space there)`,
     );
     expect(en.text).toContain(`Manage notifications (you can unfollow the space there): ${postInput.url}`);
+    expect(en.subject).toBe('New post in “Community” — Acme Courses');
+    expect(pl.subject.endsWith('„Community” — Acme Courses')).toBe(true);
   });
 
   it('renders lesson-question copy and thread management in both languages', () => {
@@ -354,7 +399,7 @@ describe('notification opt-out footer', () => {
     expect(pl).toEqual(expectedTransactionalEmailPl.lessonQuestion);
 
     const en = lessonQuestion('en', replyInput);
-    expect(en.subject).toBe('New question under “Variables”');
+    expect(en.subject).toBe('New question under “Variables” — Acme Courses');
     expect(en.text).toContain('Alex asked a question under “Variables”');
     expect(en.text).toContain('Manage notifications');
   });
@@ -433,6 +478,16 @@ describe('email branding header', () => {
     expect(message.html).toContain('YouTube &amp; more');
     expect(message.html).toContain('https://youtube.com/@academy?a=1&amp;b=2');
     expect(message.text).toContain('YouTube & more: https://youtube.com/@academy?a=1&b=2');
+  });
+});
+
+describe('emailContactUrl', () => {
+  it('prefers the account support form, then the support page, and promises nothing without either', () => {
+    const base = 'https://acme.togethercommunity.app/';
+    expect(emailContactUrl({ supportEmail: 'help@example.com', supportUrl: 'https://help.example.com' }, base)).toBe('https://acme.togethercommunity.app/account?support=open');
+    expect(emailContactUrl({ supportEmail: null, supportUrl: 'https://help.example.com' }, base)).toBe('https://help.example.com');
+    expect(emailContactUrl({ supportEmail: null, supportUrl: null }, base)).toBeNull();
+    expect(emailContactUrl(null, base)).toBeNull();
   });
 });
 
@@ -529,6 +584,30 @@ describe('transactional message catalogue', () => {
       tenantName: 'Acme Courses', productTitle: 'Printed poster', available: 1, threshold: 2,
       oversold: false, studioUrl: 'https://acme.test/panel/products/p1',
     })],
+    ['order-out-of-stock', (language) => orderOutOfStockEmail(language, {
+      tenantName: 'Acme Courses', orderId: 'order-1', buyerEmail: 'buyer@acme.test', amountCents: 4099, currency: 'PLN',
+      productTitles: ['Printed poster'], orderUrl: 'https://acme.test/panel/sales/order-1',
+    })],
+    ['order-refund-alert', (language) => orderRefundAlertEmail(language, {
+      tenantName: 'Acme Courses', alert: 'retrying', orderId: 'order-1', amountCents: 4099, currency: 'PLN',
+      error: 'Stripe is unavailable', orderUrl: 'https://acme.test/panel/sales/order-1',
+    })],
+    ['order-sold-out-refund', (language) => orderSoldOutRefundEmail(language, {
+      tenantName: 'Acme Courses', orderId: 'order-1', amountCents: 4099, currency: 'PLN',
+      productTitles: ['Printed poster'], shopUrl: 'https://acme.test/',
+    })],
+    ['payment-event-rejected', (language) => paymentEventRejectedEmail(language, {
+      tenantName: 'Acme Courses', eventId: 'evt_1', checkoutSessionId: 'cs_1',
+      reasonCode: 'validation', reasonMessage: 'Checkout snapshot not found', firstSeenAt: '1998-08-17T10:00:00.000Z',
+      studioUrl: 'https://acme.test/panel/sales',
+    })],
+    ['order-refund-issued', (language) => orderRefundIssuedEmail(language, {
+      tenantName: 'Acme Courses', orderId: 'order-1', amountCents: 1500, currency: 'PLN', shopUrl: 'https://acme.test/',
+    })],
+    ['staff-refund-alert', (language) => staffRefundAlertEmail(language, {
+      tenantName: 'Acme Courses', alert: 'failed', orderId: 'order-1', amountCents: 1500, currency: 'PLN', mayHaveRefunded: false, reason: null,
+      restocked: false, removedFromPackingList: false, diagnostic: 'Refund declined', orderUrl: 'https://acme.test/panel/sales/order-1',
+    })],
     ['email-transport-test', (language) => emailTransportTest(language, { transport: 'ses' })],
     ['marketing-consent-confirmation', (language) => marketingConsentConfirmation({
       language, wording: 'News and offers', confirmationUrl: 'https://acme.test/confirm',
@@ -573,6 +652,40 @@ describe('transactional message catalogue', () => {
   });
 });
 
+describe('payment event rejected email', () => {
+  const input = {
+    tenantName: 'Acme',
+    eventId: 'evt_<1>',
+    checkoutSessionId: 'cs_1',
+    reasonCode: 'validation' as const,
+    reasonMessage: 'Checkout snapshot <not> found',
+    firstSeenAt: '1998-08-17T10:00:00.000Z',
+    studioUrl: 'https://acme.example.com/panel/sales',
+  };
+
+  it('renders the alert in Polish', () => {
+    expect(paymentEventRejectedEmail('pl', input)).toEqual(expectedTransactionalEmailPl.paymentEventRejectedEmail);
+  });
+
+  it('tells the owner the payment succeeded, Stripe retries for three days, not to refund, and the reason', () => {
+    const message = paymentEventRejectedEmail('en', input);
+    expect(message.subject).toBe('[Acme] Payment received but no order recorded: cs_1');
+    expect(message.text).toContain('paid at Stripe, but no order was recorded');
+    expect(message.text).toContain('Stripe retries the delivery automatically for up to three days');
+    expect(message.text).toContain('Do not refund the payment or ask the buyer to pay again before support has checked it.');
+    expect(message.text).toContain('Reason: validation: Checkout snapshot <not> found');
+    expect(message.html).toContain('Reason: validation: Checkout snapshot &lt;not&gt; found');
+    expect(message.html).toContain('Stripe event: evt_&lt;1&gt;');
+    expect(message.html).toContain('href="https://acme.example.com/panel/sales"');
+  });
+
+  it('names the event when the delivery carried no checkout session', () => {
+    const message = paymentEventRejectedEmail('en', { ...input, checkoutSessionId: null });
+    expect(message.subject).toBe('[Acme] Payment received but no order recorded: evt_<1>');
+    expect(message.text).toContain('Checkout session: none');
+  });
+});
+
 describe('orderShipped', () => {
   const addressDelivery = {
     tenantName: 'Acme Courses',
@@ -592,12 +705,14 @@ describe('orderShipped', () => {
 
   it('renders the postal address, escapes item names and omits the link for other carriers', () => {
     const message = orderShipped('en', addressDelivery);
-    expect(message.subject).toBe('Your order order-42 has been shipped — Acme Courses');
+    expect(message.subject).toBe('Order shipped — Acme Courses (#ORDER-42)');
+    expect(message.html).toContain('<p>Your order #ORDER-42 from Acme Courses has been shipped.</p><p>Shipped items</p>');
     expect(message.html).toContain('<li>Printed &lt;stand&gt;</li>');
-    expect(message.html).toContain('<p><strong>Delivery</strong>: Courier<br>Jane Buyer<br>Garden Street 5<br>00-950 Warsaw<br>PL</p>');
-    expect(message.html).toContain('<p><strong>Carrier</strong>: Other carrier<br>Tracking number: RR123456789PL</p>');
+    expect(message.html).toContain('<p><strong>Delivery</strong>: Courier<br>Jane Buyer<br>Garden Street 5<br>00-950 Warsaw<br>Poland</p>');
+    expect(message.html).toContain('<p>Order number: order-42<br>Tracking number: RR123456789PL</p>');
+    expect(message.html).not.toContain('Carrier');
     expect(message.html).not.toContain('<a ');
-    expect(message.text).toContain('Carrier: Other carrier\nTracking number: RR123456789PL');
+    expect(message.text).toContain('Order number: order-42\nTracking number: RR123456789PL');
   });
 
   it('adds the workspace branding and social links', () => {
@@ -642,6 +757,336 @@ describe('stock low email', () => {
   });
 });
 
+describe('order out of stock email', () => {
+  const input = {
+    tenantName: 'Acme', orderId: 'order-<1>', buyerEmail: 'buyer@example.com', amountCents: 4099, currency: 'PLN',
+    productTitles: ['Printed <poster>', 'Mug'], orderUrl: 'https://acme.example.com/panel/sales/order-1',
+  };
+
+  it('tells staff the order was cancelled with the refunded amount, the short products and the order link', () => {
+    const message = orderOutOfStockEmail('en', input);
+    expect(message.subject).toBe('[Acme] Order cancelled, out of stock: order-<1>');
+    expect(message.text).toBe('A paid order arrived after its goods sold out, so it was cancelled. Nothing was taken from stock and a full refund of PLN\u00a040.99 is in progress.\nOrder: order-<1>\nBuyer: buyer@example.com\nOut of stock: Printed <poster>, Mug\nhttps://acme.example.com/panel/sales/order-1');
+    expect(message.html).toContain('Out of stock: Printed &lt;poster&gt;, Mug');
+    expect(message.html).toContain('href="https://acme.example.com/panel/sales/order-1"');
+  });
+
+  it('renders the Polish alert with a Polish amount', () => {
+    expect(orderOutOfStockEmail('pl', input)).toEqual(expectedTransactionalEmailPl.orderOutOfStockEmail);
+  });
+
+  it('promises no refund for an order cancelled with nothing charged, in English and Polish', () => {
+    const en = orderOutOfStockEmail('en', { ...input, amountCents: 0 });
+    expect(en.text).toBe('An order arrived after its goods sold out, so it was cancelled. Nothing was taken from stock, and nothing was charged, so there is nothing to refund.\nOrder: order-<1>\nBuyer: buyer@example.com\nOut of stock: Printed <poster>, Mug\nhttps://acme.example.com/panel/sales/order-1');
+    expect(en.html).toContain('<p>An order arrived after its goods sold out, so it was cancelled. Nothing was taken from stock, and nothing was charged, so there is nothing to refund.</p>');
+    expect(orderOutOfStockEmail('pl', { ...input, amountCents: 0 })).toEqual(expectedTransactionalEmailPl.orderOutOfStockNothingChargedEmail);
+  });
+});
+
+describe('order refund alert email', () => {
+  const input = {
+    tenantName: 'Acme', orderId: 'order-<1>', amountCents: 4099, currency: 'PLN',
+    error: 'The provided key does not have the required <permissions>', orderUrl: 'https://acme.example.com/panel/sales/order-1',
+  };
+
+  it('tells staff to add the missing permission so the next hourly attempt pays the refund and escapes the provider error', () => {
+    const message = orderRefundAlertEmail('en', { ...input, alert: 'blocked_permission' });
+    expect(message.subject).toBe('[Acme] Automatic refund blocked by a missing Stripe permission: order-<1>');
+    expect(message.text).toContain('lacks the Charges and Refunds (write) permission. Add the permission to the key in the Stripe Dashboard; waiting refunds are then paid by the next hourly attempt.');
+    expect(message.text).toContain('PLN\u00a040.99');
+    expect(message.html).toContain('Last error: The provided key does not have the required &lt;permissions&gt;');
+    expect(message.html).toContain('href="https://acme.example.com/panel/sales/order-1"');
+  });
+
+  it('tells staff to refund by hand once the permission is still missing after 72 hours, and words both permission alerts in Polish', () => {
+    const en = orderRefundAlertEmail('en', { ...input, alert: 'blocked_permission_failed' });
+    expect(en.subject).toBe('[Acme] Automatic refund still blocked after 72 hours, refund by hand: order-<1>');
+    expect(en.text).toContain('after 72 hours of hourly attempts and is no longer retried. Refund the payment by hand in the Stripe Dashboard.');
+    expect(orderRefundAlertEmail('pl', { ...input, alert: 'blocked_permission_failed' })).toEqual(expectedTransactionalEmailPl.orderRefundBlockedFailedAlertEmail);
+    expect(orderRefundAlertEmail('pl', { ...input, alert: 'blocked_permission' })).toEqual(expectedTransactionalEmailPl.orderRefundBlockedAlertEmail);
+  });
+
+  it('tells staff to check a refund Stripe never confirmed and to return the money another way if it failed, in English and Polish', () => {
+    const unconfirmed = { ...input, alert: 'unconfirmed' as const, error: 'Refund still pending at the last scheduled status check' };
+    const en = orderRefundAlertEmail('en', unconfirmed);
+    expect(en.subject).toBe('[Acme] Refund not confirmed by Stripe, check it by hand: order-<1>');
+    expect(en.text).toBe('Stripe has not confirmed the refund of PLN\u00a040.99 for cancelled order order-<1>, and the refund is no longer checked automatically. Check it in the Stripe Dashboard; if it failed or was canceled, return the money to the buyer another way.\nLast error: Refund still pending at the last scheduled status check\nhttps://acme.example.com/panel/sales/order-1');
+    expect(en.html).toContain('cancelled order order-&lt;1&gt;, and the refund is no longer checked automatically.');
+    expect(orderRefundAlertEmail('pl', unconfirmed)).toEqual(expectedTransactionalEmailPl.orderRefundUnconfirmedAlertEmail);
+  });
+
+  it('gives every alert its own subject', () => {
+    const subjects = ORDER_REFUND_ALERTS.map((alert) => orderRefundAlertEmail('en', { ...input, alert }).subject);
+    expect(new Set(subjects).size).toBe(ORDER_REFUND_ALERTS.length);
+  });
+
+  it('renders the Polish alert with a Polish amount', () => {
+    expect(orderRefundAlertEmail('pl', { ...input, alert: 'failed' })).toEqual(expectedTransactionalEmailPl.orderRefundAlertEmail);
+  });
+});
+
+describe('order refund issued email', () => {
+  const input = { tenantName: 'Acme <Shop>', orderId: 'order-<1>', amountCents: 1500, currency: 'PLN', shopUrl: 'https://acme.example.com/' };
+
+  it('names the amount, the short order reference and the usual arrival time without a promised date', () => {
+    const message = orderRefundIssuedEmail('en', input);
+    expect(message.subject).toBe('Refund of PLN\u00a015.00 on its way — Acme <Shop> (#ORDER-<1)');
+    expect(message.text).toBe([
+      'Hello!',
+      '',
+      'A refund of PLN\u00a015.00 for order #ORDER-<1 on Acme <Shop> has been issued to the payment method you used. You do not need to do anything.',
+      '',
+      'When the money comes back:',
+      '- Card: a refund made soon after the payment usually shows as a reversal, so the charge disappears from your statement; otherwise it usually appears as a separate credit after about 5–10 business days, depending on your bank.',
+      '- Other payment methods: the time usually depends on the payment method and your bank.',
+      '',
+      'Visit the shop: https://acme.example.com/',
+    ].join('\n'));
+    expect(message.html).toContain('order #ORDER-&lt;1 on Acme &lt;Shop&gt;');
+    expect(message.html).toContain('<a href="https://acme.example.com/">Visit the shop</a>');
+    expect(message.text).not.toContain('order-<1>');
+  });
+
+  it('renders the Polish message with a Polish amount', () => {
+    expect(orderRefundIssuedEmail('pl', input)).toEqual(expectedTransactionalEmailPl.orderRefundIssuedEmail);
+  });
+
+  it('is stored rendered, in the shape every release renders, and never under a kind of its own', () => {
+    const message = orderRefundIssuedEmail('pl', input);
+    const payload = prerenderedTransactionalPayload(message);
+    expect(payload).toStrictEqual({ kind: 'm2m-transactional', ...message });
+    expect(renderEmailOutboxPayload(payload)).toMatchObject({ success: true, data: message });
+    expect(emailOutboxPayloadSchema.safeParse({ kind: 'order-refund-issued', language: 'pl', ...input }).success).toBe(false);
+  });
+
+  it.each([
+    ['en', 'JP¥1,200'],
+    ['pl', '1200\u00a0JPY'],
+  ] as const)('names a zero-decimal amount in its own minor units in the %s notice', (language, amount) => {
+    const message = orderRefundIssuedEmail(language, { ...input, amountCents: 1200, currency: 'JPY' });
+    expect(message.subject).toContain(amount);
+    expect(message.text).toContain(amount);
+  });
+
+  it('shortens a subject longer than a stored message may carry', () => {
+    const payload = prerenderedTransactionalPayload({ subject: 'x'.repeat(250), html: '<p>x</p>', text: 'x' });
+    expect(payload.kind === 'm2m-transactional' ? payload.subject : '').toBe(`${'x'.repeat(199)}…`);
+  });
+});
+
+describe('staff refund alert email', () => {
+  const input = {
+    tenantName: 'Acme', alert: 'failed' as const, orderId: 'order-<1>', amountCents: 4099, currency: 'PLN', mayHaveRefunded: false, reason: null,
+    restocked: true, removedFromPackingList: true, diagnostic: 'Stripe rejected the refund: <declined>', orderUrl: 'https://acme.example.com/panel/sales/order-1',
+  };
+
+  it('says a staff refund failed, that nothing was refunded, which stock and packing changes stay and what the provider said', () => {
+    const message = staffRefundAlertEmail('en', input);
+    expect(message.subject).toBe('[Acme] Staff refund failed, nothing refunded: order-<1>');
+    expect(message.text).toBe([
+      'A staff member asked to refund PLN\u00a040.99 of order order-<1>.',
+      'The refund failed and is no longer retried. Nothing was refunded by this request. Refund PLN\u00a040.99 again from the order page by entering that amount as a partial refund, not the whole remainder, or refund at most PLN\u00a040.99 by hand in the Stripe Dashboard.',
+      'The goods returned to stock and the order taken off the packing list with this refund stay that way. To send the order after all, put it back on the packing list from its page.',
+      'Last error: Stripe rejected the refund: <declined>',
+      'https://acme.example.com/panel/sales/order-1',
+    ].join('\n'));
+    expect(message.html).toContain('<p>A staff member asked to refund PLN\u00a040.99 of order order-&lt;1&gt;.</p>');
+    expect(message.html).toContain('<p>Last error: Stripe rejected the refund: &lt;declined&gt;</p>');
+    expect(message.html).toContain('<a href="https://acme.example.com/panel/sales/order-1">Open the order</a>');
+    expect(message.text).not.toContain('cancelled');
+  });
+
+  it('renders the Polish alerts in Polish, with the provider diagnostic as it came', () => {
+    expect(staffRefundAlertEmail('pl', input)).toEqual(expectedTransactionalEmailPl.staffRefundFailedAlertEmail);
+    expect(staffRefundAlertEmail('pl', { ...input, alert: 'failed_after_submission', restocked: false })).toEqual(expectedTransactionalEmailPl.staffRefundFailedAfterSubmissionAlertEmail);
+  });
+
+  it('tells staff to check access only when a refund failed after it was issued', () => {
+    const access = 'Check the member\'s access on the member page and restore it only if it was revoked and should be restored';
+    for (const alert of ORDER_REFUND_ALERTS) {
+      expect(staffRefundAlertEmail('en', { ...input, alert }).text.includes(access)).toBe(alert === 'failed_after_submission');
+    }
+  });
+
+  it('names the stock and packing changes that stay only for a refund that is no longer tried', () => {
+    const kept = 'stay that way';
+    for (const alert of ORDER_REFUND_ALERTS) {
+      expect(staffRefundAlertEmail('en', { ...input, alert }).text.includes(kept)).toBe(alert !== 'retrying' && alert !== 'blocked_permission');
+    }
+    expect(staffRefundAlertEmail('en', { ...input, removedFromPackingList: false }).text).toContain('The goods returned to stock with this refund stay in stock.');
+    expect(staffRefundAlertEmail('en', { ...input, restocked: false }).text).toContain('The order taken off the packing list with this refund stays off it.');
+    expect(staffRefundAlertEmail('en', { ...input, restocked: false, removedFromPackingList: false }).text).not.toContain('packing list');
+  });
+
+  it.each([
+    ['en', false, 'Staff refund not issued yet, retrying',
+      'The refund has not reached Stripe yet, so nothing has been refunded yet. It is retried automatically for 7 days; you get another message if it still fails.'],
+    ['en', true, 'Staff refund outcome not known yet, retrying',
+      'Stripe may already have received this refund request, but its answer was lost. The same request is repeated automatically for 7 days, so the order is never refunded twice; you get another message if it still fails.'],
+    ['pl', false, expectedStaffRefundAlertPl.retryingSubject, expectedStaffRefundAlertPl.retrying],
+    ['pl', true, expectedStaffRefundAlertPl.retryingOutcomeUnknownSubject, expectedStaffRefundAlertPl.retryingOutcomeUnknown],
+  ] as const)('words the %s retry alert by whether the request may have reached Stripe (%s), never saying it has not when it may have', (language, mayHaveRefunded, subject, state) => {
+    const message = staffRefundAlertEmail(language, { ...input, alert: 'retrying', mayHaveRefunded, diagnostic: '' });
+    expect(message.subject).toBe(`[Acme] ${subject}: order-<1>`);
+    expect(message.text.split('\n')[1]).toBe(state);
+    if (mayHaveRefunded) expect(message.text).not.toContain(language === 'en' ? 'has not reached Stripe' : expectedStaffRefundAlertPl.retrying.split(',')[0]);
+  });
+
+  const englishCheck = 'Check this refund of PLN\u00a040.99 in the Stripe Dashboard. If it is Succeeded, nothing more is needed. If it is Pending, do not refund it again: it is no longer checked automatically, so follow it there until it is Succeeded or Failed. If it is Requires action, complete it there. If it is Failed or Canceled, or not listed, refund there only the unpaid part of the PLN\u00a040.99 requested here, and never more than Stripe shows as left to refund on the payment; the order is updated once Stripe reports the refund.';
+
+  const unconfirmedRows: ReadonlyArray<readonly [string, StaffRefundReason, string, string]> = [
+    ['en', 'create_outcome_unknown', 'A request for this refund may have reached Stripe, but the payment\'s refunds could not be read before the automatic retries ended, so it is not known whether it was paid.', englishCheck],
+    ['en', 'awaiting_provider', 'Stripe still had this refund in progress at the last automatic check, and it is no longer checked automatically, so it is not known whether it was paid.', englishCheck],
+    ['en', 'refunded_outside', 'The payment shows a full refund made outside the platform that the workspace\'s Stripe key could not confirm, so it is not known whether this refund was paid.', englishCheck],
+    ['en', 'not_confirmed', 'Stripe has not confirmed the refund, and it is no longer checked automatically, so it is not known whether it was paid.', englishCheck],
+    ...(['create_outcome_unknown', 'awaiting_provider', 'refunded_outside', 'not_confirmed'] as const)
+      .map((reason) => ['pl', reason, expectedStaffRefundAlertPl.unconfirmedBecause[reason], expectedStaffRefundAlertPl.checkInDashboard(expectedStaffRefundAlertPl.paidAmount)] as const),
+  ];
+
+  it.each(unconfirmedRows)('tells staff in the %s unconfirmed alert (%s) what to do for each status the dashboard may show', (language, reason, because, check) => {
+    const text = staffRefundAlertEmail(language, { ...input, alert: 'unconfirmed', reason, mayHaveRefunded: reason === 'create_outcome_unknown', diagnostic: '' }).text;
+    expect(text.split('\n')[1]).toBe(`${because} ${check}`);
+    expect(text).not.toContain('refund the order again from its page');
+  });
+
+  it.each([
+    ['en', [
+      'If it is Succeeded, nothing more is needed.', 'If it is Pending, do not refund it again', 'If it is Requires action, complete it there.',
+      'If it is Failed or Canceled, or not listed, refund there only the unpaid part of the',
+    ], ['listed there, nothing more', 'Succeeded or Pending, nothing more']],
+    ['pl', expectedStaffRefundAlertPl.dashboardSteps, [expectedStaffRefundAlertPl.listedMeansDone, expectedStaffRefundAlertPl.pendingMeansDone]],
+  ] as const)('never treats a refund merely listed or still pending in the dashboard as paid in the %s guidance', (language, steps, treatedAsDone) => {
+    const text = staffRefundAlertEmail(language, { ...input, alert: 'unconfirmed', reason: 'awaiting_provider', diagnostic: '' }).text;
+    for (const step of steps) expect(text).toContain(step);
+    for (const done of treatedAsDone) expect(text).not.toContain(done);
+  });
+
+  it.each([
+    ['en', 'refund there only the unpaid part of the PLN\u00a010.00 requested here, and never more than Stripe shows as left to refund on the payment',
+      'Refund PLN\u00a010.00 again from the order page by entering that amount as a partial refund, not the whole remainder'],
+    ['pl', expectedStaffRefundAlertPl.partialCap, expectedStaffRefundAlertPl.partialFailedAfterSubmission],
+  ] as const)('bounds any replacement of a partial refund by the amount requested in the %s alerts, never the whole remainder', (language, cap, refundAgain) => {
+    const partial = { ...input, amountCents: 1000, diagnostic: '' };
+    for (const reason of ['create_outcome_unknown', 'awaiting_provider', 'refunded_outside', 'not_confirmed'] as const) {
+      expect(staffRefundAlertEmail(language, { ...partial, alert: 'unconfirmed', reason }).text).toContain(cap);
+    }
+    expect(staffRefundAlertEmail(language, { ...partial, alert: 'failed_after_submission', reason: 'failed_after_order_refunded' }).text).toContain(cap);
+    expect(staffRefundAlertEmail(language, { ...partial, alert: 'failed_after_submission', reason: 'failed_after_submission' }).text).toContain(refundAgain);
+  });
+
+  it.each([
+    ['en', 'Refund PLN\u00a010.00 again from the order page by entering that amount as a partial refund, not the whole remainder, or refund at most PLN\u00a010.00 by hand in the Stripe Dashboard.',
+      'Refund the order again'],
+    ['pl', expectedStaffRefundAlertPl.partialByHand, expectedStaffRefundAlertPl.refundOrderAgain],
+  ] as const)('bounds the replacement of a partial refund that was never issued by the amount requested in the %s alerts, never the whole remainder', (language, refundAgain, unbounded) => {
+    for (const alert of ['failed', 'blocked_permission_failed'] as const) {
+      const text = staffRefundAlertEmail(language, { ...input, alert, amountCents: 1000, reason: null, diagnostic: '' }).text;
+      expect(text).toContain(refundAgain);
+      expect(text).not.toContain(unbounded);
+    }
+  });
+
+  it.each([
+    ['en', 'If Stripe reported the refund before it failed, a full refund may have ended the access the order gave, and that is not undone automatically. Check the member\'s access on the member page and restore it only if it was revoked and should be restored: a partial refund never ends access, and another purchase may have kept it.',
+      'grant it again'],
+    ['pl', expectedStaffRefundAlertPl.access, expectedStaffRefundAlertPl.grantAgain],
+  ] as const)('tells staff in the %s alert of a partial refund that failed after it was issued to restore access only if it was revoked', (language, access, grantAgain) => {
+    const paragraphs = staffRefundAlertEmail(language, { ...input, alert: 'failed_after_submission', reason: 'failed_after_submission', amountCents: 1000, restocked: false, removedFromPackingList: false, diagnostic: '' }).text.split('\n');
+    expect(paragraphs.at(-2)).toBe(access);
+    expect(paragraphs.join('\n')).not.toContain(grantAgain);
+  });
+
+  it.each([
+    ['en', 'The order is already marked refunded, so it cannot be refunded again from its page. Check this refund of PLN\u00a040.99 in the Stripe Dashboard.', 'again from the order page by entering that amount as a partial refund, not the whole remainder'],
+    ['pl', `${expectedStaffRefundAlertPl.failedAfterOrderRefunded} ${expectedStaffRefundAlertPl.checkInDashboard(expectedStaffRefundAlertPl.paidAmount)}`, expectedStaffRefundAlertPl.refundAgainFromPage],
+  ] as const)('tells staff in the %s alert to refund in the dashboard a refund that failed after the order was marked refunded, never from the order page', (language, guidance, refundAgain) => {
+    const text = staffRefundAlertEmail(language, { ...input, alert: 'failed_after_submission', reason: 'failed_after_order_refunded', diagnostic: '' }).text;
+    expect(text).toContain(guidance);
+    expect(text).not.toContain(refundAgain);
+    expect(staffRefundAlertEmail(language, { ...input, alert: 'failed_after_submission', reason: 'failed_after_submission', diagnostic: '' }).text).toContain(refundAgain);
+  });
+
+  it('gives every alert its own staff refund subject in both languages', () => {
+    for (const language of ['en', 'pl']) {
+      const subjects = ORDER_REFUND_ALERTS.map((alert) => staffRefundAlertEmail(language, { ...input, alert }).subject);
+      expect(new Set(subjects).size).toBe(ORDER_REFUND_ALERTS.length);
+    }
+    expect(ORDER_REFUND_ALERTS.map((alert) => staffRefundAlertEmail('en', { ...input, alert }).subject).every((subject) => subject.includes('Staff refund'))).toBe(true);
+  });
+
+  it.each([
+    ['en', 'JP¥1,200'],
+    ['pl', '1200\u00a0JPY'],
+  ] as const)('names a zero-decimal amount in its own minor units in the %s alert', (language, amount) => {
+    expect(staffRefundAlertEmail(language, { ...input, amountCents: 1200, currency: 'JPY' }).text).toContain(amount);
+  });
+
+  it('leaves out the last error line when there is no diagnostic', () => {
+    const message = staffRefundAlertEmail('en', { ...input, diagnostic: '' });
+    expect(message.text).not.toContain('Last error');
+    expect(message.html).not.toContain('Last error');
+  });
+});
+
+describe('order sold out refund email', () => {
+  const input = {
+    tenantName: 'Acme <Shop>', orderId: 'order-<1>', amountCents: 4099, currency: 'PLN',
+    productTitles: ['Printed <poster>', 'Mug'], shopUrl: 'https://acme.example.com/',
+  };
+
+  it('tells the buyer the order was cancelled because it sold out and gives the refund timing by payment method', () => {
+    const message = orderSoldOutRefundEmail('en', input);
+    expect(message.subject).toBe('Order cancelled, full refund on its way — Acme <Shop> (#ORDER-<1)');
+    expect(message.text).toBe([
+      'Hello!',
+      '',
+      'Your payment for order #ORDER-<1 on Acme <Shop> arrived after the goods had sold out, so the whole order was cancelled and nothing will be sent.',
+      '',
+      'Order number: order-<1>',
+      'Sold out: Printed <poster>, Mug',
+      '',
+      'A full refund of PLN\u00a040.99 to the payment method you used has been started automatically. You do not need to do anything.',
+      '',
+      'When the money comes back:',
+      '- Card: a refund made soon after the payment usually shows as a reversal, so the charge disappears from your statement; otherwise it appears as a separate credit after about 5–10 business days.',
+      '- BLIK: the refund takes about 120 minutes.',
+      '- Przelewy24: the refund arrives as a separate transfer within 3 business days.',
+      '- Other payment methods: the time depends on the payment provider.',
+      '',
+      'We are sorry for the trouble.',
+      '',
+      'Visit the shop: https://acme.example.com/',
+    ].join('\n'));
+    expect(message.html).toContain('order #ORDER-&lt;1 on Acme &lt;Shop&gt;');
+    expect(message.html).toContain('<p>Order number: order-&lt;1&gt;<br>Sold out:');
+    expect(message.html).toContain('Sold out: Printed &lt;poster&gt;, Mug');
+    expect(message.html).toContain('<li>BLIK: the refund takes about 120 minutes.</li>');
+    expect(message.html).toContain('<a href="https://acme.example.com/">Visit the shop</a>');
+  });
+
+  it('says nothing was charged instead of promising a refund for an order paid with zero', () => {
+    const message = orderSoldOutRefundEmail('en', { ...input, amountCents: 0 });
+    expect(message.subject).toBe('Order cancelled, nothing charged — Acme <Shop> (#ORDER-<1)');
+    expect(message.text).toContain('You were not charged, so there is nothing to refund.');
+    expect(message.text).not.toContain('BLIK');
+  });
+
+  it('renders the Polish message with a Polish amount', () => {
+    expect(orderSoldOutRefundEmail('pl', input)).toEqual(expectedTransactionalEmailPl.orderSoldOutRefundEmail);
+  });
+
+  it('round-trips through the outbox payload and renders the branded header', () => {
+    const payload = emailOutboxPayloadSchema.parse({
+      kind: 'order-sold-out-refund', language: 'pl', ...input,
+      branding: { logoUrl: 'https://acme.example.com/logo.png', accentColor: null },
+    });
+    expect(payload.kind).toBe('order-sold-out-refund');
+    const rendered = renderEmailOutboxPayload(payload);
+    expect(rendered).toMatchObject({ success: true, data: { subject: expectedTransactionalEmailPl.orderSoldOutRefundEmail?.subject } });
+    expect(rendered.success && rendered.data.html).toContain('https://acme.example.com/logo.png');
+  });
+});
+
 describe('verifyEmail', () => {
   it('renders both languages with the confirmation link', () => {
     expect(verifyEmail('pl', { actionUrl: 'https://acme.test/verify' })).toMatchObject({
@@ -669,7 +1114,7 @@ describe('spaceEvent', () => {
 
   it('names the space in the subject in both languages', () => {
     expect(spaceEvent('pl', input)).toEqual(expectedTransactionalEmailPl.spaceEvent);
-    expect(spaceEvent('en', input).subject).toBe('New event in “Announcements”');
+    expect(spaceEvent('en', input).subject).toBe('New event in “Announcements” — Acme Courses');
   });
 });
 
@@ -683,7 +1128,7 @@ describe('directMessage', () => {
 
   it('names the sender in the subject in both languages', () => {
     expect(directMessage('pl', input)).toEqual(expectedTransactionalEmailPl.directMessage);
-    expect(directMessage('en', input).subject).toBe('New message from Alex');
+    expect(directMessage('en', input).subject).toBe('New message from Alex — Acme Courses');
   });
 });
 
@@ -697,14 +1142,15 @@ it.each(['en', 'pl'])('includes escaped purchase lines, an order number and an u
   expect(message.html).toContain('order-42');
   expect(message.html).toContain('<li>Printed &lt;material&gt;</li><li>Digital companion</li>');
   const expected = language === 'pl' ? transactionalEmailMessagesPl.purchase : {
-    verification: 'Order verification code for the seller',
+    verification: 'QR code for the seller: show it if the seller asks you to confirm the order.',
+    verificationText: 'If the seller asks you to confirm the order, show the QR code from the HTML version of this e-mail.',
     qrAlt: 'Order QR code',
   };
   expect(message.html).toContain(`<p>${expected.verification}</p><img src="${qrImageUrl}" alt="${expected.qrAlt}" width="256" height="256" />`);
   expect(message.html).not.toContain(`<a href="${verificationUrl}">`);
   expect(message.html).not.toMatch(/<a\b[^>]*href="[^"]*\/panel\/orders\/verify\//);
   expect(message.text).toContain('- Printed <material>\n- Digital companion');
-  expect(message.text.split('\n')).toContain(expected.verification);
+  expect(message.text.split('\n')).toContain(expected.verificationText);
   expect(message.text).not.toContain(verificationUrl);
   expect(message.text).toContain(language === 'en' ? 'Order number' : transactionalEmailMessagesPl.purchase.orderNumber);
 });
@@ -722,12 +1168,15 @@ it.each(['en', 'pl'])('places the purchase block before the social footer in %s'
   expect(message.html.indexOf(qrImageUrl)).toBeLessThan(message.html.indexOf(socialUrl));
   expect(message.html.match(/Community profile/g)).toHaveLength(1);
   const labels = (language === 'pl' ? transactionalEmailMessagesPl : transactionalEmailMessagesEn).purchase;
-  expect(message.text).toContain(`${labels.verification}\n\nCommunity profile: ${socialUrl}`);
+  expect(message.text).toContain(`${labels.verificationText}\n\nCommunity profile: ${socialUrl}`);
   expect(message.text).not.toContain(verificationUrl);
   expect(message.text.match(/Community profile/g)).toHaveLength(1);
 });
 
 describe('purchase confirmation amounts', () => {
+  const cell = 'padding:8px;text-align:left';
+  const amountCell = 'padding:8px;text-align:right;white-space:nowrap';
+  const totalBorder = 'border-top:1px solid #d4d4d8';
   const purchase = {
     orderNumber: 'order-42',
     verificationUrl: 'https://shop.example.org/panel/orders/verify/token',
@@ -752,34 +1201,34 @@ describe('purchase confirmation amounts', () => {
     const details = purchaseEmailDetailsSchema.parse({ ...purchase, currency });
     const labels = (language === 'pl' ? transactionalEmailMessagesPl : transactionalEmailMessagesEn).purchase;
     const expected = language === 'pl' ? expectedPurchaseConfirmationPl : {
-      subject: 'Purchase confirmation order-42 — Workspace',
+      subject: 'Purchase confirmation — Workspace (#ORDER-42)',
       total: 'Total',
-      notInvoice: 'This purchase confirmation is not an invoice. If you need an invoice, contact us.',
+      notInvoice: 'This confirmation is not an invoice.',
     };
     const message = welcomeSignIn(language, {
       tenantName: 'Workspace', actionUrl: 'https://shop.example.org/sign-in', purchase: details,
     });
     expect(message.subject).toBe(expected.subject);
-    expect(message.html).toContain(`<thead><tr><th>${labels.item}</th><th>${labels.amount}</th><th>${labels.vat}</th></tr></thead>`);
+    expect(message.html).toContain(`<table style="width:100%;border-collapse:collapse"><thead><tr><th style="${cell}">${labels.item}</th><th style="${amountCell}">${labels.amount}</th><th style="${amountCell}">${labels.vat}</th></tr></thead>`);
     expect(message.html).not.toContain('<ul>');
     const vats = ['5\u00a0%', '23\u00a0%', '8\u00a0%', '—', language === 'pl' ? 'zw.' : 'exempt'];
     details.lines.forEach((line, index) => {
       if (typeof line === 'string') throw new Error('Expected a structured purchase line');
       const amount = amounts[index] ?? amounts[3];
       const escapedName = line.name.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-      expect(message.html).toContain(`<tr><td>${escapedName}</td><td>${amount}</td><td>${vats[index]}</td></tr>`);
+      expect(message.html).toContain(`<tr><td style="${cell}">${escapedName}</td><td style="${amountCell}">${amount}</td><td style="${amountCell}">${vats[index]}</td></tr>`);
       const textLine = `- ${line.name} — ${amount}`;
       expect(message.text).toContain(line.vatRate === null ? `${textLine}\n` : `${textLine} (${vats[index]})`);
       if (line.vatRate === null) expect(message.text).not.toContain(`${textLine} (`);
     });
-    expect(message.html).toContain(`<tr><td><strong>${expected.total}</strong></td><td><strong>${total}</strong></td><td></td></tr>`);
+    expect(message.html).toContain(`<tr><td style="${cell};${totalBorder}"><strong>${expected.total}</strong></td><td style="${amountCell};${totalBorder}"><strong>${total}</strong></td><td style="${amountCell};${totalBorder}"></td></tr>`);
     expect(message.text).toContain(`${expected.total}: ${total}`);
-    expect(message.html).toContain(`</table><p>${expected.notInvoice}</p>`);
-    expect(message.text).toContain(`\n\n${expected.notInvoice}\n\n${labels.verification}`);
-    expect(message.html.indexOf('order-42')).toBeLessThan(message.html.indexOf('<table>'));
+    expect(message.html).toContain(`<p>${expected.notInvoice}</p><p>${labels.verification}</p>`);
+    expect(message.text).toContain(`\n\n${expected.notInvoice}\n\n${labels.verificationText}`);
+    expect(message.html.indexOf('order-42')).toBeLessThan(message.html.indexOf('<table'));
     expect(message.html).toContain(`<p>${labels.verification}</p><img src="${details.qrImageUrl}" alt="${labels.qrAlt}" width="256" height="256" />`);
     expect(message.html).not.toContain(`<a href="${details.verificationUrl}">`);
-    expect(message.text.split('\n')).toContain(labels.verification);
+    expect(message.text.split('\n')).toContain(labels.verificationText);
     expect(message.text).not.toContain(details.verificationUrl);
   });
 
@@ -789,8 +1238,8 @@ describe('purchase confirmation amounts', () => {
       { name: 'Digital companion', quantity: 1, grossCents: 1000, vatRate: 23 },
     ] });
     const message = welcomeSignIn('en', { tenantName: 'Workspace', actionUrl: 'https://shop.example.org/sign-in', purchase: details });
-    expect(message.html).toContain('<tr><td>2 × Printed workbook</td><td>PLN 80.00</td>');
-    expect(message.html).toContain('<tr><td>Digital companion</td><td>PLN 10.00</td>');
+    expect(message.html).toContain(`<tr><td style="${cell}">2 × Printed workbook</td><td style="${amountCell}">PLN 80.00</td>`);
+    expect(message.html).toContain(`<tr><td style="${cell}">Digital companion</td><td style="${amountCell}">PLN 10.00</td>`);
     expect(message.text).toContain('- 2 × Printed workbook — PLN 80.00 (5 %)');
     expect(message.text).toContain('- Digital companion — PLN 10.00 (23 %)');
   });
@@ -798,12 +1247,12 @@ describe('purchase confirmation amounts', () => {
   it.each([
     ['pl', expectedPurchaseDeliveryPl, purchaseDeliveryFixturesPl],
     ['en', {
-      lockerHtml: '<p><strong>Delivery</strong>: Parcel locker<br>Parcel locker: WAW01M<br>Locker &lt;WAW01M&gt;<br>Main Street 1, Warsaw</p>',
-      lockerText: '\n\nDelivery: Parcel locker\nParcel locker: WAW01M\nLocker <WAW01M>\nMain Street 1, Warsaw',
-      addressHtml: '<p><strong>Delivery</strong>: Courier<br>Jane Buyer<br>Garden Street 5<br>00-950 Warsaw<br>PL</p>',
-      addressText: '\n\nDelivery: Courier\nJane Buyer\nGarden Street 5\n00-950 Warsaw\nPL',
+      lockerHtml: '<p><strong>Delivery</strong>: Parcel locker<br>Parcel locker: WAW01M<br>Station &lt;North&gt;<br>Main Street 1, Warsaw</p>',
+      lockerText: '\n\nDelivery: Parcel locker\nParcel locker: WAW01M\nStation <North>\nMain Street 1, Warsaw',
+      addressHtml: '<p><strong>Delivery</strong>: Courier<br>Jane Buyer<br>Garden Street 5<br>00-950 Warsaw<br>Poland</p>',
+      addressText: '\n\nDelivery: Courier\nJane Buyer\nGarden Street 5\n00-950 Warsaw\nPoland',
     }, {
-      locker: { method: 'Parcel locker', pickupPoint: { code: 'WAW01M', name: 'Locker <WAW01M>', address: 'Main Street 1, Warsaw' }, address: null },
+      locker: { method: 'Parcel locker', pickupPoint: { code: 'WAW01M', name: 'Station <North>', address: 'Main Street 1, Warsaw' }, address: null },
       address: { method: 'Courier', pickupPoint: null, address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' } },
     }],
   ] as const)('adds the delivery paragraph after the purchased items in %s', (language, expected, deliveries) => {
@@ -815,8 +1264,8 @@ describe('purchase confirmation amounts', () => {
       });
       const html = kind === 'locker' ? expected.lockerHtml : expected.addressHtml;
       const text = kind === 'locker' ? expected.lockerText : expected.addressText;
-      expect(message.html).toContain(`</table>${html}<p>${labels.notInvoice}</p>`);
-      expect(message.text).toContain(`${text}\n\n${labels.notInvoice}`);
+      expect(message.html).toContain(`</table>${html}<p><strong><a href="https://shop.example.org/sign-in">`);
+      expect(message.text).toContain(`${text}\n\n`);
     }
     const without = welcomeSignIn(language, { tenantName: 'Workspace', actionUrl: 'https://shop.example.org/sign-in', purchase: purchaseEmailDetailsSchema.parse(purchase) });
     expect(without.html).not.toContain(labels.delivery);
@@ -834,8 +1283,8 @@ describe('purchase confirmation amounts', () => {
       expect(message.html).toContain('<ul><li>Printed &lt;material&gt;</li><li>Digital companion</li>');
       expect(message.html).not.toContain('<table>');
       expect(message.text).toContain('- Printed <material>\n- Digital companion');
-      expect(message.subject).toBe(labels.subject('order-42', 'Workspace'));
-      expect(message.html).toContain(`</ul><p>${labels.notInvoice}</p>`);
+      expect(message.subject).toBe(labels.subject('#ORDER-42', 'Workspace'));
+      expect(message.html).toContain('</ul><p><strong><a href="https://shop.example.org/sign-in">');
       expect(message.text).toContain(labels.notInvoice);
     }
   });
@@ -873,5 +1322,112 @@ describe('purchase confirmation amounts', () => {
         actionUrl: 'https://shop.example.org/sign-in', purchase: details,
       }).success).toBe(true);
     }
+  });
+});
+
+describe('purchase confirmation structure', () => {
+  const details = purchaseEmailDetailsSchema.parse({
+    orderNumber: '3f2a9c1e-7b4d-4e2a-9c1e-7b4d4e2a9c1e',
+    verificationUrl: 'https://shop.example.org/panel/orders/verify/token',
+    qrImageUrl: 'https://shop.example.org/api/public/orders/qr/token',
+    lines: [{ name: 'Printed workbook', grossCents: 8000, vatRate: 5 }, { name: 'Video course', grossCents: 1000, vatRate: 23 }],
+    currency: 'PLN',
+    totalCents: 9000,
+    productTypes: ['physical', 'course'],
+    delivery: { method: 'Courier', pickupPoint: null, address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' } },
+    signInPageUrl: 'https://shop.example.org/login',
+    contactUrl: 'https://shop.example.org/account',
+  });
+  const render = (language: string, purchase = details) => welcomeSignIn(language, {
+    tenantName: 'Workspace', actionUrl: 'https://shop.example.org/magic?token=abc', productType: 'physical', purchase,
+  });
+
+  it('thanks the buyer, says the payment arrived and what comes next for every product type, without an account-ready sentence', () => {
+    const message = render('en');
+    expect(message.subject).toBe('Purchase confirmation — Workspace (#3F2A9C1E)');
+    expect(message.html).toMatch(/^<h1>Thank you for your purchase<\/h1><p>We have received your payment for order #3F2A9C1E on Workspace\. We will e-mail you again when the parcel is on its way\. Your course is ready in your account\.<\/p><p><strong>Order number:<\/strong> 3f2a9c1e-7b4d-4e2a-9c1e-7b4d4e2a9c1e<\/p>/);
+    expect(message.text.startsWith('Thank you for your purchase\n\nWe have received your payment for order #3F2A9C1E on Workspace. We will e-mail you again when the parcel is on its way. Your course is ready in your account.\n\nOrder number: 3f2a9c1e-7b4d-4e2a-9c1e-7b4d4e2a9c1e\n')).toBe(true);
+    expect(`${message.html}${message.text}`).not.toMatch(/account is ready|Hello!/);
+
+    const pl = render('pl');
+    expect(pl.subject).toBe('Potwierdzenie zakupu — Workspace (#3F2A9C1E)');
+    expect(pl.html.startsWith(`<h1>${transactionalEmailMessagesPl.purchase.heading}</h1><p>${transactionalEmailMessagesPl.purchase.paymentReceived('#3F2A9C1E', 'Workspace')} ${transactionalEmailMessagesPl.purchase.nextSteps.physical} ${transactionalEmailMessagesPl.purchase.nextSteps.course}</p>`)).toBe(true);
+    expect(pl.text.startsWith(`${transactionalEmailMessagesPl.purchase.heading}\n\n`)).toBe(true);
+  });
+
+  it('states the one-hour sign-in link beside the action, links the permanent sign-in page and a real contact for an invoice', () => {
+    const message = render('en');
+    expect(message.html).toContain('<p><strong><a href="https://shop.example.org/magic?token=abc">Sign in to your account</a></strong></p><p>The sign-in link is valid for one hour. Later, you can sign in at any time on the <a href="https://shop.example.org/login">sign-in page</a>.</p><p>This confirmation is not an invoice. If you need one, <a href="https://shop.example.org/account">contact the shop</a>.</p>');
+    expect(message.text).toContain('Sign in to your account: https://shop.example.org/magic?token=abc\nThe sign-in link is valid for one hour.\nLater, you can sign in at any time on the sign-in page (https://shop.example.org/login).\n\nThis confirmation is not an invoice. If you need one, contact the shop (https://shop.example.org/account).');
+  });
+
+  it('promises no contact and no sign-in page when the payload carries neither', () => {
+    const message = render('en', purchaseEmailDetailsSchema.parse({ ...details, signInPageUrl: undefined, contactUrl: null, productTypes: undefined }));
+    expect(message.html).toContain('<p>The sign-in link is valid for one hour.</p><p>This confirmation is not an invoice.</p>');
+    expect(message.html).not.toContain('contact the shop');
+    expect(message.html).toContain('<p>We have received your payment for order #3F2A9C1E on Workspace. We will e-mail you again when the parcel is on its way.</p>');
+  });
+
+  it('tells the buyer of a physical order without delivery to collect it in person, and keeps the parcel sentence when there is a delivery', () => {
+    const pickup = purchaseEmailDetailsSchema.parse({ ...details, delivery: undefined, productTypes: ['physical'] });
+    expect(render('en', pickup).html).toContain('<p>We have received your payment for order #3F2A9C1E on Workspace. You will collect your order in person — show the QR code from this e-mail when you collect it.</p>');
+    expect(render('en', pickup).text).not.toContain('parcel');
+    expect(render('pl', pickup).html).toContain(`${transactionalEmailMessagesPl.purchase.collectInPerson}</p>`);
+    expect(render('pl', pickup).html).not.toContain(transactionalEmailMessagesPl.purchase.nextSteps.physical);
+    expect(render('en').html).toContain('We will e-mail you again when the parcel is on its way.');
+  });
+
+  it('keeps the new purchase fields valid for the outbox and renders them from the queued payload', () => {
+    const rendered = renderEmailOutboxPayload({
+      kind: 'welcome-sign-in', language: 'en', tenantName: 'Workspace',
+      actionUrl: 'https://shop.example.org/magic?token=abc', productType: 'physical', purchase: details,
+    });
+    expect(rendered).toMatchObject({ success: true, data: { subject: 'Purchase confirmation — Workspace (#3F2A9C1E)' } });
+    expect(purchaseEmailDetailsSchema.safeParse({ ...details, productTypes: [] }).success).toBe(false);
+  });
+});
+
+describe('purchase confirmation personalisation', () => {
+  const base = {
+    orderNumber: 'order-42',
+    verificationUrl: 'https://shop.example.org/panel/orders/verify/token',
+    qrImageUrl: 'https://shop.example.org/api/public/orders/qr/token',
+    lines: [{ name: 'Printed <book>', grossCents: 4900, vatRate: 5 }, { name: 'Card', grossCents: 100, vatRate: 23 }],
+    currency: 'PLN',
+    totalCents: 5000,
+  };
+  const personalizations = [
+    { name: 'Printed <book>', text: 'For "Alex" & Sam', condition: 'I understand a personalised item is made to my order.' },
+    { name: 'Card', text: 'Hi', condition: null },
+  ];
+
+  it.each([
+    ['en', {
+      conditionHtml: '<p><strong>Personalisation: Printed &lt;book&gt;</strong><br>For &quot;Alex&quot; &amp; Sam<br>Condition you accepted: I understand a personalised item is made to my order.</p>',
+      plainHtml: '<p><strong>Personalisation: Card</strong><br>Hi</p>',
+      conditionText: '\n\nPersonalisation: Printed <book>\nFor "Alex" & Sam\nCondition you accepted: I understand a personalised item is made to my order.',
+      plainText: '\n\nPersonalisation: Card\nHi',
+    }],
+    ['pl', expectedPurchasePersonalizationPl],
+  ] as const)('renders each personalised line after the items table, escaped, with and without a condition in %s', (language, expected) => {
+    const labels = (language === 'pl' ? transactionalEmailMessagesPl : transactionalEmailMessagesEn).purchase;
+    const delivery = { method: 'Courier', pickupPoint: null, address: null };
+    const message = welcomeSignIn(language, {
+      tenantName: 'Workspace', actionUrl: 'https://shop.example.org/sign-in',
+      purchase: purchaseEmailDetailsSchema.parse({ ...base, delivery, personalizations }),
+    });
+    expect(message.html).toContain(`</table>${expected.conditionHtml}${expected.plainHtml}<p><strong>${labels.delivery}</strong>`);
+    expect(message.text).toContain(`${expected.conditionText}${expected.plainText}\n\n${labels.delivery}`);
+    expect(message.html).not.toContain('<book>');
+    const without = welcomeSignIn(language, { tenantName: 'Workspace', actionUrl: 'https://shop.example.org/sign-in', purchase: purchaseEmailDetailsSchema.parse(base) });
+    expect(without.html).not.toContain(labels.personalization);
+    expect(without.text).not.toContain(labels.personalization);
+  });
+
+  it('keeps purchase payloads with personalisations valid for the outbox', () => {
+    expect(emailOutboxPayloadSchema.safeParse({
+      kind: 'welcome-sign-in', language: 'en', tenantName: 'Workspace', actionUrl: 'https://shop.example.org/sign-in',
+      purchase: { ...base, personalizations },
+    }).success).toBe(true);
   });
 });

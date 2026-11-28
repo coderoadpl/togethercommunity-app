@@ -1,9 +1,9 @@
-import { ok, type AppError, type Result, type ShipxRemoteShipment, type ShipxShipmentRequest } from '#core/domain/index.js';
+import { ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxSender, type ShipxShipmentRequest } from '#core/domain/index.js';
 
 import type {
   ShipxClient,
   ShipxCredentials,
-  ShipxSettings,
+  ShipxLockedOrder,
   ShipxSettingsRepository,
   ShipxShipmentEvent,
   ShipxShipmentPatch,
@@ -45,6 +45,7 @@ const applyPatch = (row: ShipxShipmentRecord, patch: ShipxShipmentPatch): ShipxS
 
 export const createShipxShipmentRepositoryFake = () => {
   const rows = new Map<string, ShipxShipmentRecord>();
+  const lockedOrders = new Map<string, ShipxLockedOrder | null>();
   const events: Array<{ tenantId: string; event: ShipxShipmentEvent }> = [];
   const key = (tenantId: string, orderId: string) => `${tenantId}/${orderId}`;
   const free = (row: ShipxShipmentRecord, leaseExpiredBefore: string) =>
@@ -73,6 +74,9 @@ export const createShipxShipmentRepositoryFake = () => {
   const repository: ShipxShipmentRepository = {
     findByOrder: async (tenantId, orderId) => rows.get(key(tenantId, orderId)) ?? null,
     acquire: async (tenantId, input) => {
+      const orderKey = key(tenantId, input.orderId);
+      const locked = lockedOrders.has(orderKey) ? lockedOrders.get(orderKey) ?? null : { status: 'paid', fulfilmentStatus: 'to_pack' as const };
+      if (!input.orderShippable(locked)) return { kind: 'order_changed' };
       const existing = rows.get(key(tenantId, input.orderId));
       const claim = { actorUserId: input.actorUserId, operationToken: input.token, createdAt: input.now };
       if (existing === undefined) {
@@ -161,18 +165,28 @@ export const createShipxShipmentRepositoryFake = () => {
     listEvents: async (tenantId, orderId) =>
       events.filter((entry) => entry.tenantId === tenantId && entry.event.orderId === orderId).map((entry) => entry.event),
   };
-  return { repository, rows, events, key };
+  return { repository, rows, events, key, lockedOrders };
 };
 
-export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxSettings> = {}) => {
+interface ShipxSettingsRow {
+  sender: ShipxSender | null;
+  legacyEnvironment?: ShipxEnvironment;
+}
+
+export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxSettingsRow> = {}) => {
   const rows = new Map(Object.entries(initial));
+  const legacyReads: string[] = [];
   const repository: ShipxSettingsRepository = {
-    find: async (tenantId) => rows.get(tenantId) ?? null,
-    save: async (tenantId, settings) => {
-      rows.set(tenantId, settings);
+    findSender: async (tenantId) => rows.get(tenantId)?.sender ?? null,
+    saveSender: async (tenantId, sender) => {
+      rows.set(tenantId, { ...rows.get(tenantId), sender });
+    },
+    legacyEnvironment: async (tenantId) => {
+      legacyReads.push(tenantId);
+      return rows.get(tenantId)?.legacyEnvironment ?? null;
     },
   };
-  return { repository, rows };
+  return { repository, rows, legacyReads };
 };
 
 type Step = (shipmentId: string) => Result<ShipxRemoteShipment, AppError>;

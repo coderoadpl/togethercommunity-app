@@ -1,9 +1,10 @@
-import type { Language } from '#core/domain/index.js';
+import type { Language, ListLayout, ListLayoutId } from '#core/domain/index.js';
 import type { AddTenantAdminInput, RemoveTenantAdminInput } from '#core/domain/index.js';
 import type { StripeProbePermissionsInput } from '#core/domain/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { DOWNLOAD_COPY_PAGE_SIZE } from '#core/domain/index.js';
 import type { AdoptStripeSubscriptionInput } from '#core/domain/index.js';
+import { skipToken } from '@tanstack/query-core';
 import type {
   DefaultError,
   FetchQueryOptions,
@@ -84,6 +85,7 @@ import type {
   NotificationReadInput,
   NotificationsListInput,
   DiscussionGetInput,
+  DiscussionThreadGetInput,
   PostCreateInput,
   PostDeleteInput,
   PostPinInput,
@@ -117,6 +119,7 @@ import type {
   ProductStockThresholdInput,
   OrdersListQueryInput,
   OrdersReconciliationQueryInput,
+  PaymentEventRejectionsQueryInput,
   OrdersExportQueryInput,
   SimulatePurchaseInput,
   TenantCreateInput,
@@ -132,6 +135,9 @@ import type {
   TenantRedirectDeleteBody,
   TenantRedirectUpdateBody,
   TenantSettingsUpdateInput,
+  ChangeProposalGroupApproveInput,
+  ChangeProposalListQueryInput,
+  ChangeProposalRejectInput,
 } from '#core/contract/index.js';
 import type { MemberExportFormat, NewProductInput, OrderExportFormat } from '#core/domain/index.js';
 
@@ -145,6 +151,7 @@ import {
   type WriteResult,
 } from './http.js';
 import type { LessonAttachmentFileUpload } from './http.js';
+import { salesLinkScopes } from './sales-links.js';
 
 /**
  * Identity helpers that type descriptors against `@tanstack/query-core` option
@@ -247,6 +254,7 @@ const publicSurfaceScopes = {
   courseStructure: (courseId: string) => ['public-course-structure', courseId] as const,
   spaceFeed: (spaceId: string, limit?: number) =>
     ['public-space-feed', spaceId, limit ?? null] as const,
+  spaceFeedPages: (spaceId: string) => ['public-space-feed-pages', spaceId] as const,
   spaceThread: (spaceId: string, postId: string) =>
     ['public-space-thread', spaceId, postId] as const,
   spaceEvents: (spaceId: string, scope?: string) =>
@@ -288,14 +296,19 @@ const imageAssetsScopes = {
   all: () => ['image-assets'] as const,
 };
 
+const orderListsScope = ['sales', 'orders'] as const;
+
 const salesScopes = {
   all: () => ['sales'] as const,
-  orders: (input: OrdersListQueryInput) => ['sales', 'orders', input] as const,
+  orders: (input: OrdersListQueryInput) => [...orderListsScope, input] as const,
   order: (id: string) => ['sales', 'order', id] as const,
+  refundPreview: (id: string) => ['sales', 'order', id, 'refund-preview'] as const,
   export: (format: OrderExportFormat, input: OrdersExportQueryInput) => ['sales', 'export', format, input] as const,
   summary: () => ['sales', 'summary'] as const,
   reconciliation: (input: OrdersReconciliationQueryInput) =>
     ['sales', 'reconciliation', input] as const,
+  rejectedPayments: (input: PaymentEventRejectionsQueryInput) =>
+    ['sales', 'rejected-payments', input] as const,
 };
 
 const couponScopes = {
@@ -406,6 +419,7 @@ const studentScopes = {
 const discussionScopes = {
   all: () => ['discussion'] as const,
   lesson: (lessonId: string, limit?: number) => ['discussion', 'lesson', lessonId, limit ?? null] as const,
+  thread: (contextId: string, postId: string) => ['discussion', 'thread', contextId, postId] as const,
   search: (query: string, lessonIds: readonly string[], spaceIds: readonly string[]) =>
     ['discussion', 'search', query, lessonIds.join(','), spaceIds.join(',')] as const,
 };
@@ -649,6 +663,15 @@ export const publicSpaceFeedQuery = (api: ApiClient, input: SpaceFeedGetInput) =
     call: ({ signal }) => api.publicSpaceFeed(input, signal),
   });
 
+export const publicSpaceFeedPagesQuery = (api: ApiClient, spaceId: string) =>
+  defineCursorQuery({
+    queryKey: publicSurfaceScopes.spaceFeedPages(spaceId),
+    call: ({ signal, pageParam }) => api.publicSpaceFeed({
+      spaceId, ...(pageParam === undefined ? {} : { cursor: pageParam }),
+    }, signal),
+    nextCursor: (page) => page.feed.nextCursor,
+  });
+
 export const publicSpaceThreadQuery = (api: ApiClient, input: PublicSpaceThreadGetInput) =>
   defineQuery({
     queryKey: publicSurfaceScopes.spaceThread(input.spaceId, input.postId),
@@ -677,6 +700,15 @@ export const publicPaymentConfigQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: ['payment-config'] as const,
     call: ({ signal }) => api.publicPaymentConfig(signal),
+  });
+
+export const publicParcelLockerQuery = (api: ApiClient, code: string) =>
+  defineQuery({
+    queryKey: ['parcel-locker', code] as const,
+    call: ({ signal }) => api.publicParcelLocker(code, signal),
+    retry: false,
+    networkMode: 'always',
+    meta: { background: true },
   });
 
 export const removeStripeTestModeMutation = (api: ApiClient) =>
@@ -866,6 +898,12 @@ export const uploadProductCoverMutation = (api: ApiClient) =>
     call: (input: ImageAssetFileUpload) => api.uploadProductCover(input),
   });
 
+export const uploadProductImageMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...imageAssetsScopes.all(), 'product-image', 'upload'],
+    call: (input: ImageAssetFileUpload) => api.uploadProductImage(input),
+  });
+
 export const uploadBrandingAssetMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...imageAssetsScopes.all(), 'branding', 'upload'],
@@ -897,18 +935,46 @@ export const orderReconciliationQuery = (
     call: ({ signal }) => api.listOrderReconciliation(input, signal),
   });
 
+export const paymentEventRejectionsQuery = (
+  api: ApiClient,
+  input: PaymentEventRejectionsQueryInput = {},
+) =>
+  defineQuery({
+    queryKey: salesScopes.rejectedPayments(input),
+    call: ({ signal }) => api.listPaymentEventRejections(input, signal),
+  });
+
 export const memberBillingOrdersQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: memberBillingOrdersScopes.all(),
     call: ({ signal }) => api.listMemberBillingOrders(1, 25, signal),
   });
 
-export const ordersInvalidates = () => ({ queryKey: salesScopes.all() });
+export const ordersInvalidates = (scope: 'all' | 'list' = 'all') => ({ queryKey: scope === 'list' ? orderListsScope : salesScopes.all() });
 
 export const orderQuery = (api: ApiClient, id: string) =>
   defineQuery({
     queryKey: salesScopes.order(id),
     call: ({ signal }) => api.getOrder(id, signal),
+  });
+
+export const orderRefundPreviewQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: salesScopes.refundPreview(orderId),
+    staleTime: 0,
+    call: ({ signal }) => api.orderRefundPreview({ orderId }, signal),
+  });
+
+export const createOrderRefundMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...salesScopes.all(), 'refund'],
+    call: (input: Parameters<ApiClient['createOrderRefund']>[0]) => api.createOrderRefund(input),
+  });
+
+export const shipOrderAnywayMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...salesScopes.all(), 'ship-anyway'],
+    call: (orderId: string) => api.shipOrderAnyway({ orderId }),
   });
 
 export const issueInvoiceMutation = (api: ApiClient) =>
@@ -1366,6 +1432,12 @@ export const discussionQuery = (api: ApiClient, input: DiscussionGetInput) =>
     call: ({ signal }) => api.discussion(input, signal),
   });
 
+export const discussionThreadQuery = (api: ApiClient, input: DiscussionThreadGetInput) =>
+  defineQuery({
+    queryKey: discussionScopes.thread(input.contextId, input.postId),
+    call: ({ signal }) => api.discussionThread(input, signal),
+  });
+
 export const createPostMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...discussionScopes.all(), 'create-post'],
@@ -1707,6 +1779,92 @@ export const revokeApiKeyMutation = (api: ApiClient) =>
   });
 
 export const apiKeysInvalidates = () => ({ queryKey: apiKeyScopes.all() });
+
+const changeProposalScopes = {
+  all: () => ['change-proposals'] as const,
+  lists: (input: ChangeProposalListQueryInput) => ['change-proposals', 'list', input] as const,
+  pages: (input: Omit<ChangeProposalListQueryInput, 'cursor'>) => ['change-proposals', 'pages', input] as const,
+  summary: () => ['change-proposals', 'summary'] as const,
+  detail: (id: string) => ['change-proposals', 'detail', id] as const,
+  group: (id: string) => ['change-proposals', 'group', id] as const,
+};
+
+export const changeProposalsQuery = (api: ApiClient, input: ChangeProposalListQueryInput = {}) =>
+  defineQuery({
+    queryKey: changeProposalScopes.lists(input),
+    call: ({ signal }) => api.listChangeProposals(input, signal),
+  });
+
+export const changeProposalPagesQuery = (api: ApiClient, input: Omit<ChangeProposalListQueryInput, 'cursor'>) =>
+  defineCursorQuery({
+    queryKey: changeProposalScopes.pages(input),
+    call: ({ signal, pageParam }) => api.listChangeProposals({
+      ...input, ...(pageParam === undefined ? {} : { cursor: pageParam }),
+    }, signal),
+    nextCursor: (page) => page.hasMore ? page.nextCursor : null,
+  });
+
+export const changeProposalSummaryQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: changeProposalScopes.summary(),
+    call: ({ signal }) => api.getChangeProposalSummary(signal),
+  });
+
+export const changeProposalQuery = (api: ApiClient, id: string) =>
+  defineQuery({
+    queryKey: changeProposalScopes.detail(id),
+    call: ({ signal }) => api.getChangeProposal({ id }, signal),
+  });
+
+export const rejectChangeProposalMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...changeProposalScopes.all(), 'reject'],
+    call: (input: { id: string } & ChangeProposalRejectInput) => api.rejectChangeProposal(input),
+  });
+
+export const approveChangeProposalMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...changeProposalScopes.all(), 'approve'],
+    call: (input: { id: string }) => api.approveChangeProposal(input),
+  });
+
+export const changeProposalFileLinkQuery = (api: ApiClient, input: { id: string; fileId: string }) =>
+  defineQuery({
+    queryKey: [...changeProposalScopes.all(), 'file-link', input.id, input.fileId],
+    staleTime: 0,
+    gcTime: 0,
+    call: ({ signal }) => api.getChangeProposalFileLink(input, signal),
+  });
+
+export const changeProposalGroupQuery = (api: ApiClient, id: string) =>
+  defineQuery({
+    queryKey: changeProposalScopes.group(id),
+    call: ({ signal }) => api.getChangeProposalGroup({ id }, signal),
+  });
+
+export const rejectChangeProposalGroupMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...changeProposalScopes.all(), 'group', 'reject'],
+    call: (input: { id: string } & ChangeProposalRejectInput) => api.rejectChangeProposalGroup(input),
+  });
+
+export const approveChangeProposalGroupMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...changeProposalScopes.all(), 'group', 'approve'],
+    call: (input: { id: string } & ChangeProposalGroupApproveInput) => api.approveChangeProposalGroup(input),
+  });
+
+export const changeProposalsInvalidates = () => ({ queryKey: changeProposalScopes.all() });
+
+export const approveChangeProposalInvalidates = () => [
+  changeProposalsInvalidates(),
+  { queryKey: productsScopes.all() },
+  { queryKey: productPricesScopes.all() },
+  { queryKey: productStockScopes.all() },
+  { queryKey: productDownloadsScopes.all() },
+  { queryKey: salesLinkScopes.all() },
+  { queryKey: tenantSettingsScopes.all() },
+];
 
 export const setTenantSecretMutation = (api: ApiClient) =>
   defineMutation({
@@ -2193,6 +2351,27 @@ export const surveyActions = (api: ApiClient) => ({
   preview: defineMutation({ mutationKey: ['surveys', 'preview'], call: (input: Parameters<ApiClient['previewSurveyEnding']>[0]) => api.previewSurveyEnding(input) }),
   invalidates: (tenantId: string) => ({ queryKey: ['surveys', tenantId] as const }),
 });
+
+interface ListLayoutScope {
+  tenantId: string;
+  userId: string | undefined;
+  listId: ListLayoutId;
+}
+
+export const listLayoutActions = (api: ApiClient, { tenantId, userId, listId }: ListLayoutScope) => {
+  const queryKey = ['list-layouts', tenantId, userId, listId] as const;
+  const invalidates = { queryKey };
+  if (userId === undefined) return { get: { queryKey, queryFn: skipToken } as const, write: null, invalidates };
+  const input = { listId, expectedUserId: userId };
+  return {
+    get: defineQuery({ queryKey, call: ({ signal }) => api.getListLayout(input, signal) }),
+    write: {
+      save: async (layout: ListLayout) => unwrap(await api.saveListLayout({ ...input, layout })),
+      reset: async () => unwrap(await api.resetListLayout(input)),
+    },
+    invalidates,
+  };
+};
 
 export const probeStripePermissionsMutation = (api: ApiClient) =>
   defineMutation({

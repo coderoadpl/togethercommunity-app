@@ -119,6 +119,10 @@ Optional product fields `vatRate` (`5`, `8`, `23`, or `"exempt"`) and `vatExempt
 
 Optional `salesChannel` is `any` or `sales_links_only` (see [sales links](sales-links.md#products-sold-only-through-sales-links)). An omitted field creates a product with `any` and leaves the stored channel of an existing imported product unchanged on update; a channel set later in the panel therefore survives a re-import that omits the field. A `membership` cannot be `sales_links_only`: such a record, or an update that turns a `sales_links_only` product into a membership, fails with `validation`.
 
+Optional `personalization` is `{ "label", "description", "inputLabel", "maxLength", "condition" }` or `null` (see [personalisation](shop.md#personalisation)): `label` and `inputLabel` 1–80 characters, `description` up to 1000 characters (default empty), `maxLength` 1–500 (default 200) and `condition` 1–1000 characters or `null` (default). Unknown fields fail with `validation`. An omitted field creates a product without a personalisation and leaves the stored setting of an existing imported product unchanged on update, so a setting made later in the panel survives a re-import that omits the field; `null` removes it. A `membership` cannot offer a personalisation: such a record, or an update that turns a personalised product into a membership, fails with `validation`.
+
+Optional `images` is the ordered [product gallery](products.md#gallery): an array of at most 12 `{ "url", "alt" }` objects. Each `url` follows the same absolute URL or public asset path rules as `coverUrl` (for example `/api/public/assets/product-image/<file>`) and appears at most once; `alt` is trimmed text of up to 250 characters and defaults to `""`. Absolute URLs on the workspace's own hosts are normalized to the public asset path, as for `coverUrl`. Unknown fields fail with `validation`. An omitted field creates a product with an empty gallery and leaves the stored gallery of an existing imported product unchanged on update; `[]` removes every image.
+
 ### Member
 
 ```jsonl
@@ -312,14 +316,14 @@ These limits apply to new import inputs in both write and validation requests. E
 | `importKey`, reference/source keys and `legacyId` | 200 |
 | Course/lesson names, module titles and prefixes, chapter/content names | 500 |
 | Chapter/content ids and progress `lastViewedChapterId` | 200 |
-| Absolute image/cover URLs; lesson embed, PDF and link URLs; compliance `instructionsUrl` | 2,048 |
+| Absolute image/cover/gallery URLs; lesson embed, PDF and link URLs; compliance `instructionsUrl` | 2,048 |
 | PDF block names and link descriptions | 2,000 |
 | Lesson HTML blocks | 1,000,000 |
 | Video `storageKey` | 1,024 |
 | Video provider ids (`streamVideoId`, `streamLibraryId`, `streamCollectionId`) | 200 |
 | Member email | 254 |
 
-Stricter existing limits remain: product titles and member display names are 200; course/product descriptions are 50,000; product slugs are 100; edition numbers/notes are 12/200; variant groups/labels are 60; redirect paths are 2,000; VAT exemption bases are 256. Compliance fields retain manufacturer name/address/email limits of 200/300/254, model and batch identifiers of 100, and safety warnings of 5,000. Public asset paths still have to match their fixed route shape. URL format and protocol rules still apply as well as length caps.
+Stricter existing limits remain: product titles and member display names are 200; course/product descriptions are 50,000; product slugs are 100; edition numbers/notes are 12/200; variant groups/labels are 60; redirect paths are 2,000; VAT exemption bases are 256. Compliance fields retain manufacturer and responsible-person name/address/email limits of 200/300/254 (a record with `manufacturerOutsideEu: true` needs all three responsible-person fields), model and batch identifiers of 100, and safety warnings of 5,000. Public asset paths still have to match their fixed route shape. URL format and protocol rules still apply as well as length caps.
 
 For course, module, lesson, product, member and redirect records, optional `createdAt` must be a valid datetime no more than five minutes ahead of the server clock. The exact five-minute boundary is accepted. One server-clock reading is used for the whole call, identically in validate and write; an invalid or too-future value produces a per-record `validation` error. Past dates remain valid. Future grant `startsAt`/`expiresAt` and progress `updatedAt` are not subject to this creation-time rule.
 
@@ -404,19 +408,38 @@ history also lets staff preview and mark any stored lesson version. Unmarking
 hides the edition from readers while retaining its snapshot for staff history
 and restore. Ordinary saves and restores keep their existing behavior.
 
-Readers see a small edition badge beside the lesson title. When multiple
-editions exist, **Previous editions** in the overflow menu lists their numbers,
-marking dates, and notes, ordered numerically from newest edition number to
-oldest. Selecting one opens
+The reader editions response flags every edition whose content (name, blocks
+and duration) equals the live lesson (`matchesLive`) and names the newest of them
+as `currentEdition`. Readers see an edition badge beside the lesson title: that
+edition's number, or **Current version** when no edition matches. When there is anything to switch to, the badge is a button that opens
+**Lesson editions**. Its first row is the live lesson and leads to the plain
+lesson URL: it shows the number, marking date and note of `currentEdition` with a
+**Current** mark, or reads **Current version** when no edition matches. The
+other editions follow with their numbers, marking dates and notes, ordered
+numerically from newest edition number to oldest; `currentEdition` is not
+listed again. The row on
+screen is marked. Selecting an edition opens
 `/my/courses/<courseId>/lessons/<lessonId>/editions/<number>`, for example
 `/my/courses/course-1/lessons/lesson-1/editions/2.10`. Share this URL to link
 directly to the snapshot. The path preserves author-chosen numbers such as
 `2`, `2.0`, and `2.10` as distinct strings. Unknown or malformed edition numbers
 show the lesson not-found notice. This URL requires the same lesson access as
-current content, including free previews. Every explicit edition view shows a prominent warning and a
-return-to-current control, because even the highest numbered snapshot may
-precede ordinary edits. The return control opens the lesson URL without the
-`/editions/<number>` suffix.
+current content, including free previews. An edition view whose content differs
+from the live lesson shows a warning naming the edition and its date with a
+control that opens the lesson URL without the `/editions/<number>` suffix; the
+edition URL of any edition that matches the live lesson shows no warning. When
+the editions list cannot be read, the view names the edition with the same
+control and makes no claim about newer content.
+The reader editions response lists at most the 100 highest edition numbers of
+a lesson, and `matchesLive` and `currentEdition` are computed only within that
+window: an older edition outside it is never named current, even when its
+content equals the live lesson. On the plain lesson URL, when the list is not
+empty and no listed edition matches the live lesson, the badge reads
+**Current version**. On an edition URL the badge names that edition
+(**Edition N**), also for an edition outside the window, which still opens from
+its explicit `/editions/<number>` URL; because the list does not name it, that
+view shows the neutral line "This is edition N." with the control to the
+current lesson instead of the dated warning.
 Discussion, progress, completion, and next-lesson navigation keep the lesson's
 identity. Unmarked snapshots are unavailable through reader APIs.
 

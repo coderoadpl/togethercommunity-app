@@ -2,6 +2,8 @@ import {
   buildSnapshot,
   deliveryMethodAllowed,
   resolveProductVat,
+  PERSONALIZATION_MEMBERSHIP_MESSAGE,
+  personalizationAllowed,
   SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE,
   salesChannelAllowed,
   err,
@@ -34,6 +36,13 @@ import type {
   TenantRepository,
 } from '../ports.js';
 import { authorizeTenant } from '../authorize.js';
+import {
+  checkProductAccessItems,
+  PRODUCT_ACCESS_COURSE_MESSAGE,
+  PRODUCT_ACCESS_KEY_REFUSAL,
+  type ProductAccessCatalog,
+  type ProductAccessCheck,
+} from './product-access-items.js';
 
 export interface ProductDeps {
   tenants?: Pick<TenantRepository, 'findSettings'>;
@@ -41,6 +50,11 @@ export interface ProductDeps {
   ids: IdGenerator;
   clock: Clock;
 }
+
+type ProductCreationDeps = ProductDeps & ProductAccessCatalog & { accessCheck?: ProductAccessCheck };
+
+const accessRefusal = (ctx: Ctx, refusal: AppError): AppError =>
+  ctx.machineActor === undefined ? refusal : validation(PRODUCT_ACCESS_KEY_REFUSAL);
 
 export interface ProductPublicationDeps {
   products: ProductRepository;
@@ -83,7 +97,7 @@ export const listProducts = async (
 export const createProduct = async (
   ctx: Ctx,
   input: NewProductInput,
-  deps: ProductDeps,
+  deps: ProductCreationDeps,
 ): Promise<Result<Product, AppError>> => {
   const tenant = authorizeTenant(ctx, 'product:write');
   if (!tenant.ok) return tenant;
@@ -94,11 +108,19 @@ export const createProduct = async (
   if (parsed.data.type === 'physical' && parsed.data.accessItems.length > 0) {
     return err(validation('Physical products cannot grant access items'));
   }
+  const accessCheck = deps.accessCheck ?? 'now';
+  if (accessCheck === 'now') {
+    const access = await checkProductAccessItems(tenant.value, parsed.data.accessItems, deps);
+    if (!access.ok) return err(accessRefusal(ctx, access.error));
+  }
   if (!deliveryMethodAllowed(parsed.data.type, parsed.data.deliveryMethod)) {
     return err(validation('Only physical products can be shipped'));
   }
   if (!salesChannelAllowed(parsed.data.type, parsed.data.salesChannel)) {
     return err(validation(SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE));
+  }
+  if (!personalizationAllowed(parsed.data.type, parsed.data.personalization)) {
+    return err(validation(PERSONALIZATION_MEMBERSHIP_MESSAGE));
   }
   const settings = await deps.tenants?.findSettings(tenant.value) ?? null;
   if (parsed.data.vatRate === 'exempt' && resolveProductVat(parsed.data, settings) === null) {
@@ -119,6 +141,7 @@ export const createProduct = async (
     title: parsed.data.title,
     description: parsed.data.description,
     coverUrl: parsed.data.coverUrl,
+    images: parsed.data.images ?? [],
     priceCents: parsed.data.priceCents,
     currency: parsed.data.currency,
     published: false,
@@ -127,6 +150,7 @@ export const createProduct = async (
     deliveryMethod: parsed.data.deliveryMethod,
     parcelTemplate: parsed.data.parcelTemplate,
     compliance: parsed.data.compliance ?? null,
+    personalization: parsed.data.personalization,
     variantGroup: parsed.data.variantGroup ?? null,
     variantLabel: parsed.data.variantLabel ?? null,
     accessItems: parsed.data.accessItems,
@@ -134,9 +158,9 @@ export const createProduct = async (
     legacyId: null,
     createdAt: deps.clock.nowIso(),
   };
-  const inserted = await deps.products.create(tenant.value, product);
+  const inserted = await deps.products.create(tenant.value, product, { archivedCourses: accessCheck === 'now' ? 'refuse' : 'write' });
   if (inserted === 'course_unavailable') {
-    return err(validation('Product access items may only reference existing, active courses'));
+    return err(accessRefusal(ctx, validation(PRODUCT_ACCESS_COURSE_MESSAGE)));
   }
   if (inserted === 'slug_taken') {
     return err(slugReserved(`A product with slug "${slug}" already exists`));
@@ -165,6 +189,10 @@ export const updateProduct = async (
   if (!salesChannelAllowed(existing.type, parsed.data.salesChannel ?? existingSalesChannel)) {
     return err(validation(SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE));
   }
+  const personalization = parsed.data.personalization === undefined ? existing.personalization ?? null : parsed.data.personalization;
+  if (!personalizationAllowed(existing.type, personalization)) {
+    return err(validation(PERSONALIZATION_MEMBERSHIP_MESSAGE));
+  }
 
   const vatInput = {
     vatRate: parsed.data.vatRate === undefined ? existing.vatRate : parsed.data.vatRate,
@@ -186,11 +214,13 @@ export const updateProduct = async (
     deliveryMethod,
     parcelTemplate: parsed.data.parcelTemplate ?? existing.parcelTemplate,
     compliance: parsed.data.compliance === undefined ? existing.compliance ?? null : parsed.data.compliance,
+    personalization,
     variantGroup: parsed.data.variantGroup === undefined ? existing.variantGroup ?? null : parsed.data.variantGroup,
     variantLabel: parsed.data.variantLabel === undefined ? existing.variantLabel ?? null : parsed.data.variantLabel,
     title: parsed.data.title ?? existing.title,
     description: parsed.data.description ?? existing.description,
     coverUrl: parsed.data.coverUrl === undefined ? existing.coverUrl : parsed.data.coverUrl,
+    images: parsed.data.images ?? existing.images ?? [],
   };
   const saved = await deps.products.update(tenant.value, updated, snapshot.value);
   if (!saved) return err(notFound(`No product "${parsed.data.id}" in this tenant`));

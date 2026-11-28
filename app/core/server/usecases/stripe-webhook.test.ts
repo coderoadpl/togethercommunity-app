@@ -6,17 +6,20 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
   allocateOrderLineGross,
-  collectedShippingFromStripe,
+  checkoutShippingFromStripe,
   err,
   internal,
+  newOrderStaffRefund,
   ok,
   renderEmailOutboxPayload,
+  stockCheckoutExpiry,
   tenantSettingsSchema,
   validation,
   type Member,
   type TermsConsent,
   type MemberSubscription,
   type Order,
+  type OrderStaffRefund,
   type ProcessedPaymentEvent,
   type Product,
   type ProductGrant,
@@ -28,6 +31,7 @@ import {
 
 import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository, InMemoryConsentConfirmationTokenRepository } from '../testing/marketing-fakes.js';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 
 import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent } from '../ports.js';
@@ -203,6 +207,10 @@ const harness = (
   const enrollmentEmails: { to: string; payload: EmailOutboxPayload }[] = [];
   const queued: { to: string; payload: EmailOutboxPayload }[] = [];
   const autoInvoiceJobs: AutoInvoiceJob[] = [];
+  const refundJobs = createOrderRefundJobFake();
+  const staffRefundNotes: string[] = [];
+  const waitingStaffRefunds: OrderStaffRefund[] = [];
+  let refundKicks = 0;
   const consents: TermsConsent[] = [];
   const consentJobs: CheckoutConsentJob[] = [];
   const marketingConsents = new InMemoryMarketingConsentRepository();
@@ -238,7 +246,7 @@ const harness = (
       findSole: async () => null,
       hasAny: async () => false,
       findSettings: async () => null,
-      updateSettings: async (_tenantId, next) => next,
+      changeSettings: async () => null,
       createTenantWithOwnerGrant: async () => {
         throw new Error('not used');
       },
@@ -320,7 +328,8 @@ const harness = (
             order.tenantId === tenantId &&
             order.memberId === memberId &&
             order.productId === productId &&
-            ACCESS_RETAINING_ORDER_STATUSES.includes(order.status),
+            ACCESS_RETAINING_ORDER_STATUSES.includes(order.status) &&
+            order.cancelReason == null,
         ),
       markOrderRefunded: async (tenantId, orderId) => {
         const index = orders.findIndex(
@@ -460,6 +469,7 @@ const harness = (
         const enrollmentEmailSnapshot = [...enrollmentEmails];
         const queuedSnapshot = [...queued];
         const autoInvoiceJobsSnapshot = [...autoInvoiceJobs];
+        const refundJobsSnapshot = structuredClone(refundJobs.jobs);
         const refundSnapshot = refundTransitions;
         const consentSnapshot = [...consents];
         const marketingSnapshot = marketingConsents.snapshot();
@@ -487,6 +497,13 @@ const harness = (
             claimDue: async () => null,
             reschedule: async () => undefined,
             complete: async () => undefined,
+          },
+          orderRefundJobs: refundJobs.repository,
+          orderStaffRefunds: {
+            noteChargeRefunded: async (tenantId, orderId, at) => {
+              staffRefundNotes.push(`${tenantId}:${orderId}:${at}`);
+              return waitingStaffRefunds.filter((refund) => refund.tenantId === tenantId && refund.orderId === orderId);
+            },
           },
           consents: {
             record: async (_tenantId, consent) => { consents.push(consent); },
@@ -524,6 +541,7 @@ const harness = (
         enrollmentEmails.splice(0, enrollmentEmails.length, ...enrollmentEmailSnapshot);
         queued.splice(0, queued.length, ...queuedSnapshot);
         autoInvoiceJobs.splice(0, autoInvoiceJobs.length, ...autoInvoiceJobsSnapshot);
+        refundJobs.jobs.splice(0, refundJobs.jobs.length, ...refundJobsSnapshot);
         refundTransitions = refundSnapshot;
         consents.splice(0, consents.length, ...consentSnapshot);
         marketingConsents.restore(marketingSnapshot);
@@ -558,6 +576,7 @@ const harness = (
       markFailed: async () => ok(undefined),
     },
     dispatchEmail: () => undefined,
+    dispatchOrderRefunds: () => { refundKicks += 1; },
     devMagicLinks: { findByEmail: async () => null },
     ids: { nextId: () => `id-${++sequence}` },
     consentTokens: { nextToken: () => `confirmation-${++sequence}` },
@@ -591,9 +610,13 @@ const harness = (
     enrollmentEmails,
     queued,
     autoInvoiceJobs,
+    refundJobs: refundJobs.jobs,
     providerCancellations,
     warnings,
     refundTransitions: () => refundTransitions,
+    staffRefundNotes,
+    waitingStaffRefunds,
+    refundKicks: () => refundKicks,
     setNow: (iso: string) => {
       clockNow = iso;
     },
@@ -1947,9 +1970,29 @@ describe('fulfillStripeWebhook', () => {
         payload: expect.objectContaining({
           kind: 'subscription-payment-failed',
           accessEndsAt: '1998-08-17T10:00:00.000Z',
+          contactUrl: null,
+          workspaceUrl: 'https://alpha.example.com/',
         }),
       },
     ]);
+  });
+
+  it('points the payment-failed notice at the account support form when the workspace has a support address', async () => {
+    const h = await subscribedHarness();
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, supportEmail: 'help@example.com' });
+
+    await fulfillStripeWebhook(
+      tenantA,
+      invoiceEvent({ id: 'evt-3', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }),
+      h.deps,
+    );
+
+    expect(h.queued[0]?.payload).toMatchObject({
+      kind: 'subscription-payment-failed',
+      billingPortalUrl: null,
+      contactUrl: 'https://alpha.example.com/account?support=open',
+      workspaceUrl: 'https://alpha.example.com/',
+    });
   });
 
   it('sends the subscription notice in the stored member language', async () => {
@@ -2643,6 +2686,39 @@ describe('fulfillStripeWebhook', () => {
   );
 });
 
+describe('staff refunds on charge.refunded', () => {
+  it.each([
+    ['a partial', { full: false, amountRefundedCents: 1000, amountCents: 4900 }, 'partially_refunded'],
+    ['a full', { full: true, amountRefundedCents: 4900, amountCents: 4900 }, 'refunded'],
+  ] as const)('makes the waiting staff refunds of the order due after %s refund and kicks the dispatcher', async (_label, refund, status) => {
+    const h = harness();
+    await fulfillStripeWebhook(tenantA, completedEvent({ paymentIntentId: 'pi-staff' }), h.deps);
+    const order = h.orders[0];
+    if (order === undefined) throw new Error('Order missing');
+    h.waitingStaffRefunds.push(newOrderStaffRefund({
+      id: 'refund-1', tenantId: tenantA.id, orderId: order.id, paymentIntentId: 'pi-staff', currency: 'PLN', kind: 'amount', amountCents: 1000,
+      requestKey: 'req-1', requestedByUserId: 'owner', requestedByEmail: 'owner@example.com', note: null, restocked: false, removedFromPackingList: false, now,
+    }));
+
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: `evt-${status}`, paymentIntentId: 'pi-staff', refund }), h.deps)).toEqual({ ok: true, value: { processed: true } });
+    expect(h.orders[0]?.status).toBe(status);
+    expect(h.staffRefundNotes).toStrictEqual([`${tenantA.id}:${order.id}:${now}`]);
+    expect(h.refundKicks()).toBe(1);
+    expect(h.warnings).toContain(`[order-refund] staff refund due again after charge.refunded tenant=${tenantA.id} order=${order.id} refund=refund-1`);
+    expect(h.warnings.filter((warning) => warning.includes('evt-'))).toStrictEqual([]);
+  });
+
+  it('notes no staff refund for a dispute and does not kick the dispatcher without a waiting refund', async () => {
+    const h = harness();
+    await fulfillStripeWebhook(tenantA, completedEvent({ paymentIntentId: 'pi-staff' }), h.deps);
+    await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: 'evt-dispute', type: 'charge.dispute.created', paymentIntentId: 'pi-staff' }), h.deps);
+    expect(h.staffRefundNotes).toStrictEqual([]);
+    await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: 'evt-partial', paymentIntentId: 'pi-staff', refund: { full: false, amountRefundedCents: 100, amountCents: 4900 } }), h.deps);
+    expect(h.staffRefundNotes).toHaveLength(1);
+    expect(h.refundKicks()).toBe(0);
+  });
+});
+
 describe('simulated subscription lifecycle', () => {
   it('drives invoice.paid through the webhook path on simulate-cycle', async () => {
     const h = await subscribedHarness();
@@ -2759,6 +2835,64 @@ describe('checkout stock commit in the payment webhook', () => {
     expect(stock.events).toEqual([]);
   });
 
+  it('cancels a delayed payment that succeeds after the stock ran out and queues one refund instead of fulfilling it', async () => {
+    const h = harness({ productType: 'physical' });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    h.deps.tenantAccess = { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner', language: 'en' }] };
+    const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(h.orders).toEqual([expect.objectContaining({ status: 'paid', cancelReason: 'out_of_stock', amountCents: 4900 })]);
+    expect(h.orders[0]).not.toHaveProperty('fulfilmentStatus');
+    const orderId = h.orders[0]?.id ?? '';
+    expect(h.refundJobs).toEqual([expect.objectContaining({ orderId, paymentIntentId: 'pi-async', amountCents: 4900, idempotencyKey: `oos-refund-${orderId}`, status: 'pending' })]);
+    expect(h.autoInvoiceJobs).toEqual([]);
+    expect([...h.grants.values()]).toEqual([]);
+    expect(h.enrollmentEmails).toEqual([]);
+    expect(h.queued).toEqual([
+      { to: 'buyer@example.com', payload: expect.objectContaining({ kind: 'order-sold-out-refund', orderId, amountCents: 4900, currency: 'PLN', productTitles: [expect.any(String)] }) },
+      { to: 'owner@example.com', payload: expect.objectContaining({ kind: 'order-out-of-stock', orderId, amountCents: 4900, productTitles: [expect.any(String)] }) },
+    ]);
+    expect(stock.events).toEqual([]);
+    expect(stock.levels.get(tenantA.id, 'product-1')).toMatchObject({ onHand: 0, reserved: 0 });
+  });
+
+  it('queues one sold-out refund e-mail for the buyer under an order-scoped id that a repeated enqueue keeps', async () => {
+    const h = harness({ productType: 'physical' });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    const enqueued: Parameters<typeof h.deps.emailOutbox.enqueue>[0][] = [];
+    const enqueue = h.deps.emailOutbox.enqueue;
+    h.deps.emailOutbox = { ...h.deps.emailOutbox, enqueue: async (message) => { enqueued.push(message); return enqueue(message); } };
+
+    expect(await fulfillStripeWebhook(tenantA, completedEvent({ amountTotalCents: 4900 }), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, completedEvent({ id: 'evt-redelivered', amountTotalCents: 4900 }), h.deps)).toEqual(ok({ processed: false }));
+
+    const orderId = h.orders[0]?.id ?? '';
+    const buyerEmails = enqueued.filter((message) => message.payload.kind === 'order-sold-out-refund');
+    expect(buyerEmails).toEqual([expect.objectContaining({
+      id: `order-sold-out-refund:${tenantA.id}:${orderId}`, tenantId: tenantA.id, to: 'buyer@example.com', onConflict: 'keep-existing',
+      payload: expect.objectContaining({ language: 'pl', tenantName: tenantA.name, shopUrl: expect.stringMatching(/^https?:\/\/.+\/$/) }),
+    })]);
+    expect(h.refundJobs).toHaveLength(1);
+  });
+
+  it('records a cancelled order paid with zero without a refund job', async () => {
+    const h = harness({ productType: 'physical' });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    expect(await fulfillStripeWebhook(tenantA, completedEvent({ amountTotalCents: 0 }), h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toEqual([expect.objectContaining({ cancelReason: 'out_of_stock', amountCents: 0 })]);
+    expect(h.refundJobs).toEqual([]);
+    expect(stock.events).toEqual([]);
+  });
+
   it('never touches live stock for a test-mode order', async () => {
     const { h, event } = await testCheckout();
     const stock = createStockRepositoryFake();
@@ -2766,6 +2900,19 @@ describe('checkout stock commit in the payment webhook', () => {
     h.deps.stock = stock.repository;
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     expect(stock.levels.get(tenantA.id, 'product-1')).toMatchObject({ onHand: 2, reserved: 0 });
+    expect(stock.events).toEqual([]);
+  });
+
+  it('completes a test-mode order whose product is sold out in live stock without cancelling or refunding it', async () => {
+    const { h, event } = await testCheckout();
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders.find((order) => order.id === 'test-order')).toMatchObject({ mode: 'test', status: 'paid' });
+    expect(h.orders.find((order) => order.id === 'test-order')?.cancelReason ?? null).toBeNull();
+    expect(h.refundJobs).toEqual([]);
+    expect(h.queued.map((message) => message.payload.kind)).not.toContain('order-sold-out-refund');
     expect(stock.events).toEqual([]);
   });
 });
@@ -2961,13 +3108,15 @@ it('renews and cancels an adopted subscription without Together checkout metadat
   const h = harness({ prices: [price] });
   const member = memberSchema.parse({ id: 'member-adopted', tenantId: tenantA.id, userId: 'user-adopted',
     email: 'buyer@example.com', displayName: null, tags: [], marketingConsents: {}, externalCustomerIds: {}, createdAt: now, deletedAt: null });
-  h.members.set(member.id, member);
+  h.members.set(`${member.tenantId}:${member.id}`, member);
   const adopted = await m2mAdoptStripeSubscription(tenantA.id, { subscriptionId: 'sub_existing', email: member.email, productId: price.productId }, {
-    clock: h.deps.clock, ids: h.deps.ids,
+    clock: h.deps.clock, ids: h.deps.ids, stripeWebhookOwnership: h.deps.stripeWebhookOwnership,
     payment: { retrieveStripeSubscription: async () => ok({ id: 'sub_existing', status: 'active',
-      customerEmail: member.email, currentPeriodEnd: '1998-08-14T10:00:00.000Z', cancelAtPeriodEnd: false,
+      customerId: 'cus_existing', customerEmail: member.email, metadataTenantId: null, currentPeriodEnd: '1998-08-14T10:00:00.000Z', cancelAtPeriodEnd: false,
       price: { id: 'price_existing', amountCents: price.amountCents, currency: price.currency, interval: 'month', intervalCount: 1 } }) },
-    subscriptionAdoptionTransaction: { run: async (_tenantId, operation) => operation({ ...h.deps, memberEvents: { append: async () => undefined } }) },
+    subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) => operation({ ...h.deps, customerOwners: { claimStripeCustomer: async () => 'this-workspace' },
+      members: { ...h.deps.members, findByIdForShare: (tenantId, memberId) => h.deps.members.findById(tenantId, memberId) },
+      memberEvents: { append: async () => undefined } }) },
   });
   expect(adopted.ok).toBe(true);
   if (!adopted.ok) throw new Error('Adoption failed');
@@ -3057,6 +3206,9 @@ it('fulfills a bundle as one payment with immutable VAT lines and no physical gr
       lines: h.lines.map(({ name, grossCents, vatRate }) => ({ name, grossCents, vatRate })),
       currency: 'PLN',
       totalCents: 12400,
+      productTypes: ['digital_download', 'course', 'physical'],
+      signInPageUrl: 'https://alpha.example.com/login',
+      contactUrl: null,
     },
   });
   expect([...h.grants.values()].map((grant) => grant.productId).sort()).toEqual(['product-1', 'product-2']);
@@ -3264,9 +3416,10 @@ it('preserves the direct checkout NIP on the order and invoice job with an incom
 it.each([
   { companyName: 'Buyer Name', nip: null, address: '', postalCode: '00-001', city: '', country: 'PL' },
   { companyName: 'Buyer Name', nip: null, address: 'Main 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
-])('retains direct checkout billing without a Polish NIP ($country)', async (billing) => {
+])('retains direct checkout address data without an invoice request or a Polish NIP ($country)', async (billing) => {
   const h = await directBundlePayment();
   if (h.event.checkoutSession === null) throw new Error('Missing session');
+  h.event.checkoutSession.metadata.checkoutConsentCaptureId = null;
   h.event.checkoutSession.billing = billing;
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
   expect(h.orders[0]?.billing).toEqual(billing);
@@ -3291,6 +3444,180 @@ it('rejects direct checkout without accepted consent and rolls back fulfillment'
   if (h.event.checkoutSession !== null) h.event.checkoutSession.termsAccepted = false;
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
   expect(h.orders).toHaveLength(0);
+  expect(h.grants.size).toBe(0);
+  expect(h.consents).toHaveLength(0);
+});
+
+const stripeTermsPayment = async () => {
+  const h = await consentHarness();
+  const billing = { companyName: 'Buyer Company', nip: '5260250274', address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const captures = new Map<string, CheckoutConsentCapture>([['capture-page', {
+    termsAccepted: false, selectedDefinitionIds: ['news'], attachedDefinitionIds: ['news'],
+    collectedAt: '1998-07-14T09:55:00.000Z', confirmationBaseUrl: 'https://acme.example/marketing/confirm', billing,
+  }]]);
+  h.deps.checkoutConsentCaptures = {
+    create: async (_tenantId, input) => { captures.set(input.id, input.capture); },
+    findById: async (_tenantId, id) => captures.get(id) ?? null,
+  };
+  const transaction = h.deps.paymentTransaction;
+  let uncommitted: Map<string, CheckoutConsentCapture> | null = null;
+  h.deps.paymentTransaction = {
+    run: async (operation) => {
+      const outer = uncommitted === null;
+      const open = uncommitted ?? new Map<string, CheckoutConsentCapture>();
+      uncommitted = open;
+      try {
+        const result = await transaction.run((repositories) => operation({
+          ...repositories,
+          checkoutConsentCaptures: {
+            create: async (_tenantId, input) => { open.set(input.id, input.capture); },
+            findById: async (_tenantId, id) => open.get(id) ?? captures.get(id) ?? null,
+          },
+        }));
+        if (outer && result.ok) open.forEach((capture, id) => captures.set(id, capture));
+        return result;
+      } finally {
+        if (outer) uncommitted = null;
+      }
+    },
+  };
+  const event = completedEvent({ id: 'evt-stripe-terms', checkoutConsentCaptureId: 'capture-page' });
+  if (event.checkoutSession === null) throw new Error('Missing session');
+  event.checkoutSession.termsAccepted = true;
+  event.checkoutSession.metadata.stripeTerms = true;
+  event.checkoutSession.metadata.termsUrl = 'https://acme.example/terms-at-stripe';
+  event.checkoutSession.metadata.privacyUrl = 'https://acme.example/privacy-at-stripe';
+  return { ...h, billing, captures, event };
+};
+
+it('fulfills a workspace checkout with the Stripe terms evidence and the page capture marketing consents and billing, once', async () => {
+  const h = await stripeTermsPayment();
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toMatchObject([{ status: 'paid', billing: h.billing }]);
+  expect(h.consents).toMatchObject([{ source: 'checkout', email: 'buyer@example.com',
+    termsUrl: 'https://acme.example/terms-at-stripe', privacyUrl: 'https://acme.example/privacy-at-stripe' }]);
+  expect(await h.marketingConsents.listByEmail(tenantA.id, 'buyer@example.com')).toHaveLength(1);
+  expect(h.captures.get('capture-page')?.termsAccepted).toBe(false);
+  expect(h.captures.get('stripe:cs-1')).toEqual({ ...h.captures.get('capture-page'), termsAccepted: true,
+    termsUrl: 'https://acme.example/terms-at-stripe', privacyUrl: 'https://acme.example/privacy-at-stripe' });
+  expect(h.consentJobs).toEqual([]);
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: false }));
+  expect(h.consents).toHaveLength(1);
+  expect(h.captures.size).toBe(2);
+});
+
+it('retries a pending marketing consent of a workspace checkout without the Stripe event', async () => {
+  const h = await stripeTermsPayment();
+  const marketing = h.deps.marketing;
+  if (marketing === undefined) throw new Error('Missing marketing deps');
+  delete h.deps.marketing;
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.consents).toHaveLength(0);
+  expect(h.consentJobs).toMatchObject([{ captureId: 'stripe:cs-1', completedAt: null }]);
+  h.deps.marketing = marketing;
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: false }));
+  expect(h.consentJobs[0]?.completedAt).toBe(now);
+  expect(h.consents).toMatchObject([{ termsUrl: 'https://acme.example/terms-at-stripe', privacyUrl: 'https://acme.example/privacy-at-stripe' }]);
+  expect(await h.marketingConsents.listByEmail(tenantA.id, 'buyer@example.com')).toHaveLength(1);
+});
+
+it.each(['not-accepted', 'terms-url', 'privacy-url'] as const)('refuses a workspace checkout without Stripe terms evidence like a direct one: %s', async (missing) => {
+  const h = await stripeTermsPayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing session');
+  if (missing === 'not-accepted') h.event.checkoutSession.termsAccepted = false;
+  if (missing === 'terms-url') h.event.checkoutSession.metadata.termsUrl = null;
+  if (missing === 'privacy-url') delete h.event.checkoutSession.metadata.privacyUrl;
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(h.orders).toHaveLength(0);
+  expect(h.grants.size).toBe(0);
+  expect(h.consents).toHaveLength(0);
+  expect(h.marketingConsents.snapshot()).toHaveLength(0);
+  expect(h.captures.size).toBe(1);
+  expect(h.events.size).toBe(0);
+});
+
+const pageTermsFallbackPayment = async () => {
+  const h = await stripeTermsPayment();
+  const capture = h.captures.get('capture-page');
+  if (h.event.checkoutSession === null || capture === undefined) throw new Error('Missing session');
+  h.captures.set('capture-page', { ...capture, termsAccepted: true });
+  h.event.checkoutSession.termsAccepted = false;
+  delete h.event.checkoutSession.metadata.stripeTerms;
+  delete h.event.checkoutSession.metadata.termsUrl;
+  delete h.event.checkoutSession.metadata.privacyUrl;
+  return h;
+};
+
+it('fulfills the page-terms fallback of a workspace checkout from the terms accepted on the page', async () => {
+  const h = await pageTermsFallbackPayment();
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toMatchObject([{ status: 'paid', billing: h.billing }]);
+  expect(h.consents).toMatchObject([{ source: 'checkout', email: 'buyer@example.com' }]);
+  expect(await h.marketingConsents.listByEmail(tenantA.id, 'buyer@example.com')).toHaveLength(1);
+  expect(h.captures.has('stripe:cs-1')).toBe(false);
+});
+
+const stripeTermsTestPayment = async (salesLink = true) => {
+  const h = await stripeTermsPayment();
+  h.event.mode = 'test';
+  h.event.livemode = false;
+  if (h.event.checkoutSession === null) throw new Error('Missing session');
+  const lines: OrderLine[] = [{ productId: 'product-1', name: 'Course One', productType: 'course',
+    quantity: 1, grossCents: 4900, netCents: 4900, vatRate: null, vatCents: 0, vatExemptionBasis: null, issuedCount: null }];
+  if (salesLink) {
+    h.event.checkoutSession.metadata.salesLinkId = 'link-1';
+    h.event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    h.deps.checkoutSnapshots = {
+      findByProviderSession: async () => null,
+      create: async () => undefined,
+      attachProviderSession: async () => undefined,
+      findById: async (tenantId, id) => tenantId === tenantA.id && id === 'snapshot-1'
+        ? { id, tenantId, salesLinkId: 'link-1', lines, currency: 'PLN', createdAt: now,
+          mode: 'test', providerSessionId: 'cs-1' } : null,
+    };
+  }
+  const member = memberSchema.parse({ id: 'staff-member', tenantId: tenantA.id, userId: 'staff-user',
+    email: 'buyer@example.com', displayName: 'Staff', createdAt: now, tags: [], marketingConsents: {}, externalCustomerIds: {}, deletedAt: null });
+  await h.deps.members.create(tenantA.id, member);
+  h.orders.push({ id: 'staff-test-order', tenantId: tenantA.id, mode: 'test', memberId: member.id,
+    productId: 'product-1', priceId: null, kind: 'one_time', status: 'pending', amountCents: 4900,
+    currency: 'PLN', provider: 'stripe', providerObjectIds: { checkoutSession: 'cs-1' },
+    couponId: null, discountCents: 0, billing: null, lines,
+    salesLinkId: salesLink ? 'link-1' : null, createdAt: now, verificationToken: 'b'.repeat(64) });
+  return h;
+};
+
+it('records Stripe terms for a staff test-mode sales-link checkout despite unaccepted page terms', async () => {
+  const h = await stripeTermsTestPayment();
+  expect(h.captures.get('capture-page')?.termsAccepted).toBe(false);
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ id: 'staff-test-order', mode: 'test', status: 'paid', salesLinkId: 'link-1' });
+  expect(h.consents).toHaveLength(1);
+  expect(h.consents[0]).toMatchObject({ source: 'checkout', email: 'buyer@example.com',
+    termsUrl: 'https://acme.example/terms-at-stripe', privacyUrl: 'https://acme.example/privacy-at-stripe' });
+});
+
+it('fulfills a staff test-mode checkout with Stripe terms but no sales link without recording consent', async () => {
+  const h = await stripeTermsTestPayment(false);
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders).toHaveLength(1);
+  expect(h.orders[0]).toMatchObject({ id: 'staff-test-order', mode: 'test', status: 'paid', salesLinkId: null });
+  expect(h.consents).toHaveLength(0);
+});
+
+it.each(['not-accepted', 'terms-url', 'privacy-url'] as const)('refuses a staff test-mode Stripe-terms checkout without evidence: %s', async (missing) => {
+  const h = await stripeTermsTestPayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing session');
+  if (missing === 'not-accepted') h.event.checkoutSession.termsAccepted = false;
+  if (missing === 'terms-url') h.event.checkoutSession.metadata.termsUrl = null;
+  if (missing === 'privacy-url') delete h.event.checkoutSession.metadata.privacyUrl;
+  const pending = structuredClone(h.orders);
+  const createOrder = vi.spyOn(h.deps.orders, 'create');
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Stripe checkout terms consent evidence is missing')));
+  expect(createOrder).not.toHaveBeenCalled();
+  expect(h.orders).toEqual(pending);
+  expect(h.orders.filter((order) => order.status === 'paid')).toHaveLength(0);
   expect(h.grants.size).toBe(0);
   expect(h.consents).toHaveLength(0);
 });
@@ -3493,7 +3820,9 @@ describe('shipped checkout fulfilment', () => {
 
   it.each([
     ['a shipping cost that differs from the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = 999; }],
-    ['a missing shipping cost', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; }],
+    ['no shipping cost and no total to check it against', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = null; }],
+    ['no shipping cost and a total that leaves out the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = 12400; }],
+    ['no shipping cost and a total above the lines', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = 13900; }],
     ['a missing address', (session: ReturnType<typeof shippedPayment>['session']) => { session.shipping = null; }],
     ['an address outside the allowed countries', (session: ReturnType<typeof shippedPayment>['session']) => { session.shipping = { ...collectedShipping, address: { ...collectedShipping.address, country: 'DE' } }; }],
     ['a total that leaves out the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.amountTotalCents = 12400; }],
@@ -3503,6 +3832,24 @@ describe('shipped checkout fulfilment', () => {
     expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(false);
     expect(h.orders).toHaveLength(0);
     expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a shipped payment that reports neither a shipping cost nor a session total', async () => {
+    const h = shippedPayment();
+    h.session.shippingCostCents = null;
+    h.session.amountTotalCents = null;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(
+      err(validation('Checkout shipping cost is missing and the session total does not confirm its shipping line')),
+    );
+    expect(h.orders).toHaveLength(0);
+  });
+
+  it('accepts a shipped payment whose event carries no shipping amount when the session total matches every line', async () => {
+    const h = shippedPayment();
+    h.session.shippingCostCents = null;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]).toMatchObject({ amountCents: 13899, fulfilmentStatus: 'to_pack', shipping: { rateId: 'locker', amountCents: 1499, phone: '+48600100200' } });
   });
 
   it('accepts a coupon that discounts products while shipping stays at face value', async () => {
@@ -3579,19 +3926,45 @@ describe('shipped checkout fulfilment', () => {
     expect(h.warnings).toHaveLength(1);
   });
 
-  it('records the same delivery data from a pre-basil and a basil checkout session', async () => {
+  it('keeps the coupon on a paid shipped order whose event carries no shipping amount when the coupon limit is consumed after Stripe collected the fee', async () => {
+    const bundle = shippedPayment((lines) => lines.slice(0, 2));
+    const h = couponHarness({ claim: false, session: { originalCents: 10300, discountCents: 10300, finalCents: 0 } });
+    h.deps.products = bundle.deps.products;
+    if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+    h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
+    const event = completedEvent({ id: 'evt-over-redeemed-old-api', objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 1499, discountTotalCents: 10300 });
+    if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
+    event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    event.checkoutSession.metadata.salesLinkId = 'link-1';
+    event.checkoutSession.shippingCostCents = null;
+    event.checkoutSession.shipping = collectedShipping;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders).toHaveLength(1);
+    const order = h.orders[0];
+    expect(order).toMatchObject({ status: 'paid', couponId: h.coupon.id, amountCents: 1499, discountCents: 10300, fulfilmentStatus: 'to_pack', shipping: { amountCents: 1499 } });
+    expect(h.redemptions).toHaveLength(0);
+    expect(h.warnings).toEqual([
+      `[stripe-webhook] recorded tenant=${tenantA.id} event=evt-over-redeemed-old-api session=cs-coupon order=${order?.id} coupon=${h.coupon.id} reason=coupon_over_redeemed`,
+    ]);
+  });
+
+  it('records the same delivery data from a pre-2022-08-01, a pre-basil and a basil checkout session', async () => {
     const stripeAddress = { name: 'Jane Buyer', address: { line1: 'Garden Street 5', line2: null, postal_code: '00-950', city: 'Warsaw', state: null, country: 'PL' } };
     const recorded = await Promise.all([
-      { collected_information: { shipping_details: stripeAddress } },
-      { shipping_details: stripeAddress },
+      { collected_information: { shipping_details: stripeAddress }, shipping_cost: { amount_total: 1499 } },
+      { shipping_details: stripeAddress, shipping_cost: { amount_total: 1499 } },
+      { shipping: stripeAddress, shipping_rate: 'shr_1', total_details: { amount_discount: 0, amount_shipping: 1499, amount_tax: 0 } },
     ].map(async (session) => {
       const h = shippedPayment();
-      h.session.shipping = collectedShippingFromStripe(session, '+48600100200');
+      const delivery = checkoutShippingFromStripe({ ...session, customer_details: { phone: '+48600100200' } });
+      h.session.shipping = delivery.shipping;
+      h.session.shippingCostCents = delivery.shippingCostCents;
       expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
       return h.orders[0]?.shipping;
     }));
     expect(recorded[0]).toMatchObject({ address: { name: 'Jane Buyer', line1: 'Garden Street 5', postalCode: '00-950', city: 'Warsaw', country: 'PL' }, phone: '+48600100200' });
     expect(recorded[1]).toEqual(recorded[0]);
+    expect(recorded[2]).toEqual(recorded[0]);
   });
 
   it('never revokes a grant for the shipping line after a full refund', async () => {
@@ -3604,4 +3977,142 @@ describe('shipped checkout fulfilment', () => {
     }, h.deps)).ok).toBe(true);
     expect(lookups.mock.calls.map(([, , productId]) => productId).sort()).toEqual(['product-1', 'product-2']);
   });
+});
+
+describe('an old-API sales-link delivery that arrives after its stock hold', () => {
+  const sessionId = 'cs_test_old_api_locker';
+  const snapshotId = 'snapshot-old-api-locker';
+  const lines: OrderLine[] = [
+    { productId: 'product-course', name: 'Course item', productType: 'course', grossCents: 4900, netCents: 4537, vatRate: 8, vatCents: 363, vatExemptionBasis: null, issuedCount: null },
+    { productId: 'product-book', name: 'Printed book', productType: 'physical', grossCents: 3900, netCents: 3714, vatRate: 5, vatCents: 186, vatExemptionBasis: null, issuedCount: 0 },
+    { productId: 'shipping:locker', name: 'Parcel locker', productType: 'shipping', grossCents: 0, netCents: 0, vatRate: 23, vatCents: 0, vatExemptionBasis: null, vatExemptionBasisKind: null, issuedCount: null },
+  ];
+  const freeLocker = {
+    rateId: 'locker', label: 'Parcel locker', amountCents: 0, vatRatePercent: 23 as const, carrier: 'inpost' as const,
+    pickupPoint: { provider: 'inpost' as const, code: 'WAW01M', name: null, address: null },
+    allowedCountries: ['PL'],
+  };
+  const oldApiEvent = (shippingCostCents: number | null): PaymentWebhookEvent => ({
+    id: 'evt_test_old_api_locker',
+    type: 'checkout.session.completed',
+    objectId: sessionId,
+    checkoutSession: {
+      email: 'test.buyer@example.com', customerName: null, customerCountry: null, billing: null, termsAccepted: true, paymentStatus: 'paid',
+      subscriptionId: null, paymentIntentId: 'pi_test_old_api_locker', invoiceId: null, amountTotalCents: 8800, discountTotalCents: 0,
+      shipping: { name: 'Test Buyer', phone: '+48500100200', address: { line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL', state: null } },
+      shippingCostCents,
+      metadata: {
+        attribution: null, tenantId: tenantA.id, productId: 'product-course', priceId: null, memberEmail: null, language: 'pl',
+        checkoutConsentCaptureId: null, couponCheckoutSessionId: null, directCheckout: true,
+        termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
+        checkoutSnapshotId: snapshotId, salesLinkId: 'link-book-bundle',
+      },
+    },
+  });
+  const pendingDelivery = async (hold: 'expired' | 'active') => {
+    const h = harness();
+    h.deps.products.findById = async (tenantId, id) => {
+      const line = lines.find((item) => item.productId === id);
+      return line === undefined || line.productType === 'shipping' ? null : product(tenantId, { id, type: line.productType, title: line.name });
+    };
+    h.deps.checkoutSnapshots = {
+      findByProviderSession: async () => null,
+      create: async () => undefined,
+      attachProviderSession: async () => undefined,
+      findById: async (tenantId, id) => tenantId === tenantA.id && id === snapshotId
+        ? { id, tenantId, salesLinkId: 'link-book-bundle', lines, shipping: freeLocker, currency: 'PLN', createdAt: now, mode: 'live', providerSessionId: sessionId }
+        : null,
+    };
+    const captures = new Map<string, CheckoutConsentCapture>();
+    h.deps.checkoutConsentCaptures = {
+      create: async (_tenantId, input) => { captures.set(input.id, input.capture); },
+      findById: async (_tenantId, id) => captures.get(id) ?? null,
+    };
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-book', 49);
+    h.deps.stock = stock.repository;
+    const expiry = stockCheckoutExpiry(now);
+    expect(await stock.repository.reserve(tenantA.id, { checkoutSnapshotId: snapshotId, items: [{ productId: 'product-book', quantity: 1 }], expiresAt: expiry.reservationExpiresAt, now })).toMatchObject({ ok: true });
+    expect(stock.levels.get(tenantA.id, 'product-book')).toMatchObject({ onHand: 49, reserved: 1 });
+    if (hold === 'expired') {
+      const swept = new Date(Date.parse(expiry.reservationExpiresAt) + 60_000).toISOString();
+      expect(await stock.repository.releaseExpired(swept, 100)).toBe(1);
+      expect(stock.levels.get(tenantA.id, 'product-book')).toMatchObject({ onHand: 49, reserved: 0 });
+      h.setNow(new Date(Date.parse(now) + 3 * 60 * 60_000).toISOString());
+    } else {
+      h.setNow(expiry.sessionExpiresAt);
+    }
+    return { ...h, stock };
+  };
+
+  it.each([
+    ['expired' as const, 'committed_late', 0],
+    ['active' as const, 'committed', 0],
+    ['expired' as const, 'committed_late', null],
+    ['active' as const, 'committed', null],
+  ])('records the paid order once when its hold is %s, commits it as %s and the event shipping amount is %s', async (hold, committedAs, shippingCostCents) => {
+    const h = await pendingDelivery(hold);
+    const event = oldApiEvent(shippingCostCents);
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+
+    expect(h.orders).toHaveLength(1);
+    const order = h.orders[0];
+    expect(order).toMatchObject({
+      status: 'paid', mode: 'live', amountCents: 8800, discountCents: 0, currency: 'PLN', salesLinkId: 'link-book-bundle', lines,
+      fulfilmentStatus: 'to_pack', providerObjectIds: { checkoutSession: sessionId, paymentIntent: 'pi_test_old_api_locker' },
+      shipping: {
+        rateId: 'locker', label: 'Parcel locker', amountCents: 0, carrier: 'inpost',
+        pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
+        address: { name: 'Test Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' },
+        phone: '+48500100200',
+      },
+    });
+    expect(order?.cancelReason ?? null).toBeNull();
+    expect(h.stock.levels.get(tenantA.id, 'product-book')).toMatchObject({ onHand: 48, reserved: 0 });
+    expect(h.stock.reservations).toEqual([expect.objectContaining({ productId: 'product-book', checkoutSnapshotId: snapshotId, status: 'committed' })]);
+    expect(h.stock.events.filter((stockEvent) => stockEvent.type === 'committed' || stockEvent.type === 'committed_late'))
+      .toEqual([expect.objectContaining({ productId: 'product-book', type: committedAs, quantity: -1 })]);
+    expect(h.refundJobs).toEqual([]);
+    expect(h.queued.map((message) => message.payload.kind)).not.toContain('order-sold-out-refund');
+    expect(h.enrollmentEmails).toHaveLength(1);
+    expect(h.enrollmentEmails[0]).toMatchObject({ to: 'test.buyer@example.com', payload: { purchase: {
+      totalCents: 8800,
+      delivery: { method: 'Parcel locker', pickupPoint: { code: 'WAW01M' }, address: null },
+    } } });
+    expect([...h.grants.values()].map((grant) => grant.productId)).toEqual(['product-course']);
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.orders).toHaveLength(1);
+    expect(h.stock.levels.get(tenantA.id, 'product-book')).toMatchObject({ onHand: 48, reserved: 0 });
+    expect(h.stock.events.filter((stockEvent) => stockEvent.type === 'committed' || stockEvent.type === 'committed_late')).toHaveLength(1);
+    expect(h.enrollmentEmails).toHaveLength(1);
+    expect(h.refundJobs).toEqual([]);
+  });
+});
+
+it('copies the personalisation of a snapshot line onto the paid order and its purchase confirmation, never into logs', async () => {
+  const h = bundlePayment();
+  const personalization = {
+    text: 'For Alex <3', label: 'Add an engraving', description: '', inputLabel: 'Engraving text',
+    condition: 'I understand a personalised item is made to my order.', maxLength: 200,
+    requestedAt: now, conditionAcceptedAt: now,
+  };
+  const printed = h.lines[2];
+  if (printed === undefined) throw new Error('Missing printed line');
+  h.lines[2] = { ...printed, personalization };
+  const logged: string[] = [];
+  h.deps.logger = { warn: (message) => { logged.push(message); }, error: (message) => { logged.push(message); } };
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.orders[0]?.lines?.[2]).toEqual({ ...printed, personalization });
+  expect(h.enrollmentEmails[0]?.payload).toMatchObject({
+    purchase: { personalizations: [{ name: 'Printed item', text: 'For Alex <3', condition: personalization.condition }] },
+  });
+  expect(logged.join('\n')).not.toContain('For Alex');
+});
+
+it('sends no personalisation block when no line is personalised', async () => {
+  const h = bundlePayment();
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+  expect(h.enrollmentEmails[0]?.payload).not.toHaveProperty('purchase.personalizations');
 });

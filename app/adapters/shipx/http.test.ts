@@ -79,6 +79,12 @@ describe('ShipX HTTP client', () => {
     });
   });
 
+  it('normalizes a legacy sender phone with a leading zero for the shipment request', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => json(fixture('create-locker-response.json'), 201));
+    await createShipxHttpClient({ fetchImpl }).createShipment(credentials, { ...lockerRequest, sender: { ...sender, phone: '+48 050 000 000' } });
+    expect(requestOf(fetchImpl).body).toMatchObject({ sender: { phone: '050000000' } });
+  });
+
   it('sends courier parcels as dimensions and weight with the receiver address', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => json(fixture('create-locker-response.json'), 201));
     await createShipxHttpClient({ fetchImpl }).createShipment({ ...credentials, environment: 'production' }, {
@@ -96,6 +102,14 @@ describe('ShipX HTTP client', () => {
       receiver: { address: { street: 'Cybernetyki', building_number: '10', city: 'Warszawa', post_code: '02-677', country_code: 'PL' } },
     });
     expect(sent.body).not.toHaveProperty('custom_attributes');
+  });
+
+  it('omits the sender so InPost uses the organization data when the workspace saved no sender', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => json(fixture('create-locker-response.json'), 201));
+    await createShipxHttpClient({ fetchImpl }).createShipment(credentials, { ...lockerRequest, sender: null });
+    const sent = requestOf(fetchImpl);
+    expect(sent.body).not.toHaveProperty('sender');
+    expect(sent.body).toMatchObject({ receiver: { first_name: 'Jan' }, service: 'inpost_locker_standard', reference: 'order-1' });
   });
 
   it('reads a confirmed shipment and the offers of a bought one', async () => {

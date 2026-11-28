@@ -1,16 +1,20 @@
-import { tenantTeamMemberSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
+import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
-import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema } from '#core/domain/index.js';
+import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
+import { ORGANIZATION_ROUTES } from './organizations.js';
 import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
+import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
 import { SHIPX_ROUTES } from './shipx.js';
 import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema } from '#core/domain/index.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from '#core/domain/index.js';
+import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundViewSchema } from '#core/domain/index.js';
 import { SALES_LINK_ROUTES } from './sales-links.js';
 import { SURVEY_ROUTES } from './surveys.js';
+import { LIST_LAYOUT_ROUTES } from './list-layouts.js';
 import { campaignWithoutStatisticsSchema } from '#core/domain/telemetry-report.js';
 import { telemetryConnectionSchema, telemetryStoreViewSchema } from '#core/domain/telemetry.js';
 import { adoptStripeSubscriptionInputSchema, adoptStripeSubscriptionOutputSchema, listStripeSubscriptionsOutputSchema } from '#core/domain/index.js';
@@ -31,6 +35,7 @@ import {
   accessItemSchema,
   attachModuleToCourseInputSchema,
   checkoutCartInputSchema,
+  checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
   salesLinkVariantSelectionSchema,
   checkoutSessionStatusInputSchema,
@@ -90,6 +95,7 @@ import {
   productDownloadAssetViewSchema,
   productDownloadUploadInputSchema,
   listDiscussionInputSchema,
+  getThreadInputSchema,
   listReportsInputSchema,
   createApiKeyInputSchema,
   creatorOnboardingSchema,
@@ -102,7 +108,7 @@ import {
   tenantRedirectUpdateInputSchema,
   contentVersionRestoreSchema,
   lessonEditionSchema,
-  readerLessonEditionSchema,
+  readerLessonEditionsSchema,
   markLessonEditionInputSchema,
   unmarkLessonEditionInputSchema,
   courseHistoryEntrySchema,
@@ -129,6 +135,8 @@ import {
   orderListItemSchema,
   orderReconciliationQuerySchema,
   paidWithoutGrantRowSchema,
+  paymentEventRejectionListQuerySchema,
+  paymentEventRejectionSchema,
   invoiceSchema,
   importBatchResponseSchema,
   importAuditEventSchema,
@@ -186,15 +194,18 @@ import {
   postSearchHitSchema,
   productAccessIssuesSchema,
   productCoverUrlSchema,
+  productImageSchema,
   productSlugSchema,
   productSchema,
   productTypeSchema,
   deliveryMethodSchema,
   memberFulfilmentSchema,
   publicProductComplianceSchema,
+  publicProductPersonalizationSchema,
   publicProductVariantSchema,
   checkoutShippingInputSchema,
   publicShippingRateSchema,
+  parcelLockerLookupSchema,
   progressViewSchema,
   searchPostsInputSchema,
   sendSupportMessageInputSchema,
@@ -441,17 +452,20 @@ export const publicOfferOutputSchema = z.object({
       type: productTypeSchema,
       deliveryMethod: deliveryMethodSchema.default('pickup'),
       compliance: publicProductComplianceSchema.nullable().default(null),
+      personalization: publicProductPersonalizationSchema.nullable().default(null),
       variants: z.array(publicProductVariantSchema).default([]),
       slug: productSlugSchema,
       title: z.string(),
       description: z.string(),
       coverUrl: productCoverUrlSchema.nullable(),
+      images: z.array(productImageSchema).default([]),
       vatRate: productVatRateSchema.nullable().optional(),
       vatExemptionBasis: z.string().nullable().optional(),
       priceCents: z.number().int().nonnegative(),
       currency: z.string().regex(/^[A-Z]{3}$/),
       prices: z.array(publicOfferPriceSchema),
-      stock: publicProductStockSchema.default({ tracked: false, soldOut: false, low: false }),
+      stock: publicProductStockSchema.default({ tracked: false, soldOut: false, low: false, available: null }),
+      maxQuantity: z.number().int().min(0).default(1),
       marketingConsents: z.array(z.object({
         definitionId: z.string().min(1),
         label: z.string().min(1),
@@ -478,13 +492,16 @@ export const stripeTestSessionOutputSchema = z.object({ enabled: z.boolean() });
 export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInputSchema;
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
-  status: z.enum(['pending', 'paid']),
+  status: z.enum(['pending', 'paid', 'cancelled']),
+  charged: z.boolean().optional(),
   clientReference: z.string().optional(),
   returnUrl: z.string().optional(),
   checkoutRef: z.string().optional(),
   analytics: checkoutPurchaseAnalyticsSchema.optional(),
   metaCapi: metaCapiConfigSchema.optional(),
 }).strict();
+
+export const publicParcelLockerOutputSchema = parcelLockerLookupSchema;
 
 export const publicPaymentConfigOutputSchema = z.object({
   analytics: checkoutAnalyticsConfigSchema.nullable().optional(),
@@ -493,6 +510,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   testEnabled: z.boolean().default(false),
   stripeConfigured: z.boolean(),
   simulatedPaymentsEnabled: z.boolean(),
+  checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
   inpostGeowidgetToken: z.string().nullable().default(null),
   inpostGeowidgetWithheld: z.boolean().default(false),
@@ -739,6 +757,7 @@ export const simulatePurchaseInputSchema = z.object({
   couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
   billing: billingDataSchema.optional(),
   shipping: checkoutShippingInputSchema.optional(),
+  personalizations: checkoutPersonalizationsSchema.optional(),
 });
 
 export type SimulatePurchaseInput = z.input<typeof simulatePurchaseInputSchema>;
@@ -803,6 +822,9 @@ export const ordersListOutputSchema = z.object({
 export const orderDetailOutputSchema = z.object({
   order: orderListItemSchema,
   invoice: invoiceSchema.nullable().default(null),
+  refundJob: orderRefundJobViewSchema.nullable().default(null),
+  staffRefunds: z.array(orderStaffRefundViewSchema).default([]),
+  refundTotals: orderRefundTotalsSchema.nullable().default(null),
 });
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
 
@@ -819,6 +841,14 @@ export type OrdersReconciliationQueryInput = z.input<typeof ordersReconciliation
 export const ordersReconciliationOutputSchema = z.object({
   rows: z.array(paidWithoutGrantRowSchema),
   checkedThrough: z.string().datetime(),
+});
+
+export const paymentEventRejectionsQuerySchema = paymentEventRejectionListQuerySchema;
+
+export type PaymentEventRejectionsQueryInput = z.input<typeof paymentEventRejectionsQuerySchema>;
+
+export const paymentEventRejectionsOutputSchema = z.object({
+  rejections: z.array(paymentEventRejectionSchema),
 });
 
 export const salesSummaryOutputSchema = z.object({
@@ -1092,7 +1122,16 @@ export const imageAssetCompleteOutputSchema = z.object({
   url: z.string().startsWith('/'),
 });
 
-export const lessonEditionsOutputSchema = z.object({ editions: z.array(readerLessonEditionSchema) });
+export const shopImageAssetUploadOutputSchema = imageAssetUploadOutputSchema.extend({
+  servePath: z.string().startsWith('/').nullable(),
+  quarantined: z.literal(true).optional(),
+});
+
+export const shopImageAssetCompleteOutputSchema = imageAssetCompleteOutputSchema.extend({
+  quarantined: z.literal(true).optional(),
+});
+
+export const lessonEditionsOutputSchema = readerLessonEditionsSchema;
 export const lessonEditionOutputSchema = z.object({ edition: lessonEditionSchema });
 export const lessonEditionUnmarkOutputSchema = z.object({ removed: z.literal(true) });
 export { markLessonEditionInputSchema, unmarkLessonEditionInputSchema };
@@ -1169,12 +1208,14 @@ export type StudentLessonPlaybackOutput = z.infer<typeof studentLessonPlaybackOu
 
 export const lessonCompleteInputSchema = z.object({
   lessonId: z.string().min(1),
+  courseId: z.string().min(1).optional(),
 });
 
 export type LessonCompleteInput = z.input<typeof lessonCompleteInputSchema>;
 
 export const lessonUncompleteInputSchema = z.object({
   lessonId: z.string().min(1),
+  courseId: z.string().min(1).optional(),
 });
 
 export type LessonUncompleteInput = z.input<typeof lessonUncompleteInputSchema>;
@@ -1211,6 +1252,10 @@ export const postOutputSchema = z.object({
 export const discussionGetInputSchema = listDiscussionInputSchema;
 
 export type DiscussionGetInput = z.input<typeof discussionGetInputSchema>;
+
+export const discussionThreadGetInputSchema = getThreadInputSchema;
+
+export type DiscussionThreadGetInput = z.input<typeof discussionThreadGetInputSchema>;
 
 export const discussionOutputSchema = z.object({
   discussion: discussionSchema,
@@ -1336,6 +1381,11 @@ export type NotificationsListInput = z.input<typeof notificationsListInputSchema
 export const notificationsListOutputSchema = z.object({
   notifications: z.array(notificationSchema),
   nextCursor: z.string().nullable(),
+});
+
+export const notificationStreamFrameSchema = z.object({
+  id: z.string(),
+  kind: z.string().min(1).optional(),
 });
 
 export const notificationReadInputSchema = notificationMarkReadInputSchema;
@@ -1590,7 +1640,10 @@ export const tenantRoutingOutputSchema = z.object({
   routing: tenantRoutingSchema,
 });
 
-export const tenantTeamOutputSchema = z.object({ members: z.array(tenantTeamMemberSchema) });
+export const tenantTeamOutputSchema = z.object({
+  members: z.array(tenantTeamMemberSchema),
+  organization: tenantTeamOrganizationSchema.nullable().default(null),
+});
 export const tenantTeamAddSchema = addTenantAdminInputSchema;
 export const tenantTeamRemoveSchema = removeTenantAdminInputSchema;
 export const tenantTeamInvitationOutputSchema = z.object({ status: z.literal('invitation_sent') });
@@ -1999,14 +2052,17 @@ export const API_ROUTES = {
   operatorTenantProvision: { method: 'POST', path: '/api/internal/tenants/provision' },
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
   secretFingerprints: { method: 'GET', path: '/api/internal/secret-fingerprints' },
+  ...ORGANIZATION_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
   memberActivity: { method: 'GET', path: '/api/reports/member-activity' },
   ...MARKETING_CONTACT_ROUTES,
   ...MARKETING_SIGNUP_ROUTES,
   ...SURVEY_ROUTES,
+  ...LIST_LAYOUT_ROUTES,
   ...SALES_LINK_ROUTES,
   ...ORDER_VERIFICATION_ROUTES,
   ...ORDER_FULFILMENT_ROUTES,
+  ...STAFF_REFUND_ROUTES,
   ...ORDER_CHANGE_ROUTES,
   ...SHIPX_ROUTES,
   health: { method: 'GET', path: '/api/health' },
@@ -2031,6 +2087,7 @@ export const API_ROUTES = {
   publicImageAsset: { method: 'GET', path: '/api/public/assets/:kind/:file' },
   publicCheckoutSessionStatus: { method: 'GET', path: '/api/public/checkout/session-status' },
   publicPaymentConfig: { method: 'GET', path: '/api/public/payment-config' },
+  publicParcelLocker: { method: 'GET', path: '/api/public/parcel-lockers/:code' },
   stripeTestRemove: { method: 'POST', path: '/api/integrations/stripe/test-mode/remove' },
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
@@ -2070,6 +2127,7 @@ export const API_ROUTES = {
   productStockThreshold: { method: 'POST', path: '/api/products/stock/threshold' },
   orders: { method: 'GET', path: '/api/orders' },
   ordersReconciliation: { method: 'GET', path: '/api/orders/reconciliation' },
+  paymentEventRejections: { method: 'GET', path: '/api/orders/rejected-payments' },
   order: { method: 'GET', path: '/api/orders/:orderId' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
@@ -2117,6 +2175,8 @@ export const API_ROUTES = {
   courseCoverComplete: { method: 'POST', path: '/api/image-assets/course-cover/complete' },
   productCoverUpload: { method: 'POST', path: '/api/image-assets/product-cover/upload' },
   productCoverComplete: { method: 'POST', path: '/api/image-assets/product-cover/complete' },
+  productImageUpload: { method: 'POST', path: '/api/image-assets/product-image/upload' },
+  productImageComplete: { method: 'POST', path: '/api/image-assets/product-image/complete' },
   brandingAssetUpload: { method: 'POST', path: '/api/image-assets/branding/upload' },
   brandingAssetComplete: { method: 'POST', path: '/api/image-assets/branding/complete' },
   studentCourses: { method: 'GET', path: '/api/student/courses' },
@@ -2141,6 +2201,7 @@ export const API_ROUTES = {
   postsPurge: { method: 'DELETE', path: '/api/posts/:postId/permanent' },
   postsDelete: { method: 'DELETE', path: '/api/posts/:postId' },
   discussion: { method: 'GET', path: '/api/discussion' },
+  discussionThread: { method: 'GET', path: '/api/discussion/threads/:postId' },
   threadSubscribe: { method: 'POST', path: '/api/discussion/subscribe' },
   threadMute: { method: 'POST', path: '/api/discussion/mute' },
   postsSearch: { method: 'GET', path: '/api/posts/search' },
@@ -2219,6 +2280,16 @@ export const API_ROUTES = {
   apiKeysShopManagementRevoke: { method: 'DELETE', path: '/api/api-keys/shop-management/:id' },
   apiKeysShopManagementPurge: { method: 'POST', path: '/api/api-keys/shop-management/purge' },
   apiKeysShopManagementEvents: { method: 'GET', path: '/api/api-keys/shop-management/events' },
+  changeProposals: { method: 'GET', path: '/api/change-proposals' },
+  changeProposalSummary: { method: 'GET', path: '/api/change-proposals/summary' },
+  changeProposal: { method: 'GET', path: '/api/change-proposals/:id' },
+  changeProposalReject: { method: 'POST', path: '/api/change-proposals/:id/reject' },
+  changeProposalApprove: { method: 'POST', path: '/api/change-proposals/:id/approve' },
+  changeProposalImage: { method: 'GET', path: '/api/change-proposals/:id/assets/:digest' },
+  changeProposalFile: { method: 'GET', path: '/api/change-proposals/:id/files/:fileId' },
+  changeProposalGroup: { method: 'GET', path: '/api/change-proposals/groups/:id' },
+  changeProposalGroupApprove: { method: 'POST', path: '/api/change-proposals/groups/:id/approve' },
+  changeProposalGroupReject: { method: 'POST', path: '/api/change-proposals/groups/:id/reject' },
   apiKeyImportAudit: { method: 'GET', path: '/api/api-keys/:id/import-audit' },
   tenantSecrets: { method: 'GET', path: '/api/tenant-secrets' },
   tenantSecretSet: { method: 'POST', path: '/api/tenant-secrets' },
@@ -2339,7 +2410,12 @@ export const API_PATHS = {
   verifyOrder: API_ROUTES.verifyOrder.path,
   issueOrderLine: API_ROUTES.issueOrderLine.path,
   shipOrder: API_ROUTES.shipOrder.path,
+  correctOrderPersonalization: API_ROUTES.correctOrderPersonalization.path,
+  correctOrderDelivery: API_ROUTES.correctOrderDelivery.path,
   ordersPackingList: API_ROUTES.ordersPackingList.path,
+  orderRefundPreview: API_ROUTES.orderRefundPreview.path,
+  orderRefundCreate: API_ROUTES.orderRefundCreate.path,
+  orderShipAnyway: API_ROUTES.orderShipAnyway.path,
   orderChanges: API_ROUTES.orderChanges.path,
   shipxShipment: API_ROUTES.shipxShipment.path,
   shipxRefresh: API_ROUTES.shipxRefresh.path,
@@ -2363,6 +2439,9 @@ export const API_PATHS = {
   getPublicSurvey: API_ROUTES.getPublicSurvey.path,
   submitSurvey: API_ROUTES.submitSurvey.path,
   previewSurveyEnding: API_ROUTES.previewSurveyEnding.path,
+  getListLayout: API_ROUTES.getListLayout.path,
+  saveListLayout: API_ROUTES.saveListLayout.path,
+  resetListLayout: API_ROUTES.resetListLayout.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
   operatorTenantReadiness: API_ROUTES.operatorTenantReadiness.path,
@@ -2450,6 +2529,7 @@ export const API_PATHS = {
   publicImageAsset: API_ROUTES.publicImageAsset.path,
   publicCheckoutSessionStatus: API_ROUTES.publicCheckoutSessionStatus.path,
   publicPaymentConfig: API_ROUTES.publicPaymentConfig.path,
+  publicParcelLocker: API_ROUTES.publicParcelLocker.path,
   stripeTestRemove: API_ROUTES.stripeTestRemove.path,
   stripeTestSession: API_ROUTES.stripeTestSession.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
@@ -2485,6 +2565,7 @@ export const API_PATHS = {
   productStockThreshold: API_ROUTES.productStockThreshold.path,
   orders: API_ROUTES.orders.path,
   ordersReconciliation: API_ROUTES.ordersReconciliation.path,
+  paymentEventRejections: API_ROUTES.paymentEventRejections.path,
   order: API_ROUTES.order.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,
@@ -2531,6 +2612,8 @@ export const API_PATHS = {
   courseCoverComplete: API_ROUTES.courseCoverComplete.path,
   productCoverUpload: API_ROUTES.productCoverUpload.path,
   productCoverComplete: API_ROUTES.productCoverComplete.path,
+  productImageUpload: API_ROUTES.productImageUpload.path,
+  productImageComplete: API_ROUTES.productImageComplete.path,
   brandingAssetUpload: API_ROUTES.brandingAssetUpload.path,
   brandingAssetComplete: API_ROUTES.brandingAssetComplete.path,
   studentCourses: API_ROUTES.studentCourses.path,
@@ -2555,6 +2638,7 @@ export const API_PATHS = {
   postsPurge: API_ROUTES.postsPurge.path,
   postsDelete: API_ROUTES.postsDelete.path,
   discussion: API_ROUTES.discussion.path,
+  discussionThread: API_ROUTES.discussionThread.path,
   threadSubscribe: API_ROUTES.threadSubscribe.path,
   threadMute: API_ROUTES.threadMute.path,
   postsSearch: API_ROUTES.postsSearch.path,
@@ -2627,6 +2711,16 @@ export const API_PATHS = {
   apiKeysShopManagementRevoke: API_ROUTES.apiKeysShopManagementRevoke.path,
   apiKeysShopManagementPurge: API_ROUTES.apiKeysShopManagementPurge.path,
   apiKeysShopManagementEvents: API_ROUTES.apiKeysShopManagementEvents.path,
+  changeProposals: API_ROUTES.changeProposals.path,
+  changeProposalSummary: API_ROUTES.changeProposalSummary.path,
+  changeProposal: API_ROUTES.changeProposal.path,
+  changeProposalReject: API_ROUTES.changeProposalReject.path,
+  changeProposalApprove: API_ROUTES.changeProposalApprove.path,
+  changeProposalImage: API_ROUTES.changeProposalImage.path,
+  changeProposalFile: API_ROUTES.changeProposalFile.path,
+  changeProposalGroup: API_ROUTES.changeProposalGroup.path,
+  changeProposalGroupApprove: API_ROUTES.changeProposalGroupApprove.path,
+  changeProposalGroupReject: API_ROUTES.changeProposalGroupReject.path,
   apiKeyImportAudit: API_ROUTES.apiKeyImportAudit.path,
   tenantSecrets: API_ROUTES.tenantSecrets.path,
   tenantSecretDelete: API_ROUTES.tenantSecretDelete.path,
@@ -2724,6 +2818,23 @@ export const API_PATHS = {
   onboarding: API_ROUTES.onboarding.path,
   onboardingDismiss: API_ROUTES.onboardingDismiss.path,
   onboardingSetup: API_ROUTES.onboardingSetup.path,
+  operatorOrganizationCreate: API_ROUTES.operatorOrganizationCreate.path,
+  operatorOrganizationLimits: API_ROUTES.operatorOrganizationLimits.path,
+  organizations: API_ROUTES.organizations.path,
+  organization: API_ROUTES.organization.path,
+  organizationUpdate: API_ROUTES.organizationUpdate.path,
+  organizationMembers: API_ROUTES.organizationMembers.path,
+  organizationMemberAdd: API_ROUTES.organizationMemberAdd.path,
+  organizationMemberRole: API_ROUTES.organizationMemberRole.path,
+  organizationMemberRemove: API_ROUTES.organizationMemberRemove.path,
+  organizationAuditEvents: API_ROUTES.organizationAuditEvents.path,
+  organizationWorkspaces: API_ROUTES.organizationWorkspaces.path,
+  organizationWorkspaceLink: API_ROUTES.organizationWorkspaceLink.path,
+  organizationWorkspaceUnlink: API_ROUTES.organizationWorkspaceUnlink.path,
+  organizationWorkspaceSources: API_ROUTES.organizationWorkspaceSources.path,
+  tenantOrganizationUnlink: API_ROUTES.tenantOrganizationUnlink.path,
+  organizationSecrets: API_ROUTES.organizationSecrets.path,
+  organizationSecretDelete: API_ROUTES.organizationSecretDelete.path,
 } as const;
 
 /**

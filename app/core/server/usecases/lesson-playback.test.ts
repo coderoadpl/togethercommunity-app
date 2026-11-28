@@ -168,14 +168,13 @@ const lessonRepository = (value: CourseLesson | null): CourseLessonRepository =>
 const progress: MemberCourseProgressRepository = {
   findByMemberAndCourse: async () => null,
   listByMember: async () => [],
-  findOrCreate: async (tenantId, input) => ({
-    id: input.id,
-    tenantId,
-    memberId: input.memberId,
-    courseId: input.courseId,
-    completedLessonIds: [],
-    updatedAt: input.now,
-  }),
+  addCompletedLesson: async () => {
+    throw new Error('not used');
+  },
+  removeCompletedLesson: async () => [],
+  setLastViewed: async () => {
+    throw new Error('not used');
+  },
   update: async (_tenantId, value) => value,
   countReferencingLesson: async () => 0,
 };
@@ -234,7 +233,7 @@ const dependencies = (over: {
     findSole: async () => null,
     hasAny: async () => false,
     findSettings: async () => settings(over.cdnHostname === undefined ? 'vz-demo.b-cdn.net' : over.cdnHostname),
-    updateSettings: async (_tenantId, value) => value,
+    changeSettings: async () => null,
     createTenantWithOwnerGrant: async () => null,
   };
   return {

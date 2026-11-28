@@ -2,7 +2,7 @@
 
 ## Purchase confirmation and purchased files
 
-The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending` or `paid` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. Polling stops after payment confirmation or the timeout. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the paid card immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the order confirmation immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
 
 ## Checkout analytics
 
@@ -148,7 +148,7 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always shows. Success, sign-in, member and Studio documents never
+the delivery step always offers. Success, sign-in, member and Studio documents never
 list that origin, and leaving a form document after the map script was injected
 uses a full document navigation. See
 [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
@@ -232,11 +232,17 @@ whose mapped value is already an active Stripe promotion code in the account,
 gets a Stripe-generated code. The Stripe coupon name shows at most the first 40
 characters of the code. Local codes are stored and validated unchanged. See
 [Sales links](sales-links.md) for the preview and limiter details.
-Set a valid terms URL once in the Stripe account Dashboard; Stripe requires this
-account-level setting even when Together overrides the acceptance message with
-links to the tenant's terms and privacy policy. Together records accepted consent
+Set a valid terms URL once in the Stripe account Dashboard (**Settings → Business
+→ Public details → Terms of service**, in live mode and again in test mode);
+Stripe requires this account-level setting even when Together overrides the
+acceptance message with links to the tenant's terms and privacy policy. Without
+it Stripe refuses to create the session. Together records accepted consent
 against the exact URLs saved in session metadata. Missing tenant legal URLs show
-an error page and prevent session creation.
+an error page and prevent session creation. When Stripe refuses the handoff
+because the Dashboard terms URL is missing, the buyer is sent to the Together page
+of the same link (`?checkout=together&terms=page`, keeping the code, the
+campaign fields and the return address), which asks for the terms itself; see
+[Stripe accounts without a Dashboard terms URL](#stripe-accounts-without-a-dashboard-terms-url).
 
 Webhook fulfillment uses the session customer details for email, name, billing
 address when supplied, and tax IDs. Polish `eu_vat` IDs starting with `PL` are
@@ -278,8 +284,82 @@ A sales link with product purchase consent checkboxes keeps the Together page at
 `?checkout=together`, because Stripe has no custom checkbox field. Its existing
 billing and coupon flow remains available. Both tenant legal URLs are required
 on this fallback page and its checkout endpoint too. Success and cancellation return to the
-Together page and cannot restart the automatic redirect. The single-product
-checkout page retains its existing behavior.
+Together page and cannot restart the automatic redirect.
+
+### Terms acceptance on the Together checkout page
+
+When the workspace has both a terms URL and a privacy URL, the Together page
+(`/checkout/<productRef>` and `/offer/<slug>?checkout=together`) does not ask for
+the terms or the email before a paid order. Stripe collects both: the session sets
+`consent_collection.terms_of_service: 'required'`, the same
+`custom_text.terms_of_service_acceptance` links as the direct handoff (in the
+checkout language, falling back to the workspace default language), and
+`customer_email` only when Together knows the email: typed on the page, required
+by a coupon with a per-member limit, or the signed-in buyer's account email.
+The session metadata carries `stripeTerms: 'true'` with the shown terms and
+privacy URLs. Tax ID collection and the promotion-code field stay off: the page
+keeps its own invoice data and coupon rows.
+
+The page still stores its consent capture before the session starts, with the
+selected marketing consents, the attached consent definitions, the invoice data
+and the request evidence. The webhook refuses a paid session without
+`consent.terms_of_service === 'accepted'` or without both URLs in its metadata,
+exactly as it refuses such a direct checkout. On acceptance it stores a capture
+`stripe:<session id>` that adds the accepted terms and the Stripe-shown URLs to the
+page capture, records the terms consent against those URLs and the marketing
+consents from the page, and takes the order billing from the page capture. A
+consent job retried later reads that capture, so it needs nothing from the Stripe
+event.
+
+An order with nothing to pay (a zero price, or a coupon that covers a one-time
+order without delivery) never reaches Stripe: it still needs the email and the
+terms acceptance from the page. A coupon without a per-member limit no longer
+needs an email before a paid order. A workspace with only one legal URL, or none,
+keeps the earlier behaviour: the page asks for the terms when one URL is set, and
+a sales link still refuses to start without both. The cart checkout
+(`/checkout/cart/pay`) keeps the terms and the email on its page. Both the cart
+and standard single-product checkouts accept `?return=` for a shop address on an
+allowed origin and retain it when Stripe sends the buyer back after cancellation.
+See [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses).
+
+### Stripe accounts without a Dashboard terms URL
+
+Stripe collects the terms only when the workspace's Stripe account has a terms
+of service URL in **Settings → Business → Public details** of its Dashboard
+(<https://dashboard.stripe.com/settings/public>), set separately in live mode and
+in test mode. Stripe's reference for `consent_collection.terms_of_service` says
+"There must be a valid terms of service URL set in your Dashboard settings", and
+without it the session request fails with an `invalid_request_error` whose
+message reads "You cannot collect consent to your terms of service unless a URL
+is set in the Stripe Dashboard". The workspace owner sets that URL once, usually
+to the same terms URL as in the workspace settings.
+
+Until then no paid checkout is lost. The Stripe adapter recognises exactly this
+refusal (an `invalid_request_error` on a session that asked for the terms, whose
+message names the terms of service and the Dashboard or the public details, or
+whose parameter is `consent_collection[terms_of_service]`) and returns
+`integration_not_configured` with `details.paymentRefusal:
+'stripe_terms_url_missing'`; every other Stripe error stays the usual diagnostic.
+The stock reserved for the attempt is released like after any failed session
+start, and the server logs a warning naming the workspace. The Together page
+then switches to its own terms mode for this buyer: it shows the terms checkbox
+and, when the email is unknown, the email field, keeps the chosen delivery,
+locker, invoice data, discount code and personalisation, and shows one line
+asking the buyer to accept the terms there. The next request carries
+`termsOnPage: true`, which makes the server take the page-terms path for that
+attempt: no `consent_collection`, no `stripeTerms` metadata, and a refusal
+without `termsAccepted: true`, as for a workspace with one legal URL. The webhook
+fulfils such a session from the page capture. A direct sales-link handoff refused
+for the same reason redirects to the Together page with `terms=page`, so that page
+starts in its terms mode. Together does not remember the refusal between buyers:
+each new buyer first tries the Stripe terms, so setting the Dashboard URL takes
+effect at once.
+
+Parcel-locker delivery keeps Stripe's shipping address collection: Stripe does
+not document whether `shipping_options` works without
+`shipping_address_collection`, so the buyer of a locker delivery still enters an
+address in Stripe. Together collects the mobile number before handoff for all
+InPost rates, including courier.
 
 ## Shipping in Stripe Checkout
 
@@ -289,20 +369,63 @@ is `{ type: 'fixed_amount', fixed_amount: { amount, currency }, display_name,
 tax_behavior: 'inclusive' }`, with `delivery_estimate` in business days when the
 option has one. The session also sets `shipping_address_collection.allowed_countries`
 to the allowed shipping countries (`PL`) and `phone_number_collection.enabled`.
-Stripe coupons discount line items, never shipping rates.
+Stripe still collects a phone for one release so rolled-back code can fulfil
+existing sessions. Other carriers continue to use the phone collected by
+Stripe. Stripe coupons discount line items, never shipping rates.
 
 The webhook reads the address from `collected_information.shipping_details`,
 falling back to the top-level `shipping_details` of events in API versions
-before `2025-03-31.basil`, the phone number from `customer_details.phone` and the fee from
-`shipping_cost.amount_total`. It rejects a session whose fee differs from the
+from `2022-08-01` to before `2025-03-31.basil` and to `shipping` of events in
+versions before `2022-08-01`. For the order, it prefers the canonical InPost
+phone from the checkout snapshot. Without a snapshot phone, it uses
+`customer_details.phone`, falling back to the phone of that delivery hash. It
+reads the fee from `shipping_cost.amount_total`, falling back to
+`total_details.amount_shipping` (versions before `2022-08-01` carry only a
+`shipping_rate` id). It rejects a session whose fee differs from the
 snapshot's shipping line or whose address is missing or outside the allowed
-countries. A session whose coupon covered every product line but which charged
+countries. When the event carries no fee under any of these keys, it accepts
+the session only if `amount_total` plus `total_details.amount_discount` equals
+the sum of every snapshot line, the shipping line included; a session without
+`amount_total` is rejected. See [Webhook API version](#webhook-api-version). A session whose coupon covered every product line but which charged
 the delivery fee is recorded even when the coupon redemption claim loses a race
 at the redemption limit: the order keeps the coupon and Stripe's discount, no
 redemption row is written, so the coupon is over-redeemed by one shipped order,
 and the webhook logs `reason=coupon_over_redeemed`. Staff see the order on the
 Studio Orders page; nothing is refunded automatically. See [Shop](shop.md) for
 the delivery options and the stored order data.
+
+## Webhook API version
+
+A webhook endpoint registered with an `api_version` receives events rendered
+in that version; an endpoint registered without one receives events in the
+account's default API version at the time the event was created, and a retry
+delivers the same payload. The `api_version` of an endpoint cannot be changed
+after it is created. Registration in the payment configuration pins every
+endpoint it creates from this release on to the API version of the installed
+Stripe library. An endpoint registered before that has no `api_version` and
+keeps following the account default version, which on an older account can be
+years old. The webhook therefore still reads every known location of the fields
+it uses (delivery address, phone, shipping fee, invoice subscription and payment
+references, subscription period end) instead of trusting one version.
+
+To check an account, open Stripe Dashboard → Developers (Workbench) → Webhooks, select the
+Together endpoint (`/api/webhooks/stripe/<tenantId>`, `?mode=test` for the test
+slot) and read its API version. The account default version is shown in
+Workbench → Overview.
+
+Re-running the webhook registration of the payment configuration (saving the
+restricted key again in Studio → Integrations → Stripe, or the same call through
+a shop management key) deletes every endpoint of that tenant and slot and the
+endpoint at the same URL, creates a new endpoint with a new signing secret and
+stores that secret. Stripe stops retrying an event when its endpoint has been
+deleted at the time of the retry, and the new endpoint does not receive events
+created before it existed. A paid event that is still failing and retrying
+(Stripe retries a live event for up to three days) is therefore lost to
+automatic retries by a re-registration. Do not re-register while a paid event
+is still retrying; let the fixed handler record it first. An event lost this way
+can still be resent from the Dashboard (**Resend**, up to 15 days after the
+event) or with `stripe events resend <event_id> --webhook-endpoint=<endpoint_id>`
+(up to 30 days).
 
 ## Order campaign attribution
 
@@ -328,6 +451,16 @@ literal campaign source `none` in lists and exports; without `--source-exact`,
 `--source none` selects orders without attribution. API clients use
 `source=none&sourceMatch=exact` for the literal value. CSV and JSON exports include seven additional
 fields named after the captured URL parameters, with empty values when absent.
+
+The orders list and its exports also filter by invoice record (`invoice=with|without`)
+and by recorded billing data (`billing=requested|company|private|none`;
+requested means any recorded billing data, company means data with a NIP, and private means
+data without one), and sort by
+`sortBy=createdAt|amountCents` with `sortDirection=asc|desc` (default: newest first).
+The CLI flags are `--invoice`, `--billing`, `--sort-by` and `--sort-direction`. On rollback to a
+server that predates these flags, session-authenticated routes ignore the new parameters.
+Shop-key routes validate the query strictly and reject the unknown parameters; omit
+these flags when using a shop key against the older server.
 
 Click IDs are advertising identifiers stored with the order. Member erasure
 clears attribution from that member's orders and their linked checkout snapshots.
@@ -373,12 +506,9 @@ original event supplies the invoice amounts, currency and billing period.
 Payment-intent or charge IDs are stored on renewal orders so later refunds and
 disputes can find them. Lookup failures fail webhook processing for retry instead
 of acknowledging an event without its payment references. Existing pre-Clover
-top-level payment references remain supported for older events. Both Checkout
-Session delivery address locations are supported for the same reason: tenant
-webhook endpoints are registered without a pinned API version, so Stripe sends
-events in the account's default version, and versions before `2025-03-31.basil`
-carry the address in the top-level `shipping_details` instead of
-`collected_information.shipping_details`. Signature
+top-level payment references remain supported for older events, and every
+Checkout Session delivery address location is read for the same reason (see
+[Webhook API version](#webhook-api-version)). Signature
 verification and the signed mode check happen before any lookup.
 
 Checkout Sessions propagate `tenantId` to subscription metadata and, for one-time
@@ -406,10 +536,23 @@ someone recovers it:
 1. Set a log-drain alert on
    `[stripe-webhook] ignored tenant=<id> event=<id> reason=ownership conflict`.
 2. Find which other tenant holds the conflicting local record. Search by the
-   Stripe IDs of the logged event: `member_subscriptions.provider_subscription_id`,
+   Stripe IDs of the logged event: `provider_customer_owners.customer_id`
+   (provider `stripe`), `member_subscriptions.provider_subscription_id`,
    `orders.provider_object_ids` and `members.external_customer_ids ->> 'stripe'`.
+   `provider_customer_owners` holds one owning tenant per Stripe customer and
+   the member it was written for (`member_id`). Only Stripe subscription
+   adoption writes it, both when it adopts a subscription and when it
+   reconciles one already adopted; it fills a missing `member_id` of its own
+   tenant's row and never replaces another member's. The webhook ownership
+   check reads it first, and so do adoption and the adoption listing. A
+   workspace that stores a subscription keeps receiving its events, and can
+   reconcile it, even when another workspace holds the customer row. Its rows
+   go away with their tenant, and member erasure deletes the tenant's rows
+   written for the erased member or holding that member's Stripe customer
+   identifier; that customer is then unowned.
 3. Remove or re-assign the wrong record so the Stripe ID belongs to one tenant
-   only.
+   only. For a customer recorded in `provider_customer_owners`, that means
+   updating or deleting its row by hand; no route does it.
 4. Resend the logged event from the Stripe Dashboard to this tenant's webhook
    endpoint. The endpoint is idempotent. Then check the renewal order, the
    subscription period and the member's access. A resend before step 3 is
@@ -425,6 +568,76 @@ BYO or shared Stripe account are ignored under the same policy. Ignored events d
 not mark fulfillment complete; a later delivery can process after checkout has
 created the subscription. Checkout completion remains responsible for the initial
 order and enrollment.
+
+## Payments that could not be recorded
+
+A signature-verified live `checkout.session.completed` or
+`checkout.session.async_payment_succeeded` event whose session Stripe reports
+as paid (`payment_status` `paid`) can still be refused with a non-2xx answer,
+for example when its metadata no longer matches the checkout snapshot, or end
+in a 500 when its processing throws. Stripe then retries the delivery for about
+three days and gives up. So that a refusal does not go unnoticed, the webhook
+route records it after the answer is decided, in `payment_event_rejections`
+(migration 0172):
+
+- One row per workspace and Stripe event: event type, checkout session id, the
+  `AppError` code, a reason, first and last sighting and the attempt count.
+  Every later refusal of the same event bumps the count. No payload, buyer
+  e-mail or address is stored. The reason is the error message only when it is
+  one of the constant refusal messages of the checkout webhook path; any other
+  message, which can quote checkout metadata or stored data, is replaced by a
+  fixed text for its code (`internal`: `Payment processing failed
+  unexpectedly`).
+- A thrown error is recorded as `internal` and then rethrown, so Stripe still
+  gets the same 500.
+- Nothing is recorded for a request whose signature fails, for test-mode,
+  foreign-tenant events or sessions whose status is not `paid`, for an
+  in-progress conflict (another worker holds the event) or when a live order
+  already exists for the session. When a concurrent delivery commits the order
+  while the refusal is being recorded, the row is resolved right away.
+- A later delivery of the same event resolves the row (`resolved_at`) only when
+  it processed the payment or a live order exists for the session; a 2xx that
+  ignored the event (ownership conflict, mode mismatch) leaves it open.
+- Recording never changes the answer: a failed write is only logged, so the
+  refusal still makes Stripe retry and an acceptance stays an acceptance.
+
+The workspace staff recipients get one e-mail per event: the workspace support
+address when one is set, otherwise every staff member once per address (outbox
+id `payment-event-rejected:<tenantId>:<eventId>:<recipient key>`, where the key
+is the first 16 hex characters of the SHA-256 of the trimmed, lower-cased
+address, kept on conflict). Every refusal while the row is open and no live order exists queues
+the alert again, so a queue that failed after the row was written is filled on
+the next retry, and the outbox id fixed per address keeps it to one e-mail per
+recipient whatever order the staff list comes back in; a staff member added
+during Stripe's retries gets the alert on the next retry. It says the payment succeeded at Stripe but no order was recorded,
+that Stripe retries for up to three days, not to refund or ask the buyer to pay
+again before support has checked it, and the reason.
+
+Owners and admins see the unresolved rows that still have no live order for
+their checkout session in Studio → Sales under **Payments that could not be
+recorded** (`GET /api/orders/rejected-payments`, capability `order:reconcile`);
+the CLI reads the same list with `together orders rejected-payments [--limit
+<n>]`, and `--json` prints one envelope.
+
+Each recorded refusal also logs one error line with a stable marker that
+operators can search for or attach a log-drain alert to:
+`[payment-webhook-rejected] tenant=<id> event=<id> type=<type> reason=<code>`.
+A failed record or resolve write logs
+`[payment-webhook-rejected] record failed ...` or `... resolve failed ...`. After
+the row is written, an outbox that refuses the staff e-mail logs
+`... staff e-mail not queued ...` and any other failure while preparing it logs
+`... notify failed ...`; the next delivery of the event queues it again.
+
+Rollback: the e-mail is rendered when it is queued and stored as an
+`m2m-transactional` outbox message with source app `payment-event-rejections`
+that, unlike an API-submitted message, needs no workspace mail transport. An
+older release already renders and lists that shape, so after a rollback a
+queued alert is still sent and shown in the sends list. An older release ignores the `payment_event_rejections` table; keep the
+table and migration 0172 when rolling back the binary. While the older release
+runs, its `/api/health` reports `schemaFingerprintMatch: false` because the live
+schema keeps the new table, so the hourly production health monitor fails and
+sends one alert on that change; expect it and do not treat it as a new
+incident.
 
 ## Test mode for staff
 
@@ -468,9 +681,26 @@ Subscription write access cannot be checked without a customer. The coupon is a
 single-use 1% discount and is deleted in cleanup, including after a promotion-code
 failure. If coupon creation fails, Promotion Codes reports `error` with
 reason `coupon-probe-failed` and no detail; Studio translates the reason, and the
-checkout probe still runs. The checkout is a PLN 1.00
+checkout probe still runs. The checkout is a PLN 10.00
 payment session with return URLs on the tenant's canonical origin, a 30-minute
-expiry and immediate expiration in cleanup. No purchase is completed.
+expiry and immediate expiration in cleanup. No purchase is completed. The
+amount is fixed and independent of the workspace's product currencies; Stripe
+refuses a session below its minimum charge (PLN 2.00, or the minimum of the
+account's settlement currency after conversion, such as EUR 0.50), and PLN 10.00
+stays above every published minimum.
+The last check, Charges and Refunds (write), asks Stripe to update the metadata
+of a refund that does not exist (`POST /v1/refunds/re_togetherprobe<24
+alphanumeric characters>` with `togetherProbe=1` and `tenantId`); no refund is
+created or changed. The answer is mapped as follows:
+
+| Stripe answer | Row status |
+| --- | --- |
+| 403 `more_permissions_required`, or another permission refusal (see below) | `missing` |
+| 404 `resource_missing` | `ok`: the permission is present and nothing was touched |
+| anything else: another 4xx or 5xx, a network failure, or an unexpected success | `error`, with the detail |
+
+An `error` row never guesses either way; run the check again or confirm the
+permission in the Stripe Dashboard.
 
 Stripe cannot delete promotion codes. Each successful check leaves one deactivated
 `TOGETHER-PROBE-<8 uppercase alphanumeric characters>` code. Probe objects carry
@@ -481,6 +711,48 @@ A Stripe status code of 403, `permission_denied` code, or message containing
 `does not have the required permissions` is classified as `missing`. Other
 failures are `error`, with Stripe's message. `allOk` is true only when every row is
 `ok`. Listing Webhook Endpoints alone does not prove create/delete access.
+
+## Staff refunds
+
+Owners and admins refund a paid order from Studio or `order refund` with the
+workspace's restricted key of the order's mode; see
+[the shop guide](shop.md#staff-refunds). The key needs Charges and Refunds
+(write), which the permission check above confirms. Without it a staff refund
+waits as `blocked_permission`, staff get an alert e-mail and the dispatcher
+retries hourly for 72 hours, as for the sold-out refund; staff refund alerts
+have wording of their own and are stored pre-rendered like the buyer notice. Stripe
+refund metadata carries `tenantId`, `orderId`, `reason: staff` and
+`refundJobId`; never personal data or the staff note. A refund made in the
+Stripe Dashboard still reaches the platform through `charge.refunded`, counts
+against the refundable remainder and makes waiting staff refunds of that order
+due at once. The buyer's refund notice and the staff refund alerts are stored
+pre-rendered as `m2m-transactional` messages with source `staff-refunds` (see
+[the shop guide](shop.md#staff-refunds)). Refund failure messages lose Stripe
+API keys and webhook secrets before they are stored or e-mailed. The refund list is read page by page
+(`starting_after`, 100 refunds a page, at most 10 pages); the refund dispatcher
+gives the read a deadline, and a page that could not end before it is not
+started. Sold-out and staff refund jobs both need the whole list; a list cut
+short is retried like any list that could not be read (see
+[the shop guide](shop.md#automatic-refund-of-a-cancelled-order)).
+
+## Order and subscription e-mail subjects
+
+Order e-mails to buyers lead with the outcome and the workspace and carry a short
+order reference, the first eight characters of the order id upper-cased with a
+`#`: "Purchase confirmation — <workspace> (#AB12CD34)", "Order shipped —
+<workspace> (#AB12CD34)" and "Order cancelled, full refund on its way —
+<workspace> (#AB12CD34)" (or "nothing charged") and "Refund of <amount> on its
+way — <workspace> (#AB12CD34)", with Polish equivalents. The
+body keeps the full order id on the order-number line so the seller can match
+it. The payment-failed, direct-message and community notification subjects end
+with " — <workspace>".
+
+When a subscription payment fails, the e-mail says the access ends on the period
+end unless the payment goes through. It links the workspace billing portal when
+one is configured. Otherwise it asks the member to contact the workspace to
+settle the payment and links, in this order, the account page with its support
+form open (`/account?support=open`) when the workspace has a support e-mail, the
+workspace support page, or the workspace home page; it never promises a retry.
 
 ## Adopting existing Stripe subscriptions
 

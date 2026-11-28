@@ -5,7 +5,7 @@ import { lessonEditionSchema } from './lesson-editions.js';
 import { courseLessonSchema, courseModuleSchema, courseSchema } from './course.js';
 import { internal, validation, type AppError } from './errors.js';
 import { err, ok, type Result } from './result.js';
-import { productSchema, productSlugFromTitle } from './product.js';
+import { productContentSchema, productSlugFromTitle } from './product.js';
 import { courseSnapshotV6Schema, type CourseSnapshotV6 } from './snapshots/course/v6.js';
 import { courseLessonSnapshotV3Schema } from './snapshots/course_lesson/v3.js';
 import { upcastLegacyVideoEmbedUrlV4 } from './snapshots/course_lesson/v4.js';
@@ -19,7 +19,7 @@ import {
   courseModuleSnapshotV1Schema,
   type CourseModuleSnapshotV1,
 } from './snapshots/course_module/v1.js';
-import { productSnapshotV10Schema, type ProductSnapshotV10 } from './snapshots/product/v10.js';
+import { productSnapshotV12Schema, type ProductSnapshotV12 } from './snapshots/product/v12.js';
 
 /**
  * Content versioning: every mutable content entity is snapshotted under a
@@ -39,7 +39,7 @@ const currentSchemas: Record<EntityKind, z.ZodTypeAny> = {
   course: courseSnapshotV6Schema,
   course_module: courseModuleSnapshotV1Schema,
   course_lesson: courseLessonSnapshotV7Schema,
-  product: productSnapshotV10Schema,
+  product: productSnapshotV12Schema,
 };
 
 /** Typed readers for the current frozen schema; a bump repoints these too. */
@@ -47,7 +47,7 @@ export const currentSnapshotParsers = {
   course: (payload: unknown): CourseSnapshotV6 => courseSnapshotV6Schema.parse(payload),
   course_module: (payload: unknown): CourseModuleSnapshotV1 => courseModuleSnapshotV1Schema.parse(payload),
   course_lesson: (payload: unknown): CourseLessonSnapshotV7 => courseLessonSnapshotV7Schema.parse(payload),
-  product: (payload: unknown): ProductSnapshotV10 => productSnapshotV10Schema.parse(payload),
+  product: (payload: unknown): ProductSnapshotV12 => productSnapshotV12Schema.parse(payload),
 };
 
 /** Live entity schemas the write-through path snapshots and the guard tracks. */
@@ -55,14 +55,14 @@ const liveEntitySchemas: Record<EntityKind, z.ZodTypeAny> = {
   course: courseSchema,
   course_module: courseModuleSchema,
   course_lesson: courseLessonSchema,
-  product: productSchema,
+  product: productContentSchema,
 };
 
 export const CURRENT_SNAPSHOT_SCHEMA_VERSION: Record<EntityKind, number> = {
   course: 6,
   course_module: 1,
   course_lesson: 7,
-  product: 10,
+  product: 12,
 };
 
 type Upcaster = (payload: unknown) => unknown;
@@ -137,6 +137,8 @@ const upcasters: Record<EntityKind, Record<number, Upcaster>> = {
     7: (payload) => payload,
     8: (payload) => payload,
     9: (payload) => ({ ...z.object({}).passthrough().parse(payload), salesChannel: 'any' }),
+    10: (payload) => payload,
+    11: (payload) => ({ ...z.object({}).passthrough().parse(payload), images: [] }),
   },
 };
 
@@ -289,7 +291,7 @@ export const STORED_ENTITY_SHAPE_HASH: Record<EntityKind, string> = {
   course: '9ef30ced',
   course_module: 'db069353',
   course_lesson: '20a239d8',
-  product: 'be9e67ee',
+  product: '6368a63d',
 };
 
 // --- read-surface DTOs -----------------------------------------------------

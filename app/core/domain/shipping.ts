@@ -1,8 +1,28 @@
 import { z } from 'zod';
 
 import { appError, validation, type AppError } from './errors.js';
+import type { ProductPersonalization } from './personalization.js';
 import type { ProductCompliance } from './product-compliance.js';
 import { err, ok, type Result } from './result.js';
+
+const SHIPX_PHONE_PATTERN = /^[1-9]\d{8}$/;
+
+export const normalizeShipxPhone = (raw: string): string | null => {
+  const value = raw.trim();
+  if (!/^\+?[\d\s-]+$/.test(value)) return null;
+  const digits = value.replace(/\D/g, '');
+  if (value.startsWith('+') && !(digits.startsWith('48') && digits.length === 11)) return null;
+  if (digits.startsWith('00') && !(digits.startsWith('0048') && digits.length === 13)) return null;
+  const local = digits.length === 11 && digits.startsWith('48')
+    ? digits.slice(2)
+    : digits.length === 13 && digits.startsWith('0048') ? digits.slice(4) : digits;
+  return SHIPX_PHONE_PATTERN.test(local) ? local : null;
+};
+
+export const normalizeLockerPhone = (raw: string): string | null => {
+  const national = normalizeShipxPhone(raw);
+  return national === null ? null : `+48${national}`;
+};
 
 export const SHIPPING_ALLOWED_COUNTRIES = ['PL'] as const;
 
@@ -26,13 +46,17 @@ export const requiresWorkspaceCheckout = (product: {
   checkoutConsentDefinitionIds?: string[] | undefined;
   deliveryMethod?: DeliveryMethod | undefined;
   compliance?: ProductCompliance | null | undefined;
-}): boolean => (product.checkoutConsentDefinitionIds?.length ?? 0) > 0 || needsShipping(product) || product.compliance != null;
+  personalization?: ProductPersonalization | null | undefined;
+}): boolean => (product.checkoutConsentDefinitionIds?.length ?? 0) > 0 || needsShipping(product) || product.compliance != null ||
+  product.personalization != null;
 
 const shippingVatRateSchema = z.union([z.literal(5), z.literal(8), z.literal(23)]);
 
 export const shippingCarrierSchema = z.enum(['inpost', 'other']);
 
 export type ShippingCarrier = z.infer<typeof shippingCarrierSchema>;
+
+export const rateNeedsPolishMobile = (rate: { carrier: ShippingCarrier }): boolean => rate.carrier === 'inpost';
 
 const pickupPointKindSchema = z.enum(['none', 'inpost_locker']);
 
@@ -95,7 +119,7 @@ export const normalizePickupPointCode = (code: string): string => code.trim().to
 export const pickupPointCodeValid = (code: string): boolean =>
   PICKUP_POINT_CODE_PATTERN.test(normalizePickupPointCode(code));
 
-const pickupPointCodeSchema = z
+export const pickupPointCodeSchema = z
   .string()
   .transform(normalizePickupPointCode)
   .pipe(z.string().regex(PICKUP_POINT_CODE_PATTERN, 'Parcel locker code must be 4–12 letters or digits'));
@@ -106,16 +130,23 @@ export const inpostGeowidgetPointSchema = z.object({
   address: z.object({ line1: z.string().nullish(), line2: z.string().nullish() }).nullish(),
 });
 
+const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
+
+export const storableText = (value: string): boolean => !value.includes('\u0000') && !UNPAIRED_SURROGATE.test(value);
+
+const storableOrDropped = (value: string): string | undefined => (storableText(value) ? value : undefined);
+
 const checkoutPickupPointSchema = z.object({
   provider: z.literal('inpost'),
   code: pickupPointCodeSchema,
-  name: z.string().trim().min(1).max(200).optional(),
-  address: z.string().trim().min(1).max(300).optional(),
+  name: z.string().trim().min(1).max(200).transform(storableOrDropped).optional(),
+  address: z.string().trim().min(1).max(300).transform(storableOrDropped).optional(),
 });
 
 export const checkoutShippingInputSchema = z.object({
   rateId: z.string().trim().min(1).max(40),
   pickupPoint: checkoutPickupPointSchema.optional(),
+  phone: z.string().trim().max(40).optional(),
 });
 
 export type CheckoutShippingInput = z.input<typeof checkoutShippingInputSchema>;
@@ -125,6 +156,7 @@ const storedPickupPointSchema = z.object({
   code: z.string().min(1),
   name: z.string().nullable(),
   address: z.string().nullable(),
+  verified: z.literal(false).optional(),
 });
 
 const shippingSelectionFields = {
@@ -139,13 +171,14 @@ const shippingSelectionFields = {
 export const checkoutShippingSnapshotSchema = z.object({
   ...shippingSelectionFields,
   allowedCountries: z.array(z.string().length(2)).min(1),
+  phone: z.string().refine((phone) => normalizeLockerPhone(phone) === phone, 'Phone must be a canonical Polish number').optional(),
 });
 
 export type CheckoutShippingSnapshot = z.infer<typeof checkoutShippingSnapshotSchema>;
 
 export type CheckoutShippingSelection = CheckoutShippingSnapshot & { deliveryEstimateDays?: { min: number; max: number } };
 
-const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
+export const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
 
 const shippingAddressSchema = z.object({
   name: z.string().max(SHIPPING_FIELD_MAX_LENGTH.name),
@@ -160,6 +193,14 @@ export const orderShippingSchema = z.object({
   ...shippingSelectionFields,
   address: shippingAddressSchema,
   phone: z.string().max(SHIPPING_FIELD_MAX_LENGTH.phone).nullable(),
+  corrections: z.array(z.object({
+    field: z.enum(['phone', 'recipient_name', 'address', 'pickup_point']),
+    from: z.string().nullable(),
+    to: z.string(),
+    at: z.string().datetime(),
+    byUserId: z.string().min(1),
+    byEmail: z.string().nullable(),
+  })).max(50).optional(),
 });
 
 export type OrderShipping = z.infer<typeof orderShippingSchema>;
@@ -205,7 +246,13 @@ export const resolveCheckoutShipping = (
   if (rate.pickupPoint !== 'none' && input.pickupPoint === undefined) {
     return err(validation('Choose a parcel locker for the selected delivery option'));
   }
+  const needsPhone = rateNeedsPolishMobile(rate);
+  const phone = needsPhone ? normalizeLockerPhone(input.phone ?? '') : null;
+  if (needsPhone && phone === null) {
+    return err(appError('locker_phone_invalid', 'InPost deliveries need a Polish mobile number (9 digits, optional +48)'));
+  }
   return ok({
+    ...(phone === null ? {} : { phone }),
     rateId: rate.id,
     label: rate.label,
     amountCents: rate.amountCents,
@@ -227,6 +274,131 @@ const truncate = (value: string, maxLength: number): string => {
   const cut = value.slice(0, maxLength);
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 };
+
+export const PICKUP_POINT_REJECTION_REASONS = ['not_found', 'not_usable', 'not_operating'] as const;
+
+const pickupPointRejectionReasonSchema = z.enum(PICKUP_POINT_REJECTION_REASONS);
+
+export type PickupPointRejectionReason = z.infer<typeof pickupPointRejectionReasonSchema>;
+
+export const PICKUP_POINT_REJECTION_MESSAGES: Readonly<Record<PickupPointRejectionReason, string>> = {
+  not_found: 'No InPost parcel locker has this code',
+  not_usable: 'This InPost point cannot hold parcels for collection',
+  not_operating: 'This InPost parcel locker is not operating',
+};
+
+const pickupPointRejected = (reason: PickupPointRejectionReason): AppError =>
+  validation(PICKUP_POINT_REJECTION_MESSAGES[reason], { pickupPointReason: reason });
+
+const pickupPointRejectionDetailsSchema = z.object({ pickupPointReason: pickupPointRejectionReasonSchema });
+
+export const pickupPointRejectionReason = (details: unknown): PickupPointRejectionReason | null => {
+  const parsed = pickupPointRejectionDetailsSchema.safeParse(details);
+  return parsed.success ? parsed.data.pickupPointReason : null;
+};
+
+export interface InpostPoint {
+  name: string;
+  status: string;
+  types: readonly string[];
+  functions: readonly string[];
+  locationDescription: string | null;
+  address: { line1: string | null; line2: string | null } | null;
+}
+
+export type PickupPointLookup =
+  | { kind: 'found'; point: InpostPoint }
+  | { kind: 'not_found' }
+  | { kind: 'unavailable' };
+
+const INPOST_OPERATING_STATUS = 'Operating';
+const INPOST_REFUSED_STATUSES: ReadonlySet<string> = new Set(['NonOperating', 'Disabled', 'Removed']);
+const INPOST_COLLECT_FUNCTION = 'parcel_collect';
+const INPOST_LOCKER_TYPE = 'parcel_locker';
+
+export const inpostPointRejection = (
+  point: Pick<InpostPoint, 'status' | 'types' | 'functions'>,
+): Exclude<PickupPointRejectionReason, 'not_found'> | null => {
+  if (point.status !== INPOST_OPERATING_STATUS) return 'not_operating';
+  return point.types.includes(INPOST_LOCKER_TYPE) && point.functions.includes(INPOST_COLLECT_FUNCTION) ? null : 'not_usable';
+};
+
+const withKnownPointStatus = (lookup: PickupPointLookup): PickupPointLookup =>
+  lookup.kind === 'found' && lookup.point.status !== INPOST_OPERATING_STATUS && !INPOST_REFUSED_STATUSES.has(lookup.point.status)
+    ? { kind: 'unavailable' }
+    : lookup;
+
+const PICKUP_POINT_NAME_MAX_LENGTH = 200;
+const PICKUP_POINT_ADDRESS_MAX_LENGTH = 300;
+
+const presentText = (value: string | null | undefined): string | null => {
+  const trimmed = value?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
+};
+
+export interface PickupPointDetails {
+  code: string;
+  name: string | null;
+  address: string | null;
+}
+
+export const pickupPointDetails = (point: Pick<InpostPoint, 'name' | 'locationDescription' | 'address'>): PickupPointDetails => {
+  const name = presentText(point.locationDescription);
+  const address = [point.address?.line1, point.address?.line2]
+    .map(presentText)
+    .filter((line): line is string => line !== null)
+    .join(', ');
+  return {
+    code: normalizePickupPointCode(point.name),
+    name: name === null ? null : truncate(name, PICKUP_POINT_NAME_MAX_LENGTH),
+    address: address === '' ? null : truncate(address, PICKUP_POINT_ADDRESS_MAX_LENGTH),
+  };
+};
+
+export const applyPickupPointLookup = (
+  selection: CheckoutShippingSelection,
+  lookup: PickupPointLookup,
+): Result<CheckoutShippingSelection, AppError> => {
+  const requested = selection.pickupPoint;
+  if (requested === null) return ok(selection);
+  const known = withKnownPointStatus(lookup);
+  switch (known.kind) {
+    case 'not_found':
+      return err(pickupPointRejected('not_found'));
+    case 'unavailable':
+      return ok({ ...selection, pickupPoint: { ...requested, verified: false } });
+    case 'found': {
+      const rejection = inpostPointRejection(known.point);
+      if (rejection !== null) return err(pickupPointRejected(rejection));
+      return ok({ ...selection, pickupPoint: { provider: 'inpost', ...pickupPointDetails(known.point) } });
+    }
+  }
+};
+
+export const parcelLockerLookupSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('found'),
+    code: z.string(),
+    name: z.string().nullable(),
+    address: z.string().nullable(),
+    usable: z.boolean(),
+    reason: pickupPointRejectionReasonSchema.exclude(['not_found']).nullable(),
+  }),
+  z.object({ status: z.literal('not_found') }),
+  z.object({ status: z.literal('unavailable') }),
+]);
+
+export type ParcelLockerLookup = z.infer<typeof parcelLockerLookupSchema>;
+
+export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerLookup => {
+  const known = withKnownPointStatus(lookup);
+  if (known.kind !== 'found') return { status: known.kind };
+  const reason = inpostPointRejection(known.point);
+  return { status: 'found', ...pickupPointDetails(known.point), usable: reason === null, reason };
+};
+
+export const hasActiveParcelLockerRate = (rates: ShippingRate[] | null | undefined): boolean =>
+  (rates ?? []).some((rate) => rate.active && rate.pickupPoint === 'inpost_locker');
 
 export const orderShippingFrom = (
   snapshot: CheckoutShippingSnapshot,
@@ -251,6 +423,6 @@ export const orderShippingFrom = (
       city: truncate(collected.address.city ?? '', SHIPPING_FIELD_MAX_LENGTH.city),
       country,
     },
-    phone: collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone),
+    phone: snapshot.phone ?? (collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone)),
   });
 };

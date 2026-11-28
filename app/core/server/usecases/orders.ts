@@ -4,10 +4,16 @@ import {
   exportOrdersQuerySchema,
   listOrdersQuerySchema,
   notFound,
+  orderPersonalizationSummary,
   ok,
+  orderRefundJobView,
   validation,
   type AppError,
+  type OrderListFilters,
   type OrderListItem,
+  type OrderRefundJobView,
+  type OrderRefundTotals,
+  type OrderStaffRefundView,
   type OrderExportFile,
   type Result,
   type SalesSummary,
@@ -19,9 +25,13 @@ import type {
   Clock,
   MemberSubscriptionRepository,
   OrderDetailRepository,
+  OrderRefundJobRepository,
+  OrderListQuery,
   OrderRepository,
+  OrderStaffRefundRepository,
   InvoiceRepository,
 } from '../ports.js';
+import { orderStaffRefundSummary } from './staff-refunds.js';
 
 export interface OrdersDeps {
   orders: OrderRepository;
@@ -37,10 +47,39 @@ export interface OrdersPage {
   pageSize: number;
 }
 
+const withStaffRefundStatus = async (
+  tenantId: string,
+  orders: OrderListItem[],
+  staffRefunds: Pick<OrderStaffRefundRepository, 'activeRefundByOrder'>,
+): Promise<OrderListItem[]> => {
+  const active = await staffRefunds.activeRefundByOrder(tenantId, orders.flatMap((order) => (order.cancelReason == null ? [order.id] : [])));
+  return orders.map((order) => {
+    const refund = active.get(order.id);
+    return refund === undefined ? order : { ...order, staffRefundStatus: refund.status, staffRefundAmountCents: refund.amountCents };
+  });
+};
+
+const orderListFilters = (
+  query: OrderListFilters,
+): Omit<OrderListQuery, 'mode' | 'page' | 'pageSize'> => ({
+  ...(query.status === undefined ? {} : { status: query.status }),
+  ...(query.productId === undefined ? {} : { productId: query.productId }),
+  ...(query.kind === undefined ? {} : { kind: query.kind }),
+  ...(query.couponId === undefined ? {} : { couponId: query.couponId }),
+  ...(query.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: query.fulfilmentStatus }),
+  ...(query.search === undefined ? {} : { search: query.search }),
+  ...(query.source === undefined ? {} : { source: query.source }),
+  ...(query.sourceMatch === undefined ? {} : { sourceMatch: query.sourceMatch }),
+  ...(query.invoice === undefined ? {} : { invoice: query.invoice }),
+  ...(query.billing === undefined ? {} : { billing: query.billing }),
+  ...(query.sortBy === undefined ? {} : { sortBy: query.sortBy }),
+  ...(query.sortDirection === undefined ? {} : { sortDirection: query.sortDirection }),
+});
+
 export const listOrders = async (
   ctx: Ctx,
   query: unknown,
-  deps: Pick<OrdersDeps, 'orders'>,
+  deps: Pick<OrdersDeps, 'orders'> & { staffRefunds?: Pick<OrderStaffRefundRepository, 'activeRefundByOrder'> },
 ): Promise<Result<OrdersPage, AppError>> => {
   const tenant = authorizeTenant(ctx, 'order:read');
   if (!tenant.ok) return tenant;
@@ -52,23 +91,28 @@ export const listOrders = async (
     ...(parsed.data.mode === undefined ? {} : { mode: parsed.data.mode }),
     page: parsed.data.page,
     pageSize: parsed.data.pageSize,
-    ...(parsed.data.status === undefined ? {} : { status: parsed.data.status }),
-    ...(parsed.data.productId === undefined ? {} : { productId: parsed.data.productId }),
-    ...(parsed.data.kind === undefined ? {} : { kind: parsed.data.kind }),
-    ...(parsed.data.couponId === undefined ? {} : { couponId: parsed.data.couponId }),
-    ...(parsed.data.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: parsed.data.fulfilmentStatus }),
-    ...(parsed.data.search === undefined ? {} : { search: parsed.data.search }),
-    ...(parsed.data.source === undefined ? {} : { source: parsed.data.source }),
-    ...(parsed.data.sourceMatch === undefined ? {} : { sourceMatch: parsed.data.sourceMatch }),
+    ...orderListFilters(parsed.data),
   });
-  return ok({ orders, total, sources: sources ?? [], page: parsed.data.page, pageSize: parsed.data.pageSize });
+  const listed = deps.staffRefunds === undefined || ctx.machineActor !== undefined ? orders : await withStaffRefundStatus(tenant.value, orders, deps.staffRefunds);
+  return ok({ orders: listed, total, sources: sources ?? [], page: parsed.data.page, pageSize: parsed.data.pageSize });
 };
 
 export const getOrder = async (
   ctx: Ctx,
   id: string,
-  deps: { orders: OrderDetailRepository; invoices?: InvoiceRepository },
-): Promise<Result<{ order: OrderListItem; invoice: Awaited<ReturnType<InvoiceRepository['findCurrentByOrder']>> }, AppError>> => {
+  deps: {
+    orders: OrderDetailRepository;
+    invoices?: InvoiceRepository;
+    refundJobs?: Pick<OrderRefundJobRepository, 'findByOrderId'>;
+    staffRefunds?: Pick<OrderStaffRefundRepository, 'listByOrder'>;
+  },
+): Promise<Result<{
+  order: OrderListItem;
+  invoice: Awaited<ReturnType<InvoiceRepository['findCurrentByOrder']>>;
+  refundJob: OrderRefundJobView | null;
+  staffRefunds?: OrderStaffRefundView[];
+  refundTotals?: OrderRefundTotals;
+}, AppError>> => {
   const tenant = authorizeTenant(ctx, 'order:read');
   if (!tenant.ok) return tenant;
   const order = await deps.orders.findById(tenant.value, id);
@@ -76,7 +120,9 @@ export const getOrder = async (
   const invoice = deps.invoices === undefined
     ? null
     : await deps.invoices.findCurrentByOrder(tenant.value, order.id);
-  return ok({ order, invoice });
+  const refundJob = await deps.refundJobs?.findByOrderId(tenant.value, order.id) ?? null;
+  const staff = deps.staffRefunds === undefined ? {} : await orderStaffRefundSummary(tenant.value, order, refundJob, deps.staffRefunds);
+  return ok({ order, invoice, refundJob: refundJob === null ? null : orderRefundJobView(refundJob), ...staff });
 };
 
 const neutralizeFormula = (value: string): string =>
@@ -122,7 +168,10 @@ const SHIPPING_COLUMN_NAMES = [
   'fulfilment_status',
 ];
 
-const ordersToCsv = (orders: OrderListItem[]): string =>
+const refundedCentsOf = (order: OrderListItem, refundedCents: ReadonlyMap<string, number>): number =>
+  Math.min(refundedCents.get(order.id) ?? 0, order.amountCents);
+
+const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string, number>): string =>
   [
     [
       'date',
@@ -150,6 +199,9 @@ const ordersToCsv = (orders: OrderListItem[]): string =>
       'gclid',
       ...SHIPPING_COLUMN_NAMES,
       'client_reference',
+      'personalization',
+      'cancel_reason',
+      'refunded_amount',
     ].join(','),
     ...orders.map((order) =>
       [
@@ -172,6 +224,9 @@ const ordersToCsv = (orders: OrderListItem[]): string =>
         ...Object.values(attributionColumns(order)),
         ...Object.values(shippingColumns(order)),
         order.clientReference ?? '',
+        orderPersonalizationSummary(order.lines ?? []),
+        order.cancelReason ?? '',
+        String(refundedCentsOf(order, refundedCents)),
       ]
         .map((value) => quoteCsv(neutralizeFormula(value)))
         .join(','),
@@ -181,7 +236,7 @@ const ordersToCsv = (orders: OrderListItem[]): string =>
 export const exportOrders = async (
   ctx: Ctx,
   query: unknown,
-  deps: Pick<OrdersDeps, 'orders'>,
+  deps: Pick<OrdersDeps, 'orders'> & { staffRefunds?: Pick<OrderStaffRefundRepository, 'refundedCentsByOrder'> },
 ): Promise<Result<OrderExportFile, AppError>> => {
   const tenant = authorizeTenant(ctx, 'order:export');
   if (!tenant.ok) return tenant;
@@ -194,14 +249,7 @@ export const exportOrders = async (
     mode: 'live',
     page: 1,
     pageSize,
-    ...(parsed.data.status === undefined ? {} : { status: parsed.data.status }),
-    ...(parsed.data.productId === undefined ? {} : { productId: parsed.data.productId }),
-    ...(parsed.data.kind === undefined ? {} : { kind: parsed.data.kind }),
-    ...(parsed.data.couponId === undefined ? {} : { couponId: parsed.data.couponId }),
-    ...(parsed.data.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: parsed.data.fulfilmentStatus }),
-    ...(parsed.data.search === undefined ? {} : { search: parsed.data.search }),
-    ...(parsed.data.source === undefined ? {} : { source: parsed.data.source }),
-    ...(parsed.data.sourceMatch === undefined ? {} : { sourceMatch: parsed.data.sourceMatch }),
+    ...orderListFilters(parsed.data),
   });
   const pageCount = Math.ceil(first.total / pageSize);
   const remaining = await Promise.all(
@@ -210,24 +258,20 @@ export const exportOrders = async (
         mode: 'live',
         page: index + 2,
         pageSize,
-        ...(parsed.data.status === undefined ? {} : { status: parsed.data.status }),
-        ...(parsed.data.productId === undefined ? {} : { productId: parsed.data.productId }),
-        ...(parsed.data.kind === undefined ? {} : { kind: parsed.data.kind }),
-        ...(parsed.data.couponId === undefined ? {} : { couponId: parsed.data.couponId }),
-        ...(parsed.data.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: parsed.data.fulfilmentStatus }),
-        ...(parsed.data.search === undefined ? {} : { search: parsed.data.search }),
-        ...(parsed.data.source === undefined ? {} : { source: parsed.data.source }),
-        ...(parsed.data.sourceMatch === undefined ? {} : { sourceMatch: parsed.data.sourceMatch }),
+        ...orderListFilters(parsed.data),
       }),
     ),
   );
   const orders = [...first.orders, ...remaining.flatMap((page) => page.orders)];
+  const refundedCents = deps.staffRefunds === undefined
+    ? new Map<string, number>()
+    : await deps.staffRefunds.refundedCentsByOrder(tenant.value, orders.map((order) => order.id));
   const filename = `sales-${ctx.identity.tenantSlug ?? tenant.value}.${parsed.data.format}`;
 
   return ok(
     parsed.data.format === 'csv'
-      ? { filename, mimeType: 'text/csv; charset=utf-8', content: ordersToCsv(orders) }
-      : { filename, mimeType: 'application/json; charset=utf-8', content: JSON.stringify(orders.map((order) => ({ ...order, ...attributionColumns(order), ...shippingColumns(order) }))) },
+      ? { filename, mimeType: 'text/csv; charset=utf-8', content: ordersToCsv(orders, refundedCents) }
+      : { filename, mimeType: 'application/json; charset=utf-8', content: JSON.stringify(orders.map((order) => ({ ...order, ...attributionColumns(order), ...shippingColumns(order), personalization: orderPersonalizationSummary(order.lines ?? []), refundedCents: refundedCentsOf(order, refundedCents) }))) },
   );
 };
 

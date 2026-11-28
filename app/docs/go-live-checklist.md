@@ -92,8 +92,16 @@ fake adapter remains available outside production for local and staging use.
 in the Vercel project settings.
 
 Open **Integrations → Stripe** and save an `rk_live_…` restricted key with write
-access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, and
-Webhook Endpoints. The live card refuses `rk_test_…` keys; a sandbox key belongs
+access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
+Endpoints, and Charges and Refunds (`charge_write`). The refund permission lets
+Together return the payment automatically when an order is cancelled because the
+goods sold out before the payment arrived. **Check key permissions** reports
+the refund permission definitively: the Charges and Refunds row is `ok` when the
+key has it and `missing` when it does not; an `error` row means Stripe gave
+another answer, so run the check again. Every row, refund included, must be `ok`
+(`allOk` is `true`) before go-live; without the refund permission the first
+sold-out refund is blocked with a staff
+alert. The live card refuses `rk_test_…` keys; a sandbox key belongs
 to the separate test-mode card described in the
 [payments guide](payments.md). Alternatively, configure a headless deployment
 with the CLI. Together registers the webhook and stores its signing secret. The
@@ -107,6 +115,13 @@ accepting payments. Then run:
 pnpm --silent run cli --tenant <slug> stripe configure rk_live_…
 pnpm --silent run cli --tenant <slug> stripe test-connection
 ```
+
+**OWNER ACTION:** In the workspace's Stripe Dashboard open **Settings → Business
+→ Public details** and set **Terms of service** to the workspace terms URL, in
+live mode and again in test mode. Stripe needs it to collect the terms on the
+checkout; without it the Together page still sells, but asks for the terms on
+the page instead (see
+[Payments](payments.md#stripe-accounts-without-a-dashboard-terms-url)).
 
 A deployment that already stores an `rk_test_…` key in the live slot keeps
 serving Studio but cannot start a checkout. Move that key to the test-mode card
@@ -187,24 +202,29 @@ same pass if they were ever copied into development.
 
 **STATUS:** done
 
-Every send mints an opaque token from 24 random bytes
-(`apps/server/src/composition.ts:471`). Tokens are stored per send with a unique
-index in `unsubscribe_tokens` (`adapters/db/app-schema.ts:1328-1342`) and issued
-for broadcasts and test sends (`core/server/usecases/marketing-email.ts:997-1003`,
-`core/server/usecases/marketing-email.ts:1373-1385`). Links use
-`${APP_BASE_URL}/u/<token>` (`apps/server/src/composition.ts:521`), and messages
-carry both one-click unsubscribe headers
-(`core/domain/marketing-email.ts:335-338`). Consumption marks `used_at`
-(`core/server/ports.ts:1122-1131`,
-`core/server/usecases/marketing-email.ts:467-522`). No address appears in the
-URL.
+Every send mints an opaque token from 24 random bytes (`tokens.nextToken` in
+`apps/server/src/composition.ts`). Tokens are stored per send with a unique
+index in `unsubscribe_tokens` (`unsubscribeTokens` in `adapters/db/app-schema.ts`)
+and issued for broadcasts and test sends (`enqueueMarketingMessagesExecution`
+and `testSendCampaignToSelf` in `core/server/usecases/marketing-email.ts`).
+Links use `<workspace origin>/u/<token>`, where the workspace origin is the
+workspace's earliest verified custom domain or, without one, its own subdomain of
+the platform's base domain, or `APP_BASE_URL` itself in single-tenant mode (`unsubscribeBaseUrl` in
+`apps/server/src/composition.ts`, `resolveTenantOrigin` in
+`core/server/tenant-url.ts`); a workspace on a custom domain therefore gets
+links on that host, not on `APP_BASE_URL`. Messages carry both one-click unsubscribe
+headers (`canonicalMarketingHeaders` in `core/domain/marketing-email.ts`).
+Consumption marks `used_at` (`UnsubscribeTokenRepository.consume` in
+`core/server/ports.ts`, `unsubscribeOneClick` in
+`core/server/usecases/marketing-email.ts`). No address appears in the URL.
 
 Verify once in production by sending a campaign to a controlled Gmail address.
-Gmail's native one-click control and the preference page's plain Confirm button
-withdraw only the consent named by the production token's `consent:<id>` scope
-(`core/server/usecases/marketing-email.ts:467-522`,
-`core/server/usecases/marketing-email.ts:997-1003`). For each action, verify
-that the latest consent projection is withdrawn:
+Gmail's native one-click control (`POST /u/:token`) and the preference page's
+Unsubscribe button (`POST /u/:token/confirm`) withdraw only the consent named by
+the production token's `consent:<id>` scope (`unsubscribeOneClick` in
+`core/server/usecases/marketing-email.ts`, routes in
+`apps/server/src/marketing-routes.ts`). For each action, verify that the latest
+consent projection is withdrawn:
 
 ```sql
 select definition_id, status, occurred_at
@@ -219,11 +239,12 @@ For a campaign send, the `email_events` lifecycle also records
 `mail_kind = 'marketing'` and `type = 'unsubscribed'`. Neither action writes a
 suppression row for a production consent-scoped token.
 
-Then open the preference page and use Unsubscribe from everything. That button
-is the separate `/u/:token/all` path and writes `unsubscribe_global`
-unconditionally (`apps/server/src/marketing-routes.ts:591-602`,
-`core/server/usecases/marketing-email.ts:525-583`,
-`apps/server/src/public-marketing-pages.ts:306`). Verify it with:
+Then open the preference page and use Unsubscribe from all marketing emails.
+That button is the separate `/u/:token/all` path and writes
+`unsubscribe_global` unconditionally (`POST /u/:token/all` in
+`apps/server/src/marketing-routes.ts`, `unsubscribeAllMarketing` in
+`core/server/usecases/marketing-email.ts`, the form in
+`apps/server/src/public-marketing-pages.ts`). Verify it with:
 
 ```sql
 select email, reason
@@ -234,8 +255,8 @@ where email = '<controlled-address>'
 
 This query must return the controlled address. Its plaintext `email` predicate
 is valid only for unsubscribe suppressions. Erasure suppressions store
-`email = null` and only `email_hmac`
-(`adapters/db/repositories.ts:1347-1351`).
+`email = null` and only `email_hmac` (`createMemberErasureRepository` in
+`adapters/db/repositories.ts`).
 
 ### 10. Rate limiting
 
@@ -480,6 +501,7 @@ configure a log drain and alert for `[member-removal]`, and capture failures fro
 the response array or panel warning when they occur.
 
 Before launch, also alert on `[stripe-webhook] ignored ... reason=ownership conflict`
+and on `[payment-webhook-rejected]` (a paid checkout that could not be recorded),
 and follow the recovery steps in [`docs/payments.md`](payments.md).
 
 The `already_canceled` outcome is also an operational risk. The Stripe adapter

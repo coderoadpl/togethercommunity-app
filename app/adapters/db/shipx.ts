@@ -13,7 +13,7 @@ import type {
   ShipxShipmentVersion,
 } from '#core/server/index.js';
 
-import { tenants } from './app-schema.js';
+import { orders, tenants } from './app-schema.js';
 import type { Db } from './client.js';
 import { orderShipmentEvents, orderShipments } from './shipx-schema.js';
 
@@ -121,6 +121,10 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       return row === undefined ? null : toShipment(row);
     },
     acquire: async (tenantId, input) => await db.transaction(async (tx): Promise<ShipxShipmentAcquisition> => {
+      const [order] = await tx.select({ status: orders.status, fulfilmentStatus: orders.fulfilmentStatus }).from(orders)
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId)))
+        .for('update');
+      if (!input.orderShippable(order ?? null)) return { kind: 'order_changed' };
       const claimed = (row: ShipmentRow, type: 'attempt_claimed' | 'lease_taken_over', details: ShipxShipmentEventDetails) =>
         record(tx, tenantId, input.orderId, [{
           type, providerShipmentId: row.providerShipmentId, actorUserId: input.actorUserId, operationToken: input.token, details, createdAt: input.now,
@@ -238,17 +242,17 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
 };
 
 export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository => ({
-  find: async (tenantId) => {
-    const [row] = await db.select({ environment: tenants.shipxEnvironment, sender: tenants.shipxSender })
-      .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    if (row === undefined) return null;
-    const sender = row.sender === null ? null : shipxSenderSchema.safeParse(row.sender);
-    return {
-      environment: shipxEnvironmentSchema.parse(row.environment),
-      sender: sender === null || !sender.success ? null : sender.data,
-    };
+  findSender: async (tenantId) => {
+    const [row] = await db.select({ sender: tenants.shipxSender }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    if (row?.sender == null) return null;
+    const sender = shipxSenderSchema.safeParse(row.sender);
+    return sender.success ? sender.data : null;
   },
-  save: async (tenantId, settings) => {
-    await db.update(tenants).set({ shipxEnvironment: settings.environment, shipxSender: settings.sender }).where(eq(tenants.id, tenantId));
+  saveSender: async (tenantId, sender) => {
+    await db.update(tenants).set({ shipxSender: sender }).where(eq(tenants.id, tenantId));
+  },
+  legacyEnvironment: async (tenantId) => {
+    const [row] = await db.select({ environment: tenants.shipxEnvironment }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    return row === undefined ? null : shipxEnvironmentSchema.parse(row.environment);
   },
 });

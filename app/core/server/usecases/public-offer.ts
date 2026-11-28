@@ -1,5 +1,6 @@
 import {
   EMPTY_LEGAL_URLS,
+  cartLineMaxQuantity,
   defaultProductVat,
   isCatalogueListed,
   isStandalonePurchasable,
@@ -7,13 +8,17 @@ import {
   publicShippingRates,
   type DeliveryMethod,
   type ProductCompliance,
+  type ProductPersonalization,
   type PublicProductCompliance,
+  type PublicProductPersonalization,
   type PublicProductVariant,
   type PublicShippingRate,
   type ProductVatRate,
   EMPTY_TENANT_BRANDING,
   ok,
   publicProductStock,
+  publicStockLookup,
+  purchasableLineQuantity,
   type PublicProductStock,
   type AppError,
   type LegalUrls,
@@ -21,6 +26,7 @@ import {
   type PriceInterval,
   type PriceKind,
   type Product,
+  type ProductImage,
   type ProductPrice,
   type ProductType,
   type Result,
@@ -76,15 +82,18 @@ interface PublicOfferProduct {
   type: ProductType;
   deliveryMethod: DeliveryMethod;
   compliance: PublicProductCompliance | null;
+  personalization: PublicProductPersonalization | null;
   variants: PublicProductVariant[];
   slug: string;
   title: string;
   description: string;
   coverUrl: string | null;
+  images: ProductImage[];
   priceCents: number;
   currency: string;
   prices: PublicOfferPrice[];
   stock: PublicProductStock;
+  maxQuantity: number;
   marketingConsents: Array<{
     definitionId: string;
     label: string;
@@ -141,7 +150,7 @@ export const getPublicOffer = async (
     ...offerable.filter((product) => product.variantGroup != null && variantGroups.has(product.variantGroup)).map((product) => product.id),
   ]);
   const stock = await deps.stock?.listByProducts(tenant.id, [...stockProductIds]) ?? [];
-  const soldOutProductIds = new Set(stock.filter((level) => publicProductStock(level).soldOut).map((level) => level.productId));
+  const stockOf = publicStockLookup(stock);
   return ok({
     tenant: {
       slug: tenant.slug,
@@ -170,8 +179,9 @@ export const getPublicOffer = async (
     products: await Promise.all(products.map(async (product) => ({
       ...defaultProductVat(product, settings),
       ...toPublicProduct(product, pricesByProduct.get(product.id) ?? []),
-      variants: productVariants(product, offerable, soldOutProductIds),
-      stock: publicProductStock(stock.find((level) => level.productId === product.id) ?? null),
+      variants: productVariants(product, offerable, stockOf),
+      stock: stockOf(product.id),
+      maxQuantity: purchasableLineQuantity(cartLineMaxQuantity(product.type), stockOf(product.id)),
       marketingConsents: await checkoutConsents(tenant.id, product, deps.definitions, deps.documents),
     }))),
     shippingRates: publicShippingRates(settings?.shippingRates),
@@ -179,8 +189,21 @@ export const getPublicOffer = async (
   });
 };
 
-export const toPublicCompliance = (compliance: ProductCompliance | null | undefined): PublicProductCompliance | null =>
-  compliance == null ? null : { ...compliance, safetyWarningsHtml: renderPostContent(compliance.safetyWarnings, 'markdown').html };
+export const toPublicCompliance = (compliance: ProductCompliance | null | undefined): PublicProductCompliance | null => {
+  if (compliance == null) return null;
+  const { responsiblePersonName, responsiblePersonAddress, responsiblePersonEmail, ...manufacturer } = compliance;
+  const shown = compliance.manufacturerOutsideEu ? { ...manufacturer, responsiblePersonName, responsiblePersonAddress, responsiblePersonEmail } : manufacturer;
+  return { ...shown, safetyWarningsHtml: renderPostContent(compliance.safetyWarnings, 'markdown').html };
+};
+
+export const toPublicPersonalization = (personalization: ProductPersonalization | null | undefined): PublicProductPersonalization | null =>
+  personalization == null ? null : {
+    label: personalization.label,
+    description: personalization.description,
+    inputLabel: personalization.inputLabel,
+    maxLength: personalization.maxLength,
+    condition: personalization.condition,
+  };
 
 const toPublicPrice = (price: ProductPrice): PublicOfferPrice => ({
   id: price.id,
@@ -195,15 +218,18 @@ const toPublicProduct = (product: Product, prices: PublicOfferPrice[]): PublicOf
   type: product.type,
   deliveryMethod: product.deliveryMethod,
   compliance: toPublicCompliance(product.compliance),
+  personalization: toPublicPersonalization(product.personalization),
   variants: [],
   slug: product.slug,
   title: product.title,
   description: product.description,
   coverUrl: product.coverUrl,
+  images: product.images ?? [],
   priceCents: product.priceCents,
   currency: product.currency,
   prices,
   stock: publicProductStock(null),
+  maxQuantity: cartLineMaxQuantity(product.type),
   marketingConsents: [],
 });
 

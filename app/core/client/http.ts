@@ -7,12 +7,55 @@ import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
 import { operatorTenantReadinessSchema, provisionTenantOutputSchema, secretFingerprintsOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
+import {
+  operatorCreateOrganizationOutputSchema,
+  operatorOrganizationLimitsOutputSchema,
+  organizationAuditEventsOutputSchema,
+  organizationListOutputSchema,
+  organizationMemberChangeOutputSchema,
+  organizationMembersOutputSchema,
+  organizationOutputSchema,
+  organizationSecretDeleteOutputSchema,
+  organizationSecretSetOutputSchema,
+  organizationSecretsOutputSchema,
+  organizationUpdateOutputSchema,
+  organizationWorkspaceChangeOutputSchema,
+  organizationWorkspaceSourcesOutputSchema,
+  organizationWorkspacesOutputSchema,
+  type CreateOrganizationInput,
+  type OrganizationLimits,
+  type OrganizationMemberInput,
+  type OrganizationMemberSelection,
+  type OrganizationSecretKey,
+  type OrganizationWorkspaceSelection,
+  type SetOrganizationSecretInput,
+  type UpdateOrganizationInput,
+} from '#core/contract/index.js';
 import { activitySummarySchema, memberActivitySchema, type activitySummaryQuerySchema, type memberActivityQuerySchema } from '#core/contract/index.js';
 import { adoptStripeSubscriptionOutputSchema, listStripeSubscriptionsOutputSchema } from '#core/contract/index.js';
 import { API_KEY_HEADER, SHOP_CATALOG_ROUTES, SHOP_ORDER_ROUTES, shopCatalogContracts, shopOrderContracts, TENANT_HEADER } from '#core/contract/index.js';
 import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js';
+import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
+import {
+  changeProposalApproveOutputSchema,
+  changeProposalGroupOutputSchema,
+  changeProposalRejectOutputSchema,
+  changeProposalFileOutputSchema,
+  changeProposalShowOutputSchema,
+  changeProposalSummaryOutputSchema,
+  changeProposalsListOutputSchema,
+  PROPOSAL_GROUP_HEADER,
+  proposableOutputSchema,
+  SHOP_PROPOSAL_ROUTES,
+  shopProposalContracts,
+  type ChangeProposalGroupApproveInput,
+  type ChangeProposalGroupCreateInput,
+  type ChangeProposalListQueryInput,
+  type ChangeProposalProposedOutput,
+  type ChangeProposalRejectInput,
+} from '#core/contract/index.js';
 import type { ShopSettingsPatch } from '#core/domain/index.js';
 import type { AdoptStripeSubscriptionInput, ListStripeSubscriptionsInput } from '#core/domain/index.js';
 import type { MarketingCampaignAudienceInput } from '#core/contract/index.js';
@@ -26,9 +69,12 @@ import {
   marketingDirectoryContracts,
   marketingSignupContracts,
   surveyContracts,
+  LIST_LAYOUT_EXPECTED_USER_HEADER,
+  listLayoutContracts,
   salesLinkContracts,
   orderVerificationContracts,
   orderFulfilmentContracts,
+  staffRefundContracts,
   orderChangeContracts,
   shipxContracts,
   looseEnvelopeSchema,
@@ -71,6 +117,8 @@ import {
   healthReadyOutputSchema,
   imageAssetCompleteOutputSchema,
   imageAssetUploadOutputSchema,
+  shopImageAssetCompleteOutputSchema,
+  shopImageAssetUploadOutputSchema,
   impersonationStartOutputSchema,
   impersonationStopOutputSchema,
   tenantAuditEventsOutputSchema,
@@ -172,6 +220,7 @@ import {
   notificationsUnreadOutputSchema,
   ordersListOutputSchema,
   ordersReconciliationOutputSchema,
+  paymentEventRejectionsOutputSchema,
   orderDetailOutputSchema,
   invoiceOutputSchema,
   ordersExportOutputSchema,
@@ -207,6 +256,7 @@ import {
   publicNavigationOutputSchema,
   publicOfferOutputSchema,
   publicPaymentConfigOutputSchema,
+  publicParcelLockerOutputSchema,
   publicCheckoutSessionStatusOutputSchema,
   stripeTestSessionOutputSchema,
   stripeTestRemoveOutputSchema,
@@ -320,6 +370,7 @@ import {
   type NotificationsListInput,
   type OrdersListQueryInput,
   type OrdersReconciliationQueryInput,
+  type PaymentEventRejectionsQueryInput,
   type OrdersExportQueryInput,
   type ProductPriceCreateInput,
   type ProductPriceDeactivateInput,
@@ -328,6 +379,7 @@ import {
   type ProductStockThresholdInput,
   type SubscriptionSimulateInput,
   type DiscussionGetInput,
+  type DiscussionThreadGetInput,
   type PostCreateInput,
   type PostDeleteInput,
   type PostPinInput,
@@ -399,6 +451,9 @@ export type WriteResult<T> = Branded<Result<T, AppError>, WriteMethod>;
 /** Same-origin SSE endpoint for the browser EventSource wrapper. */
 export const NOTIFICATIONS_STREAM_PATH = API_ROUTES.notificationsStream.path;
 
+export const changeProposalImagePath = (proposalId: string, digest: string): string =>
+  API_ROUTES.changeProposalImage.path.replace(':id', encodeURIComponent(proposalId)).replace(':digest', encodeURIComponent(digest));
+
 export interface ApiClientOptions {
   /** '' for same-origin (web); absolute URL for CLI and other clients. */
   baseUrl: string;
@@ -429,6 +484,8 @@ export interface ProductDownloadFileUpload extends ProductDownloadUploadRequest 
 export interface ImageAssetFileUpload extends ImageAssetUploadRequest {
   body: BodyInit;
 }
+
+export type StagedDownloadFileUpload = z.input<typeof shopDownloadContracts.uploadStagedDownload.input> & { body: BodyInit };
 
 const isRedirectFailure = (cause: unknown): boolean => {
   if (!(cause instanceof Error)) return false;
@@ -589,10 +646,15 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   return ok(data.data);
 };
 
-const uploadImageAsset = (
+const SESSION_IMAGE_ASSET_SCHEMAS = { begin: imageAssetUploadOutputSchema, complete: imageAssetCompleteOutputSchema };
+
+const SHOP_IMAGE_ASSET_SCHEMAS = { begin: shopImageAssetUploadOutputSchema, complete: shopImageAssetCompleteOutputSchema };
+
+const uploadImageAsset = <Begin extends z.ZodType<{ key: string; upload: { url: string; headers: Record<string, string> } }, z.ZodTypeDef, unknown>, Complete extends z.ZodTypeAny>(
   options: ApiClientOptions,
   begin: { method: 'POST'; path: string },
   complete: { method: 'POST'; path: string },
+  schemas: { begin: Begin; complete: Complete },
   input: ImageAssetFileUpload,
   signal?: AbortSignal,
 ) =>
@@ -603,7 +665,7 @@ const uploadImageAsset = (
       options,
       begin.method,
       begin.path,
-      imageAssetUploadOutputSchema,
+      schemas.begin,
       {
         kind: input.kind,
         fileName: input.fileName,
@@ -617,7 +679,7 @@ const uploadImageAsset = (
       options,
       complete.method,
       complete.path,
-      imageAssetCompleteOutputSchema,
+      schemas.complete,
       { key: started.key },
       signal,
     ),
@@ -645,6 +707,11 @@ export const createApiClient = (options: ApiClientOptions) => ({
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),
   shipxConfigure: (input: z.input<typeof shipxContracts.shipxConfigure.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxConfigure.path, shipxContracts.shipxConfigure.output, input, signal),
   shipOrder: (input: z.input<typeof orderFulfilmentContracts.shipOrder.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipOrder.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.shipOrder.output, input, signal),
+  orderRefundPreview: (input: z.input<typeof staffRefundContracts.orderRefundPreview.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.orderRefundPreview.path.replace(':orderId', encodeURIComponent(input.orderId)), staffRefundContracts.orderRefundPreview.output, undefined, signal),
+  createOrderRefund: ({ orderId, ...body }: z.input<typeof staffRefundContracts.orderRefundCreate.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.orderRefundCreate.path.replace(':orderId', encodeURIComponent(orderId)), staffRefundContracts.orderRefundCreate.output, body, signal),
+  shipOrderAnyway: (input: z.input<typeof staffRefundContracts.orderShipAnyway.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.orderShipAnyway.path.replace(':orderId', encodeURIComponent(input.orderId)), staffRefundContracts.orderShipAnyway.output, {}, signal),
+  correctOrderDelivery: (input: z.input<typeof orderFulfilmentContracts.correctOrderDelivery.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.correctOrderDelivery.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.correctOrderDelivery.output, input, signal),
+  correctOrderPersonalization: (input: z.input<typeof orderFulfilmentContracts.correctOrderPersonalization.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.correctOrderPersonalization.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.correctOrderPersonalization.output, input, signal),
   ordersPackingList: (input: z.input<typeof orderFulfilmentContracts.ordersPackingList.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.ordersPackingList.path}?${new URLSearchParams({ format: input.format, ...(input.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: input.fulfilmentStatus }), ...(input.mode === undefined ? {} : { mode: input.mode }) }).toString()}`, orderFulfilmentContracts.ordersPackingList.output, undefined, signal),
   orderChanges: async (input: z.input<typeof orderChangeContracts.orderChanges.input> = {}, signal?: AbortSignal): Promise<ReadResult<OrderChangeFeed>> => {
     const query = directoryQuery(input, []);
@@ -663,6 +730,81 @@ export const createApiClient = (options: ApiClientOptions) => ({
   getSecretFingerprints: (secret: string) =>
     request(options, API_ROUTES.secretFingerprints.method, API_ROUTES.secretFingerprints.path,
       secretFingerprintsOutputSchema, undefined, undefined, { headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: secret }, redactErrors: true }),
+  operatorCreateOrganization: (input: CreateOrganizationInput, secret: string) =>
+    request(options, API_ROUTES.operatorOrganizationCreate.method, API_ROUTES.operatorOrganizationCreate.path,
+      operatorCreateOrganizationOutputSchema, input, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
+  operatorSetOrganizationLimits: (input: { organizationId: string } & OrganizationLimits, secret: string) =>
+    request(options, API_ROUTES.operatorOrganizationLimits.method,
+      API_ROUTES.operatorOrganizationLimits.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      operatorOrganizationLimitsOutputSchema, { maxWorkspaces: input.maxWorkspaces }, undefined,
+      { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
+  listOrganizations: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizations.method, API_ROUTES.organizations.path, organizationListOutputSchema, undefined, signal),
+  getOrganization: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organization.method,
+      API_ROUTES.organization.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationOutputSchema, undefined, signal),
+  updateOrganization: (input: { organizationId: string; update: UpdateOrganizationInput }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationUpdate.method,
+      API_ROUTES.organizationUpdate.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationUpdateOutputSchema, input.update, signal),
+  listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationSecrets.method,
+      API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationSecretsOutputSchema, undefined, signal),
+  setOrganizationSecret: (input: { organizationId: string } & SetOrganizationSecretInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationSecretSet.method,
+      API_ROUTES.organizationSecretSet.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationSecretSetOutputSchema, { key: input.key, value: input.value }, signal),
+  deleteOrganizationSecret: (input: { organizationId: string; key: OrganizationSecretKey }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationSecretDelete.method,
+      API_ROUTES.organizationSecretDelete.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':key', encodeURIComponent(input.key)),
+      organizationSecretDeleteOutputSchema, undefined, signal),
+  getWorkspaceConfigSources: (input: { organizationId: string } & OrganizationWorkspaceSelection, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceSources.method,
+      API_ROUTES.organizationWorkspaceSources.path
+        .replace(':organizationId', encodeURIComponent(input.organizationId))
+        .replace(':tenantId', encodeURIComponent(input.tenantId)),
+      organizationWorkspaceSourcesOutputSchema, undefined, signal),
+  listOrganizationMembers: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationMembers.method,
+      API_ROUTES.organizationMembers.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationMembersOutputSchema, undefined, signal),
+  addOrganizationMember: (input: { organizationId: string } & OrganizationMemberInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationMemberAdd.method,
+      API_ROUTES.organizationMemberAdd.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationMemberChangeOutputSchema, { email: input.email, role: input.role }, signal),
+  setOrganizationMemberRole: (input: { organizationId: string } & OrganizationMemberInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationMemberRole.method,
+      API_ROUTES.organizationMemberRole.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationMemberChangeOutputSchema, { email: input.email, role: input.role }, signal),
+  removeOrganizationMember: (input: { organizationId: string } & OrganizationMemberSelection, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationMemberRemove.method,
+      API_ROUTES.organizationMemberRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationMemberChangeOutputSchema, { email: input.email }, signal),
+  listOrganizationAuditEvents: (input: { organizationId: string; limit?: number }, signal?: AbortSignal) => {
+    const path = API_ROUTES.organizationAuditEvents.path.replace(':organizationId', encodeURIComponent(input.organizationId));
+    return request(options, API_ROUTES.organizationAuditEvents.method,
+      input.limit === undefined ? path : `${path}?${new URLSearchParams({ limit: String(input.limit) }).toString()}`,
+      organizationAuditEventsOutputSchema, undefined, signal);
+  },
+  listOrganizationWorkspaces: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaces.method,
+      API_ROUTES.organizationWorkspaces.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationWorkspacesOutputSchema, undefined, signal),
+  linkOrganizationWorkspace: (input: { organizationId: string } & OrganizationWorkspaceSelection, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceLink.method,
+      API_ROUTES.organizationWorkspaceLink.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationWorkspaceChangeOutputSchema, { tenantId: input.tenantId }, signal),
+  unlinkOrganizationWorkspace: (input: { organizationId: string } & OrganizationWorkspaceSelection, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationWorkspaceUnlink.method,
+      API_ROUTES.organizationWorkspaceUnlink.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationWorkspaceChangeOutputSchema, { tenantId: input.tenantId }, signal),
+  unlinkTenantFromOrganization: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.tenantOrganizationUnlink.method, API_ROUTES.tenantOrganizationUnlink.path,
+      organizationWorkspaceChangeOutputSchema, {}, signal),
 
   activitySummary: (input: z.input<typeof activitySummaryQuerySchema>, transport?: { apiKey?: string }) =>
     request(options, API_ROUTES.activitySummary.method, `${API_ROUTES.activitySummary.path}?${directoryQuery(input)}`, activitySummarySchema, undefined, undefined, transport?.apiKey === undefined ? undefined : { headers: { 'x-api-key': transport.apiKey } }),
@@ -685,6 +827,9 @@ export const createApiClient = (options: ApiClientOptions) => ({
   getPublicSurvey: (input: z.input<typeof surveyContracts.getPublicSurvey.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.getPublicSurvey.path.replace(':slug', encodeURIComponent(input.slug)), surveyContracts.getPublicSurvey.output, undefined, signal),
   submitSurvey: (input: z.input<typeof surveyContracts.submitSurvey.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.submitSurvey.path.replace(':slug', encodeURIComponent(input.slug)), surveyContracts.submitSurvey.output, input, signal),
   previewSurveyEnding: (input: z.input<typeof surveyContracts.previewSurveyEnding.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.previewSurveyEnding.path, surveyContracts.previewSurveyEnding.output, input, signal),
+  getListLayout: (input: z.input<typeof listLayoutContracts.getListLayout.input>, signal?: AbortSignal) => request(options, API_ROUTES.getListLayout.method, API_ROUTES.getListLayout.path.replace(':listId', encodeURIComponent(input.listId)), listLayoutContracts.getListLayout.output, undefined, signal, { headers: { [LIST_LAYOUT_EXPECTED_USER_HEADER]: input.expectedUserId } }),
+  saveListLayout: (input: z.input<typeof listLayoutContracts.saveListLayout.input>, signal?: AbortSignal) => request(options, API_ROUTES.saveListLayout.method, API_ROUTES.saveListLayout.path.replace(':listId', encodeURIComponent(input.listId)), listLayoutContracts.saveListLayout.output, { layout: input.layout }, signal, { headers: { [LIST_LAYOUT_EXPECTED_USER_HEADER]: input.expectedUserId } }),
+  resetListLayout: (input: z.input<typeof listLayoutContracts.resetListLayout.input>, signal?: AbortSignal) => request(options, API_ROUTES.resetListLayout.method, API_ROUTES.resetListLayout.path.replace(':listId', encodeURIComponent(input.listId)), listLayoutContracts.resetListLayout.output, undefined, signal, { headers: { [LIST_LAYOUT_EXPECTED_USER_HEADER]: input.expectedUserId } }),
   listMarketingSignupForms: (input: z.input<typeof marketingSignupContracts.listMarketingSignupForms.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.listMarketingSignupForms.path, marketingSignupContracts.listMarketingSignupForms.output, undefined, signal),
   getMarketingSignupForm: (input: z.input<typeof marketingSignupContracts.getMarketingSignupForm.input>, signal?: AbortSignal) => request(options, 'GET', API_ROUTES.getMarketingSignupForm.path.replace(':slug', encodeURIComponent(input.slug)), marketingSignupContracts.getMarketingSignupForm.output, undefined, signal),
   createMarketingSignupForm: (input: z.input<typeof marketingSignupContracts.createMarketingSignupForm.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.createMarketingSignupForm.path, marketingSignupContracts.createMarketingSignupForm.output, input, signal),
@@ -1140,6 +1285,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  publicParcelLocker: (code: string, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.publicParcelLocker.method,
+      API_ROUTES.publicParcelLocker.path.replace(':code', encodeURIComponent(code)),
+      publicParcelLockerOutputSchema,
+      undefined,
+      signal,
+    ),
   removeStripeTestMode: (signal?: AbortSignal) =>
     request(options, API_ROUTES.stripeTestRemove.method, API_ROUTES.stripeTestRemove.path, stripeTestRemoveOutputSchema, {}, signal),
   setStripeTestSession: (input: { enabled: boolean }, signal?: AbortSignal) =>
@@ -1216,7 +1370,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
       signal,
     ),
   uploadAvatar: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
-    uploadImageAsset(options, API_ROUTES.avatarUpload, API_ROUTES.avatarComplete, input, signal),
+    uploadImageAsset(options, API_ROUTES.avatarUpload, API_ROUTES.avatarComplete, SESSION_IMAGE_ASSET_SCHEMAS, input, signal),
   removeAvatar: (signal?: AbortSignal) =>
     request(
       options,
@@ -1366,6 +1520,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (input.search !== undefined) params.set('search', input.search);
     if (input.source !== undefined) params.set('source', input.source);
     if (input.sourceMatch !== undefined) params.set('sourceMatch', input.sourceMatch);
+    if (input.invoice !== undefined) params.set('invoice', input.invoice);
+    if (input.billing !== undefined) params.set('billing', input.billing);
+    if (input.sortBy !== undefined) params.set('sortBy', input.sortBy);
+    if (input.sortDirection !== undefined) params.set('sortDirection', input.sortDirection);
     if (input.page !== undefined) params.set('page', String(input.page));
     if (input.pageSize !== undefined) params.set('pageSize', String(input.pageSize));
     const suffix = params.toString();
@@ -1399,6 +1557,19 @@ export const createApiClient = (options: ApiClientOptions) => ({
       signal,
     );
   },
+  listPaymentEventRejections: (
+    input: PaymentEventRejectionsQueryInput = {},
+    signal?: AbortSignal,
+  ) => request(
+    options,
+    API_ROUTES.paymentEventRejections.method,
+    input.limit === undefined
+      ? API_ROUTES.paymentEventRejections.path
+      : `${API_ROUTES.paymentEventRejections.path}?${new URLSearchParams({ limit: String(input.limit) }).toString()}`,
+    paymentEventRejectionsOutputSchema,
+    undefined,
+    signal,
+  ),
   getOrder: (id: string, signal?: AbortSignal) =>
     request(
       options,
@@ -1456,6 +1627,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (input.search !== undefined) params.set('search', input.search);
     if (input.source !== undefined) params.set('source', input.source);
     if (input.sourceMatch !== undefined) params.set('sourceMatch', input.sourceMatch);
+    if (input.invoice !== undefined) params.set('invoice', input.invoice);
+    if (input.billing !== undefined) params.set('billing', input.billing);
+    if (input.sortBy !== undefined) params.set('sortBy', input.sortBy);
+    if (input.sortDirection !== undefined) params.set('sortDirection', input.sortDirection);
     return request(
       options,
       API_ROUTES.ordersExport.method,
@@ -1996,11 +2171,13 @@ export const createApiClient = (options: ApiClientOptions) => ({
     );
   },
   uploadCourseCover: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
-    uploadImageAsset(options, API_ROUTES.courseCoverUpload, API_ROUTES.courseCoverComplete, input, signal),
+    uploadImageAsset(options, API_ROUTES.courseCoverUpload, API_ROUTES.courseCoverComplete, SESSION_IMAGE_ASSET_SCHEMAS, input, signal),
   uploadProductCover: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
-    uploadImageAsset(options, API_ROUTES.productCoverUpload, API_ROUTES.productCoverComplete, input, signal),
+    uploadImageAsset(options, API_ROUTES.productCoverUpload, API_ROUTES.productCoverComplete, SESSION_IMAGE_ASSET_SCHEMAS, input, signal),
+  uploadProductImage: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
+    uploadImageAsset(options, API_ROUTES.productImageUpload, API_ROUTES.productImageComplete, SESSION_IMAGE_ASSET_SCHEMAS, input, signal),
   uploadBrandingAsset: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
-    uploadImageAsset(options, API_ROUTES.brandingAssetUpload, API_ROUTES.brandingAssetComplete, input, signal),
+    uploadImageAsset(options, API_ROUTES.brandingAssetUpload, API_ROUTES.brandingAssetComplete, SESSION_IMAGE_ASSET_SCHEMAS, input, signal),
   deleteProductDownload: (input: { productId: string; assetId: string }, signal?: AbortSignal) =>
     request(
       options,
@@ -2202,6 +2379,17 @@ export const createApiClient = (options: ApiClientOptions) => ({
       options,
       API_ROUTES.discussion.method,
       `${API_ROUTES.discussion.path}?${params.toString()}`,
+      discussionOutputSchema,
+      undefined,
+      signal,
+    );
+  },
+  discussionThread: (input: DiscussionThreadGetInput, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ contextKind: input.contextKind, contextId: input.contextId });
+    return request(
+      options,
+      API_ROUTES.discussionThread.method,
+      `${API_ROUTES.discussionThread.path.replace(':postId', encodeURIComponent(input.postId))}?${params.toString()}`,
       discussionOutputSchema,
       undefined,
       signal,
@@ -2616,6 +2804,87 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.apiKeysShopManagementPurge.path,
       apiKeysShopManagementPurgeOutputSchema,
       undefined,
+      signal,
+    ),
+  listChangeProposals: (input: ChangeProposalListQueryInput = {}, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposals.method,
+      withQuery(API_ROUTES.changeProposals.path, input),
+      changeProposalsListOutputSchema,
+      undefined,
+      signal,
+    ),
+  getChangeProposalSummary: (signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalSummary.method,
+      API_ROUTES.changeProposalSummary.path,
+      changeProposalSummaryOutputSchema,
+      undefined,
+      signal,
+    ),
+  getChangeProposal: (input: { id: string }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposal.method,
+      API_ROUTES.changeProposal.path.replace(':id', encodeURIComponent(input.id)),
+      changeProposalShowOutputSchema,
+      undefined,
+      signal,
+    ),
+  rejectChangeProposal: (input: { id: string } & ChangeProposalRejectInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalReject.method,
+      API_ROUTES.changeProposalReject.path.replace(':id', encodeURIComponent(input.id)),
+      changeProposalRejectOutputSchema,
+      input.note === undefined ? {} : { note: input.note },
+      signal,
+    ),
+  approveChangeProposal: (input: { id: string }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalApprove.method,
+      API_ROUTES.changeProposalApprove.path.replace(':id', encodeURIComponent(input.id)),
+      changeProposalApproveOutputSchema,
+      {},
+      signal,
+    ),
+  getChangeProposalFileLink: (input: { id: string; fileId: string }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalFile.method,
+      API_ROUTES.changeProposalFile.path.replace(':id', encodeURIComponent(input.id)).replace(':fileId', encodeURIComponent(input.fileId)),
+      changeProposalFileOutputSchema,
+      undefined,
+      signal,
+    ),
+  getChangeProposalGroup: (input: { id: string }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalGroup.method,
+      API_ROUTES.changeProposalGroup.path.replace(':id', encodeURIComponent(input.id)),
+      changeProposalGroupOutputSchema,
+      undefined,
+      signal,
+    ),
+  approveChangeProposalGroup: (input: { id: string } & ChangeProposalGroupApproveInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalGroupApprove.method,
+      API_ROUTES.changeProposalGroupApprove.path.replace(':id', encodeURIComponent(input.id)),
+      changeProposalGroupOutputSchema,
+      { itemIds: input.itemIds },
+      signal,
+    ),
+  rejectChangeProposalGroup: (input: { id: string } & ChangeProposalRejectInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.changeProposalGroupReject.method,
+      API_ROUTES.changeProposalGroupReject.path.replace(':id', encodeURIComponent(input.id)),
+      changeProposalGroupOutputSchema,
+      input.note === undefined ? {} : { note: input.note },
       signal,
     ),
   listTenantSecrets: (signal?: AbortSignal) =>
@@ -3044,34 +3313,89 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
   return {
     listProducts: (signal?: AbortSignal) =>
       request(options, routes.listProducts.method, routes.listProducts.path, contracts.listProducts.output, undefined, signal),
-    createProduct: (input: ShopCatalogInput<'createProduct'>, signal?: AbortSignal) =>
-      request(options, routes.createProduct.method, routes.createProduct.path, contracts.createProduct.output, input, signal),
-    updateProduct: (input: ShopCatalogInput<'updateProduct'>, signal?: AbortSignal) =>
-      request(options, routes.updateProduct.method, routes.updateProduct.path, contracts.updateProduct.output, input, signal),
-    publishProduct: (input: ShopCatalogInput<'publishProduct'>, signal?: AbortSignal) =>
-      request(options, routes.publishProduct.method, routes.publishProduct.path, contracts.publishProduct.output, input, signal),
-    unpublishProduct: (input: ShopCatalogInput<'unpublishProduct'>, signal?: AbortSignal) =>
-      request(options, routes.unpublishProduct.method, routes.unpublishProduct.path, contracts.unpublishProduct.output, input, signal),
-    deleteProductDraft: (input: ShopCatalogInput<'deleteProductDraft'>, signal?: AbortSignal) =>
-      request(options, routes.deleteProductDraft.method, routes.deleteProductDraft.path, contracts.deleteProductDraft.output, input, signal),
+    createProduct: (input: ShopCatalogInput<'createProduct'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createProduct.method, routes.createProduct.path, proposable.createProduct, input, signal, proposalHeaders(proposal)),
+    updateProduct: (input: ShopCatalogInput<'updateProduct'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.updateProduct.method, routes.updateProduct.path, proposable.updateProduct, input, signal, proposalHeaders(proposal)),
+    publishProduct: (input: ShopCatalogInput<'publishProduct'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.publishProduct.method, routes.publishProduct.path, proposable.publishProduct, input, signal, proposalHeaders(proposal)),
+    unpublishProduct: (input: ShopCatalogInput<'unpublishProduct'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.unpublishProduct.method, routes.unpublishProduct.path, proposable.unpublishProduct, input, signal, proposalHeaders(proposal)),
+    deleteProductDraft: (input: ShopCatalogInput<'deleteProductDraft'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.deleteProductDraft.method, routes.deleteProductDraft.path, proposable.deleteProductDraft, input, signal, proposalHeaders(proposal)),
+    setProductAccess: (input: ShopCatalogInput<'setProductAccess'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.setProductAccess.method, routes.setProductAccess.path, proposable.setProductAccess, input, signal, proposalHeaders(proposal)),
     listProductPrices: (productId: string, signal?: AbortSignal) =>
       request(options, routes.listProductPrices.method, productPath(routes.listProductPrices.path, productId), contracts.listProductPrices.output, undefined, signal),
-    createProductPrice: (input: ShopCatalogInput<'createProductPrice'>, signal?: AbortSignal) =>
-      request(options, routes.createProductPrice.method, routes.createProductPrice.path, contracts.createProductPrice.output, input, signal),
-    deactivateProductPrice: (input: ShopCatalogInput<'deactivateProductPrice'>, signal?: AbortSignal) =>
-      request(options, routes.deactivateProductPrice.method, routes.deactivateProductPrice.path, contracts.deactivateProductPrice.output, input, signal),
+    createProductPrice: (input: ShopCatalogInput<'createProductPrice'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createProductPrice.method, routes.createProductPrice.path, proposable.createProductPrice, input, signal, proposalHeaders(proposal)),
+    deactivateProductPrice: (input: ShopCatalogInput<'deactivateProductPrice'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.deactivateProductPrice.method, routes.deactivateProductPrice.path, proposable.deactivateProductPrice, input, signal, proposalHeaders(proposal)),
     getProductStock: (productId: string, signal?: AbortSignal) =>
       request(options, routes.getProductStock.method, productPath(routes.getProductStock.path, productId), contracts.getProductStock.output, undefined, signal),
-    enableProductStock: (input: ShopCatalogInput<'enableProductStock'>, signal?: AbortSignal) =>
-      request(options, routes.enableProductStock.method, routes.enableProductStock.path, contracts.enableProductStock.output, input, signal),
-    adjustProductStock: (input: ShopCatalogInput<'adjustProductStock'>, signal?: AbortSignal) =>
-      request(options, routes.adjustProductStock.method, routes.adjustProductStock.path, contracts.adjustProductStock.output, input, signal),
-    setProductStockThreshold: (input: ShopCatalogInput<'setProductStockThreshold'>, signal?: AbortSignal) =>
-      request(options, routes.setProductStockThreshold.method, routes.setProductStockThreshold.path, contracts.setProductStockThreshold.output, input, signal),
+    enableProductStock: (input: ShopCatalogInput<'enableProductStock'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.enableProductStock.method, routes.enableProductStock.path, proposable.enableProductStock, input, signal, proposalHeaders(proposal)),
+    adjustProductStock: (input: ShopCatalogInput<'adjustProductStock'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.adjustProductStock.method, routes.adjustProductStock.path, proposable.adjustProductStock, input, signal, proposalHeaders(proposal)),
+    setProductStockThreshold: (input: ShopCatalogInput<'setProductStockThreshold'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.setProductStockThreshold.method, routes.setProductStockThreshold.path, proposable.setProductStockThreshold, input, signal, proposalHeaders(proposal)),
     ...shopOrderMethods(options),
     ...shopSettingsMethods(options),
     ...shopAssetsMethods(options),
+    ...shopDownloadMethods(options),
     ...shopIntegrationMethods(options),
+    ...shopProposalMethods(options),
+  };
+};
+
+export const isProposedChange = (value: { outcome: string }): value is ChangeProposalProposedOutput =>
+  value.outcome === 'proposed';
+
+export interface ProposalRequestOptions {
+  groupId?: string;
+}
+
+const proposalHeaders = (proposal: ProposalRequestOptions | undefined): { headers: Record<string, string> } | undefined =>
+  proposal?.groupId === undefined ? undefined : { headers: { [PROPOSAL_GROUP_HEADER]: proposal.groupId } };
+
+const proposable = {
+  createProduct: proposableOutputSchema(shopCatalogContracts.createProduct.output),
+  updateProduct: proposableOutputSchema(shopCatalogContracts.updateProduct.output),
+  publishProduct: proposableOutputSchema(shopCatalogContracts.publishProduct.output),
+  unpublishProduct: proposableOutputSchema(shopCatalogContracts.unpublishProduct.output),
+  deleteProductDraft: proposableOutputSchema(shopCatalogContracts.deleteProductDraft.output),
+  setProductAccess: proposableOutputSchema(shopCatalogContracts.setProductAccess.output),
+  createProductPrice: proposableOutputSchema(shopCatalogContracts.createProductPrice.output),
+  deactivateProductPrice: proposableOutputSchema(shopCatalogContracts.deactivateProductPrice.output),
+  enableProductStock: proposableOutputSchema(shopCatalogContracts.enableProductStock.output),
+  adjustProductStock: proposableOutputSchema(shopCatalogContracts.adjustProductStock.output),
+  setProductStockThreshold: proposableOutputSchema(shopCatalogContracts.setProductStockThreshold.output),
+  updateSettings: proposableOutputSchema(shopSettingsContracts.updateSettings.output),
+  createSalesLink: proposableOutputSchema(shopAssetsContracts.createSalesLink.output),
+  updateSalesLink: proposableOutputSchema(shopAssetsContracts.updateSalesLink.output),
+  deleteSalesLink: proposableOutputSchema(shopAssetsContracts.deleteSalesLink.output),
+  addProductDownload: proposableOutputSchema(shopDownloadContracts.addProductDownload.output),
+  replaceProductDownload: proposableOutputSchema(shopDownloadContracts.replaceProductDownload.output),
+  removeProductDownload: proposableOutputSchema(shopDownloadContracts.removeProductDownload.output),
+};
+
+const shopProposalMethods = (options: ApiClientOptions) => {
+  const routes = SHOP_PROPOSAL_ROUTES;
+  const contracts = shopProposalContracts;
+  const proposalPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
+  return {
+    listProposals: (input: ChangeProposalListQueryInput = {}, signal?: AbortSignal) =>
+      request(options, routes.listProposals.method, withQuery(routes.listProposals.path, input), contracts.listProposals.output, undefined, signal),
+    getProposal: (id: string, signal?: AbortSignal) =>
+      request(options, routes.getProposal.method, proposalPath(routes.getProposal.path, id), contracts.getProposal.output, undefined, signal),
+    withdrawProposal: (id: string, signal?: AbortSignal) =>
+      request(options, routes.withdrawProposal.method, proposalPath(routes.withdrawProposal.path, id), contracts.withdrawProposal.output, {}, signal),
+    createProposalGroup: (input: ChangeProposalGroupCreateInput, signal?: AbortSignal) =>
+      request(options, routes.createGroup.method, routes.createGroup.path, contracts.createGroup.output, input, signal),
+    getProposalGroup: (id: string, signal?: AbortSignal) =>
+      request(options, routes.getGroup.method, proposalPath(routes.getGroup.path, id), contracts.getGroup.output, undefined, signal),
+    withdrawProposalGroup: (id: string, signal?: AbortSignal) =>
+      request(options, routes.withdrawGroup.method, proposalPath(routes.withdrawGroup.path, id), contracts.withdrawGroup.output, {}, signal),
   };
 };
 
@@ -3097,7 +3421,7 @@ const shopOrderMethods = (options: ApiClientOptions) => {
     shipxShipment: (input: ShopOrderInput<'shipxShipment'>, signal?: AbortSignal) =>
       request(options, routes.shipxShipment.method, orderPath(routes.shipxShipment.path, input.orderId), contracts.shipxShipment.output, undefined, signal),
     shipxCreate: (input: ShopOrderInput<'shipxCreate'>, signal?: AbortSignal) =>
-      request(options, routes.shipxCreate.method, orderPath(routes.shipxCreate.path, input.orderId), contracts.shipxCreate.output, input.parcelTemplate === undefined ? {} : { parcelTemplate: input.parcelTemplate }, signal),
+      request(options, routes.shipxCreate.method, orderPath(routes.shipxCreate.path, input.orderId), contracts.shipxCreate.output, { ...(input.parcelTemplate === undefined ? {} : { parcelTemplate: input.parcelTemplate }), ...(input.markShipped === undefined ? {} : { markShipped: input.markShipped }) }, signal),
     shipxRefresh: (input: ShopOrderInput<'shipxRefresh'>, signal?: AbortSignal) =>
       request(options, routes.shipxRefresh.method, orderPath(routes.shipxRefresh.path, input.orderId), contracts.shipxRefresh.output, {}, signal),
     shipxDiscard: (input: ShopOrderInput<'shipxDiscard'>, signal?: AbortSignal) =>
@@ -3113,10 +3437,10 @@ const shopSettingsMethods = (options: ApiClientOptions) => {
   return {
     getSettings: (signal?: AbortSignal) =>
       request(options, routes.getSettings.method, routes.getSettings.path, contracts.getSettings.output, undefined, signal),
-    updateSettings: (input: ShopSettingsPatch, signal?: AbortSignal) =>
-      request(options, routes.updateSettings.method, routes.updateSettings.path, contracts.updateSettings.output, input, signal),
+    updateSettings: (input: ShopSettingsPatch, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.updateSettings.method, routes.updateSettings.path, proposable.updateSettings, input, signal, proposalHeaders(proposal)),
     uploadBrandingAsset: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
-      uploadImageAsset(options, routes.brandingAssetUpload, routes.brandingAssetComplete, input, signal),
+      uploadImageAsset(options, routes.brandingAssetUpload, routes.brandingAssetComplete, SHOP_IMAGE_ASSET_SCHEMAS, input, signal),
   };
 };
 
@@ -3128,17 +3452,63 @@ const shopAssetsMethods = (options: ApiClientOptions) => {
   const linkPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
   return {
     uploadProductCover: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
-      uploadImageAsset(options, routes.productCoverUpload, routes.productCoverComplete, input, signal),
+      uploadImageAsset(options, routes.productCoverUpload, routes.productCoverComplete, SHOP_IMAGE_ASSET_SCHEMAS, input, signal),
+    uploadProductImage: (input: ImageAssetFileUpload, signal?: AbortSignal) =>
+      uploadImageAsset(
+        options,
+        routes.productImageUpload,
+        routes.productImageComplete,
+        { begin: contracts.productImageUpload.output, complete: contracts.productImageComplete.output },
+        input,
+        signal,
+      ),
     listSalesLinks: (signal?: AbortSignal) =>
       request(options, routes.listSalesLinks.method, routes.listSalesLinks.path, contracts.listSalesLinks.output, undefined, signal),
     getSalesLink: (input: ShopAssetsInput<'getSalesLink'>, signal?: AbortSignal) =>
       request(options, routes.getSalesLink.method, linkPath(routes.getSalesLink.path, input.id), contracts.getSalesLink.output, undefined, signal),
-    createSalesLink: (input: ShopAssetsInput<'createSalesLink'>, signal?: AbortSignal) =>
-      request(options, routes.createSalesLink.method, routes.createSalesLink.path, contracts.createSalesLink.output, input, signal),
-    updateSalesLink: (input: ShopAssetsInput<'updateSalesLink'>, signal?: AbortSignal) =>
-      request(options, routes.updateSalesLink.method, linkPath(routes.updateSalesLink.path, input.id), contracts.updateSalesLink.output, input, signal),
-    deleteSalesLink: (input: ShopAssetsInput<'deleteSalesLink'>, signal?: AbortSignal) =>
-      request(options, routes.deleteSalesLink.method, linkPath(routes.deleteSalesLink.path, input.id), contracts.deleteSalesLink.output, undefined, signal),
+    createSalesLink: (input: ShopAssetsInput<'createSalesLink'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createSalesLink.method, routes.createSalesLink.path, proposable.createSalesLink, input, signal, proposalHeaders(proposal)),
+    updateSalesLink: (input: ShopAssetsInput<'updateSalesLink'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.updateSalesLink.method, linkPath(routes.updateSalesLink.path, input.id), proposable.updateSalesLink, input, signal, proposalHeaders(proposal)),
+    deleteSalesLink: (input: ShopAssetsInput<'deleteSalesLink'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.deleteSalesLink.method, linkPath(routes.deleteSalesLink.path, input.id), proposable.deleteSalesLink, undefined, signal, proposalHeaders(proposal)),
+  };
+};
+
+type ShopDownloadInput<K extends 'copyStagedDownload' | 'addProductDownload' | 'replaceProductDownload' | 'removeProductDownload'> =
+  z.input<(typeof shopDownloadContracts)[K]['input']>;
+
+const shopDownloadMethods = (options: ApiClientOptions) => {
+  const routes = SHOP_DOWNLOAD_ROUTES;
+  const contracts = shopDownloadContracts;
+  return {
+    listProductDownloads: (productId: string, signal?: AbortSignal) =>
+      request(options, routes.listProductDownloads.method, routes.listProductDownloads.path.replace(':productId', encodeURIComponent(productId)), contracts.listProductDownloads.output, undefined, signal),
+    stageProductDownload: (input: StagedDownloadFileUpload, signal?: AbortSignal) =>
+      uploadPresignedStorageAsset(
+        input,
+        options.fetchImpl ?? fetch,
+        () => request(options, routes.uploadStagedDownload.method, routes.uploadStagedDownload.path, contracts.uploadStagedDownload.output, {
+          fileName: input.fileName,
+          contentType: input.contentType,
+          sizeBytes: input.sizeBytes,
+        }, signal),
+        (started) => started.upload,
+        (started) => request(options, routes.completeStagedDownload.method, routes.completeStagedDownload.path, contracts.completeStagedDownload.output, { uploadId: started.upload.id }, signal),
+        signal,
+      ),
+    copyProductDownload: (input: ShopDownloadInput<'copyStagedDownload'>, signal?: AbortSignal) =>
+      request(options, routes.copyStagedDownload.method, routes.copyStagedDownload.path, contracts.copyStagedDownload.output, input, signal),
+    listStagedDownloads: (signal?: AbortSignal) =>
+      request(options, routes.listStagedDownloads.method, routes.listStagedDownloads.path, contracts.listStagedDownloads.output, undefined, signal),
+    discardStagedDownload: (id: string, signal?: AbortSignal) =>
+      request(options, routes.discardStagedDownload.method, routes.discardStagedDownload.path.replace(':id', encodeURIComponent(id)), contracts.discardStagedDownload.output, undefined, signal),
+    addProductDownload: (input: ShopDownloadInput<'addProductDownload'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.addProductDownload.method, routes.addProductDownload.path, proposable.addProductDownload, input, signal, proposalHeaders(proposal)),
+    replaceProductDownload: (input: ShopDownloadInput<'replaceProductDownload'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.replaceProductDownload.method, routes.replaceProductDownload.path, proposable.replaceProductDownload, input, signal, proposalHeaders(proposal)),
+    removeProductDownload: (input: ShopDownloadInput<'removeProductDownload'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.removeProductDownload.method, routes.removeProductDownload.path, proposable.removeProductDownload, input, signal, proposalHeaders(proposal)),
   };
 };
 

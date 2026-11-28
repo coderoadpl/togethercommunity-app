@@ -1,3 +1,4 @@
+import type { Page } from 'playwright-core';
 import { visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
@@ -9,10 +10,10 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['order-verification-dark-desktop', 'saleslinks-bundle--verification-dark-desktop'],
   ['order-verification-light-mobile', 'saleslinks-bundle--verification-light-mobile'],
   ['order-verification-light-desktop', 'saleslinks-bundle--verification-light-desktop'],
-  ['sales-link-offer-light-desktop', 'saleslinks-bundle--offer-light-desktop'],
-  ['sales-link-offer-light-mobile', 'saleslinks-bundle--offer-light-mobile'],
-  ['sales-link-offer-dark-desktop', 'saleslinks-bundle--offer-dark-desktop'],
-  ['sales-link-offer-dark-mobile', 'saleslinks-bundle--offer-dark-mobile'],
+  ['sales-link-offer-light-desktop', 'pages-together-checkout--sales-link-offer-light-desktop'],
+  ['sales-link-offer-light-mobile', 'pages-together-checkout--sales-link-offer-light-mobile'],
+  ['sales-link-offer-dark-desktop', 'pages-together-checkout--sales-link-offer-dark-desktop'],
+  ['sales-link-offer-dark-mobile', 'pages-together-checkout--sales-link-offer-dark-mobile'],
   ['sales-link-editor-light-desktop', 'saleslinks-bundle--editor-light-desktop'],
   ['sales-link-editor-light-mobile', 'saleslinks-bundle--editor-light-mobile'],
   ['sales-link-editor-dark-desktop', 'saleslinks-bundle--editor-dark-desktop'],
@@ -71,6 +72,14 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['lesson-editions-menu-dark-desktop', 'member-lessoneditions--menu-dark-desktop'],
   ['lesson-editions-menu-dark-mobile', 'member-lessoneditions--menu-dark-mobile'],
   ['telemetry-overview', 'integrations-telemetrystore--overview'],
+  ['panel-sales-grid', 'panel-sales-list--grid-capture'],
+  ['personalisation-unticked', 'checkout-personalisation--unticked'],
+  ['personalisation-error', 'checkout-personalisation--error-missing-text'],
+  ['personalisation-condition', 'checkout-personalisation--with-condition'],
+  ['personalisation-polish', 'checkout-personalisation--with-condition-polish'],
+  ['personalisation-studio-editor', 'checkout-personalisation--studio-editor'],
+  ['personalisation-studio-order', 'checkout-personalisation--studio-order'],
+  ['personalisation-studio-order-corrected', 'checkout-personalisation--studio-order-corrected'],
   ['markdown-editor-empty', 'forms-markdowneditor--empty'],
   ['markdown-editor-long-content', 'forms-markdowneditor--long-content'],
   ['markdown-editor-code', 'forms-markdowneditor--code'],
@@ -115,19 +124,62 @@ const telemetryScreens: ScreenSpec[] = [{
   ready: async (page) => { await page.getByTestId('telemetry-overview').waitFor(visible); },
 }];
 
+const salesGridScreens: ScreenSpec[] = [{
+  name: 'panel-sales-grid', auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true,
+  ready: async (page) => {
+    const phone = (page.viewportSize()?.width ?? 0) < 600;
+    await page.getByTestId(phone ? 'sales-cards' : 'sales-grid').waitFor(visible);
+    await page.getByTestId('studio-grid-count').filter({ hasText: /\d/u }).waitFor(visible);
+  },
+}];
+
+const personalisationScreens: ScreenSpec[] = [
+  { name: 'personalisation-unticked', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-checkout-preview').waitFor(visible); } },
+  { name: 'personalisation-error', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-checkout-preview').locator('.MuiFormHelperText-root.Mui-error').first().waitFor(visible); } },
+  { name: 'personalisation-condition', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-checkout-preview').locator('.MuiFormHelperText-root.Mui-error').first().waitFor(visible); } },
+  { name: 'personalisation-polish', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-checkout-preview').locator('.MuiFormHelperText-root.Mui-error').first().waitFor(visible); } },
+  { name: 'personalisation-studio-editor', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-editor-preview').waitFor(visible); } },
+  { name: 'personalisation-studio-order', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-order-preview').waitFor(visible); } },
+  { name: 'personalisation-studio-order-corrected', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('personalization-order-preview').waitFor(visible); } },
+];
+
+interface DisclosurePage {
+  viewportSize(): { width: number } | null;
+  getByRole(role: 'dialog'): { getByRole(role: 'button', options: { expanded: boolean }): { click(): Promise<void> } };
+}
+
+// The story opens expanded; collapsing first lets the phone capture show the scroll that a real tap on the disclosure produces.
+export const retapDisclosureOnPhone = async (page: DisclosurePage): Promise<void> => {
+  if ((page.viewportSize()?.width ?? 0) >= 600) return;
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { expanded: true }).click();
+  await dialog.getByRole('button', { expanded: false }).click();
+};
+
+// The autosized field can measure its height before the web font arrives and stay one wrap short on a phone; a window resize makes it measure again.
+const fitAutosizedTextarea = async (page: Page): Promise<void> => {
+  const field = page.getByTestId('meta-capi-settings-preview').locator('textarea:not([aria-hidden="true"])').first();
+  await field.waitFor(visible);
+  await page.evaluate(() => { window.dispatchEvent(new Event('resize')); });
+  await page.waitForFunction((element) => element !== null && element.scrollHeight <= element.clientHeight, await field.elementHandle(), { timeout: 5000 });
+};
+
 export const componentScreens: readonly ScreenSpec[] = [
   { name: 'meta-capi-consent', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('dialog').waitFor(visible); } },
-  { name: 'meta-capi-expanded', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('listitem').first().waitFor(visible); } },
+  { name: 'meta-capi-expanded', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
+    await retapDisclosureOnPhone(page);
+    await page.getByRole('listitem').first().waitFor(visible);
+  } },
   { name: 'meta-capi-decided', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('meta-capi-preview').getByRole('status').waitFor(visible); } },
-  { name: 'meta-capi-settings', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('meta-capi-settings-preview').waitFor(visible); } },
+  { name: 'meta-capi-settings', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('meta-capi-settings-preview').waitFor(visible); }, settled: fitAutosizedTextarea },
   { name: 'order-verification-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
-  { name: 'sales-link-offer-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('bundle-offer-summary').waitFor(visible); } },
-  { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('bundle-offer-summary').waitFor(visible); } },
-  { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('bundle-offer-summary').waitFor(visible); } },
-  { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('bundle-offer-summary').waitFor(visible); } },
+  { name: 'sales-link-offer-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
+  { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
+  { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
+  { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
@@ -181,11 +233,13 @@ export const componentScreens: readonly ScreenSpec[] = [
   { name: 'lesson-editions-light-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('story-lesson-editions').waitFor(visible); } },
   { name: 'lesson-editions-dark-desktop', auth: 'member', path: '', viewports: ['desktop'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('story-lesson-editions').waitFor(visible); } },
   { name: 'lesson-editions-dark-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('story-lesson-editions').waitFor(visible); } },
-  { name: 'lesson-editions-menu-light-desktop', auth: 'member', path: '', viewports: ['desktop'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('menuitem', { name: 'Previous editions' }).waitFor(visible); } },
-  { name: 'lesson-editions-menu-light-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('menuitem', { name: 'Previous editions' }).waitFor(visible); } },
-  { name: 'lesson-editions-menu-dark-desktop', auth: 'member', path: '', viewports: ['desktop'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('menuitem', { name: 'Previous editions' }).waitFor(visible); } },
-  { name: 'lesson-editions-menu-dark-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('menuitem', { name: 'Previous editions' }).waitFor(visible); } },
+  { name: 'lesson-editions-menu-light-desktop', auth: 'member', path: '', viewports: ['desktop'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
+  { name: 'lesson-editions-menu-light-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
+  { name: 'lesson-editions-menu-dark-desktop', auth: 'member', path: '', viewports: ['desktop'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
+  { name: 'lesson-editions-menu-dark-mobile', auth: 'member', path: '', viewports: ['mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByTestId('lesson-editions-list').waitFor(visible); } },
   ...telemetryScreens,
+  ...salesGridScreens,
+  ...personalisationScreens,
   screen('markdown-editor-empty', 'desktop'),
   screen('markdown-editor-long-content', 'mobile'),
   screen('markdown-editor-code', 'desktop'),

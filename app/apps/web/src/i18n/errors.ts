@@ -41,6 +41,22 @@ const stringDetailOf = (error: unknown, key: string): string | null => {
 
 export const providerCodeOf = (error: unknown): string | null => stringDetailOf(error, 'providerCode');
 
+const LONGEST_RATE_LIMIT_WINDOW_SECONDS = 600;
+
+export const retryAfterSecondsOf = (error: unknown): number | null => {
+  const value = errorDetailOf(error, 'retryAfterSeconds');
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= LONGEST_RATE_LIMIT_WINDOW_SECONDS
+    ? value
+    : null;
+};
+
+export const formatRetryDelay = (seconds: number): string => {
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes === 0) return `${rest} s`;
+  return rest === 0 ? `${minutes} min` : `${minutes} min ${rest} s`;
+};
+
 const isAdoptionRefusal = (value: string): value is StripeAdoptionRefusal =>
   STRIPE_ADOPTION_REFUSALS.some((candidate) => candidate === value);
 
@@ -59,6 +75,8 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
     case 'invalid_credentials':
       return t.errors.messageInvalidCredentials;
     case 'forbidden':
+    case 'workspace_quota_exceeded':
+    case 'organization_managed':
       return t.errors.messageForbidden;
     case 'banned':
       return t.errors.messageBanned;
@@ -98,8 +116,20 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
       return t.errors.messageInvoiceExemptionBasisMissing;
     case 'shipping_required':
       return t.errors.messageShippingRequired;
+    case 'locker_phone_invalid':
+      return t.shipping.inpostPhoneInvalid;
     case 'sold_out':
       return t.errors.messageSoldOut;
+    case 'delivery_correction_shipped':
+      return t.deliveryCorrection.shipped;
+    case 'delivery_correction_shipment_exists':
+      return t.deliveryCorrection.shipmentRefresh;
+    case 'delivery_correction_member_erased':
+      return t.deliveryCorrection.memberErased;
+    case 'delivery_correction_conflict':
+      return t.deliveryCorrection.conflict;
+    case 'delivery_correction_shipment_bought':
+      return t.deliveryCorrection.bought;
     case 'fulfilment_conflict':
       return t.errors.messageFulfilmentConflict;
     case 'shipx_unavailable':
@@ -142,11 +172,19 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'slug_reserved':
     case 'impersonation_read_only':
     case 'shipping_required':
+    case 'locker_phone_invalid':
     case 'sold_out':
+    case 'delivery_correction_shipped':
+    case 'delivery_correction_shipment_exists':
+    case 'delivery_correction_member_erased':
+    case 'delivery_correction_conflict':
+    case 'delivery_correction_shipment_bought':
     case 'fulfilment_conflict':
     case 'shipx_unavailable':
     case 'shipx_rejected':
     case 'feed_cursor_reset':
+    case 'workspace_quota_exceeded':
+    case 'organization_managed':
     case 'internal':
       return null;
   }
@@ -167,3 +205,8 @@ export const localizePanelError = (error: unknown, t: Messages): string => {
   const code = errorCodeOf(error);
   return code === null ? t.errors.messageUnknown : localizeErrorCodeForPanel(code, t);
 };
+
+export const localizeInvoiceError = (error: unknown, t: Messages): string =>
+  stringDetailOf(error, 'invoiceRefusal') === 'order_cancelled_out_of_stock'
+    ? t.sales.invoiceOrderCancelledOutOfStock
+    : localizePanelError(error, t);

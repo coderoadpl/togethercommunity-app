@@ -1,8 +1,8 @@
 import type { ElementType } from 'react';
-import { Alert, Badge, Box, Breadcrumbs, Button, ButtonBase, Drawer, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, Typography } from '@mui/material';
+import { Alert, Backdrop, Badge, Box, Breadcrumbs, Button, ButtonBase, Chip, Dialog, DialogActions, DialogTitle, Drawer, IconButton, LinearProgress, Link, List, ListItem, ListItemButton, ListItemText, OutlinedInput, Paper, Popover, Stack, SvgIcon, TableCell, TableContainer, Tabs, TextField, Typography } from '@mui/material';
 import { TreeItem, TreeItemContent } from '@mui/x-tree-view/TreeItem';
 import { SimpleTreeView } from '@mui/x-tree-view/SimpleTreeView';
-import { alpha, createTheme, styled, type CSSObject, type Theme } from '@mui/material/styles';
+import { alpha, createTheme, darken, lighten, styled, type CSSObject, type Theme } from '@mui/material/styles';
 
 import { accentOnSurface, type AccentGradient } from './theme-branding.js';
 
@@ -21,6 +21,12 @@ import { progressTokens } from './theme-progress.js';
 
 export const FONT_MONO = "ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace";
 export const MEMBER_BOTTOM_BAR_HEIGHT = '4.9375rem';
+export const SHELL_TOOLBAR_MIN_HEIGHT = 52;
+export const SHELL_ANCHOR_SCROLL_MARGIN = `calc(var(--member-app-bar-height, ${SHELL_TOOLBAR_MIN_HEIGHT}px) + 1rem)`;
+export const SHELL_ANCHOR_TARGET_STYLE = {
+  scrollMarginTop: SHELL_ANCHOR_SCROLL_MARGIN,
+  '&:focus': { outline: 'none' },
+} as const;
 export const COURSE_TREE_SCROLL_PADDING_REM = 0.5;
 const FONT_DISPLAY =
   "'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif";
@@ -2774,14 +2780,6 @@ export const CompactWordmark = styled(Wordmark)(({ theme }) => ({
   fontWeight: 600,
 }));
 
-export const CheckoutPrice = styled(Typography)<AsElement>(({ theme }) => ({
-  color: theme.palette.text.primary,
-  fontSize: '1.375rem',
-  fontWeight: 650,
-  fontVariantNumeric: 'tabular-nums',
-  lineHeight: 1.3,
-}));
-
 export const CheckoutPriceOption = styled(Paper, {
   shouldForwardProp: (prop) => prop !== 'selected',
 })<{ selected: boolean }>(({ selected, theme }) => ({
@@ -2793,8 +2791,343 @@ export const CheckoutPriceOption = styled(Paper, {
     : {}),
 }));
 
+export const CheckoutDeliveryCard = styled(Paper, {
+  shouldForwardProp: (prop) => prop !== 'selected',
+})<{ selected: boolean }>(({ selected, theme }) => ({
+  backgroundColor: theme.palette.background.paper,
+  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+  '& > .MuiFormControlLabel-root': {
+    display: 'flex',
+    width: '100%',
+    margin: 0,
+    padding: '0.625rem 0.875rem 0.625rem 0.375rem',
+    gap: '0.25rem',
+  },
+  ...(selected
+    ? {
+        borderColor: theme.palette.text.primary,
+        boxShadow: `inset 0 0 0 1px ${theme.palette.text.primary}`,
+      }
+    : {}),
+}));
+
+export const CheckoutDeliveryLabel = styled('span')({
+  flex: 1,
+  minWidth: 0,
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  gridTemplateAreas: '"name price" "estimate price"',
+  columnGap: '1rem',
+  alignItems: 'baseline',
+});
+
+export const CheckoutDeliveryPrice = styled('span')(({ theme }) => ({
+  ...theme.typography.body1,
+  gridArea: 'price',
+  alignSelf: 'start',
+  textAlign: 'right',
+  whiteSpace: 'nowrap',
+  fontFamily: theme.numericFontFamily,
+  fontVariantNumeric: 'tabular-nums',
+  fontWeight: 600,
+}));
+
+export const CheckoutFieldset = styled('fieldset')({ border: 0, margin: 0, padding: 0, minWidth: 0 });
+
+export const CheckoutLockerChosen = styled(Stack, {
+  shouldForwardProp: (prop) => prop !== 'rejected',
+})<{ rejected?: boolean }>(({ rejected = false, theme }) => ({
+  flexDirection: 'row',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  alignSelf: 'stretch',
+  gap: '0.75rem',
+  padding: '0.5rem 0.5rem 0.5rem 0.875rem',
+  border: `1px solid ${rejected ? theme.palette.error.main : theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+}));
+
+export const CheckoutLockerChosenCaption = styled(Typography)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '0.25rem',
+  fontSize: '0.75rem',
+  '& svg': { width: '1rem', height: '1rem', color: theme.palette.success.main },
+}));
+
+export const CheckoutLockerName = styled(Typography)({ fontWeight: 600, overflowWrap: 'anywhere' });
+
+export const CheckoutLockerRejection = styled(Typography)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '0.25rem',
+  color: theme.palette.error.main,
+  overflowWrap: 'anywhere',
+  '& svg': { flex: 'none', width: '1rem', height: '1rem', marginTop: '0.125rem', color: theme.palette.error.main },
+}));
+
+export const CheckoutLockerDialog = styled(Dialog)({
+  '& .MuiDialog-paperFullScreen': { borderRadius: 0, border: 0 },
+});
+
+export const CheckoutLockerPickerBar = styled(Box, {
+  shouldForwardProp: (prop) => prop !== 'fullScreen',
+})<{ fullScreen: boolean }>(({ fullScreen, theme }) => ({
+  flex: 'none',
+  display: 'grid',
+  alignItems: 'center',
+  columnGap: '0.5rem',
+  backgroundColor: theme.palette.background.paper,
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  ...(fullScreen
+    ? {
+        gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+        gridTemplateAreas: '"back text code"',
+        [theme.breakpoints.down('sm')]: { gridTemplateAreas: '"back . code" "text text text"' },
+      }
+    : { gridTemplateColumns: 'minmax(0, 1fr) auto auto', gridTemplateAreas: '"text code close"' }),
+}));
+
+export const CheckoutLockerPickerHeading = styled(Typography)<AsElement>(({ theme }) => ({
+  outline: 'none',
+  [theme.breakpoints.down('sm')]: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    margin: -1,
+    overflow: 'hidden',
+    clip: 'rect(0 0 0 0)',
+    whiteSpace: 'nowrap',
+  },
+}));
+
+export const CheckoutLockerMapArea = styled(Box)(({ theme }) => ({
+  position: 'relative',
+  flex: '1 1 auto',
+  minHeight: 0,
+  overflow: 'hidden',
+  backgroundColor: theme.palette.action.hover,
+}));
+
+export const CheckoutLockerMapCover = styled(Stack)(({ theme }) => ({
+  position: 'absolute',
+  inset: 0,
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '0.75rem',
+  padding: '1rem',
+  color: theme.palette.text.secondary,
+}));
+
+export const FOCUS_CARD_INLINE_PADDING = 'var(--focus-card-inline-padding, 1.8rem)';
+
+export const CheckoutSummaryText = styled(Typography)<AsElement>({ whiteSpace: 'nowrap' });
+
+export const OfferLineGross = styled(Typography)<AsElement>({ flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' });
+
+export const OfferTaxList = styled('dl')(({ theme }) => ({
+  display: 'flex',
+  flexWrap: 'wrap',
+  columnGap: '0.75rem',
+  rowGap: '0.125rem',
+  margin: '0.25rem 0 0',
+  '& > div': { display: 'flex', columnGap: '0.25rem' },
+  '& dt, & dd': { margin: 0, ...theme.typography.caption, color: theme.palette.text.secondary },
+  '& dt::after': { content: '":"' },
+  '& dd': { fontVariantNumeric: 'tabular-nums' },
+}));
+
+export const CheckoutTitle = styled(CardTitle)({ wordSpacing: '0.12em' });
+
 export const CheckoutDisclosureButton = styled(Button)(({ theme }) => ({
   color: theme.palette.text.primary,
+}));
+
+export const CheckoutStepList = styled('ol')(({ theme }) => ({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '0.5rem',
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  fontSize: '0.8125rem',
+  lineHeight: 1.4,
+  color: theme.palette.text.secondary,
+}));
+
+export const CheckoutStepItem = styled('li', {
+  shouldForwardProp: (prop) => prop !== 'current',
+})<{ current: boolean }>(({ current, theme }) => ({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '0.4rem',
+  ...(current ? { color: theme.palette.text.primary, fontWeight: 600 } : {}),
+  '&:not(:first-of-type)::before': { content: '"·"', marginRight: '0.1rem', color: theme.palette.text.disabled },
+}));
+
+export const CheckoutStepNumber = styled('span', {
+  shouldForwardProp: (prop) => prop !== 'current',
+})<{ current: boolean }>(({ current, theme }) => ({
+  display: 'inline-grid',
+  placeItems: 'center',
+  width: '1.25rem',
+  height: '1.25rem',
+  borderRadius: '50%',
+  fontSize: '0.6875rem',
+  fontWeight: 600,
+  fontVariantNumeric: 'tabular-nums',
+  ...(current
+    ? { backgroundColor: theme.palette.text.primary, color: theme.palette.background.paper }
+    : { border: `1px solid ${theme.palette.divider}` }),
+}));
+
+export const CheckoutSummarySurface = styled(Box)(({ theme }) => ({
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.action.hover,
+}));
+
+export const CheckoutSummaryTotal = styled('span')(({ theme }) => ({
+  fontWeight: 650,
+  fontFamily: theme.numericFontFamily,
+  fontVariantNumeric: 'tabular-nums',
+  color: theme.palette.text.primary,
+}));
+
+export const CheckoutBreakdownList = styled('dl')(({ theme }) => ({
+  display: 'grid',
+  gridTemplateColumns: '1fr auto',
+  rowGap: '0.25rem',
+  margin: 0,
+  fontSize: '0.875rem',
+  '& dt': { margin: 0, color: theme.palette.text.secondary },
+  '& dd': { margin: 0, paddingLeft: '1rem', textAlign: 'right', whiteSpace: 'nowrap', fontFamily: theme.numericFontFamily, fontVariantNumeric: 'tabular-nums' },
+  '& > :last-of-type > *': {
+    paddingTop: '0.375rem',
+    borderTop: `1px solid ${theme.palette.divider}`,
+    fontSize: '1rem',
+    fontWeight: 650,
+    color: theme.palette.text.primary,
+  },
+}));
+
+export const CheckoutVariantGroup = styled(Box)(({ theme }) => ({
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiChip-root': { minHeight: '2.75rem', fontSize: '0.875rem' },
+  },
+}));
+
+export const CheckoutInlineToggle = styled(ButtonBase)(({ theme }) => ({
+  gap: '0.2rem',
+  minHeight: '2.75rem',
+  paddingTop: 0,
+  paddingBottom: 0,
+  paddingLeft: '0.25rem',
+  paddingRight: '0.25rem',
+  marginLeft: '-0.25rem',
+  marginRight: '-0.25rem',
+  borderRadius: theme.shape.borderRadius,
+  fontFamily: theme.typography.fontFamily,
+  fontSize: '0.875rem',
+  fontWeight: 500,
+  color: linkInk(theme),
+  '&:hover': { textDecoration: 'underline' },
+  '&.Mui-focusVisible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '-2px' },
+  '& svg': { transition: 'transform 0.15s ease' },
+  '&[aria-expanded="true"] svg': { transform: 'rotate(180deg)' },
+}));
+
+export const CheckoutNoWrap = styled('span')({ whiteSpace: 'nowrap' });
+
+export const CHECKOUT_PAY_BAR_CLASS = 'CheckoutPayBar-root';
+
+export const CheckoutRowGroup = styled(Box)(({ theme }) => ({
+  borderTop: `1px solid ${theme.palette.divider}`,
+  '& > *': { borderBottom: `1px solid ${theme.palette.divider}` },
+  [`&:has(+ .${CHECKOUT_PAY_BAR_CLASS}) > :last-child`]: { borderBottom: 0 },
+}));
+
+export const CheckoutRowButton = styled(ButtonBase)(({ theme }) => ({
+  width: '100%',
+  minHeight: '3rem',
+  justifyContent: 'space-between',
+  gap: '0.75rem',
+  textAlign: 'left',
+  fontFamily: theme.typography.fontFamily,
+  fontSize: '0.9375rem',
+  fontWeight: 500,
+  color: theme.palette.text.primary,
+  '&.Mui-focusVisible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: '2px' },
+  '&.Mui-disabled': { color: theme.palette.text.disabled },
+}));
+
+export const CheckoutPayBarSurface = styled(Box)(({ theme }) => ({
+  backgroundColor: theme.palette.background.paper,
+  borderTop: `1px solid ${theme.palette.divider}`,
+}));
+
+export const CheckoutSafetySection = styled('section')(({ theme }) => ({
+  color: theme.palette.text.secondary,
+}));
+
+export const CheckoutSafetyWarnings = styled(Box, {
+  shouldForwardProp: (prop) => prop !== 'clamped',
+})<{ clamped?: boolean }>(({ clamped = false, theme }) => ({
+  ...theme.typography.body2,
+  overflowWrap: 'anywhere',
+  '& p, & ul, & ol': { margin: 0 },
+  '& :is(p, ul, ol) + :is(p, ul, ol)': { marginTop: clamped ? 0 : '0.5em' },
+  ...(clamped ? { maxHeight: `calc(3em * ${String(theme.typography.body2.lineHeight ?? 1.5)})`, overflow: 'hidden' } : {}),
+}));
+
+export const CheckoutSafetyProduct = styled('div')({
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '0.625rem',
+  minWidth: 0,
+});
+
+const checkoutSafetyThumbnailColumn = { flexShrink: 0, width: '2.5rem' } as const;
+
+export const CheckoutSafetyThumbnail = styled('img')(({ theme }) => ({
+  ...checkoutSafetyThumbnailColumn,
+  height: '2.5rem',
+  objectFit: 'cover',
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.action.hover,
+}));
+
+export const CheckoutSafetyThumbnailSlot = styled('span')(checkoutSafetyThumbnailColumn);
+
+export const CheckoutSafetyPart = styled('span', {
+  shouldForwardProp: (prop) => prop !== 'emphasised',
+})<{ emphasised?: boolean }>(({ emphasised = false, theme }) => ({
+  display: 'block',
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
+  ...(emphasised ? { color: theme.palette.text.primary, fontWeight: 500 } : {}),
+}));
+
+export const ProductSafetyOutsideEuGroup = styled('div')(({ theme }) => ({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '1rem',
+  paddingLeft: '1rem',
+  borderLeft: `2px solid ${theme.palette.divider}`,
+}));
+
+export const CheckoutSafetyPartyName = styled('span', {
+  shouldForwardProp: (prop) => prop !== 'emphasised',
+})<{ emphasised?: boolean }>(({ emphasised = false, theme }) => ({
+  color: theme.palette.text.primary,
+  ...(emphasised ? { fontWeight: 500 } : {}),
+}));
+
+export const CheckoutSafetyHeading = styled(Typography)<AsElement>(({ theme }) => ({
+  fontSize: '0.75rem',
+  fontWeight: 600,
+  letterSpacing: '0.02em',
+  color: theme.palette.text.secondary,
 }));
 
 export const PostToolbarButton = styled(Button)({ whiteSpace: 'nowrap' });
@@ -2848,6 +3181,7 @@ export const QuietNotice = styled(Paper)(({ theme }) => ({
   color: theme.palette.text.secondary,
   ...theme.typography.body2,
   '& a': { marginLeft: 'auto', whiteSpace: 'nowrap' },
+  '& a.MuiButton-root': { whiteSpace: 'normal' },
 }));
 
 export const Eyebrow = styled(Typography)<AsElement>({ fontSize: '0.78rem' });
@@ -2926,6 +3260,10 @@ export const LedgerTitle = styled(Typography, {
 );
 
 export const FinePrint = styled(Typography)<AsElement & { dateTime?: string }>({ fontSize: '0.75rem' });
+
+export const WrapAnywhereFinePrint = styled(FinePrint)({ overflowWrap: 'anywhere' });
+
+export const CartStockNote = styled(FinePrint)(({ theme }) => ({ fontWeight: 600, color: theme.palette.text.primary }));
 
 
 export const EntryDate = styled(Typography)<AsElement & { dateTime?: string }>(({ theme }) => ({
@@ -3021,6 +3359,7 @@ export const TenantListItemText = styled(ListItemText)({
 });
 
 export const WrapAnywhereText = styled(Typography)<AsElement>({ overflowWrap: 'anywhere' });
+export const PreLineText = styled(Typography)<AsElement>({ whiteSpace: 'pre-line', overflowWrap: 'anywhere' });
 
 export const PanelNavItem = styled(ListItemButton)(({ theme }) => ({
   borderRadius: theme.shape.borderRadius,
@@ -3072,16 +3411,6 @@ export const CountBadge = styled('span')(({ theme }) => ({
 /** Direct messages stay ink: the red badge is reserved for the notification count. */
 export const InkDotBadge = styled(Badge)(({ theme }) => ({
   '& .MuiBadge-badge': { backgroundColor: theme.palette.text.primary },
-}));
-
-export const LockedSpaceMark = styled(Box)(({ theme }) => ({
-  width: 36,
-  height: 36,
-  flexShrink: 0,
-  display: 'grid',
-  placeItems: 'center',
-  borderRadius: '8px',
-  backgroundColor: theme.palette.action.hover,
 }));
 
 export const UnreadDot = styled('span')(({ theme }) => ({
@@ -3404,6 +3733,11 @@ export const CourseTreeChapterTitle = styled(TreeChapterTitle)<AsElement>({
 export const TreeLessonTitle = styled(Typography)<AsElement>({
   fontSize: '0.875rem',
   lineHeight: 1.45,
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+  overflowWrap: 'anywhere',
 });
 
 export const TreeProgressCount = styled(Typography)<AsElement>(({ theme }) => ({
@@ -3438,6 +3772,8 @@ export const VersionDiffRow = styled(Stack, {
 }));
 
 export const BreakAnywhereText = styled(Typography)<AsElement>({ overflowWrap: 'anywhere' });
+
+export const UnbrokenSegment = styled('span')({ whiteSpace: 'nowrap' });
 
 export const ReorderDragHandle = styled('span', {
   shouldForwardProp: (prop) => prop !== 'pending',
@@ -3478,7 +3814,7 @@ export const CourseCardRoot = styled(Box)<AsElement & { to?: string; href?: stri
   },
 }));
 
-export const VisuallyHidden = styled('span')({
+const VISUALLY_HIDDEN: CSSObject = {
   position: 'absolute',
   width: 1,
   height: 1,
@@ -3488,7 +3824,9 @@ export const VisuallyHidden = styled('span')({
   clip: 'rect(0 0 0 0)',
   whiteSpace: 'nowrap',
   border: 0,
-});
+};
+
+export const VisuallyHidden = styled('span')(VISUALLY_HIDDEN);
 
 export type CoverFrame = 'card' | 'standalone';
 
@@ -3720,6 +4058,17 @@ export const EllipsisTableCell = styled(TableCell)({
   textOverflow: 'ellipsis',
 });
 
+export const ContinueCtaLesson = styled('span')({
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
+  textAlign: 'center',
+  fontWeight: 400,
+});
+
 export const RailProgressBar = styled(LinearProgress)(({ theme }) => {
   const tokens = progressTokens(theme.palette.background.paper, theme.palette.primary.main);
   return {
@@ -3739,7 +4088,7 @@ export const LessonDurationText = styled('span')(({ theme }) => ({
   whiteSpace: 'nowrap',
   flexShrink: 0,
   fontSize: '0.75rem',
-  color: theme.palette.text.disabled,
+  color: theme.palette.text.secondary,
   fontFamily: theme.numericFontFamily,
   fontVariantNumeric: theme.numericFontFamily === undefined ? undefined : 'tabular-nums',
 }));
@@ -3756,10 +4105,12 @@ export const EmptyStateIcon = styled(SvgIcon)(({ theme }) => ({
   color: theme.palette.text.secondary,
 }));
 
-export const EmptyStateContent = styled(Stack)({
-  alignItems: 'center',
-  textAlign: 'center',
-});
+export const EmptyStateContent = styled(Stack, {
+  shouldForwardProp: (prop) => prop !== 'align',
+})<{ align?: 'center' | 'start' }>(({ align = 'center' }) => ({
+  alignItems: align === 'start' ? 'flex-start' : 'center',
+  textAlign: align,
+}));
 
 export const LESSON_CARD_PADDING_X = { xs: '0.75rem', sm: '1.5rem' } as const;
 
@@ -3829,11 +4180,59 @@ export const LessonMediaIframe = styled('iframe')({
   display: 'block',
 });
 
+const standardAlertTint = (theme: Theme, color: 'warning' | 'info'): CSSObject => {
+  const light = theme.palette.mode === 'light';
+  return {
+    padding: '6px 16px',
+    border: 'none',
+    backgroundColor: light ? lighten(theme.palette[color].light, 0.9) : darken(theme.palette[color].light, 0.9),
+    color: light ? darken(theme.palette[color].light, 0.6) : lighten(theme.palette[color].light, 0.6),
+    '& .MuiAlert-icon': { color: theme.palette[color].main },
+  };
+};
+
 export const LessonEditionWarning = styled(Alert)(({ theme }) => ({
-  '&.MuiAlert-colorWarning': {
-    backgroundColor: theme.palette.warning.main,
-    color: theme.palette.warning.contrastText,
+  '&.MuiAlert-standard.MuiAlert-colorWarning': standardAlertTint(theme, 'warning'),
+  '&.MuiAlert-standard.MuiAlert-colorInfo': standardAlertTint(theme, 'info'),
+  alignItems: 'center',
+  '& .MuiAlert-message > .MuiTypography-root': { fontWeight: 700 },
+  '& .MuiAlert-action': { paddingTop: 0 },
+  '& .MuiAlert-action .MuiButton-root': { whiteSpace: 'nowrap' },
+  [theme.breakpoints.down('sm')]: {
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    '& .MuiAlert-message': { flex: '1 1 0', minWidth: 0 },
+    '& .MuiAlert-action': { flexBasis: '100%', margin: 0, padding: '0 0 0.5rem' },
+    '& .MuiAlert-icon ~ .MuiAlert-action': { paddingLeft: '2.125rem' },
   },
+}));
+
+export const LessonEditionTrigger = styled(Button)({
+  minHeight: TOUCH_TARGET_MIN,
+  whiteSpace: 'nowrap',
+});
+
+export const LessonEditionRows = styled(List)(({ theme }) => ({
+  '& .MuiListItem-root, & .MuiListItem-root:first-of-type, & .MuiListItem-root:last-of-type, & .MuiListItem-root:hover': {
+    padding: 0,
+    margin: 0,
+    border: 0,
+    borderRadius: 0,
+    backgroundColor: 'transparent',
+    backgroundImage: 'none',
+    boxShadow: 'none',
+    transform: 'none',
+    transition: 'none',
+  },
+  '& .MuiListItem-root + .MuiListItem-root': { borderTop: `1px solid ${theme.palette.divider}` },
+  '& .MuiListItemButton-root': {
+    alignItems: 'center',
+    gap: '0.75rem',
+    minHeight: TOUCH_TARGET_MIN,
+    padding: '0.75rem 1.5rem',
+    borderRadius: 0,
+  },
+  '& .MuiListItemText-root': { margin: 0 },
 }));
 
 export const LessonPlaceholder = styled(Box)(({ theme }) => ({
@@ -3863,7 +4262,7 @@ export const LessonHtmlContent = styled(Box)(({ theme }) => ({
   '& iframe': { maxWidth: '100%' },
   '& a': { color: theme.palette.text.primary },
   '& h1, & h2, & h3, & h4, & h5, & h6': {
-    scrollMarginTop: 'calc(var(--member-app-bar-height, 52px) + 1rem)',
+    scrollMarginTop: SHELL_ANCHOR_SCROLL_MARGIN,
   },
   '& pre': {
     overflowX: 'auto',
@@ -3873,37 +4272,73 @@ export const LessonHtmlContent = styled(Box)(({ theme }) => ({
   },
 }));
 
+export const LessonLightboxBackdrop = styled(Backdrop)(({ theme }) => ({
+  backgroundColor: alpha(theme.palette.common.black, 0.96),
+}));
+
 export const LessonImageLightbox = styled(Box)(({ theme }) => ({
-  position: 'absolute',
-  inset: '1rem',
-  margin: 'auto',
-  maxWidth: 'calc(100vw - 2rem)',
-  maxHeight: 'calc(100dvh - 2rem)',
-  padding: '1rem',
+  position: 'fixed',
+  inset: 0,
   display: 'flex',
   flexDirection: 'column',
-  gap: '1rem',
-  backgroundColor: theme.palette.background.paper,
-  color: theme.palette.text.primary,
-  borderRadius: theme.shape.borderRadius,
-  '& > .MuiButton-root': { alignSelf: 'flex-end', flexShrink: 0, minHeight: 44 },
+  paddingTop: `calc(${String(TOUCH_TARGET_MIN)}px + 1.5rem + env(safe-area-inset-top))`,
+  paddingBottom: 'env(safe-area-inset-bottom)',
+  color: theme.palette.common.white,
+  outline: 'none',
+  '& [data-slot="close"]': {
+    position: 'absolute',
+    top: 'calc(0.75rem + env(safe-area-inset-top))',
+    right: 'calc(0.75rem + env(safe-area-inset-right))',
+    zIndex: 1,
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    backgroundColor: theme.palette.common.white,
+    color: theme.palette.common.black,
+    '&:hover': { backgroundColor: theme.palette.grey[200] },
+    '&:focus-visible': {
+      outline: `3px solid ${theme.palette.common.white}`,
+      outlineOffset: 3,
+      boxShadow: 'none',
+    },
+  },
+  '& [data-slot="stage"]': {
+    flex: '1 1 0',
+    minHeight: 0,
+    containerType: 'size',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   '& [data-slot="caption"]': {
     flexShrink: 0,
+    width: '100%',
+    maxWidth: '44rem',
     maxHeight: '20dvh',
+    padding: '0.75rem 1rem 1rem',
     overflowY: 'auto',
     overflowWrap: 'anywhere',
     textAlign: 'center',
+    color: alpha(theme.palette.common.white, 0.92),
+  },
+  [theme.breakpoints.up('sm')]: {
+    paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))',
+    '& [data-slot="stage"]': { paddingInline: '2rem' },
   },
 }));
 
-export const LessonLightboxImage = styled('img')({
+const LIGHTBOX_IMAGE_ROOM = 'calc(100cqh - var(--lightbox-caption-height, 0px))';
+
+export const LessonLightboxImage = styled('img', { shouldForwardProp: (prop) => prop !== 'fillRatio' && prop !== 'vector' })<{ vector: boolean; fillRatio: number | null }>(({ theme, vector, fillRatio }) => ({
   display: 'block',
-  width: '100%',
-  height: '100%',
-  flex: '1 1 0',
-  minHeight: 0,
+  flexShrink: 0,
+  width: fillRatio !== null ? `min(100cqw, calc(${LIGHTBOX_IMAGE_ROOM} * ${String(fillRatio)}))` : vector ? '100cqw' : 'auto',
+  height: vector && fillRatio === null ? LIGHTBOX_IMAGE_ROOM : 'auto',
+  maxWidth: '100cqw',
+  maxHeight: LIGHTBOX_IMAGE_ROOM,
   objectFit: 'contain',
-});
+  backgroundColor: theme.palette.common.white,
+}));
 
 export const LessonFooterBar = styled(Box)<AsElement>(({ theme }) => ({
   position: 'sticky',
@@ -3916,11 +4351,15 @@ export const LessonFooterBar = styled(Box)<AsElement>(({ theme }) => ({
   [theme.breakpoints.up('md')]: {
     bottom: 0,
     '& .MuiButton-root': { width: 'auto' },
+    '& .MuiAlert-root': { alignItems: 'center' },
+    '& .MuiAlert-action': { paddingTop: 0, alignItems: 'center' },
+    '& .MuiAlert-action .MuiButton-root': { minHeight: 0 },
   },
   [theme.breakpoints.down('md')]: {
     marginInline: '-1.25rem',
     padding: '0.5rem 0.75rem',
     '& .MuiButton-root': { width: 'auto', minHeight: 44 },
+    '& .MuiAlert-action .MuiIconButton-root': { width: 44, height: 44 },
     '& [data-slot="compact"]': { flex: '0 0 auto' },
     '& .MuiButton-root[data-slot="compact"], & [data-slot="compact"] > .MuiButton-root': {
       width: 44,
@@ -3933,13 +4372,54 @@ export const LessonFooterBar = styled(Box)<AsElement>(({ theme }) => ({
       minWidth: 0,
       paddingInline: '0.75rem',
     },
+    '& [data-slot="wide"]': { flex: '1 1 0', minWidth: 0 },
+    '& [data-slot="wide"] ~ [data-slot="primary"]': { flexBasis: '100%' },
+    '& [data-slot="primary"] > svg': { flexShrink: 0, marginInlineStart: '0.25rem' },
+    '& [data-slot="undo"]': { minWidth: 44, paddingInline: '0.5rem' },
     '& [data-slot="status"]': { order: -1, flexBasis: '100%' },
   },
+}));
+
+export const LessonAlertDetail = styled('span')(({ theme }) => ({
+  [theme.breakpoints.down('md')]: VISUALLY_HIDDEN,
 }));
 
 export const LessonNavIcon = styled(SvgIcon)(({ theme }) => ({
   fontSize: '1.5rem',
   [theme.breakpoints.up('md')]: { display: 'none' },
+}));
+
+export const LessonCompletionStatus = styled('span')(({ theme }) => ({
+  ...theme.typography.body2,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '0.375rem',
+  flex: '0 0 auto',
+  color: theme.palette.text.secondary,
+}));
+
+export const LessonLockIcon = styled(SvgIcon)({
+  fontSize: '1.15rem',
+  color: 'inherit',
+});
+
+export const LockedLeadSvg = styled(SvgIcon)(({ theme }) => ({
+  flexShrink: 0,
+  fontSize: '1.5rem',
+  color: theme.palette.text.primary,
+}));
+
+export const LockedLeadText = styled(Typography)<AsElement>({
+  '&.MuiTypography-subtitle1': { lineHeight: 1.4 },
+});
+
+export const LockedScopeText = styled(Typography)<AsElement>(({ theme }) => ({
+  color: theme.palette.text.secondary,
+  display: '-webkit-box',
+  WebkitLineClamp: 3,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+  [theme.breakpoints.up('sm')]: { WebkitLineClamp: 2 },
 }));
 
 export const LessonNavLabel = styled('span')(({ theme }) => ({
@@ -3952,6 +4432,19 @@ export const LessonNavLabel = styled('span')(({ theme }) => ({
 export const LessonActionLabel = styled('span')(({ theme }) => ({
   [theme.breakpoints.down('md')]: {
     minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+  },
+}));
+
+export const LessonDestinationLabel = styled('span')(({ theme }) => ({
+  [theme.breakpoints.down('md')]: {
+    display: '-webkit-box',
+    WebkitLineClamp: 2,
+    WebkitBoxOrient: 'vertical',
+    minWidth: 0,
+    overflow: 'hidden',
+    overflowWrap: 'anywhere',
+    lineHeight: 1.25,
+    textAlign: 'center',
   },
 }));
 
@@ -4068,24 +4561,43 @@ export const DeletedPostText = styled(Typography)<AsElement>(({ theme }) => ({
   color: theme.palette.text.secondary,
 }));
 
-export const NotificationDot = styled('span', {
-  shouldForwardProp: (prop) => prop !== 'active',
-})<{ active?: boolean }>(({ theme, active }) => ({
-  display: 'inline-block',
-  width: 8,
-  height: 8,
-  borderRadius: '50%',
-  backgroundColor:
-    active === true ? theme.palette.success.main : alpha(theme.palette.text.primary, 0.25),
-  flexShrink: 0,
-}));
-
 export const PendingPostBox = styled(Box)({ opacity: 0.55 });
 
 export const DiscussionHitSnippet = styled(Typography)<AsElement>(({ theme }) => ({
   fontSize: '0.85rem',
   color: theme.palette.text.secondary,
   overflowWrap: 'anywhere',
+}));
+
+export const DiscussionHitCard = styled(Link)(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '0.75rem',
+  padding: '0.6rem 0.9rem',
+  minHeight: 44,
+  color: theme.palette.text.primary,
+  fontWeight: 400,
+  textDecoration: 'none',
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.background.paper,
+  transition: theme.transitions.create(['background-color', 'border-color'], { duration: theme.transitions.duration.shortest }),
+  '&:hover': { backgroundColor: theme.palette.action.hover, borderColor: theme.palette.text.secondary },
+  '&:focus-visible': { borderColor: theme.palette.primary.main },
+}));
+
+export const DiscussionHitText = styled('span')({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '0.15rem',
+  flex: 1,
+  minWidth: 0,
+});
+
+export const DiscussionHitChevron = styled(SvgIcon)(({ theme }) => ({
+  flexShrink: 0,
+  fontSize: '1.25rem',
+  color: theme.palette.text.secondary,
 }));
 
 export const ThreadHeadline = styled('span')({
@@ -4117,11 +4629,18 @@ export const AccountTabs = styled(Tabs)(({ theme }) => {
   const accent = accentOnSurface(theme.brandAccent ?? theme.emberCta?.main ?? '#E8682A', theme.palette.background.default, 4.5);
   return {
     '& .MuiTab-root': { minHeight: 48, gap: 8, color: theme.palette.text.secondary, '&:hover': { color: theme.palette.text.primary } },
-    '& .MuiTab-icon': { margin: 0 },
+    '& .MuiTab-root > .MuiTab-icon': { margin: 0 },
     '& .MuiTab-root.Mui-selected': { color: accent, fontWeight: 600 },
     '& .MuiTabs-indicator': { backgroundColor: accent, height: 3, borderRadius: 3 },
     '& .MuiTab-root.Mui-focusVisible': { outline: `2px solid ${accent}`, outlineOffset: -3 },
     '& .MuiTabScrollButton-root.Mui-disabled': { display: 'none' },
+    [theme.breakpoints.down('sm')]: {
+      '& .MuiTab-root': { minWidth: 0, paddingLeft: 10, paddingRight: 10 },
+      '& .MuiTab-icon': { display: 'none' },
+      '& .MuiTabScrollButton-root': { width: 24, position: 'relative', zIndex: 1, opacity: 1, '& svg': { display: 'none' } },
+      '& .MuiTabScrollButton-root:first-of-type': { marginRight: -24, background: `linear-gradient(to left, transparent, ${theme.palette.background.default})` },
+      '& .MuiTabScrollButton-root:last-of-type': { marginLeft: -24, background: `linear-gradient(to right, transparent, ${theme.palette.background.default})` },
+    },
   };
 });
 
@@ -4147,6 +4666,28 @@ export const AccountSessionDisclosure = styled(ButtonBase)(({ theme }) => ({
   '& > svg:last-of-type': { marginLeft: 'auto' },
   '&[aria-expanded=true] > svg:last-of-type': { transform: 'rotate(180deg)' },
   '&.Mui-focusVisible': { outline: `2px solid ${theme.focusRing ?? theme.palette.primary.main}`, outlineOffset: 2 },
+}));
+
+const consentScrollCue = (theme: Theme, towards: 'top' | 'bottom'): CSSObject => ({
+  content: '""',
+  position: 'absolute',
+  left: 0,
+  right: 0,
+  height: 24,
+  zIndex: 1,
+  pointerEvents: 'none',
+  backgroundImage: `linear-gradient(to ${towards}, transparent, ${alpha(theme.palette.text.primary, 0.12)})`,
+});
+
+export const ConsentDialog = styled(Dialog)(({ theme }) => ({
+  '& .MuiDialog-paper:has(> .MuiDialogContent-root[data-more-above=true])::before': { ...consentScrollCue(theme, 'top'), top: 0 },
+  '& .MuiDialogContent-root[data-more-below=true] + .MuiDialogActions-root::before': { ...consentScrollCue(theme, 'bottom'), bottom: 'calc(100% + 1px)' },
+  '& .MuiDialogContent-root': { '@media (prefers-reduced-motion: no-preference)': { scrollBehavior: 'smooth' } },
+  '& .MuiDialogActions-root': { position: 'relative', borderTop: `1px solid ${theme.palette.divider}` },
+}));
+
+export const ConsentDialogHeading = styled(Typography)<AsElement>(({ theme }) => ({
+  [theme.breakpoints.down('sm')]: { fontSize: '1.0625rem', lineHeight: 1.45, fontWeight: 600 },
 }));
 
 export const AccountGlyph = styled(SvgIcon)({ fill: 'none' });
@@ -4210,3 +4751,300 @@ export const SurveyScaleButton = styled(Button, { shouldForwardProp: (prop) => p
   } : {}),
 }));
 export const SurveyCommentCell = styled(TableCell)({ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' });
+
+const TABLE_HEAD_KEYS = ['color', 'fontSize', 'fontWeight', 'letterSpacing', 'textTransform'] as const;
+const isStyleObject = (value: unknown): value is CSSObject => typeof value === 'object' && value !== null && !Array.isArray(value);
+const tableHeadTypography = (theme: Theme): CSSObject => {
+  const head = theme.components?.MuiTableCell?.styleOverrides?.head;
+  const style: CSSObject = isStyleObject(head) ? head : {};
+  return {
+    color: theme.palette.text.primary,
+    fontWeight: theme.typography.fontWeightMedium,
+    fontSize: theme.typography.body2.fontSize,
+    letterSpacing: 'normal',
+    textTransform: 'none',
+    ...Object.fromEntries(TABLE_HEAD_KEYS.flatMap((key) => (style[key] === undefined ? [] : [[key, style[key]]]))),
+  };
+};
+
+const tableRowDividerColor = (theme: Theme): string => {
+  const root = theme.components?.MuiTableCell?.styleOverrides?.root;
+  const border = isStyleObject(root) ? root.borderBottom : undefined;
+  const color = typeof border === 'string' ? /^\S+\s+\S+\s+(.+)$/.exec(border)?.[1] : undefined;
+  return color ?? theme.palette.divider;
+};
+
+export const STUDIO_GRID_CONTROL_CLASS = 'StudioDataGrid-control';
+export const STUDIO_GRID_WRAP_CHIPS_CLASS = 'StudioDataGrid-wrapChips';
+
+export const STUDIO_GRID_HEADER_HEIGHT = 56;
+
+const studioGridSurface = (theme: Theme) => ({
+  backgroundColor: theme.palette.background.paper,
+  borderColor: theme.palette.divider,
+  borderRadius: 12,
+});
+
+export const StudioGridSkeleton = styled('div')(({ theme }) => ({
+  ...studioGridSurface(theme),
+  borderStyle: 'solid',
+  borderWidth: 1,
+  minWidth: 0,
+}));
+export const StudioGridSkeletonRow = styled('div')(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: theme.spacing(2),
+  paddingInline: theme.spacing(1),
+  minHeight: 52,
+  borderBottom: `1px solid ${tableRowDividerColor(theme)}`,
+}));
+export const StudioGridSkeletonHeader = styled(StudioGridSkeletonRow)({ minHeight: STUDIO_GRID_HEADER_HEIGHT });
+export const StudioGridSkeletonFooter = styled(StudioGridSkeletonRow)({ justifyContent: 'flex-end', borderBottom: 0 });
+
+export const StudioDataGridFrame = styled('div')(({ theme }) => ({
+  minWidth: 0,
+  '& .MuiDataGrid-root': {
+    ...studioGridSurface(theme),
+    '--DataGrid-containerBackground': theme.palette.background.paper,
+    '--DataGrid-rowBorderColor': tableRowDividerColor(theme),
+    '& .MuiDataGrid-columnHeaderTitle': {
+      ...tableHeadTypography(theme),
+      whiteSpace: 'normal',
+      lineHeight: 1.3,
+    },
+    '& .MuiDataGrid-columnHeaders': { overflow: 'hidden' },
+    '& .MuiDataGrid-columnHeader, & .MuiDataGrid-cell:not(.MuiDataGrid-cellEmpty)': { paddingLeft: '0.5rem', paddingRight: '0.5rem' },
+    '& .MuiDataGrid-cell': {
+      display: 'flex',
+      alignItems: 'center',
+      paddingTop: '0.625rem',
+      paddingBottom: '0.625rem',
+      whiteSpace: 'normal',
+      lineHeight: 1.43,
+      fontSize: '0.875rem',
+    },
+    '& .MuiDataGrid-cell > *': { minWidth: 0, maxWidth: '100%' },
+    [`& .${STUDIO_GRID_CONTROL_CLASS}`]: { paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
+    '& .MuiDataGrid-cell .MuiChip-root': { height: 'auto', minHeight: 24, maxWidth: '100%' },
+    '& .MuiDataGrid-cell .MuiChip-label': { whiteSpace: 'nowrap', paddingTop: 2, paddingBottom: 2 },
+    [`& .${STUDIO_GRID_WRAP_CHIPS_CLASS} .MuiChip-label`]: { whiteSpace: 'normal' },
+    '& .MuiDataGrid-cell:focus, & .MuiDataGrid-cell:focus-within, & .MuiDataGrid-columnHeader:focus, & .MuiDataGrid-columnHeader:focus-within': {
+      outline: `2px solid ${theme.palette.primary.main}`,
+      outlineOffset: -2,
+    },
+    '& .MuiDataGrid-row:hover': { backgroundColor: theme.palette.action.hover },
+    '& .MuiDataGrid-row:last-of-type .MuiDataGrid-cell': { borderBottom: 0 },
+  },
+  '@media (prefers-reduced-motion: reduce)': { '& *': { transition: 'none', animation: 'none' } },
+}));
+export const StudioGridCellStack = styled('div')({
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: '0.25rem',
+  minWidth: 0,
+  width: '100%',
+  '& .MuiButton-text': { whiteSpace: 'nowrap', minWidth: 0, paddingLeft: '0.3125rem', paddingRight: '0.3125rem', marginLeft: '-0.3125rem' },
+});
+export const StudioGridChipRow = styled('div')({ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', minWidth: 0 });
+export const StudioGridHint = styled('span')(({ theme }) => ({
+  ...theme.typography.body2,
+  borderRadius: 4,
+  textDecorationStyle: 'dotted',
+  textUnderlineOffset: '0.2em',
+  cursor: 'help',
+  '&:hover': { textDecorationLine: 'underline' },
+  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
+}));
+export const StudioGridMutedHint = styled(StudioGridHint)(({ theme }) => ({ color: theme.palette.text.secondary }));
+export const StudioGridCaptionHint = styled(StudioGridMutedHint)(({ theme }) => ({ ...theme.typography.caption, display: 'block', marginTop: '-0.25rem' }));
+export const StudioGridCount = styled(Typography)({ fontWeight: 600, whiteSpace: 'nowrap' });
+export const StudioGridColumnRow = styled('li')(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '0.25rem',
+  padding: '0.125rem 0',
+  '& + &': { borderTop: `1px solid ${theme.palette.divider}` },
+}));
+export const StudioGridColumnList = styled('ul')({ listStyle: 'none', margin: 0, padding: 0 });
+export const StudioGridNoWrap = styled('span')({ whiteSpace: 'nowrap' });
+export const StudioGridEllipsis = styled('span')({ display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+export const SalesGridMember = styled('span')({ display: 'block', minWidth: 0, width: '100%', whiteSpace: 'nowrap' });
+export const SalesOrderCardList = styled('ul')(({ theme }) => ({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  backgroundColor: theme.palette.background.paper,
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: 12,
+}));
+export const SalesMemberName = styled('span')({ display: 'block', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', overflowWrap: 'anywhere' });
+export const SalesMemberEmail = styled('span')(({ theme }) => ({
+  ...theme.typography.body2,
+  display: 'block',
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  overflowWrap: 'anywhere',
+  color: theme.palette.text.secondary,
+  userSelect: 'text',
+}));
+export const OrderDetailValue = styled(Typography)<AsElement>(({ theme }) => ({ minWidth: 0, [theme.breakpoints.up('sm')]: { textAlign: 'right' } }));
+export const SalesDateLink = styled(Link)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'inline-flex',
+  flexDirection: 'column',
+  color: theme.palette.text.primary,
+  textDecoration: 'none',
+  '&:hover, &:focus-visible': { color: theme.palette.primary.main, textDecoration: 'underline' },
+}));
+export const SalesDateTime = styled('span')(({ theme }) => ({ ...theme.typography.caption, color: theme.palette.text.secondary }));
+// Zero intrinsic width keeps a long first item or an expanded list from widening the product column.
+const SALES_FILL_CELL: CSSObject = { width: 0, minWidth: '100%' };
+export const SalesProductLine = styled('div')({ ...SALES_FILL_CELL, display: 'flex', alignItems: 'center', gap: '0.25rem' });
+export const SalesProductName = styled('span')({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+export const SalesProductMore = styled('span')(({ theme }) => ({ flexShrink: 0, color: theme.palette.text.secondary, whiteSpace: 'nowrap' }));
+export const SalesProductToggle = styled(IconButton, { shouldForwardProp: (prop) => prop !== 'expanded' })<{ expanded: boolean }>(({ theme, expanded }) => ({
+  position: 'relative',
+  zIndex: 1,
+  flexShrink: 0,
+  padding: '0.125rem',
+  '& svg': {
+    transform: expanded ? 'rotate(180deg)' : 'none',
+    '@media (prefers-reduced-motion: no-preference)': { transition: theme.transitions.create('transform', { duration: 150 }) },
+  },
+}));
+export const SalesProductItems = styled('ul')(({ theme }) => ({ ...SALES_FILL_CELL, ...theme.typography.body2, margin: '0.25rem 0 0', paddingLeft: '1.25rem', overflowWrap: 'anywhere' }));
+export const SalesCardAmount = styled(Typography)({ fontWeight: 600, whiteSpace: 'nowrap' });
+export const SalesOrderCard = styled('li')(({ theme }) => ({
+  position: 'relative',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '0.35rem',
+  padding: '0.875rem 1rem',
+  minWidth: 0,
+  '& + &': { borderTop: `1px solid ${theme.palette.divider}` },
+}));
+export const SalesCardControl = styled('span')({ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column' });
+export const SalesCardOrderLink = styled(Link)<AsElement & { to?: string }>(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '0.5rem',
+  color: theme.palette.text.secondary,
+  '&::after': { content: '""', position: 'absolute', inset: 0 },
+}));
+export const RefundStrokeIcon = styled(SvgIcon)({ fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' });
+export const RefundAmountLabel = styled(Typography, { shouldForwardProp: (prop) => prop !== 'total' })<{ total: boolean }>(({ theme, total }) => ({
+  color: total ? theme.palette.text.primary : theme.palette.text.secondary,
+  fontWeight: total ? 600 : undefined,
+}));
+export const RefundAmountValue = styled(Typography, { shouldForwardProp: (prop) => prop !== 'total' })<{ total: boolean }>(({ total }) => (
+  total ? { fontSize: '1.5rem', fontWeight: 700, lineHeight: 1.2 } : {}
+));
+export const RefundMutedRow = styled(Stack)(({ theme }) => ({ color: theme.palette.text.secondary }));
+export const RefundHistoryItem = styled('li')({ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.75rem' });
+export const RefundHistoryCard = styled(Box, { shouldForwardProp: (prop) => prop !== 'attention' })<{ attention: boolean }>(({ theme, attention }) => ({
+  padding: '1rem',
+  border: `1px solid ${attention ? theme.palette.warning.main : theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+}));
+export const RefundWarningRow = styled(Stack)(({ theme }) => ({
+  color: theme.palette.mode === 'light' ? theme.palette.warning.dark : theme.palette.warning.light,
+  '& svg': { flexShrink: 0, marginTop: '0.1rem' },
+}));
+export const RefundNote = styled(Stack)(({ theme }) => ({
+  padding: '0.75rem 1rem',
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.action.hover,
+  border: `1px solid ${theme.palette.divider}`,
+  '& svg': { flexShrink: 0, marginTop: '0.1rem', color: theme.palette.text.secondary },
+}));
+export const RefundHistoryAmount = styled(Typography)({ fontSize: '1.125rem', fontWeight: 700 });
+export const RefundPlainList = styled('ul')({ listStyle: 'none', margin: 0, padding: 0 });
+export const RefundConsequenceGroup = styled(RefundPlainList)(({ theme }) => ({ borderBottom: `1px solid ${theme.palette.divider}` }));
+export const RefundConsequenceItem = styled('li')(({ theme }) => ({
+  display: 'flex',
+  gap: '0.75rem',
+  padding: '0.75rem 0',
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  '&:last-of-type': { borderBottom: 0 },
+}));
+export const RefundConsequenceIcon = styled(Box)(({ theme }) => ({ display: 'flex', paddingTop: '0.1rem', color: theme.palette.text.secondary }));
+export const RefundConsequenceText = styled(Typography, { shouldForwardProp: (prop) => prop !== 'strong' })<{ strong: boolean }>(({ strong }) => ({
+  fontWeight: strong ? 600 : undefined,
+}));
+export const RefundConsequencesPanel = styled(Box)(({ theme }) => ({
+  padding: '1.5rem',
+  backgroundColor: theme.palette.action.hover,
+  borderTop: `1px solid ${theme.palette.divider}`,
+  [theme.breakpoints.up('md')]: { borderTop: 0, borderLeft: `1px solid ${theme.palette.divider}` },
+}));
+export const RefundSheetDialog = styled(Dialog)(({ theme }) => ({
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiDialog-container': { alignItems: 'flex-end' },
+    '& .MuiDialog-paper': {
+      margin: 0,
+      width: '100%',
+      maxWidth: '100%',
+      maxHeight: '92dvh',
+      borderRadius: '1rem 1rem 0 0',
+      borderBottom: 0,
+    },
+  },
+}));
+export const RefundSheetHandle = styled('div')(({ theme }) => ({
+  display: 'none',
+  [theme.breakpoints.down('sm')]: {
+    display: 'block',
+    flexShrink: 0,
+    width: '2.5rem',
+    height: '0.25rem',
+    margin: '0.5rem auto 0',
+    borderRadius: '0.125rem',
+    backgroundColor: theme.palette.divider,
+  },
+}));
+export const RefundDialogTitle = styled(DialogTitle)<AsElement>(({ theme }) => ({
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: '1rem',
+  borderBottom: `1px solid ${theme.palette.divider}`,
+  [theme.breakpoints.down('sm')]: { flexDirection: 'column', gap: '0.5rem', padding: '0.75rem 1rem 1rem' },
+}));
+export const RefundDialogActions = styled(DialogActions)(({ theme }) => ({
+  flexWrap: 'wrap',
+  gap: '0.5rem',
+  padding: '1rem 1.5rem',
+  borderTop: `1px solid ${theme.palette.divider}`,
+  [theme.breakpoints.down('sm')]: {
+    flexDirection: 'column',
+    flexWrap: 'nowrap',
+    alignItems: 'stretch',
+    padding: '0.75rem 1rem',
+    '& > .MuiButton-root': { width: '100%' },
+  },
+}));
+export const RefundFinalNote = styled(Stack)(({ theme }) => ({
+  alignItems: 'center',
+  color: theme.palette.text.secondary,
+  marginRight: 'auto',
+  [theme.breakpoints.down('sm')]: { justifyContent: 'center', marginRight: 0 },
+}));
+export const RefundAmountField = styled(TextField, { shouldForwardProp: (prop) => prop !== 'locked' })<{ locked: boolean }>(({ theme, locked }) => (
+  locked ? { '& .MuiOutlinedInput-root': { backgroundColor: theme.palette.action.hover } } : {}
+));
+export const RefundUnitChip = styled(Chip)({
+  maxWidth: '100%',
+  '& .MuiChip-label': { display: 'flex', minWidth: 0 },
+});
+export const RefundUnitName = styled('span')({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+export const RefundUnitQuantity = styled('span')({ flexShrink: 0, whiteSpace: 'pre' });
+export const RefundFieldset = styled('fieldset')(({ theme }) => ({
+  minWidth: 0,
+  margin: 0,
+  padding: '0.75rem 1rem',
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+}));

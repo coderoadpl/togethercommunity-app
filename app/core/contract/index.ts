@@ -22,10 +22,13 @@ export * from './marketing-signup-forms.js';
 
 export * from './operator-tenant.js';
 export * from './secret-fingerprints.js';
+export * from './organizations.js';
 export * from './surveys.js';
+export * from './list-layouts.js';
 export * from './sales-links.js';
 export * from './order-verification.js';
 export * from './order-fulfilment.js';
+export * from './staff-refunds.js';
 export * from './order-changes.js';
 export * from './shipx.js';
 
@@ -37,3 +40,6 @@ export * from './shop-orders.js';
 export * from './shop-settings.js';
 export * from './shop-integrations.js';
 export * from './shop-assets.js';
+export * from './shop-downloads.js';
+export * from './change-proposals.js';
+export * from './member-download-navigation.js';

@@ -3,6 +3,7 @@ import { orderAttributionSchema } from './attribution.js';
 import { CHECKOUT_RETURN_URL_MAX_LENGTH } from './checkout-return.js';
 
 import { invoiceSchema } from './invoice.js';
+import { orderLinePersonalizationSchema } from './personalization.js';
 import { stripeModeSchema } from './integration.js';
 
 import { currencySchema, PRODUCT_TYPES } from './product.js';
@@ -138,6 +139,7 @@ export const orderLineSchema = z.object({
   issuedCount: z.number().int().nonnegative().nullable(),
   issuedAt: z.string().datetime().optional(),
   issuedBy: z.string().min(1).optional(),
+  personalization: orderLinePersonalizationSchema.optional(),
 });
 
 export type OrderLine = z.infer<typeof orderLineSchema>;
@@ -197,6 +199,22 @@ export const checkoutSnapshotSchema = z.object({
 
 export type CheckoutSnapshot = z.infer<typeof checkoutSnapshotSchema>;
 
+export const orderCancelReasonSchema = z.enum(['out_of_stock']);
+
+export const ORDER_REFUND_JOB_STATUSES = [
+  'pending',
+  'running',
+  'submitted',
+  'succeeded',
+  'failed',
+  'blocked_permission',
+  'skipped_refunded',
+  'resolved_externally',
+  'unconfirmed',
+] as const;
+
+export const orderRefundJobStatusSchema = z.enum(ORDER_REFUND_JOB_STATUSES);
+
 export const orderSchema = z.object({
   attribution: orderAttributionSchema.nullable().optional(),
   clientReference: clientReferenceSchema.nullable().optional(),
@@ -220,6 +238,7 @@ export const orderSchema = z.object({
   shipping: orderShippingSchema.nullable().optional(),
   fulfilmentStatus: fulfilmentStatusSchema.nullable().optional(),
   shipment: orderShipmentSchema.nullable().optional(),
+  cancelReason: orderCancelReasonSchema.nullable().optional(),
   verificationToken: z.string().regex(/^[A-Za-z0-9_-]{22,}$/).optional(),
   paidAt: z.string().datetime().nullable().optional(),
   createdAt: z.string().datetime(),
@@ -241,11 +260,15 @@ export const orderListItemSchema = orderSchema.extend({
     issuedByDisplayName: z.string().min(1).optional(),
   })).optional(),
   shipment: orderShipmentSchema.extend({ shippedByDisplayName: z.string().min(1).optional() }).nullable().optional(),
+  label: z.object({ carrier: z.literal('inpost'), trackingNumber: z.string() }).nullable().optional(),
   salesLinkTitle: z.string().optional(),
   memberEmail: z.string(),
   memberName: z.string().nullable(),
   productTitle: z.string(),
   couponCode: z.string().nullable(),
+  refundJobStatus: orderRefundJobStatusSchema.nullable().optional(),
+  staffRefundStatus: orderRefundJobStatusSchema.optional(),
+  staffRefundAmountCents: z.number().int().nonnegative().optional(),
 });
 
 export type OrderListItem = z.infer<typeof orderListItemSchema>;
@@ -265,8 +288,22 @@ export const orderExportFileSchema = z.object({
 
 export type OrderExportFile = z.infer<typeof orderExportFileSchema>;
 
+export const orderInvoiceFilterSchema = z.enum(['with', 'without']);
+export const orderBillingFilterSchema = z.enum(['requested', 'company', 'private', 'none']);
+export const orderSortFieldSchema = z.enum(['createdAt', 'amountCents']);
+export const orderSortDirectionSchema = z.enum(['asc', 'desc']);
+
+export type OrderInvoiceFilter = z.infer<typeof orderInvoiceFilterSchema>;
+export type OrderBillingFilter = z.infer<typeof orderBillingFilterSchema>;
+export type OrderSortField = z.infer<typeof orderSortFieldSchema>;
+export type OrderSortDirection = z.infer<typeof orderSortDirectionSchema>;
+
+export const ORDER_SOURCE_MAX_LENGTH = 200;
+export const ORDER_SOURCE_FILTER_PREFIX = 'value:';
+export const ORDER_SEARCH_MAX_LENGTH = 200;
+
 export const listOrdersQuerySchema = z.object({
-  source: z.string().trim().min(1).max(200).optional(),
+  source: z.string().trim().min(1).max(ORDER_SOURCE_MAX_LENGTH).optional(),
   sourceMatch: z.literal('exact').optional(),
   mode: stripeModeSchema.optional(),
   status: orderStatusSchema.optional(),
@@ -274,7 +311,11 @@ export const listOrdersQuerySchema = z.object({
   kind: priceKindSchema.optional(),
   couponId: z.string().min(1).optional(),
   fulfilmentStatus: fulfilmentStatusSchema.optional(),
-  search: z.string().trim().min(1).max(200).optional(),
+  search: z.string().trim().min(1).max(ORDER_SEARCH_MAX_LENGTH).optional(),
+  invoice: orderInvoiceFilterSchema.optional(),
+  billing: orderBillingFilterSchema.optional(),
+  sortBy: orderSortFieldSchema.optional(),
+  sortDirection: orderSortDirectionSchema.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
@@ -282,6 +323,8 @@ export const listOrdersQuerySchema = z.object({
 export const exportOrdersQuerySchema = listOrdersQuerySchema
   .omit({ page: true, pageSize: true })
   .extend({ format: orderExportFormatSchema });
+
+export type OrderListFilters = Omit<z.output<typeof exportOrdersQuerySchema>, 'format'>;
 
 export const paidWithoutGrantRowSchema = z.object({
   orderId: z.string(),

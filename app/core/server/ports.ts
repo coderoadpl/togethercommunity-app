@@ -3,7 +3,9 @@ import type {
   StorageListPage,
   StorageReferenceInventory,
   TenantTeamMember,
+  TenantTeamOrganization,
   LessonEdition, LessonEditionInput,
+  AccessItemIds,
   ActivitySummary,
   ActivitySummaryQuery,
   AppError,
@@ -55,6 +57,7 @@ import type {
   ProductGrant,
   ProductPrice,
   ProcessedPaymentEvent,
+  PaymentEventRejection,
   Result,
   StaffRole,
   StreamVideo,
@@ -77,6 +80,18 @@ import type {
   StorageConfiguration,
   StorageCorsCacheEntry,
   StorageCorsProbeResult,
+  Organization,
+  OrganizationAuditEvent,
+  OrganizationMember,
+  OrganizationMemberAccount,
+  OrganizationRole,
+  OrganizationSecret,
+  OrganizationSecretKey,
+  OrganizationSettings,
+  OrganizationUpdate,
+  OrganizationWorkspace,
+  ConfigGroup,
+  TenantConfigSource,
   Tenant,
   TenantApiKey,
   TenantDomain,
@@ -132,6 +147,21 @@ import type {
   ShopManagementKey,
   ShopManagementKeyEvent,
   ShopManagementKeyEventPage,
+  ChangeProposal,
+  ChangeProposalCap,
+  ChangeProposalCountCap,
+  ChangeProposalImageCap,
+  ChangeProposalListStatus,
+  ChangeProposalEvent,
+  ChangeProposalGroup,
+  ChangeProposalTarget,
+  ChangeProposalTargetPrice,
+  ChangeProposalTerminalStatus,
+  ProposalImagePublication,
+  ProposalImageReference,
+  QuarantinedImageAsset,
+  QuarantinedImageUpload,
+  SalesLink,
   TenantAuditEventListQuery,
   TenantAuditEventPage,
   ImportAuditEvent,
@@ -143,13 +173,27 @@ import type {
   ListStripeSubscriptionsInput,
   MemberActivity,
   MemberActivityQuery,
+  StripeSubscriptionListEntry,
   StripeSubscriptionSnapshot,
   StripeMode,
   StripePermissionCheck,
+  ProviderRefund,
+  OrderRefundJob,
+  ClaimedOrderRefundJob,
+  ClaimedRefundJob,
+  OrderStaffRefund,
   WipedTable,
   CollectedShipping,
   FulfilmentStatus,
+  ListLayout,
+  ListLayoutId,
+  OrderBillingFilter,
+  OrderInvoiceFilter,
+  OrderSortDirection,
+  OrderSortField,
 } from '#core/domain/index.js';
+import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
+import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -238,18 +282,23 @@ export interface AvatarImageProcessor {
   }): Promise<Result<void, AppError>>;
 }
 
+interface ProductAccessWriteOptions {
+  archivedCourses?: 'refuse' | 'write';
+}
+
 export interface ProductRepository {
   listByTenant(tenantId: string): Promise<Product[]>;
   listPublishedByTenant(tenantId: string): Promise<Product[]>;
   findById(tenantId: string, id: string): Promise<Product | null>;
-  create(tenantId: string, product: Product): Promise<'created' | 'slug_taken' | 'course_unavailable'>;
+  create(tenantId: string, product: Product, options?: ProductAccessWriteOptions): Promise<'created' | 'slug_taken' | 'course_unavailable'>;
   updateAccessItems(
     tenantId: string,
     id: string,
-    accessItems: Product['accessItems'],
+    accessItems: Product['accessItems'] | null,
     version?: EntityVersionRecord,
     checkoutConsentDefinitionIds?: string[],
-  ): Promise<Product | null | 'course_unavailable'>;
+    options?: ProductAccessWriteOptions,
+  ): Promise<Product | null | 'course_unavailable' | 'busy'>;
   setPublished(tenantId: string, id: string, published: boolean): Promise<void>;
   bumpContentVersion(tenantId: string): Promise<void>;
 }
@@ -303,6 +352,10 @@ export interface CourseLessonRepository {
   create(tenantId: string, lesson: CourseLesson): Promise<void>;
   update(tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord): Promise<CourseLesson | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
+}
+
+export interface CourseLessonIdLookup {
+  existingIds(tenantId: string, ids: string[]): Promise<string[]>;
 }
 
 export interface CourseLessonPreview {
@@ -735,9 +788,25 @@ export interface MemberCourseProgressRepository {
     input: { memberId: string; courseId: string },
   ): Promise<MemberCourseProgress | null>;
   listByMember(tenantId: string, memberId: string): Promise<MemberCourseProgress[]>;
-  findOrCreate(
+  addCompletedLesson(
     tenantId: string,
-    input: { id: string; memberId: string; courseId: string; now: string },
+    input: { id: string; memberId: string; courseId: string; lessonId: string; now: string },
+  ): Promise<MemberCourseProgress>;
+  removeCompletedLesson(
+    tenantId: string,
+    input: { memberId: string; courseIds: string[]; lessonId: string; now: string },
+  ): Promise<MemberCourseProgress[]>;
+  setLastViewed(
+    tenantId: string,
+    input: {
+      id: string;
+      memberId: string;
+      courseId: string;
+      lessonId?: string;
+      moduleId?: string;
+      chapterId?: string;
+      now: string;
+    },
   ): Promise<MemberCourseProgress>;
   update(tenantId: string, progress: MemberCourseProgress): Promise<MemberCourseProgress | null>;
   countReferencingLesson(tenantId: string, lessonId: string): Promise<number>;
@@ -874,6 +943,13 @@ export interface TenantApiKeyRepository {
   revoke(tenantId: string, id: string, revokedAt: string): Promise<TenantApiKey | null>;
 }
 
+export interface ChangeProposalWithdrawal {
+  at: string;
+  actorUserId: string;
+  nextEventId(): string;
+}
+
+/** Revoking or purging a key withdraws that key's pending change proposals and deletes its empty groups in the same transaction. */
 export interface ShopManagementKeyRepository {
   listByTenant(tenantId: string): Promise<ShopManagementKey[]>;
   create(tenantId: string, key: ShopManagementKey, event: ShopManagementKeyEvent): Promise<void>;
@@ -883,8 +959,13 @@ export interface ShopManagementKeyRepository {
     id: string,
     revokedAt: string,
     event: ShopManagementKeyEvent,
+    withdrawal: ChangeProposalWithdrawal,
   ): Promise<ShopManagementKey | null>;
-  purge(tenantId: string, event: (apiKeyId: string) => ShopManagementKeyEvent): Promise<number>;
+  purge(
+    tenantId: string,
+    event: (apiKeyId: string) => ShopManagementKeyEvent,
+    withdrawal: ChangeProposalWithdrawal,
+  ): Promise<number>;
 }
 
 export interface ShopManagementKeyRateLimitRepository {
@@ -1113,6 +1194,7 @@ export interface PaymentWebhookEvent {
       couponCheckoutSessionId?: string | null;
       checkoutSnapshotId?: string | null;
       directCheckout?: boolean;
+      stripeTerms?: boolean;
       termsUrl?: string | null;
       privacyUrl?: string | null;
       salesLinkId?: string | null;
@@ -1157,6 +1239,12 @@ export interface StripeWebhookOwnershipReader {
   }): Promise<boolean>;
 }
 
+export interface StripeTermsCollection {
+  termsUrl: string;
+  privacyUrl: string;
+  termsAcceptanceMessage: string;
+}
+
 export interface PaymentProvider {
   probeStripePermissions?(input: {
     tenantId: string;
@@ -1165,7 +1253,7 @@ export interface PaymentProvider {
     checkoutBranding?: CheckoutBranding;
   }): Promise<Result<StripePermissionCheck[], AppError>>;
   retrieveStripeSubscription?(tenantId: string, subscriptionId: string): Promise<Result<StripeSubscriptionSnapshot, AppError>>;
-  listStripeSubscriptions?(tenantId: string, input: ListStripeSubscriptionsInput): Promise<Result<{ subscriptions: { id: string; status: string; providerPriceId: string | null }[]; nextCursor: string | null }, AppError>>;
+  listStripeSubscriptions?(tenantId: string, input: ListStripeSubscriptionsInput): Promise<Result<{ subscriptions: StripeSubscriptionListEntry[]; nextCursor: string | null }, AppError>>;
   configureWebhook?(input: {
     tenantId: string;
     restrictedKey: string;
@@ -1185,10 +1273,11 @@ export interface PaymentProvider {
     checkoutSnapshotId?: string;
     checkoutBranding?: CheckoutBranding;
     directCheckout?: { termsUrl: string; privacyUrl: string; termsAcceptanceMessage: string; disclosureMessage?: string };
+    stripeTerms?: StripeTermsCollection;
     lines?: { productId: string; name: string; grossCents: number; quantity?: number | undefined }[];
     shipping?: {
       allowedCountries: string[];
-      phone: true;
+      phone: boolean;
       option: {
         label: string;
         amountCents: number;
@@ -1231,6 +1320,25 @@ export interface PaymentProvider {
     providerSubscriptionId: string;
     idempotencyKey: string;
   }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
+  createRefund?(input: {
+    mode: 'live' | 'test';
+    tenantId: string;
+    paymentIntentId: string;
+    amountCents: number;
+    idempotencyKey: string;
+    metadata: { orderId: string; reason: 'out_of_stock' } | { orderId: string; reason: 'staff'; refundJobId: string };
+  }): Promise<Result<ProviderRefund, AppError>>;
+  getRefund?(input: {
+    mode: 'live' | 'test';
+    tenantId: string;
+    refundId: string;
+  }): Promise<Result<ProviderRefund, AppError>>;
+  listRefunds?(input: {
+    mode: 'live' | 'test';
+    tenantId: string;
+    paymentIntentId: string;
+    deadlineAt?: number;
+  }): Promise<Result<ProviderRefund[], AppError>>;
   verifyWebhookEvent(input: {
     tenantId: string;
     mode: 'live' | 'test';
@@ -1365,6 +1473,82 @@ export interface AutoInvoiceJobRepository {
     input: { nextAttemptAt: string; error: string },
   ): Promise<void>;
   complete(tenantId: string, jobId: string): Promise<void>;
+}
+
+type OrderRefundJobUpdate = Partial<Pick<OrderRefundJob,
+  'status' | 'nextAttemptAt' | 'lastError' | 'providerRefundId' | 'providerRefundStatus' | 'submittedAt' | 'statusChecks' | 'keyGeneration' | 'permissionBlockedAt' | 'transientFailureStreak'>>;
+
+export type RefundJobUpdate = OrderRefundJobUpdate & Partial<Pick<OrderStaffRefund, 'createOutcomeUnknown'>>;
+
+export interface OrderRefundJobRepository {
+  enqueue(tenantId: string, job: OrderRefundJob): Promise<boolean>;
+  findByOrderId(tenantId: string, orderId: string): Promise<OrderRefundJob | null>;
+  claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedOrderRefundJob | null>;
+  countDue(input: { now: string }): Promise<number>;
+  release(
+    tenantId: string,
+    jobId: string,
+    lease: ClaimedOrderRefundJob['lease'],
+    update: OrderRefundJobUpdate & { now: string },
+    staffAlerts?: readonly EmailOutboxEnqueueInput[],
+  ): Promise<OrderRefundJob | null>;
+  noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderRefundJob | null>;
+}
+
+export interface RefundJobQueue {
+  claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedRefundJob | null>;
+  countDue(input: { now: string }): Promise<number>;
+  staffRefundWaiting(tenantId: string, orderId: string, input: { except: string }): Promise<boolean>;
+  markCreateAttempt(tenantId: string, jobId: string, lease: ClaimedRefundJob['lease'], input: { keyGeneration: number; now: string }): Promise<boolean>;
+  release(
+    tenantId: string,
+    jobId: string,
+    lease: ClaimedRefundJob['lease'],
+    update: RefundJobUpdate & { now: string },
+    staffAlerts?: readonly EmailOutboxEnqueueInput[],
+    buyerNotice?: EmailOutboxEnqueueInput,
+  ): Promise<OrderRefundJob | OrderStaffRefund | null>;
+}
+
+export interface StaffRefundCreationState {
+  order: Order;
+  platformCommittedCents: number;
+  sameRequest: OrderStaffRefund | null;
+  waiting: OrderStaffRefund | null;
+  hasLabel: boolean;
+}
+
+export type StaffRefundDecision =
+  | { kind: 'existing'; refund: OrderStaffRefund }
+  | { kind: 'create'; refund: OrderStaffRefund };
+
+interface StaffRefundCreated {
+  refund: OrderStaffRefund;
+  created: boolean;
+  returnedToStock: Array<{ productId: string; quantity: number }>;
+}
+
+export interface OrderStaffRefundRepository {
+  /** Locks the order row, hands the locked state to `decide` and applies its decision in the same transaction. */
+  create(
+    tenantId: string,
+    input: {
+      orderId: string;
+      requestKey: string;
+      actorUserId: string;
+      now: string;
+      decide(state: StaffRefundCreationState): Result<StaffRefundDecision, AppError>;
+    },
+  ): Promise<Result<StaffRefundCreated, AppError>>;
+  listByOrder(tenantId: string, orderId: string): Promise<OrderStaffRefund[]>;
+  platformCommittedCents(tenantId: string, orderId: string): Promise<number>;
+  platformRefundedCents(tenantId: string, orderId: string): Promise<number>;
+  hasLabel(tenantId: string, orderId: string): Promise<boolean>;
+  returnableStock(tenantId: string, orderId: string): Promise<Array<{ productId: string; quantity: number }>>;
+  refundedCentsByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, number>>;
+  activeRefundByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, Pick<OrderStaffRefund, 'status' | 'amountCents'>>>;
+  noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderStaffRefund[]>;
+  shipAnyway(tenantId: string, orderId: string, input: { actorUserId: string; now: string }): Promise<Result<Order, AppError>>;
 }
 
 export interface KsefCredentials {
@@ -1572,6 +1756,7 @@ export interface StorageReferenceRepository {
   readInventory(tenantId: string): Promise<StorageReferenceInventory>;
 }
 
+/** `getObject` and `head` answer `not_found` only when the storage says the object does not exist; any other failure is another code. */
 export interface StorageProvider {
   list(input: StorageListInput): Promise<Result<StorageListPage, AppError>>;
   getObject(input: {
@@ -1579,7 +1764,16 @@ export interface StorageProvider {
     accessKeyId: string;
     secretAccessKey: string;
     region?: string;
+    deadlineMs?: number;
   }, options: { maxBytes: number; range?: boolean }): Promise<Result<Uint8Array, AppError>>;
+  /** The entity tag must come from the response that carried the bytes, or a later metadata request could vouch for other bytes. */
+  getObjectVersion?(input: {
+    url: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    region?: string;
+    deadlineMs?: number;
+  }, options: { maxBytes: number }): Promise<Result<{ bytes: Uint8Array; etag: string | null }, AppError>>;
   putObject(input: {
     url: string;
     accessKeyId: string;
@@ -1587,6 +1781,9 @@ export interface StorageProvider {
     region?: string;
     body: Uint8Array;
     contentType: string;
+    /** Stored with the object; a read falls back to it when the provider applies no response override the read was signed with. */
+    contentDisposition?: string;
+    deadlineMs?: number;
   }): Promise<Result<void, AppError>>;
   objectUrl(configuration: StorageConfiguration, key: string): URL;
   probe(
@@ -1597,12 +1794,14 @@ export interface StorageProvider {
     input: StorageConfiguration,
     origins: string[],
   ): Promise<StorageCorsProbeResult[]>;
+  /** With `contentLength`, the signature covers it, so the storage refuses a body of any other size. */
   presignPut(input: {
     url: string;
     accessKeyId: string;
     secretAccessKey: string;
     region?: string;
     expiresInSeconds: number;
+    contentLength?: number;
   }): Result<string, AppError>;
   presignGet(input: {
     url: string;
@@ -1611,18 +1810,41 @@ export interface StorageProvider {
     region?: string;
     expiresInSeconds: number;
   }): Result<string, AppError>;
+  /** `deadlineMs` bounds the whole request, the lookup of the endpoint's address included. */
   delete(input: {
     url: string;
     accessKeyId: string;
     secretAccessKey: string;
     region?: string;
+    deadlineMs?: number;
   }): Promise<Result<{ deleted: true }, AppError>>;
   head(input: {
     url: string;
     accessKeyId: string;
     secretAccessKey: string;
     region?: string;
-  }): Promise<Result<{ sizeBytes: number }, AppError>>;
+    deadlineMs?: number;
+  }): Promise<Result<{ sizeBytes: number; etag?: string }, AppError>>;
+  /**
+   * A server-side copy of `sourceKey` to `key` in the configured bucket; no byte passes through the server. The copy's
+   * metadata is replaced with the server's own (octet-stream, attachment, no-store), so nothing a writer of the source
+   * set survives. `not_found` only when the source does not exist, and a definite failure (`storageFailureIsDefinite`)
+   * when the provider refused the copy, a source that no longer has `sourceEtag` included; after any other failure the
+   * destination may still appear later.
+   */
+  copyObject(input: { configuration: StorageConfiguration; sourceKey: string; sourceEtag?: string; key: string; deadlineMs: number }): Promise<Result<void, AppError>>;
+  /**
+   * Streams the object through SHA-256 without buffering it, refusing one larger than `maxBytes`, and answers its
+   * digest, its size and its first `headBytes` bytes. An object that cannot be the one asked for (empty, larger than
+   * `maxBytes`, longer than its stated length) is a definite failure (`storageFailureIsDefinite`).
+   */
+  digestObject(input: {
+    url: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    region?: string;
+    deadlineMs: number;
+  }, options: { maxBytes: number; headBytes: number }): Promise<Result<{ sha256: string; sizeBytes: number; head: Uint8Array }, AppError>>;
   healthcheck(input: { tenantId: string }): Promise<Result<{ healthy: true }, AppError>>;
   test(input: {
     tenantId: string;
@@ -1653,6 +1875,10 @@ export interface OrderListQuery {
   couponId?: string;
   fulfilmentStatus?: FulfilmentStatus;
   search?: string;
+  invoice?: OrderInvoiceFilter;
+  billing?: OrderBillingFilter;
+  sortBy?: OrderSortField;
+  sortDirection?: OrderSortDirection;
   page: number;
   pageSize: number;
 }
@@ -1749,6 +1975,21 @@ export interface ProcessedPaymentEventRepository {
   release(tenantId: string, eventId: string, workerId: string): Promise<void>;
 }
 
+export interface PaymentEventRejectionRepository {
+  record(
+    tenantId: string,
+    rejection: Pick<PaymentEventRejection, 'eventId' | 'eventType' | 'checkoutSessionId' | 'reasonCode' | 'reasonMessage'> & { seenAt: string },
+  ): Promise<PaymentEventRejection>;
+  resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
+  listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
+}
+
+export interface ListLayoutRepository {
+  get(tenantId: string, userId: string, listId: ListLayoutId): Promise<ListLayout | null>;
+  put(tenantId: string, userId: string, listId: ListLayoutId, layout: ListLayout): Promise<void>;
+  delete(tenantId: string, userId: string, listId: ListLayoutId): Promise<void>;
+}
+
 /** Generates and hashes tenant API-key secrets; kept behind a port for deterministic tests. */
 export interface ApiKeyCrypto {
   generateSecret(): string;
@@ -1840,8 +2081,19 @@ export interface EmailOutboxItem {
   tenantTransportRequired: boolean;
 }
 
+export interface EmailOutboxEnqueueInput {
+  id: string;
+  tenantId: string | null;
+  to: string;
+  payload: EmailOutboxPayload;
+  now: string;
+  sourceApp?: string | null;
+  tenantTransportRequired?: boolean;
+  onConflict?: 'keep-existing';
+}
+
 export interface EmailOutboxRepository {
-  enqueue(input: { id: string; tenantId: string | null; to: string; payload: EmailOutboxPayload; now: string; sourceApp?: string | null; tenantTransportRequired?: boolean; onConflict?: 'keep-existing' }): Promise<Result<{ id: string }, AppError>>;
+  enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
   markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>>;
@@ -1901,6 +2153,8 @@ export interface PaymentTransactionPort {
       couponRedemptions: CouponRedemptionRepository;
       emailOutbox: EmailOutboxRepository;
       autoInvoiceJobs: AutoInvoiceJobRepository;
+      orderRefundJobs: OrderRefundJobRepository;
+      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
       checkoutConsentJobs: CheckoutConsentJobRepository;
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;
@@ -2052,7 +2306,11 @@ export interface TenantRepository {
   findBySlug(slug: string): Promise<Tenant | null>;
   findSole(): Promise<Tenant | null>;
   findSettings(tenantId: string): Promise<TenantSettings | null>;
-  updateSettings(tenantId: string, settings: TenantSettings): Promise<TenantSettings>;
+  /** `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values. */
+  changeSettings(
+    tenantId: string,
+    change: (current: TenantSettings) => Promise<Result<Partial<TenantSettings>, AppError>>,
+  ): Promise<Result<TenantSettings, AppError> | null>;
   createTenantWithOwnerGrant(
     input: {
       tenant: { id: string; slug: string; name: string; createdAt: string; defaultLanguage?: Language };
@@ -2594,6 +2852,163 @@ export interface TenantAuditEventRepository {
   record(tenantId: string, event: TenantAuditEventInput): Promise<void>;
 }
 
+interface OrganizationCreationInput {
+  organization: Organization;
+  owner: Omit<OrganizationMember, 'organizationId'>;
+  audit: ReadonlyArray<Omit<OrganizationAuditEvent, 'organizationId'>>;
+}
+
+type OrganizationSuspended = { status: 'organization_suspended' };
+
+type OrganizationCreationResult =
+  | { status: 'created'; organization: Organization }
+  | { status: 'existing'; organization: Organization }
+  | { status: 'conflict' }
+  | { status: 'owner_unverified' };
+
+export interface OrganizationRepository {
+  /**
+   * One transaction: the organization, its owner membership and the audit rows.
+   * A slug that already exists returns it when the owner is one of its owners.
+   */
+  createWithOwner(input: OrganizationCreationInput): Promise<OrganizationCreationResult>;
+  findById(organizationId: string): Promise<Organization | null>;
+  setMaxWorkspaces(
+    organizationId: string,
+    input: { maxWorkspaces: number; updatedAt: string; audit: Omit<OrganizationAuditEvent, 'organizationId'> },
+  ): Promise<Organization | null>;
+  findSettings(organizationId: string): Promise<OrganizationSettings | null>;
+  /**
+   * One transaction: fields equal to the stored values are dropped, and only a real change
+   * updates the row and writes its audit row, which names the changed fields.
+   * A suspended organization, read from the locked row, is refused without a write.
+   */
+  updateSettings(
+    organizationId: string,
+    input: { update: OrganizationUpdate; updatedAt: string; audit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'> },
+  ): Promise<{ status: 'updated'; organization: Organization; settings: OrganizationSettings; changed: boolean } | OrganizationSuspended | null>;
+}
+
+type OrganizationSecretAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+
+export interface OrganizationSecretRepository {
+  listByOrganization(organizationId: string): Promise<OrganizationSecret[]>;
+  set(
+    organizationId: string,
+    input: { secret: Omit<OrganizationSecret, 'organizationId'>; group: ConfigGroup; audit: OrganizationSecretAuditInput },
+  ): Promise<{ status: 'set'; secret: OrganizationSecret } | OrganizationSuspended>;
+  /**
+   * Refuses while a workspace of the organization takes the key's group from the organization;
+   * otherwise deletes the secret and writes its secret.deleted audit row in the same transaction.
+   */
+  delete(
+    organizationId: string,
+    input: { key: OrganizationSecretKey; group: ConfigGroup; audit: OrganizationSecretAuditInput },
+  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | OrganizationSuspended>;
+}
+
+export interface TenantConfigSourceRepository {
+  listByTenant(tenantId: string): Promise<TenantConfigSource[]>;
+}
+
+type InheritedConfig<Value> = { source: 'workspace' } | { source: 'organization'; value: Value | null };
+
+export interface EffectiveTenantConfigReader {
+  findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
+  findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
+}
+
+type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
+
+type OrganizationMemberChangeResult<Done extends string> =
+  | { status: Done; member: OrganizationMemberAccount }
+  | { status: 'not_member' }
+  | { status: 'last_owner' }
+  | { status: 'organization_owner_required' }
+  | OrganizationSuspended;
+
+export interface OrganizationMemberRepository {
+  find(organizationId: string, userId: string): Promise<OrganizationMember | null>;
+  listAccounts(organizationId: string): Promise<OrganizationMemberAccount[]>;
+  listForUser(userId: string): Promise<OrganizationMember[]>;
+  /**
+   * Member writes serialize on the organization row and re-check, in the same transaction as the change
+   * and its audit row, that the organization is not suspended, that the actor is still an owner and that at least one owner remains.
+   */
+  addAccount(
+    organizationId: string,
+    input: { actorUserId: string; member: Omit<OrganizationMember, 'organizationId'>; audit: OrganizationMemberAuditInput },
+  ): Promise<
+    | { status: 'added' | 'already_member'; member: OrganizationMemberAccount }
+    | { status: 'account_unverified' }
+    | { status: 'organization_owner_required' }
+    | OrganizationSuspended
+  >;
+  changeRole(
+    organizationId: string,
+    input: { actorUserId: string; userId: string; role: OrganizationRole; audit: OrganizationMemberAuditInput },
+  ): Promise<OrganizationMemberChangeResult<'changed' | 'unchanged'>>;
+  remove(
+    organizationId: string,
+    input: { actorUserId: string; userId: string; audit: OrganizationMemberAuditInput },
+  ): Promise<OrganizationMemberChangeResult<'removed'>>;
+}
+
+/** Append-only organization audit trail; entries are never updated or deleted. */
+export interface OrganizationAuditRepository {
+  list(organizationId: string, query: { limit: number }): Promise<OrganizationAuditEvent[]>;
+}
+
+interface OrganizationWorkspaceChange {
+  organizationId: string;
+  actorUserId: string;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId'>;
+}
+
+type OrganizationWorkspaceLinkResult =
+  | { status: 'linked' | 'already_linked'; workspace: OrganizationWorkspace }
+  | { status: 'workspace_quota_exceeded' }
+  | { status: 'workspace_owner_required' }
+  | { status: 'organization_owner_required' }
+  | { status: 'linked_elsewhere' }
+  | OrganizationSuspended;
+
+type OrganizationWorkspaceUnlinkResult =
+  | { status: 'unlinked' | 'not_linked'; workspace: OrganizationWorkspace }
+  | { status: 'config_sources_present' }
+  | { status: 'organization_owner_required' }
+  | { status: 'linked_elsewhere' }
+  | { status: 'not_in_organization' }
+  | OrganizationSuspended;
+
+interface WorkspaceOwnerUnlink {
+  actorUserId: string;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
+}
+
+type WorkspaceOwnerUnlinkResult =
+  | { status: 'unlinked'; workspace: OrganizationWorkspace; organizationId: string }
+  | { status: 'not_linked'; workspace: OrganizationWorkspace }
+  | { status: 'workspace_owner_required' }
+  | { status: 'linked_elsewhere' }
+  | { status: 'config_sources_present' };
+
+/**
+ * Every change re-checks its authority inside one transaction with the change and both audit rows.
+ * Linking needs a direct workspace owner who owns the organization. Unlinking needs either side:
+ * `unlink` an organization owner, `unlinkAsWorkspaceOwner` a direct owner grant in the workspace.
+ * `link` and `unlink` refuse a suspended organization; `unlinkAsWorkspaceOwner` stays open to the workspace side
+ * and answers `linked_elsewhere` when the workspace moved to another organization while the call waited for its locks.
+ */
+export interface OrganizationWorkspaceRepository {
+  link(tenantId: string, input: OrganizationWorkspaceChange): Promise<OrganizationWorkspaceLinkResult>;
+  unlink(tenantId: string, input: OrganizationWorkspaceChange): Promise<OrganizationWorkspaceUnlinkResult>;
+  unlinkAsWorkspaceOwner(tenantId: string, input: WorkspaceOwnerUnlink): Promise<WorkspaceOwnerUnlinkResult>;
+  list(organizationId: string): Promise<OrganizationWorkspace[]>;
+}
+
 export interface ImpersonationTokenCodec {
   issue(sessionId: string): { token: string; tokenHash: string };
   verify(token: string): { sessionId: string; tokenHash: string } | null;
@@ -2624,21 +3039,41 @@ export interface ActivityReportRepository {
   memberActivity(tenantId: string, query: MemberActivityQuery): Promise<MemberActivity>;
 }
 
+export interface ProviderCustomerOwnerRepository {
+  claimStripeCustomer(
+    tenantId: string, claim: { customerId: string; memberId: string; claimedAt: string },
+  ): Promise<'this-workspace' | 'another-workspace'>;
+}
+
+interface SubscriptionAdoptionMemberLock {
+  findByIdForShare(tenantId: string, memberId: string): Promise<Member | null>;
+}
+
 export interface SubscriptionAdoptionRepositories {
-  members: Pick<MemberRepository, 'findById' | 'findByEmail'>;
+  members: Pick<MemberRepository, 'findByEmail'> & SubscriptionAdoptionMemberLock;
+  customerOwners: ProviderCustomerOwnerRepository;
   products: Pick<ProductRepository, 'findById'>;
   prices: Pick<ProductPriceRepository, 'listByProduct' | 'findById' | 'create'>;
   subscriptions: Pick<MemberSubscriptionRepository, 'findByProviderSubscriptionId' | 'create' | 'update'>;
   grants: Pick<ProductGrantRepository, 'findGrant' | 'createGrant' | 'setGrantWindow'>;
   memberEvents: Pick<MemberEventRepository, 'append'>;
+  stripeWebhookOwnership: StripeWebhookOwnershipReader;
 }
 
 export interface SubscriptionAdoptionTransaction {
-  run<T>(tenantId: string, operation: (repositories: SubscriptionAdoptionRepositories) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+  run<T>(
+    tenantId: string,
+    stripe: { subscriptionId: string; customerId: string },
+    operation: (repositories: SubscriptionAdoptionRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
+}
+
+export interface LessonEditionVersion extends LessonEdition {
+  version: EntityVersionRecord;
 }
 
 export interface LessonEditionRepository {
-  list(tenantId: string, lessonId: string): Promise<LessonEdition[]>;
+  list(tenantId: string, lessonId: string): Promise<LessonEditionVersion[]>;
   find(tenantId: string, lessonId: string, number: string): Promise<EntityVersionRecord | null>;
   mark(tenantId: string, version: EntityVersionRecord, edition: LessonEditionInput, markedAt: string, expectedEditionNumber: string | null): Promise<LessonEdition | 'conflict'>;
   unmark(tenantId: string, lessonId: string, number: string): Promise<boolean>;
@@ -2656,8 +3091,466 @@ export interface LessonEditionTransaction {
 
 export interface TenantTeamRepository {
   list(tenantId: string): Promise<TenantTeamMember[]>;
+  findOrganizationStaff(tenantId: string): Promise<TenantTeamOrganization | null>;
   inviteAdmin(tenantId: string, userId: string, email: string, id: string, audit: TenantAuditEventInput): Promise<boolean>;
   activateInvitation(tenantId: string, userId: string, id: string, audit: TenantAuditEventInput): Promise<boolean>;
   revokeInvitation(tenantId: string, userId: string, audit: TenantAuditEventInput): Promise<boolean>;
   removeAdmin(tenantId: string, userId: string, audit: TenantAuditEventInput): Promise<boolean>;
+}
+
+export interface ChangeProposalEventDraft {
+  id: string;
+  actorUserId: string | null;
+  apiKeyId: string | null;
+  note: string | null;
+  at: string;
+}
+
+export interface ChangeProposalListQuery {
+  status?: ChangeProposalListStatus;
+  cursor?: string;
+  groupId?: string;
+  limit: number;
+  now: string;
+}
+
+export interface ChangeProposalPage {
+  proposals: ChangeProposal[];
+  nextCursor: string | null;
+}
+
+export type ChangeProposalCreation =
+  | { kind: 'created'; proposal: ChangeProposal }
+  | { kind: 'cap_exceeded'; cap: ChangeProposalCap }
+  | { kind: 'key_inactive' }
+  | { kind: 'image_missing' }
+  | { kind: 'file_unavailable' }
+  | { kind: 'busy' };
+
+export interface ChangeProposalTransition {
+  status: ChangeProposalTerminalStatus;
+  decidedByUserId: string | null;
+  decidedAt: string;
+  decisionNote: string | null;
+  appliedResourceId: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+  event: ChangeProposalEventDraft;
+}
+
+export interface ChangeProposalTransitionGuard {
+  keyId?: string;
+  unexpiredAt?: string;
+}
+
+/** A write whose lock wait or statement time ran out has rolled back completely and answers busy. */
+export type ChangeProposalWrite<T> = { kind: 'written'; value: T } | { kind: 'busy' };
+
+export type ChangeProposalDecision =
+  | { kind: 'move'; at: string; transition: ChangeProposalTransition }
+  | { kind: 'record_expiry'; at: string; event: ChangeProposalEventDraft }
+  | { kind: 'refuse'; at: string };
+
+type ChangeProposalDecisionOutcome =
+  | { kind: 'decided'; decision: ChangeProposalDecision; proposal: ChangeProposal }
+  | { kind: 'not_found' }
+  | { kind: 'busy' };
+
+/**
+ * Proposals are tenant-scoped; key-side reads also take the proposing key, so a key reaches only its own rows.
+ * Every status change and its event commit together, and events get the next per-proposal sequence.
+ */
+export interface ChangeProposalRepository {
+  /**
+   * `images` are the quarantined images of the proposing key the proposal attaches; one that is gone by the insert answers
+   * `image_missing`. `files` are the staged files of the proposing key it attaches: holding their rows, each must still
+   * be staged and attached by no other pending, unexpired proposal, or the answer is `file_unavailable`; the stored
+   * proposal then holds each of them.
+   */
+  create(
+    tenantId: string,
+    proposal: ChangeProposal,
+    event: ChangeProposalEventDraft,
+    now: string,
+    images?: readonly ProposalImageReference[],
+    files?: readonly string[],
+  ): Promise<ChangeProposalCreation>;
+  countCapReached(tenantId: string, keyId: string, now: string): Promise<ChangeProposalCountCap | null>;
+  findById(tenantId: string, id: string): Promise<ChangeProposal | null>;
+  list(tenantId: string, query: ChangeProposalListQuery): Promise<ChangeProposalPage>;
+  findByKey(tenantId: string, keyId: string, id: string): Promise<ChangeProposal | null>;
+  listByKey(tenantId: string, keyId: string, query: ChangeProposalListQuery): Promise<ChangeProposalPage>;
+  lockPending(tenantId: string, id: string, guard?: ChangeProposalTransitionGuard): Promise<ChangeProposal | null>;
+  transition(
+    tenantId: string,
+    id: string,
+    transition: ChangeProposalTransition,
+    guard?: ChangeProposalTransitionGuard,
+  ): Promise<ChangeProposalWrite<ChangeProposal | null>>;
+  /**
+   * Locks the proposal row whatever its status, then asks `decide` what to do with exactly the locked row, so the
+   * decision and the time it reads come after the lock wait: move a pending row, record its expiry, or change nothing.
+   */
+  decide(
+    tenantId: string,
+    id: string,
+    guard: Pick<ChangeProposalTransitionGuard, 'keyId'>,
+    decide: (locked: ChangeProposal) => ChangeProposalDecision,
+  ): Promise<ChangeProposalDecisionOutcome>;
+  recordExpiry(tenantId: string, id: string, event: ChangeProposalEventDraft): Promise<ChangeProposalWrite<boolean>>;
+  /** Pending, unexpired proposals at `now`, and the distinct groups they belong to. */
+  countPending(tenantId: string, now: string): Promise<{ proposals: number; groups: number }>;
+  hasAny(tenantId: string): Promise<boolean>;
+}
+
+export interface ChangeProposalEventRepository {
+  listByProposal(tenantId: string, proposalId: string): Promise<ChangeProposalEvent[]>;
+}
+
+export interface ChangeProposalGroupWithItems {
+  group: ChangeProposalGroup;
+  items: ChangeProposal[];
+}
+
+export type ChangeProposalGroupCreation =
+  | { kind: 'created'; group: ChangeProposalGroup }
+  | { kind: 'cap_exceeded' }
+  | { kind: 'key_inactive' }
+  | { kind: 'busy' };
+
+export type ChangeProposalGroupItemAddition =
+  | ChangeProposalCreation
+  | { kind: 'not_found' }
+  | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
+  | { kind: 'group_full' }
+  | { kind: 'group_changed' };
+
+export interface ChangeProposalGroupItemTransition {
+  id: string;
+  transition: ChangeProposalTransition;
+}
+
+export type ChangeProposalGroupDecision =
+  | { kind: 'move'; at: string; transitions: readonly ChangeProposalGroupItemTransition[] }
+  | { kind: 'record_expiry'; at: string; event: (proposalId: string) => ChangeProposalEventDraft }
+  | { kind: 'refuse'; at: string };
+
+type ChangeProposalGroupDecisionOutcome =
+  | { kind: 'decided'; decision: ChangeProposalGroupDecision; group: ChangeProposalGroup; items: ChangeProposal[] }
+  | { kind: 'not_found' }
+  | { kind: 'busy' };
+
+/**
+ * Groups are tenant-scoped and belong to the key that created them; key-side reads take that key, so another key's
+ * group reads as missing. Items keep their position order, and a group-wide transition changes every item of the
+ * group or none of them, with each item's event in position order.
+ */
+export interface ChangeProposalGroupRepository {
+  create(tenantId: string, group: ChangeProposalGroup, now: string): Promise<ChangeProposalGroupCreation>;
+  findById(tenantId: string, id: string): Promise<ChangeProposalGroupWithItems | null>;
+  findByKey(tenantId: string, keyId: string, id: string): Promise<ChangeProposalGroupWithItems | null>;
+  listByIds(tenantId: string, ids: readonly string[]): Promise<ChangeProposalGroup[]>;
+  /**
+   * Stores `proposal` at its `groupPosition`, which must be the next free position of an open group of the same key;
+   * whether the group is still open is judged at the clock's time once the group and its items are locked.
+   */
+  addItem(
+    tenantId: string,
+    proposal: ChangeProposal,
+    event: ChangeProposalEventDraft,
+    clock: Clock,
+    images?: readonly ProposalImageReference[],
+    files?: readonly string[],
+  ): Promise<ChangeProposalGroupItemAddition>;
+  /** Locks the group row, then its item rows in the order key revocation takes them, until the surrounding transaction ends. */
+  lock(tenantId: string, id: string): Promise<ChangeProposalGroupWithItems | null>;
+  /**
+   * Locks the group and its items, then asks `decide` what to do with exactly the locked items, so the decision and the
+   * time it reads come after every lock wait: move every item, record the expiry on every item, or change nothing.
+   */
+  decide(
+    tenantId: string,
+    id: string,
+    guard: Pick<ChangeProposalTransitionGuard, 'keyId'>,
+    decide: (locked: ChangeProposalGroupWithItems) => ChangeProposalGroupDecision,
+  ): Promise<ChangeProposalGroupDecisionOutcome>;
+  /**
+   * Inside a change proposal transaction only: moves every item of the group at once; null, changing nothing, unless
+   * `transitions` names exactly the group's items in position order and each is pending.
+   */
+  transition(
+    tenantId: string,
+    id: string,
+    transitions: readonly ChangeProposalGroupItemTransition[],
+    guard?: ChangeProposalTransitionGuard,
+  ): Promise<ChangeProposal[] | null>;
+  recordExpiry(tenantId: string, id: string, event: (proposalId: string) => ChangeProposalEventDraft): Promise<ChangeProposalWrite<boolean>>;
+  /** Deletes a group of the key that never received an item; false when it has items or is not the key's. */
+  deleteEmpty(tenantId: string, keyId: string, id: string): Promise<ChangeProposalWrite<boolean>>;
+}
+
+export interface ChangeProposalTargetLabelRequest {
+  kind: 'product' | 'price' | 'sales-link';
+  id: string;
+}
+
+interface ChangeProposalTargetLabel extends ChangeProposalTargetLabelRequest {
+  label: string;
+  price: ChangeProposalTargetPrice | null;
+}
+
+export interface ChangeProposalTargetLabelReader {
+  /**
+   * The live title of each existing target; a price answers its product's title and its own terms. A missing or deleted
+   * target has no entry.
+   */
+  labels(tenantId: string, targets: readonly ChangeProposalTargetLabelRequest[]): Promise<ChangeProposalTargetLabel[]>;
+  /** The live title of each course, module and lesson of the workspace among the ids; an id that names none has no entry. */
+  accessTitles(tenantId: string, ids: AccessItemIds): Promise<ChangeProposalAccessTitles>;
+}
+
+interface ChangeProposalAccessTitles {
+  courses: ReadonlyArray<{ id: string; title: string; archived: boolean }>;
+  modules: ReadonlyArray<{ id: string; title: string }>;
+  lessons: ReadonlyArray<{ id: string; title: string }>;
+}
+
+interface ChangeProposalPerson {
+  userId: string;
+  email: string;
+  emailVerified: boolean;
+  /** The effective grant in the workspace: a direct staff row or one derived from the owning organisation. */
+  staffRole: StaffRole | null;
+}
+
+export interface ChangeProposalPeopleReader {
+  /** Every account among `userIds` that holds a staff grant in the workspace, read in a fixed number of queries whatever their count. */
+  read(tenantId: string, userIds: readonly string[]): Promise<ChangeProposalPerson[]>;
+}
+
+export type ChangeProposalOwnerNotice = 'raise' | 'signal';
+
+export interface ChangeProposalOwnerNotifier {
+  /** How long a submission waits for `raiseForOwners` in all, the wait for a connection included. */
+  readonly deadlineMs: number;
+  /**
+   * In one short transaction of its own, bounded in lock wait and statement time: finds every effective owner of the
+   * workspace (direct or organisation-derived) and answers, per owner, the notification under the source key of
+   * `build(owner)`: inserted when the owner has none; with `raise`, a read one is made unread again under the new id,
+   * kind, payload and time; any other is answered as it is. Busy, having written nothing, when a bound ran out.
+   */
+  raiseForOwners(
+    tenantId: string,
+    build: (recipientUserId: string) => Notification,
+    notice: ChangeProposalOwnerNotice,
+  ): Promise<ChangeProposalWrite<Notification[]>>;
+}
+
+export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
+
+export interface ChangeProposalTargetLocks {
+  /**
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
+   * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
+   */
+  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
+  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
+}
+
+export interface SalesLinkRepository {
+  list(tenantId: string): Promise<SalesLink[]>;
+  findById(tenantId: string, id: string): Promise<SalesLink | null>;
+  findBySlug(tenantId: string, slug: string): Promise<SalesLink | null>;
+  save(tenantId: string, link: SalesLink, expectedRevision: number | null): Promise<Result<SalesLink, AppError>>;
+  delete(tenantId: string, id: string, occurredAt: string, expectedRevision?: number): Promise<Result<void, AppError>>;
+}
+
+export type QuarantinedImageInsertion =
+  | { kind: 'stored'; asset: QuarantinedImageAsset }
+  | { kind: 'existing'; asset: QuarantinedImageAsset }
+  | { kind: 'cap_exceeded'; cap: ChangeProposalImageCap }
+  | { kind: 'store_failed'; error: AppError }
+  | { kind: 'busy' };
+
+interface QuarantinedImageWrite {
+  present(existing: QuarantinedImageAsset): Promise<Result<boolean, AppError>>;
+  store(): Promise<Result<void, AppError>>;
+}
+
+export type QuarantinedImageRelease =
+  | { kind: 'key'; apiKeyId: string; images?: readonly ProposalImageReference[] }
+  | { kind: 'sweep'; createdBefore: string; limit: number };
+
+export type QuarantinedImageReleaseEnd = 'removed' | 'revived' | 'gone' | 'failed' | 'busy';
+
+/** `unresolved`: the delete ended without a definite answer, so the storage may still carry it out later. */
+type QuarantinedImageObjectRemoval = 'deleted' | 'failed' | 'unresolved';
+
+type QuarantinedImageUploadDue = QuarantinedImageUpload & { deletedOnce: boolean };
+
+/** The image a completion of the upload stored, without its kind, which the candidate key names. */
+export type QuarantinedImageUploadResult = Omit<ProposalImageReference, 'kind'>;
+
+export type QuarantinedImageUploadRecord =
+  | { kind: 'recorded' }
+  | { kind: 'cap_exceeded'; cap: ChangeProposalImageCap };
+
+export interface QuarantinedImageLiveUse {
+  inLiveUse(tenantId: string, path: string): Promise<boolean>;
+  inAppliedProposal(tenantId: string, path: string): Promise<boolean>;
+}
+
+/**
+ * The private images a propose-mode key uploaded for proposals; the rows, not a storage listing, are the record of what is
+ * quarantined. A sweep call given `boundMs` ends every statement and lock wait by then; one that runs out lists nothing
+ * and writes nothing, and leaves the rows for the next run.
+ */
+export interface QuarantinedImageRepository extends QuarantinedImageLiveUse {
+  /**
+   * Under a lock of the key, commits the image as a pending row (or revives a released row as pending) after counting
+   * the key's other images and bytes, pending and released ones included; then runs `store` to write the object and, under the
+   * lock again, marks the row written, or on a refused write rolls the row back. A write without a definite answer, or
+   * a process that dies before the second commit, leaves the row pending and counted: no lookup sees it, and the sweep
+   * removes its object and the row once `unresolvedDeleteGraceMs` passed. A pending row answers `busy`. The same bytes
+   * again answer the unreleased row already there once `present` confirmed its object or `store` wrote it again under
+   * the lock; the row stays written meanwhile, so a repair write whose answer is lost can leave one quarantined object
+   * that no row counts when the row is released before that write lands. A released row
+   * whose object delete ended without a definite answer answers `busy` and is not revived, so a late delete cannot
+   * remove a new object, until the sweep has deleted it again.
+   */
+  insert(tenantId: string, asset: QuarantinedImageAsset, object: QuarantinedImageWrite): Promise<QuarantinedImageInsertion>;
+  find(tenantId: string, apiKeyId: string, image: ProposalImageReference): Promise<QuarantinedImageAsset | null>;
+  /**
+   * Under the workspace proposal lock, locks the selected rows and marks released those no pending, unexpired proposal
+   * of their key attaches; answers them together with selected rows released earlier, whose objects the caller removes
+   * with `finishRelease` after this commit. `sweep` selects, longest waiting first (by the last failed removal or else the
+   * creation), rows released earlier and the unattached rows created before `createdBefore` or of a revoked or deleted key.
+   * `lockWaitMs` shortens every lock wait below the repository's own bound, and also bounds each statement by what is
+   * left of it, measured from the start of the call; once it is spent no statement starts and the answer is `busy`.
+   */
+  release(tenantId: string, selection: QuarantinedImageRelease, now: string, lockWaitMs?: number): Promise<ChangeProposalWrite<QuarantinedImageAsset[]>>;
+  /**
+   * When the row is still released, commits, under the lock of the key that `insert` takes, the mark of a delete that
+   * may still land (`delete_unresolved_at` at `now`), so neither a completion nor another release finish takes the row
+   * until the delete is settled; then runs `removeObject` outside any transaction and, under the lock again, deletes the
+   * row once it answers `deleted`, or records the failed attempt at `now`, keeping the mark for an `unresolved` delete
+   * and clearing it for a `failed` one; both need the mark this call wrote, so a call whose mark a later finish replaced
+   * meanwhile changes nothing and answers `busy`. A row a completion revived meanwhile is left as it is, and a row whose last
+   * delete was unresolved less than `unresolvedDeleteGraceMs` ago answers `busy` without a delete. `lockWaitMs`
+   * shortens every lock wait below the repository's own bound.
+   */
+  finishRelease(
+    tenantId: string,
+    asset: QuarantinedImageAsset,
+    removeObject: () => Promise<QuarantinedImageObjectRemoval>,
+    now: string,
+    lockWaitMs?: number,
+  ): Promise<QuarantinedImageReleaseEnd>;
+  /** Records a failed removal of these released rows, so they and their workspace move behind the others. */
+  markReleaseAttempted(tenantId: string, assets: readonly QuarantinedImageAsset[], now: string, boundMs?: number): Promise<void>;
+  /**
+   * The workspaces holding rows a `sweep` selects, the one waiting longest first, by the time of a row's last failed
+   * removal or else its creation.
+   */
+  listTenantIdsToSweep(createdBefore: string, now: string, limit: number, boundMs?: number): Promise<string[]>;
+  /**
+   * Under the lock of the key, records a presigned upload unless the key already started `uploadsPerKey` uploads
+   * created after `countedAfter`.
+   */
+  recordUpload(tenantId: string, upload: QuarantinedImageUpload, countedAfter: string): Promise<QuarantinedImageUploadRecord>;
+  findUpload(tenantId: string, objectKey: string): Promise<(QuarantinedImageUpload & { completed: QuarantinedImageUploadResult | null }) | null>;
+  /** Concurrent completions can read different candidate bytes, so only the first result is kept and every caller answers it. */
+  markUploadCompleted(tenantId: string, objectKey: string, completed: QuarantinedImageUploadResult): Promise<QuarantinedImageUploadResult | null>;
+  /**
+   * Ordered like `listTenantIdsToSweep`; so are the uploads and publications listed for one workspace. An upload is due
+   * for its first delete once created before `createdBefore`, and for its second once that first delete succeeded before
+   * `deletedBefore`.
+   */
+  listTenantIdsWithUploadsBefore(createdBefore: string, deletedBefore: string, limit: number, boundMs?: number): Promise<string[]>;
+  listUploadsBefore(tenantId: string, createdBefore: string, deletedBefore: string, limit: number, boundMs?: number): Promise<QuarantinedImageUploadDue[]>;
+  /** Records the first successful delete of the candidate; the record stays for the second. */
+  markUploadDeleted(tenantId: string, objectKey: string, now: string, boundMs?: number): Promise<void>;
+  deleteUpload(tenantId: string, objectKey: string, boundMs?: number): Promise<void>;
+  /** Records failed removals, so these uploads move behind the others. */
+  markUploadsAttempted(tenantId: string, objectKeys: readonly string[], now: string, boundMs?: number): Promise<void>;
+  /** Commits, on its own, the intent of an approval attempt to write the public copies of these images. */
+  recordPublications(tenantId: string, attemptId: string, images: readonly ProposalImageReference[], startedAt: string): Promise<void>;
+  /** Records whose last unresolved delete, or else whose start, lies before `startedBefore`. */
+  listTenantIdsWithPublicationsBefore(startedBefore: string, limit: number, boundMs?: number): Promise<string[]>;
+  listPublicationsBefore(tenantId: string, startedBefore: string, limit: number, boundMs?: number): Promise<ProposalImagePublication[]>;
+  /** Records a failed removal, so the publication record moves behind the others. */
+  markPublicationAttempted(tenantId: string, attemptId: string, image: ProposalImageReference, now: string, boundMs?: number): Promise<void>;
+}
+
+export interface QuarantinedImageLocks extends QuarantinedImageLiveUse {
+  lockForPublication(tenantId: string, apiKeyId: string, image: ProposalImageReference): Promise<QuarantinedImageAsset | null>;
+  claimPublications(tenantId: string, attemptId: string, images: readonly ProposalImageReference[]): Promise<boolean>;
+  lockPublication(
+    tenantId: string,
+    attemptId: string,
+    image: ProposalImageReference,
+    dueBefore?: string,
+  ): Promise<{ deleteUnresolvedAt: string | null } | null>;
+  /** Deletes every publication record of the attempt, so they disappear exactly when the transaction commits. */
+  settlePublications(tenantId: string, attemptId: string): Promise<void>;
+  deletePublication(tenantId: string, attemptId: string, image: ProposalImageReference): Promise<void>;
+  deleteUnresolved(tenantId: string, image: ProposalImageReference): Promise<boolean>;
+  /** Restarts the age bound of the record at `now`, after a write of its object that ended without a definite answer. */
+  restartPublication(tenantId: string, attemptId: string, image: ProposalImageReference, now: string): Promise<void>;
+  /** `null` clears the mark. */
+  markDeleteUnresolved(tenantId: string, attemptId: string, image: ProposalImageReference, now: string | null): Promise<void>;
+}
+
+export interface ChangeProposalRepositories {
+  products: ProductRepository & ProductMetadataRepository & ProductBatchReader;
+  prices: ProductPriceRepository;
+  tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
+  downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
+  spaces: Pick<SpaceRepository, 'list' | 'findById'>;
+  courses: Pick<CourseRepository, 'findByIds'>;
+  modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
+  lessons: CourseLessonIdLookup;
+  stock: StockRepository;
+  productDrafts: ProductDraftRepository;
+  salesLinks: SalesLinkRepository;
+  changeProposals: ChangeProposalRepository;
+  changeProposalEvents: ChangeProposalEventRepository;
+  changeProposalGroups: ChangeProposalGroupRepository;
+  targets: ChangeProposalTargetLocks;
+  quarantinedImages: QuarantinedImageLocks;
+  keyDownloadAttach: KeyDownloadAttachRepository;
+  productFiles: ChangeProposalProductFiles;
+}
+
+export interface ChangeProposalPostCommitEffects {
+  /** Runs after COMMIT; dropped when the transaction or the savepoint that deferred it rolls back. */
+  defer(effect: () => Promise<void>): void;
+}
+
+export interface ChangeProposalTransactionScope {
+  repositories: ChangeProposalRepositories;
+  secretResolver: TenantSecretResolver;
+  afterCommit: ChangeProposalPostCommitEffects;
+  savepoint<T>(operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+}
+
+/**
+ * One database transaction over every repository a proposal operation reaches. `run` commits an ok result and
+ * rolls back an error; `dryRun` always rolls back. Non-database effects go through `afterCommit`.
+ */
+export interface ChangeProposalTransaction {
+  /** `lockWaitMs` shortens every lock wait of the transaction below its own bound. */
+  run<T>(
+    tenantId: string,
+    operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>,
+    options?: { lockWaitMs?: number },
+  ): Promise<Result<T, AppError>>;
+  /** With `groupId`, at most one dry run of that group runs at a time; a second one answers busy. */
+  dryRun<T>(
+    tenantId: string,
+    operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>,
+    options?: { groupId?: string },
+  ): Promise<Result<T, AppError>>;
 }

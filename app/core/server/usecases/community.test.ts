@@ -50,6 +50,7 @@ import {
   deletePost,
   purgePost,
   editPost,
+  getThread,
   listDiscussion,
   listNotifications,
   markAllNotificationsRead,
@@ -62,6 +63,7 @@ import {
   type CommunityDeps,
 } from './community.js';
 import { openHeuristicReport } from './moderation.js';
+import { subscriberCanAccessContext } from './thread-context.js';
 
 const NOW = '2026-07-15T10:00:00.000Z';
 
@@ -778,6 +780,7 @@ const deps = (
               id: 't1', slug: 'tenant', name: 'Tenant', status: 'active', plan: 'hosted', contentVersion: 1,
             },
             staffRole: 'admin',
+            source: 'direct',
           }
         : null,
     findMember: async (tenantId, userId) => members.find((member) => member.tenantId === tenantId && member.userId === userId) ?? null,
@@ -822,6 +825,56 @@ const deps = (
 
 const allAccess = product('all', [{ level: 'course', courseId: 'c1' }]);
 const previewAccess = product('preview', [{ level: 'lessons', courseId: 'c1', lessonIds: ['l2'] }]);
+
+describe('a lesson whose module two courses share, for a member who holds only the second course', () => {
+  const secondCourse: Course = { ...course, id: 'c2' };
+  const sharedModule: CourseModule = { ...moduleRow, courseIds: ['c1', 'c2'] };
+  const secondOnly = product('second', [{ level: 'course', courseId: 'c2' }]);
+  const firstWithoutModule = product('first-without', [{ level: 'course', courseId: 'c1', excludedModuleIds: ['mod1'] }]);
+  const sharedDeps = (grants: ProductGrant[]): CommunityDeps => ({
+    ...deps([allAccess, secondOnly, firstWithoutModule], grants),
+    courses: { ...coursesRepo, list: async (tenantId) => (tenantId === 't1' ? [course, secondCourse] : []) },
+    modules: { ...modulesRepo, list: async (tenantId) => (tenantId === 't1' ? [sharedModule] : []) },
+  });
+  const member = ctx({ userId: 'u1', memberId: 'm1', name: 'One' });
+
+  it('lets them read and post on the lesson discussion', async () => {
+    const d = sharedDeps([grant('m1', 'second')]);
+    expect(await createPostAndDrain(member, { contextKind: 'lesson', contextId: 'l1', body: 'question' }, d)).toMatchObject({ ok: true });
+    expect(await listDiscussion(member, { contextKind: 'lesson', contextId: 'l1' }, d)).toMatchObject({ ok: true });
+    const excluded = sharedDeps([grant('m1', 'first-without')]);
+    expect(await listDiscussion(member, { contextKind: 'lesson', contextId: 'l1' }, excluded)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+  });
+
+  it('finds the lesson discussion in search', async () => {
+    const d = sharedDeps([grant('m1', 'second')]);
+    await createPostAndDrain(ctx({ staffRole: 'owner', memberId: null }), { contextKind: 'lesson', contextId: 'l1', body: 'needle shared' }, d);
+    expect(await searchPosts(member, { query: 'needle', limit: 10 }, d)).toMatchObject({ ok: true, value: [{ lessonId: 'l1' }] });
+    const excluded = sharedDeps([grant('m1', 'first-without')]);
+    await createPostAndDrain(ctx({ staffRole: 'owner', memberId: null }), { contextKind: 'lesson', contextId: 'l1', body: 'needle shared' }, excluded);
+    expect(await searchPosts(member, { query: 'needle', limit: 10 }, excluded)).toEqual({ ok: true, value: [] });
+  });
+
+  it('keeps them a reply recipient, passes the subscriber re-check and links them into the second course', async () => {
+    const d = sharedDeps([grant('m1', 'second'), grant('m2', 'all')]);
+    const delivered: Array<{ recipient: string; courseId: string | null; url: string }> = [];
+    d.notificationChannels.push({
+      deliver: async (notification, context) => {
+        delivered.push({ recipient: notification.recipientUserId, courseId: notification.payload.courseId, url: context.contextUrl });
+        return { ok: true, value: undefined };
+      },
+    });
+    const root = await createPostAndDrain(member, { contextKind: 'lesson', contextId: 'l1', body: 'root' }, d);
+    if (!root.ok) throw new Error('root failed');
+    const stored = await d.posts.findById('t1', root.value.id);
+    if (stored === null) throw new Error('root not stored');
+    expect(await subscriberCanAccessContext('t1', 'm1', stored, d)).toBe(true);
+    await createPostAndDrain(ctx({ userId: 'u2', memberId: 'm2', name: 'Two' }), { contextKind: 'lesson', contextId: 'l1', parentPostId: root.value.id, body: 'reply' }, d);
+    expect(delivered).toEqual([{ recipient: 'u1', courseId: 'c2', url: 'http://tenant.localhost/my/courses/c2/lessons/l1' }]);
+    const excluded = sharedDeps([grant('m1', 'first-without')]);
+    expect(await subscriberCanAccessContext('t1', 'm1', stored, excluded)).toBe(false);
+  });
+});
 
 describe('community use-cases', () => {
   it('returns a lesson question with staff subscriptions and an atomic job before channel delivery', async () => {
@@ -1197,6 +1250,79 @@ describe('community use-cases', () => {
     expect(listed).toMatchObject({ ok: true, value: { threads: [{ body: '[deleted-post]', replyCount: 0 }] } });
     if (!listed.ok) throw new Error('Discussion failed');
     expect(listed.value.threads[0]?.replies).toHaveLength(withReply ? 1 : 0);
+  });
+
+  it('reads a thread by its root id even when it is past the first discussion page', async () => {
+    const d = deps([allAccess], [grant('m1', 'all')]);
+    const input = { contextKind: 'lesson', contextId: 'l1' } as const;
+    const older = await createPostAndDrain(ctx(), { ...input, body: 'Older thread' }, d);
+    const newer = await createPostAndDrain(ctx(), { ...input, body: 'Newer thread' }, d);
+    if (!older.ok || !newer.ok) throw new Error('Roots failed');
+    const reply = await createPostAndDrain(ctx(), { ...input, parentPostId: newer.value.id, body: 'Reply' }, d);
+    if (!reply.ok) throw new Error('Reply failed');
+
+    const firstPage = await listDiscussion(ctx(), { ...input, limit: 1 }, d);
+    expect(firstPage).toMatchObject({ ok: true, value: { threads: [{ id: older.value.id }] } });
+
+    const thread = await getThread(ctx(), { ...input, postId: newer.value.id }, d);
+    expect(thread).toMatchObject({
+      ok: true,
+      value: {
+        threads: [{ id: newer.value.id, body: 'Newer thread', replyCount: 1, replies: [{ id: reply.value.id }] }],
+        nextCursor: null,
+        viewerSubscriptions: { [newer.value.id]: 'subscribed' },
+      },
+    });
+  });
+
+  it('answers not found for a reply id, another context or a missing post, and keeps the lesson guard', async () => {
+    const d = deps([allAccess], [grant('m1', 'all')]);
+    const input = { contextKind: 'lesson', contextId: 'l1' } as const;
+    const root = await createPostAndDrain(ctx(), { ...input, body: 'Root' }, d);
+    if (!root.ok) throw new Error('Root failed');
+    const reply = await createPostAndDrain(ctx(), { ...input, parentPostId: root.value.id, body: 'Reply' }, d);
+    if (!reply.ok) throw new Error('Reply failed');
+
+    for (const query of [
+      { ...input, postId: reply.value.id },
+      { contextKind: 'lesson', contextId: 'l2', postId: root.value.id },
+      { ...input, postId: 'missing' },
+    ]) {
+      expect(await getThread(ctx(), query, d)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    }
+    expect(await getThread(ctx(), { ...input }, d)).toMatchObject({ ok: false, error: { code: 'validation' } });
+
+    const locked = deps([previewAccess], [grant('m1', 'preview')]);
+    expect(await getThread(ctx(), { ...input, postId: root.value.id }, locked)).toMatchObject({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+  });
+
+  it('never returns a thread to a member or staff of another workspace', async () => {
+    const d = deps([allAccess], [grant('m1', 'all')]);
+    const input = { contextKind: 'lesson', contextId: 'l1' } as const;
+    const root = await createPostAndDrain(ctx(), { ...input, body: 'Workspace secret' }, d);
+    if (!root.ok) throw new Error('Root failed');
+    await createPostAndDrain(ctx(), { ...input, parentPostId: root.value.id, body: 'Secret reply' }, d);
+    for (const outsider of [ctx({ tenantId: 't2' }), ctx({ tenantId: 't2', staffRole: 'owner', memberId: null })]) {
+      const thread = await getThread(outsider, { ...input, postId: root.value.id }, d);
+      expect(thread.ok).toBe(false);
+      expect(JSON.stringify(thread)).not.toContain('Secret');
+    }
+  });
+
+  it('returns a soft-deleted root as a tombstone rather than not found', async () => {
+    const d = deps([allAccess], [grant('m1', 'all')]);
+    const input = { contextKind: 'lesson', contextId: 'l1' } as const;
+    const root = await createPostAndDrain(ctx(), { ...input, body: 'Gone' }, d);
+    if (!root.ok) throw new Error('Root failed');
+    await createPostAndDrain(ctx(), { ...input, parentPostId: root.value.id, body: 'Reply' }, d);
+    await deletePost(ctx(), { id: root.value.id }, d);
+    const thread = await getThread(ctx(), { ...input, postId: root.value.id }, d);
+    expect(thread).toMatchObject({ ok: true, value: { threads: [{ id: root.value.id, replyCount: 1 }] } });
+    if (!thread.ok) throw new Error('Thread failed');
+    expect(thread.value.threads[0]?.deletedAt).not.toBeNull();
   });
 
   it('denies author purge and lets staff remove a tombstone and its descendants', async () => {
@@ -1607,6 +1733,19 @@ describe('community guard and error branches', () => {
     const d = deps([], []);
     expect(await muteThread(memberCtx, { rootPostId: 'id-1' }, d)).toMatchObject({ ok: true });
     expect(await searchPosts(memberCtx, { query: 'anything' }, d)).toMatchObject({ ok: true, value: [] });
+  });
+
+  it('reads no course catalogue for a search restricted to spaces', async () => {
+    const d = access();
+    const listLessons = vi.fn(d.lessons.list);
+    const listModules = vi.fn(d.modules.list);
+    d.lessons = { ...d.lessons, list: listLessons };
+    d.modules = { ...d.modules, list: listModules };
+    expect(await searchPosts(memberCtx, { query: 'needle', spaceIds: ['space-1'] }, d)).toEqual({ ok: true, value: [] });
+    expect(listLessons).not.toHaveBeenCalled();
+    expect(listModules).not.toHaveBeenCalled();
+    await searchPosts(memberCtx, { query: 'needle', lessonIds: ['l1'] }, d);
+    expect(listLessons).toHaveBeenCalledTimes(1);
   });
 
   it('blocks a banned member from subscribing while muting stays open', async () => {

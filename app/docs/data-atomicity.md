@@ -122,13 +122,58 @@ at all.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only
   lifecycle event together. `SurveyRepository.submit` validates the locked
   survey and upserts a member's current response in one transaction.
+- Tenant settings: `TenantRepository.changeSettings` locks the tenant row with
+  `FOR UPDATE`, re-reads the settings for the update to validate its patch
+  against, and writes only the patched columns and the VAT fields the
+  coherence rule clears, so an owner session and a shop management key never
+  write back stale values of each other's fields.
 - Download copies: `DownloadCopyRepository.create` locks the member row with
   `FOR UPDATE`, checks that the member is not erased, and inserts the registry
   row in one transaction to serialize issuance with member erasure.
+- Course progress: `MemberCourseProgressRepository.addCompletedLesson` writes
+  the progress projection and its `lesson-completion` member event in one
+  commit. It locks the member's progress row for the course with `FOR UPDATE`,
+  so completions of one member and course are serialized, and writes the event
+  only when the locked row did not already contain the lesson.
+  `MemberCourseProgressRepository.removeCompletedLesson` removes a lesson from
+  the member's rows of one or two courses in one transaction: it locks the
+  existing rows with `FOR UPDATE` in course-id order and removes the lesson
+  from what each locked row holds, so a failure leaves every row unchanged and
+  an overlapping completion is not lost; it creates no row.
+  `MemberCourseProgressRepository.setLastViewed` upserts only the pointers it
+  is given and never writes the completed lessons.
 - Telemetry outbox: `EmailEventRepository.append` and
   `MemberEventRepository.append` write the event, the per-tenant telemetry
   accounting row and the outbox row in one commit, so the outbox sequence
   follows commit order and an event is never stored without its accounting.
+- Staged download files of shop management keys:
+  `KeyDownloadFileRepository.reserve` checks the staging limits under the
+  workspace's and the key's staging locks and inserts the upload or copy record
+  with its `started` event in one commit. `KeyDownloadFileRepository.claimCompletion`,
+  `KeyDownloadFileRepository.finishCompletion`,
+  `KeyDownloadFileRepository.interruptAttempt` and
+  `KeyDownloadFileRepository.releaseRecord` lock the record row and write its
+  state, attempt, staged file row and append-only
+  `change_proposal_download_upload_events` row together.
+  `releaseRecord` holds the record row until the storage answers the delete of
+  what the record still owns and keeps the record: an attempt clears its
+  destination and marks a completing record `failed` with its event; a sweep
+  inserts the owed second delete of the upload object, when the record has one,
+  and settles the record with its `settled` event in the same commit; a failed
+  delete keeps the keys. The retention purge deletes settled records later.
+  `KeyDownloadFileRepository.finishDeletion` holds an owed deletion's row until
+  the storage answers and deletes that row only when the storage confirms.
+  `KeyDownloadFileRepository.discard` and `KeyDownloadFileRepository.sweepStaged`
+  move a staged file to the owed deletions in the commit that deletes its row,
+  before any storage delete; `KeyDownloadFileRepository.release` does the same
+  for the files it releases and only clears the hold of a decided proposal
+  whose decision keeps its files proposable.
+  `KeyDownloadAttachRepository.attach` turns a staged row into a product file
+  version and `KeyDownloadAttachRepository.remove` deletes a file version, each
+  in one commit; removal owes the deletion of the object only for a file a key
+  staged, never for an owner-uploaded file. The protocol is in
+  [Download file prefixes](storage.md#download-file-prefixes) and
+  [Download files](shop-management-keys.md#download-files).
 
 <!-- MUST-ATOMIC:end -->
 
@@ -213,10 +258,21 @@ nothing when it finds one, so webhook retries of such an order decrement once;
 the partial index `stock_events_tenant_product_order_commit_idx` on
 `(tenant_id, product_id, reference->>'orderId')` for those two event types keeps
 that lookup off the product's full event history.
-The simulated purchase records its order (taking the sales-link lock) before it
-reserves and commits stock, the same lock order as the payment webhook. `on_hand` and
+The payment webhook locks the `product_stock` rows through `lockForCommit`
+before it records its order, which takes the sales-link lock. The simulated
+purchase therefore reserves stock before it records its order and commits the
+stock afterwards, so both purchase paths take the stock rows first and the
+sales-link lock second and never deadlock on each other. `on_hand` and
 `reserved` carry `CHECK (>= 0)`; the commit clamps `on_hand` at zero and records
-the shortfall as an `oversold` event. Stock events are never updated or deleted
+the shortfall as an `oversold` event. The payment webhook first calls
+`lockForCommit` in the payment transaction, which takes the same locks in the
+same order and keeps them until that transaction ends; a late line that no
+longer fits cancels the whole order instead of committing, and the
+`order_refund_jobs` row of that order is inserted in the same transaction. Its
+unique `(tenant_id, order_id)` and `idempotency_key` indexes keep one refund job
+per order. The refund dispatcher saves a job's new state and the staff alert
+rows for that state in the e-mail outbox in one transaction, so a failed alert
+write leaves the job unsettled and it is retried. Stock events are never updated or deleted
 except through the product foreign-key cascade when a draft product is deleted.
 
 ## Sales links and order lines
@@ -274,7 +330,12 @@ is not logged.
 which logs the invoice's order in the invoice's workspace, so issuing an invoice
 or changing it produces an entry. It logs only an order of that same workspace,
 so an invoice row whose workspace disagrees with its order's is still written
-and appears in no feed. The feed entry (the order list entry) also
+and appears in no feed. `order_refund_jobs` logs its order through
+`record_refund_job_order_change()` when a job is created and whenever its
+`status` changes (migration `0167_order_refund_job_changes`), because the feed
+entry of an order cancelled out of stock carries `refundJobStatus`; a job write
+that leaves the status unchanged, such as a scheduled status read, is not
+logged. The feed entry (the order list entry) also
 carries values from `members` (the buyer's e-mail address and name), `products`
 (the title) and `sales_links` (the title); they are read at fetch time, and a
 write to those tables alone is not logged. `coupons` adds the coupon code,

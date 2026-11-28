@@ -17,6 +17,95 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
+## Session tokens and browsers
+
+Better Auth's bearer plugin copies the session cookie value into a readable
+`set-auth-token` response header (listed in `Access-Control-Expose-Headers`)
+whenever a response sets the session cookie, and its sign-in, sign-up,
+two-factor, session and session-list JSON bodies carry the session `token`.
+A script on the page could read either and replay it as
+`Authorization: Bearer` from anywhere for the rest of the session's lifetime,
+on the platform host and on every workspace where the user has a role, which
+defeats the cookie's `HttpOnly` flag. The auth adapter (`adapters/auth/browser-session-token.ts`,
+applied to every Better Auth response by `createAuth`) therefore strips them
+from responses to browser requests. A request counts as a browser when it
+carries `Sec-Fetch-Site` or a cookie under the Better Auth session cookie name
+(with or without the `__Secure-` prefix, whatever its value, so an empty one
+under one name cannot mask the other). Current browsers send `Sec-Fetch-Site` on HTTPS and
+`localhost` origins, and page scripts cannot set or remove it; Chrome before
+76, Firefox before 90 and Safari before 16.4 (on macOS and iOS), browsers and
+in-app webviews built on those engine versions, and plain-HTTP local
+development hosts a browser does not treat as potentially trustworthy do not
+send it, which is why a cookie-bearing request is treated as a browser too.
+Such a request gets no `set-auth-token` header, no
+`Access-Control-Expose-Headers` entry for it, no top-level `token`, no
+`session.token` and no `token` on session-list entries.
+Cookies, status codes and every other field stay unchanged, so browser
+sign-in, sign-out, magic-link, passkey, two-factor and impersonation flows run
+on the `HttpOnly` cookie alone; the web app never reads the token. The CLI,
+the auth end-to-end harness and server-to-server smoke checks send neither
+header nor session cookie (they authenticate with `Authorization: Bearer`) and
+still receive the token they authenticate with. A non-browser client that keeps
+a cookie jar (a cookie-keeping HTTP session object, `curl -b`/`-c`) is treated
+as a browser once its jar holds the session cookie: a later sign-in that still
+sends that cookie gets the new session cookie but no `set-auth-token` header and
+no body `token`. Such a client keeps using the session cookie it holds, or signs
+in from a client without a cookie jar. A backend that signs in to obtain a
+bearer token gets no token to hand on when that request carries
+`Sec-Fetch-Site` or a session cookie, the only two triggers of the strip.
+Separately, such a backend should forward no other browser metadata either
+(the remaining `Sec-Fetch-*` headers), even though they do not trigger it.
+The auth end-to-end run (`scripts/auth-e2e.ts`) signs a browser in with a
+virtual passkey, by identifier and as a discoverable credential, and asserts
+that each `/passkey/verify-authentication` response (whose unstripped body
+carries `session.token`) has no `set-auth-token` header, no
+`Access-Control-Expose-Headers` entry for it, no `token` and no
+`session.token`. It also signs in without `Sec-Fetch-Site` while sending an
+empty secure-prefixed session cookie next to a valid plain one, and asserts the
+same for that response.
+Nothing stored changes; removing the wrapper restores the previous responses.
+
+Remaining gaps (not closed by this change):
+
+- A response that creates a session (sign-up, sign-in, two-factor, magic-link,
+  passkey or One Tap) to a browser that sends no `Sec-Fetch-Site` (Chrome
+  before 76, Firefox before 90, Safari before 16.4, browsers and in-app
+  webviews built on those engine versions, or a plain-HTTP local development
+  host the browser does not treat as potentially trustworthy) still carries the
+  token, because that request has no session cookie yet. Every later
+  cookie-bearing response is stripped.
+- Google One Tap hands its credential (a Google ID token) to page JavaScript
+  before the page posts it to `/api/auth/one-tap/callback`. A script already
+  running on the page can intercept that credential and exchange it for a
+  session. A server-issued nonce bound to the One Tap prompt would close this
+  and is the follow-up. The One Tap leg of `scripts/two-factor-e2e.ts` bypasses
+  the login document's content security policy and uses a fake Google provider,
+  so it proves the callback and the response it gets, not that the production
+  prompt loads (see [the Google smoke notes](social-google-smoke.md)).
+
+Better Auth's provider-token routes `/get-access-token`, `/refresh-token` and
+`/account-info` are disabled (`disabledPaths`, answering 404): the app never
+calls them, and they would hand a page script the stored Google ID token,
+which could then be exchanged for a fresh session. For the same reason the
+Google provider sets `disableIdTokenSignIn`, so `/sign-in/social` accepts only
+the redirect flow the web app uses; One Tap keeps its own callback route.
+
+Follow-up (defence in depth, not needed to close the browser leak):
+`bearer({ requireSignature: true })` would stop a raw `session.token` read
+from the session table (a backup, a replica, read-only SQL access) from
+working as a bearer credential without the auth secret. Before it can be
+enabled, the clients and harnesses that send the unsigned body `token` as
+`Authorization: Bearer` must switch to the signed `set-auth-token` header:
+`apps/server/src/request-origin.auth.test.ts`,
+`shop-management-switch.test.ts`, `shop-integration-routes.test.ts`,
+`shop-settings-routes.test.ts`, `shop-proposal-groups.test.ts`,
+`shop-propose-mode.test.ts`, `change-proposal-panel.test.ts`,
+`shop-assets-routes.test.ts`, `shop-catalog-routes.test.ts`,
+`shop-order-routes.test.ts`, `shop-management-keys-legacy-isolation.test.ts`
+and `sign-in-events.test.ts` under `apps/server/src/`, plus `scripts/stripe-webhook-old-api-redelivery.test.ts`,
+`scripts/change-proposal-replay.test.ts` and `scripts/shop-machine-replay.test.ts`.
+Outside integrators that copied the body token would need the header too.
+
 ## Unsafe request origins
 
 Every `/api/*` request other than `GET`, `HEAD` and `OPTIONS` passes an origin
@@ -92,7 +181,11 @@ continue to accept server-to-server delivery without browser metadata.
 This boundary does not isolate account-level cookies from trusted scripts already
 running on a tenant's own origin. The shared-cookie vendor-script exposure
 accepted in the repository policy remains; solving it requires cookie/account
-isolation rather than a broader claim about CSRF protection.
+isolation rather than a broader claim about CSRF protection. Such a script can
+act with the cookie while the page is open, but apart from the remaining gaps
+listed in [Session tokens and browsers](#session-tokens-and-browsers) it cannot
+read the session token from auth responses or take a stored Google ID token to
+mint a new session.
 
 ## Account and delivery boundaries
 
@@ -102,7 +195,10 @@ and null tenant fields. The web shell presents that tenant’s public visitor
 experience with an account notice, a workspace-picker link, and an account-switch
 action; studio routes redirect to the visitor home. The picker includes both staff
 workspaces and member communities. Tenant membership and staff grants remain
-mandatory for tenant-scoped capabilities. Custom-domain cookies remain host-scoped,
+mandatory for tenant-scoped capabilities; a staff grant is either a direct
+workspace grant or a role derived from the organization the workspace is linked
+to (see [Organization-derived workspace roles](#organization-derived-workspace-roles)).
+Custom-domain cookies remain host-scoped,
 and visiting a tenant never creates a membership.
 
 Magic-link, password-reset, e-mail-verification and marketing-confirmation
@@ -142,7 +238,13 @@ answer `429` with `Retry-After` and a message that does not reveal which bucket
 was exhausted. Public checkout session-status polling uses a separate per-IP
 `checkout-status:ip` bucket of 600 requests per five minutes in production
 (60,000 in development and staging), so several buyers behind one NAT can poll
-without consuming checkout-start or coupon-validation capacity. Expired windows
+without consuming checkout-start or coupon-validation capacity. The public
+parcel locker lookup has its own `parcel-locker:ip` (30 per minute in
+production) and `parcel-locker:tenant` (600 per minute) buckets, and every
+call to the carrier, from that route or from checkout, draws on the
+platform-wide `parcel-locker:global` budget (1,200 per minute), of which the
+route may use at most its `parcel-locker:public` share (600 per minute), see
+[Parcel locker lookup](#parcel-locker-lookup). Expired windows
 are deleted by the hourly KSeF dispatch run.
 
 New passwords require at least 15 characters, with no character-class rules.
@@ -246,9 +348,9 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always shows. The page injects the map script and stylesheet only
+the delivery step always offers. The page injects the map script and stylesheet only
 when the workspace has a Geowidget token, the buyer has chosen a parcel locker
-option, the checkout runs in live mode and the viewer holds no staff session
+option and opened the parcel locker picker, the checkout runs in live mode and the viewer holds no staff session
 (owner or admin) for the workspace (owner decision 2026-11-05), so the map code
 never runs next to a staff session or a Stripe test-mode purchase. Success,
 sign-in, member and Studio documents never list that origin. Once the map
@@ -315,6 +417,43 @@ session cookie is valid on every workspace subdomain. Every other document
 keeps the same-origin script policy, except the checkout form documents, which
 also list the InPost parcel locker map origin as described above.
 
+## Staff refunds
+
+Refunding money is the `order:refund` capability, held by the workspace
+`owner` and `admin` only and only with a verified e-mail address. It is not an
+impersonation read capability, so every refund route, the preview included, is
+refused while staff view the workspace as a member, and no tenant API key or
+shop management key scope grants it: a shop key never refunds and a
+propose-mode key never refunds (the use-cases also refuse a machine actor
+explicitly). The three routes (`GET /api/orders/:orderId/refund-preview`,
+`POST /api/orders/:orderId/refunds`, `POST /api/orders/:orderId/packing-list`)
+take session credentials only, are classified `session` in the origin policy
+and answer `404 not_found` for an order of another workspace. They are
+rate-limited per staff member and per workspace with the shared rate buckets.
+
+Money guards: the request locks the order row, re-reads the committed refunds,
+refuses an amount above the remainder or a full refund confirmed for a
+remainder that changed, and allows one refund waiting to reach Stripe per
+order; each refund issues exactly its stored amount once; the request key and the Stripe idempotency key generations
+make retries and lost responses safe, and Stripe refuses an amount above the
+charge. The dispatcher saves a create attempt and its key generation under the
+job's lease before every create call, so a worker lost after Stripe accepted a
+refund leaves it recorded; a create call whose outcome is unknown (no answer, a
+request still executing or a Stripe server error) keeps its key, no failed
+refund list after such an attempt counts as Stripe refusing the refund, and a
+refund that never saw its own Stripe refund ends `unconfirmed` rather than
+`failed`. A request confirmed for a packing-list or label state that changed
+since its preview is refused, so no goods return to stock behind a bought
+label. The CLI refuses
+any refund without the confirmed `--remainder` and, with `--json`, any
+refund without `--request-key`. Each refund row keeps the requesting user's id and e-mail address
+after the account is removed, as audit evidence of who moved money. The staff
+note refuses control characters other than line breaks and tabs, and the
+dispatcher's log lines replace Stripe object ids and keys in provider messages
+with `[provider id]`. Every refund failure message has Stripe API keys and
+webhook secrets replaced with `[credential]` before it is stored on the
+refund, returned in the order detail or copied into a staff alert e-mail.
+
 ## Accepted dependency advisories
 
 `pnpm audit --prod --audit-level=moderate` blocks merges through `check` only
@@ -365,6 +504,72 @@ The audit allowlist contains these reviewed advisories:
   new parse of unbounded, unauthenticated input must stay behind a route body
   limit in `body-limits.ts` or check the array length before the schema runs.
 
+## Organization-derived workspace roles
+
+A workspace linked to an organization gives the organization's members a
+workspace role without storing a workspace grant. The staff-grant lookup
+(`TenantAccessReader.findStaffGrant`) is one query that maps an organization
+`owner` to the workspace role `owner` and an organization `admin` to the
+workspace role `admin`, and returns the higher of the direct workspace grant
+and the derived role together with its source: `direct`, or `organization` when
+only the derived role is higher (a tie keeps `direct`). The resolved identity
+carries that source. A role is derived only for the organization the workspace
+is linked to and only while that organization is `active`; the same lookup
+lists linked workspaces among the member's staff workspaces. No workspace role
+holds an `organization:*` capability.
+
+- **Revocation.** Nothing is cached: each request reads the membership, its
+  role, the workspace link and the organization's status again, so removing a
+  member, demoting an owner to admin, unlinking the workspace or suspending the
+  organization takes effect on the next request, for sessions and for shop
+  management keys issued by a derived owner alike.
+- **Suspension.** A `suspended` organization derives no workspace role. Its own
+  session routes (`/api/organizations/:organizationId/...`) keep their reads
+  (the organization, its workspaces and their configuration sources, members,
+  masked secrets and audit) and refuse every write with `forbidden` until it is
+  reactivated. The operator organization routes and the workspace-side unlink
+  by a direct owner do not use the organization context and are unaffected. No
+  route or CLI command changes an organization's status.
+- **Members without an invitation.** Organization owners add members only from
+  existing accounts with a verified e-mail address; no invitation is sent.
+  This is acceptable because a member reaches only workspaces that were linked
+  with a direct owner's consent: linking needs an organization owner who also
+  holds a direct owner grant in the workspace. Any direct owner of a linked
+  workspace can take it out of the organization at any time with
+  `POST /api/tenant/organization/unlink`, organization member or not, and any
+  organization owner can unlink it from the organization side; both are
+  refused with `conflict` only while the workspace takes a configuration group
+  from the organization.
+- **Direct-only readers.** The workspace staff list (`listStaffForTenant`),
+  which supplies staff notification recipients, and the team members of the
+  team list read direct grants only, so neither includes derived staff; the
+  team list shows them in a separate read-only organization section. Removing a user whose only access is derived answers
+  `organization_managed` (HTTP 409, CLI exit 32).
+- **Results that outlive the request.** Creating a tenant API key, adding or
+  removing a team administrator and the workspace-side unlink require the
+  owner role to come from a direct workspace grant; an owner whose role comes
+  from the organization is `forbidden`. Shop management keys stay open to such
+  an owner because the issuer's role is checked again on every request with
+  the key (below).
+- **What remains after a derived role ends or is lowered.** Removal from the
+  organization, unlinking the workspace and suspending the organization end
+  the derived role on the next request. Demoting an organization owner to
+  organization admin does not end it: the derived workspace role becomes
+  `admin` (source `organization`). In every one of these cases the shop
+  management keys the person issued stop on the next request, because a key
+  needs its issuer to hold the workspace owner role; only a direct owner grant
+  in the workspace keeps them working. None of them undoes what the person did
+  with the role. Workspace changes made in the meantime stay in force: the
+  payment account configuration, object storage and other workspace secrets,
+  custom domains, products, coupons, sales links and scheduled marketing
+  sends. Legacy tenant API keys are not affected by organization changes:
+  organization-derived roles and the direct-grant requirement for creating
+  such a key (above) arrive in the same release, so a role that comes only
+  from the organization has never been able to create one, and every key in
+  `tenant_api_keys` was created by a direct owner of the workspace. After
+  removing or demoting an organization member, a direct owner of each linked
+  workspace should review those settings.
+
 ## Tenant API keys
 
 The `report:read` scope grants only the `report:read` capability through the
@@ -374,6 +579,9 @@ access. Import scope combinations and expiry rules remain unchanged.
 
 Report keys may omit expiry, like other non-import keys; no separate maximum
 lifetime is imposed. Owners can revoke them through the existing key controls.
+Creating a tenant API key requires the owner role to come from a direct
+workspace grant, because the key outlives an organization-derived role; an
+owner whose role comes from the organization is `forbidden`.
 Studio supports exclusive report keys and both English and Polish copy.
 
 The [activity reports API](reports-api.md) accepts API-key authentication only.
@@ -404,15 +612,20 @@ database requires an issuer, an expiry and a non-empty array of known shop
 scopes on every shop key.
 
 - **Binding.** A key belongs to one workspace and records the verified owner
-  who created it. Only that kind of owner, in their own session (no member
+  who created it; that owner role may be direct or derived from the
+  organization the workspace is linked to. Only that kind of owner, in their own session (no member
   view, no capability override, no API key), creates, revokes or purges shop
   keys or reads their history. Each request selects the workspace by host or
   `X-Tenant` like the other API-key routes, and the key lookup is scoped to
   that workspace.
 - **Revalidation.** Every request re-reads the key and the issuer: the key must
   be unrevoked and unexpired, and the issuer must still exist, have a verified
-  e-mail address and hold the owner role in that workspace. Nothing is cached between requests, so revocation, expiry,
-  demotion, removal or account deletion takes effect on the next request.
+  e-mail address and hold the owner role in that workspace, read through the
+  same staff-grant lookup as a session. Nothing is cached between requests, so revocation, expiry,
+  demotion, removal or account deletion takes effect on the next request; for
+  an issuer whose owner role is organization-derived, so do leaving the
+  organization, losing its owner role, unlinking the workspace and suspending
+  the organization.
 - **Expiry.** An expiry is mandatory and at most 30 days after creation; there
   is no renewal.
 - **Scopes.** `shop:catalog:read|write`, `shop:orders:read`,
@@ -445,6 +658,372 @@ scopes on every shop key.
   `shop_management_key_rate_limit_buckets` whose rows go with their key. A request refused by the minute
   bucket does not consume the day bucket, and a day refusal returns its minute
   unit.
+- **Download files.** A direct-mode `shop:catalog:write` key holds
+  `product:write`, the capability every download file write checks, so every
+  existing direct-mode key with that scope now also reaches the files of every
+  digital product of its workspace: it stages files and attaches, replaces and
+  removes file versions live, files the owner uploaded included, and buyers
+  with access receive an attached file on their next download. Its capability
+  list did not change, and a key still lives at most 30 days. No key reads
+  original bytes, in either mode: no shop route answers a signed `GET`, a
+  storage address or file content of a download file, the only presigned
+  request a key receives for one is the `PUT` to its own upload object under
+  `key-uploads/`, signed for the declared size, and a key duplicates a file only through
+  `POST /api/m2m/shop/downloads/copy`, a copy the storage makes, which the key
+  never downloads. A staged copy shows the key only its name, type, size and
+  source (product, file and version), never a fingerprint. The answers of a
+  copy depend on the file row and the key's usage until the copy is reserved:
+  an unknown or not ready file answers `404`, a source above 256 MiB its own
+  `400`, a source whose type or name a key could not upload the copy refusal,
+  storage that is not configured its own error, a limit `409 conflict` with its
+  cap, and a busy workspace `503 unavailable`. From the reservation on, every
+  failure of the copy answers one refusal without details (a missing, larger,
+  smaller or mistyped stored object, or an unanswered storage request alike),
+  so the answer tells the key from the bytes only whether the copy was staged.
+  The response time is not uniform. A missing source object is refused after
+  the copy request's answer. A stored object larger than its file row is
+  refused after the copy and the headers of the following read. A smaller or
+  mistyped one is refused only after the server read all of it, which takes
+  longer the more bytes it holds. A refusal after a definite failure also
+  waits for one attempt to delete the copy's destination; a refusal after a
+  storage answer that was not confirmed records the attempt as interrupted and
+  answers at once, without a delete, and the minute sweep deletes the
+  destination later. A key that times its copies can therefore
+  tell a missing or larger stored object from a smaller one or one of the full
+  size that failed the type check, and estimate how many bytes a smaller one
+  holds; it never receives a byte, a fingerprint, a size or a type of the
+  stored object. Completion copies an upload on the server to a
+  staged object only the server writes, with its metadata replaced
+  (`application/octet-stream`, `attachment`, `no-store`), hashes that copy
+  while streaming it and checks its size and its first bytes against the
+  declared type, one of an allow-list of eight, whose extension the file name
+  must end in, at the start and for the source of a copy. That check reads
+  only a signature in the first bytes (a `%PDF-` anywhere in the first KiB, for
+  example), not the whole format, so a file can pass it and still hold content
+  of another kind; the name keeps a buyer's saved file opening as the checked
+  type. A second `PUT` through the
+  still valid URL changes nothing staged. Exactly one request completes an
+  upload: completion first claims its record in a committed transaction, and a
+  concurrent completion answers `409`; a new claim takes an upload over only
+  after the previous attempt's 10-minute lease has ended. A copy whose storage
+  outcome is unknown (no answer in time, a server error, a copy answer without
+  a copy result) deletes nothing and keeps its destination owned and counted
+  until the minute sweep deletes it, once the record is 20 minutes old and
+  30 minutes have passed since that attempt started, because the storage may
+  still write it until then. Settling an upload also owes its upload object a
+  second delete a day after the upload URL expired, so a `PUT` the storage
+  accepted before the URL expired and finished after the sweep does not stay;
+  the daily limit counts those bytes for the day after the upload started and
+  the owed delete from when it is due. A key attaches only files it staged itself, and no route
+  takes a storage key as input. Per-file, per-key, per-workspace and per-window
+  limits are reserved from database rows, counted in one statement, when an
+  upload or copy starts, under the workspace's staging lock and then the
+  key's. The limits count current objects only, so they hold only on a bucket
+  that keeps no object versions ([Download file prefixes](storage.md#download-file-prefixes)).
+  A completion that takes over an interrupted upload owes the earlier
+  destination and writes a new one, so it takes the same two locks and is
+  refused with the cap when that extra file or its bytes would pass a limit.
+  Owed deletions count against the key whose prefix holds the object;
+  removing an attached file is never refused, so that debt can exceed a limit
+  by what the key attached before and by the upload objects whose second
+  delete, a day after their upload URL expired, is due and not yet confirmed (an
+  upload object written again after the first delete is not counted before
+  then); a new upload or copy is refused only while its own share does not fit
+  beside that debt. A completion's or a copy's source check (its size and
+  entity tag; the `CopyObject` is conditioned on that tag only when it is a
+  strong one, and a weak, malformed or absent tag leaves the copy guarded by
+  the size and first-bytes checks alone, so a same-size replacement of a valid
+  type between the check and the copy is not detected), `CopyObject` and digest run
+  after the transaction that claimed the record or reserved the copy has
+  committed; no row lock is held across them: the attempt id of the claim and
+  the destination only that attempt's record owns fence them, and a later
+  attempt writes a destination of its own. The release of a failed attempt and
+  the minute sweep of a record hold the record row until the storage answers
+  their deletes; the key's discard and removal and the
+  minute sweep of a staged file first move the file to the owed deletions in a
+  committed transaction, so no attach or proposal takes a file whose delete
+  was sent, also when its answer is lost; an owner's removal or draft
+  deletion deletes an attached object once after its commit without that row,
+  and the minute sweep, which has its own time budget and never holds back
+  e-mail or refund dispatch, retries owed deletions
+  ([Download file prefixes](storage.md#download-file-prefixes)). A propose-mode
+  key stages files through the same routes and limits (route class `direct`,
+  with `proposal:asset:upload` and `proposal:submit:catalog`), but changes no
+  file: its attach, replace and remove requests become `download.add`,
+  `download.replace` and `download.remove` proposals that only an owner
+  approval applies. A staged file is held by at most one pending proposal,
+  checked before the dry run and again under the staged row's lock in the
+  transaction that stores the proposal; a removal may name only a ready file,
+  and a file proposal whose dry run changes nothing is refused. The approval
+  asks the storage about each attached object before its transaction, at most
+  4 at a time within one 25-second budget that leaves the rest of the
+  60-second server function to the transaction, so none of these file checks
+  waits under the workspace's approval lock, then locks the staged row and
+  checks it is the same file
+  (key, object, size, SHA-256, held by that proposal); a gone file ends the
+  proposal or its whole group `stale` and nothing is attached. A key cannot
+  write the staged object, which only the server writes by a copy, and the row
+  stays locked until the commit; the storage is asked only for the object's
+  length, and the SHA-256 is compared between the two reads of the row, not
+  with the bytes. Each request resolves the current storage connection, and a
+  staged row names no bucket. Known limits, by when they happen: an object
+  that is missing or has another length when the approval asks the storage,
+  also after the workspace owner switched the connection to a bucket that
+  lacks it, ends the proposal `stale` and nothing is attached; bytes replaced
+  outside the application with others of the same length pass that check, in
+  the current bucket or in one switched to before it, so the approval can
+  attach other bytes than the owner downloaded; and a connection change or a
+  loss of the object after that check, before the commit, is not detected, so
+  the approval can attach an object the storage no longer holds. The
+  owner downloads them through `GET /api/change-proposals/:id/files/:fileId`
+  (verified owner session, `proposal:read`, a file the pending proposal holds
+  whose object the storage reports with the recorded size, else `404`):
+  a 60-second signed `GET` that forces a download of type
+  `application/octet-stream` with `no-store`, answered `private, no-store` with
+  `referrer-policy: no-referrer`. It is a bearer link: whoever holds the
+  address can fetch the file until it expires, so the server never logs it and
+  the CLI never prints it. Rejection, withdrawal, expiry and revocation discard
+  the held files. See
+  [Download files](shop-management-keys.md#download-files) and
+  [Change proposals](change-proposals.md#download-files).
+- **Propose mode.** A key created with `mode: "propose"` (immutable) never
+  changes live state. Its write scopes grant only `proposal:submit:catalog` and
+  `proposal:submit:settings`, each with `proposal:asset:upload` for images
+  that stay private until an approval, in place of the live write capabilities, and
+  `shop:fulfilment:write` and `shop:integrations:write` cannot be granted to
+  it. A write scope requires its read scope (`shop:catalog:write` needs
+  `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`): the
+  creation schema, a database check on `shop_management_keys` and the
+  submission use-case, which also authorizes the family's read capability
+  (`product:read`, `tenant:settings:read`), each enforce it. Whether a dry run
+  accepts or refuses a proposal depends on live state (a negative stock
+  adjustment, the effect size), so a write-only key could otherwise probe
+  values it cannot read; with the rule, a propose-mode key learns nothing from
+  a refused or accepted proposal that it could not read with its read scope;
+  the course, module and lesson checks of a product's access list, which no
+  read scope covers, therefore run only at the approval
+  ([What a product grants](#shop-management-keys), below). Every shop write route declares a propose-mode class in
+  `apps/server/src/shop-machine-auth.ts` and the server refuses to start
+  without one: the eleven catalogue write routes, the three sales-link write
+  routes, the settings update and the three product file write routes store a
+  [change proposal](change-proposals.md) instead of running their handler,
+  the four product cover and branding image routes and the four download file
+  staging routes (class `direct`) run their handler: the image routes upload
+  into the key's private quarantine, the upload, completion and copy routes
+  stage a file in the key's private staging, and
+  `DELETE /api/m2m/shop/downloads/staged/:id` discards one of the key's staged
+  files and deletes its object; every other write route (fulfilment, integrations) answers `403`,
+  and a test drives a propose-mode key over every registered shop route and
+  asserts that no live row changed, no product file appeared and no object
+  appeared under the public image prefix. A quarantined image is stored under
+  `image-asset-quarantine/<workspace>/<key id>/<kind>/<sha256>.<ext>`, a
+  private prefix the public asset route never serves; its address names its
+  SHA-256, the owner preview checks the hash of what it serves, and approval
+  checks the hash of the quarantined bytes again before it writes the public
+  copy. A public copy already at the address is reused without a write when its
+  bytes hashed to the digest before the approval transaction; under the lock it
+  is checked again by its size and strong entity tag, or read and hashed again
+  when the first read carried none, so at the commit a reused copy matches only
+  as far as the storage's entity tag says. The owner
+  reads it only through `GET /api/change-proposals/:id/assets/:digest`
+  (verified owner session, `proposal:read`, an image the pending proposal
+  attaches), with `nosniff`, `private, no-store` and SVG always as an
+  attachment; the same route serves the already published copy of an attached
+  address that is no longer quarantined but that a live field shows. The owner
+  panel never renders a proposed SVG. No key can read
+  quarantined bytes. A propose-mode key cannot propose a new checkout
+  appearance logo or icon address (`checkoutAppearance.logoUrl`, `iconUrl`):
+  submit refuses it with `400`, since those fields take any `https` address. Each key holds at most 100 quarantined images and 50 MiB, released images whose object is not deleted yet included,
+  and starts at most 60 uploads in 15 minutes, each presigned for exactly its
+  declared size; decisions, revocation and a sweep on the minute tick remove
+  them, and the sweep also removes the key's upload candidates and the public
+  copies of approvals that did not end applied. An approval writes a public
+  copy before its commit, so a copy can be in storage after an approval whose
+  commit failed, until its withdrawal or the minute sweep deletes it. The
+  public asset route signs a link for a content-addressed address only on
+  committed evidence of the same workspace, a live field showing the address or
+  an applied proposal whose input names it in an image field of its kind (an
+  unchanged address the input repeats counts too), and answers `404`
+  otherwise, also for a content-addressed name outside the proposal image
+  kinds. The evidence is for an address, not for one write: a copy written
+  before a commit at an address without other evidence is served only once
+  that approval committed, and never after one that did not end applied, while
+  a copy written again at an address that already has committed evidence (a
+  repair, a second proposal of identical bytes) is served at once. The
+  quarantined upload itself is never public. A refused request for a proposal
+  image address reads the workspace's product covers, its branding row and its
+  applied proposals without an index on the image value, and the refusal is not
+  cached (`no-store`). A
+  proposal's effect comes from a dry run of the live use-case in a transaction
+  that is always rolled back, with non-database effects deferred to a commit
+  that never happens. The key's receipt never carries the effect, a before
+  value, a live label, the issuer's state or the deciding account; after an
+  approval it names only the id of the applied resource, which the key can
+  already read with its read scope. The owner view adds a display label read
+  from live state at read time (never used by a decision), the issuing
+  account's e-mail and whether it is still a verified owner of the
+  workspace, and the deciding account's e-mail.
+  Only the verified owner in their own session reads, approves and
+  rejects proposals (`proposal:read`, `proposal:decide`, owner-only); an admin, an
+  impersonating owner, a direct-mode key, a propose-mode key and a legacy key
+  are refused. Proposals carry no foreign key to their key, so the history
+  survives a purge, and revoking or purging a key withdraws its pending,
+  unexpired proposals in the same transaction. Pending proposals are capped at
+  200 per key and 1,000 per workspace and creation at 500 per key a day,
+  checked read-only before the dry run and again atomically at insert. A dry
+  run never takes a second database connection (the storage credentials of a
+  draft deletion are read through the transaction) and locks its target with
+  `FOR NO KEY UPDATE` so it cannot deadlock with a live stock write. Every
+  lock wait of a dry run or an approval transaction, the workspace lock, the
+  proposal row, the target rows, the rows the live use-case locks and the
+  sales-link workspace lock, is bounded by a transaction-local 5-second
+  `lock_timeout`; a wait that runs out rolls the whole transaction back and is
+  answered `503` with a `retry-after` on the keyed routes and on the owner
+  approve route, so queued proposals cannot hold pool connections without
+  bound and nothing is applied. Approval runs in one transaction: it locks the
+  pending, unexpired proposal row, re-reads the clock (a proposal that expired
+  during the wait is recorded as expired and not applied), re-validates the
+  stored input strictly (an unknown operation, or an unknown key at any depth
+  such as a retired field or a settings field outside the key's allow-list,
+  makes it `stale` without running anything), locks the target and re-reads
+  the clock again, runs the live use-case as the approving owner inside a
+  savepoint, recomputes the effect and commits the change only when it equals
+  the stored effect the owner saw; otherwise the savepoint is rolled back and
+  the proposal becomes `stale`, or `failed` when the live use-case refuses the
+  command itself. Any other error of the live use-case (an infrastructure,
+  configuration or caller code, see `describesTheRequest` in
+  `core/domain/errors.ts`) rolls the whole transaction back, leaves the
+  proposal or the whole group pending and answers that error. A reject and a
+  withdrawal lock the proposal row before they read the clock, so a proposal
+  that expired during the wait is recorded as expired, never decided. A draft
+  deletion's effect lists everything it destroys (every price, every download
+  file, the stock), read under the exclusive locks the deletion takes, so a
+  file uploaded after the proposal makes it `stale`. Settings writes lock the
+  workspace row `FOR NO KEY UPDATE`, which does not conflict with the key-share
+  lock a key event's foreign key takes, so a settings approval and a key
+  revocation share only the proposal row lock and cannot deadlock. There is no intermediate state, so a
+  repeated or concurrent approve finds no pending row and gets `409`; an
+  infrastructure failure rolls back every database change and leaves the
+  proposal pending. Non-database effects of an applied change run only after
+  the commit, except the public copies of proposed images, which the approval
+  writes before its commit and which a rollback does not undo: such a copy
+  stays in storage until the withdrawal or the minute sweep deletes it
+  (above), and the public asset route answers `404` for it meanwhile. The
+  rollback undoes only that approval's own changes: when other committed
+  evidence names the same address, the route serves it and the cleanup keeps
+  it. The database checks only the shape of a stored operation name; a
+  row whose operation the running release does not know stays readable and is
+  never applied. A writer that read the row before the approval took its lock can
+  still overwrite the applied change afterwards, as between any two writers
+  today. A retention purge of settled proposals is a follow-up. The owner
+  panel's summary (`GET /api/change-proposals/summary`) is owner-only like the
+  list and returns `{ pending, pendingGroups, hasProposals }`: the pending and
+  pending-group counts and whether the workspace holds any proposal at all,
+  whatever its status. A submitted proposal raises an in-app notification for
+  the workspace owners (direct and organisation-derived, the same effective
+  grant as the owner session), at most one unread per owner and key (the
+  notification's unique source key, which is per key, makes it atomic); a group
+  raises it once, with its first item; its later items signal the owner's open
+  panel and never make a read notification unread again. It names only the key and the group title, carries no
+  effect, and is written after the proposal committed, in its own transaction
+  with a 500 ms bound on every lock wait and statement, and the submission
+  stops waiting for it after 500 ms in any case, so a held or failing
+  notification is logged and never fails, changes or holds up the submission
+  beyond that bound. Each re-armed
+  notification gets a new id, so a late "mark read" of an earlier one cannot
+  clear it. The owner view shows an account's e-mail only while that account
+  holds a staff grant in the workspace; a former team member or a deleted
+  account is shown as such, without its address.
+- **What a product grants.** No scope of a shop management key grants
+  `product:access:write`. `POST /api/m2m/shop/products/access` runs the
+  owner's access editor use-case, which needs that capability, so a
+  direct-mode key gets `403` there and changes nothing. A propose-mode key with
+  `shop:catalog:write` can only propose the whole new list as
+  `product.set-access`; its input is strict (`{ id, accessItems }`, no checkout
+  consent definitions), and only an owner approval applies it, running the
+  use-case with the approving owner's session after locking the courses the
+  list names and then the product, and ending `stale` when the product's list
+  no longer grants what it granted when the proposal was made. A direct-mode
+  key can still set what a new product grants with `accessItems` on product
+  creation. The owner's editor, product creation for a session or a key, and
+  the approval of a `product.create` or `product.set-access` proposal run one
+  check, `checkProductAccessItems`: every course exists in the workspace and is
+  not archived, every module is attached to its item's course, and every lesson
+  sits in a chapter of a module attached to its item's course; a course,
+  module or lesson of another workspace is never found. The submission of
+  those proposals, alone or in a group, does not run it, and its dry run writes
+  a list that names an archived course: a refused or accepted submission would
+  otherwise tell the key whether a course exists or is archived and where a
+  module or lesson sits, which no read of the key shows. A list that fails the
+  check ends its proposal, or its group, `failed` at the approval; the key's
+  receipt shows that outcome only after an owner chose to approve. A key that
+  creates a product gets one refusal message for every reason the check or the
+  write refuses its list; an owner or admin session gets the specific message. The owner's editor
+  skips the check and the list write when the list it is sent names the same
+  items as the stored one (items and the ids within an item compared in any
+  order, repeats ignored), so a consent save writes only the consents, does not
+  fail on a stored list the check would refuse, an archived course included,
+  and never writes back a list another editor changed after it was read. It
+  compares items, not what they grant: a list that grants the same through
+  differently shaped items, such as one `modules` item split into two, is
+  checked and written. A module
+  or lesson item opens that module or lesson wherever it is used, so the check
+  only keeps the course shown next to it true. It is a point-in-time check:
+  the write locks only the courses, and a later module detach or lesson move
+  is not prevented. The content import, the legacy importer and lesson
+  deletion write access items without this check; an import key can thereby
+  change, with no owner approval, what members with active grants to an
+  unpublished product it imported open. An excluded module stays closed only
+  inside the course whose `course` items all exclude it (`buildAccessLookup`),
+  so one product's exclusion never closes a module inside a course another
+  item grants as a whole. Access is resolved from a product's current list on
+  every request, so an applied change reaches everyone who already holds the
+  product at once. No shop route
+  serves a course, module or lesson to a key, and the receipt carries only the
+  ids the key sent. A direct-mode key that creates a product still learns
+  whether the list it sent passes the check as a whole, as any write does.
+  Two timing differences remain, both on ids a key cannot list: a
+  propose-mode submission still locks the course rows its list names, so it
+  can wait on, or answer busy for, a course that is being edited at that
+  moment, which an id naming no course never does; and a direct-mode key gets
+  one refusal text, but the check does different database work for different
+  reasons (a course refusal skips the later queries, and a lesson that exists
+  outside its course reads the workspace's module list where a missing lesson
+  does not). The course, module and
+  lesson titles of the owner view (`accessLabels`) and its `archivedCourses`
+  are read at read time for display only and never take part in a decision. See
+  [Product access](change-proposals.md#product-access).
+- **Proposal groups.** A propose-mode key may group proposals that depend on
+  each other; the owner approves or rejects the group as one unit. Only the
+  key that created a group joins, reads or withdraws it: the
+  `x-proposal-group` header is read once by the shared shop dispatch,
+  validated as an identifier, ignored for a direct-mode key, and the group is
+  looked up by workspace and key, so another key's or another workspace's
+  group answers `404` like an unknown id. A later item names what an earlier
+  item of its group creates only as `$proposal:<proposal id>` and only in the
+  id positions of its operation; such a reference resolves only to an earlier
+  item of the same group, key and workspace that creates that kind of
+  resource, never to a live id, and anything else is refused with `400`.
+  Submitting an item replays the group's earlier items and the new item in
+  one transaction that always rolls back and keeps only the new item's
+  effect, so it leaves nothing behind; an earlier item that no longer applies
+  answers `409` and stores nothing. Created ids appear in stored effects only
+  in their reference form, which names the creating item, so swapping
+  references between items changes the effect. The owner's approval names
+  the ordered item ids they were shown; any other list answers `409`, so an
+  item added after the owner looked is never applied, and the owner CLI
+  approves only with the digest of the item ids that `proposals group show`
+  printed, sending nothing when the group changed since. One transaction locks
+  the group and its items, applies each item with every check of a single
+  approval and commits only when every item matches; otherwise all live work
+  is rolled back and every item is recorded `stale` or `failed`. Targets are
+  locked in item order; two groups locking the same rows in opposite orders
+  end on the bounded lock wait or the database's deadlock detection and are
+  answered busy with nothing applied. A grouped item cannot be decided on its
+  own. A group holds at most 50 items and a key at most 20 open groups; with
+  the key's rate limit, one dry run per group at a time and the per-statement
+  time bounds of dry runs and approvals, that bounds the cost of the
+  replaying dry runs.
 - **Off switch.** The server variable `SHOP_MANAGEMENT_KEYS` set to `disabled`
   answers every request under `/api/m2m/shop` with `404` before any session,
   cookie or key is read, records only the switch state on the span, performs
@@ -457,7 +1036,17 @@ scopes on every shop key.
 - **Rollback.** Migration 0159 only adds the three shop tables and leaves
   `tenant_api_keys` untouched, and the previous release never reads the new
   tables, so a retreat to it needs no purge; the off switch and the purge stay
-  owner controls, not rollback steps.
+  owner controls, not rollback steps. A release that predates migration 0163
+  reads shop keys but not their mode, and refuses a propose-mode key with
+  `401`: the key's stored hash is taken in a separate propose-mode hash
+  domain, so the plain hash of the presented secret finds no row. Such a key
+  never gains live write access, direct-mode keys keep working, and pending
+  change proposals stay untouched until the roll forward; no purge is needed.
+  Migration 0164 widens the operation check to a shape check and is not
+  undone by a code rollback: a release with 0163 and only the ten catalogue
+  operations answers `500` on every proposal read that meets a sales-link or
+  settings proposal, and applies nothing; count those rows before such a
+  rollback (the query is in [change proposals](change-proposals.md#rolling-back)).
 - **Attribution.** Creation, revocation, purge and every keyed `POST`, `PUT`,
   `PATCH` or `DELETE` to a shop route that passed every check write a row to
   the dedicated `shop_management_key_events` table with the key id, never the
@@ -500,7 +1089,8 @@ scopes on every shop key.
   `core/server/authorize.ts` below every route: the Stripe configure and
   permission probe use-cases (the payment account, including the live slot;
   configuring creates the webhook signing secret and endpoint id), the ShipX
-  configure use-case (carrier credentials and sender), the storage configure
+  configure use-case (the credentials of both carrier connections and the
+  sender), the storage configure
   use-case (the object storage connection) and the generic secret write or
   delete of the invoicing credentials (`ifirma.invoiceApiKey`,
   `ifirma.username`, `ksef.token`, `ksef.contextNip`, `ksef.test.token`,
@@ -562,7 +1152,10 @@ and `PUBLIC_RATE_LIMIT_SIGNUPS_PER_EMAIL_PER_10_MINUTES` defaults to 3. The
 email bucket uses a SHA-256 digest scoped to the tenant; the IP comes only from
 the trusted connection/proxy policy. Development defaults are 1000 and 100.
 Environment overrides follow the existing rate-limit convention, including
-zero to disable a bucket. Rejections carry `Retry-After`.
+zero to disable a bucket. Rejections carry `Retry-After`. HTML form posts
+over the per-IP limit get a minimal 429 page from the rate-limit middleware;
+over the per-address limit, the submit handler reads the limiter result before
+submitting and answers with the form page and its rate-limit error.
 
 Browser JSON requests and preflights require an exact origin in the form's
 allow-list. No credentials or wildcard origins are enabled. Ordinary HTML
@@ -780,25 +1373,102 @@ checks recorded size before fetching, enforces the storage Content-Length
 ceiling before reading a body, and writes the registry before sending a file
 or signed redirect. Personalised files are private, `no-store` responses.
 Member erasure removes registry rows; see [copy identifiers](storage.md#copy-identifiers).
+A shop management key never reaches this path, which needs a member, and no
+shop route answers a signed link or the content of a product file.
+
+## Parcel locker lookup
+
+`GET /api/public/parcel-lockers/<code>` is the one public route that makes the
+server call a third party on an anonymous request. Its limits:
+
+- The outbound call goes to one fixed host,
+  `https://api-shipx-pl.easypack24.net/v1/points/`, for live and test mode; no
+  part of the URL comes from configuration or from the request except the code.
+- The code must match `^[A-Z0-9]{4,12}$` after trimming and upper-casing before
+  any call, and is URL-encoded anyway. The route reads only its `:code` segment;
+  a query string or extra path segments are never forwarded.
+- The call sends no credentials (the Points resource is public), follows no
+  redirects, times out after 3 seconds and is never retried. Any failure answers
+  `unavailable`; the checkout then stores the code as unverified instead of
+  blocking the sale.
+- The answer is parsed with zod and reduced to the code, a name, an address and
+  a usable verdict; nothing else from the carrier reaches the caller.
+- The route answers only in a workspace with an active parcel locker option (a
+  `not_found` error otherwise, with no carrier call), is same-origin only (no
+  open CORS), returns `Cache-Control: no-store` and is limited per client
+  address (`parcel-locker:ip`, 30 per minute) and per workspace
+  (`parcel-locker:tenant`, 600 per minute). The per-address bucket keys a
+  single address, also for IPv6. Known limit: a client holding an IPv6 /64 can
+  rotate addresses and get a fresh per-address bucket each time; the
+  per-workspace bucket and the public share below still cap it.
+- Every call to the carrier, from the public route and from checkout session
+  creation alike, first claims the platform-wide `parcel-locker:global` budget
+  (1,200 per minute) in a wrapper around
+  the adapter, so lookups from many addresses, workspaces and checkouts cannot
+  add up at the carrier from the platform's one egress address. A lookup
+  refused before the carrier would be asked (malformed code, no parcel locker
+  option, a per-address or per-workspace limit) does not use the budget. When
+  the budget is spent the lookup answers `unavailable` without asking the
+  carrier, so checkout stores the code as unverified.
+- The public route also claims a platform-wide `parcel-locker:public` share
+  (600 per minute) right before the carrier
+  call, after every local refusal, so anonymous lookups can use at most half of
+  the global budget and checkout session creation always keeps the other half.
+  When the share is spent the route answers `unavailable` without asking the
+  carrier. Checkout never claims this share.
+- These four figures hold on every deployment that asks the real carrier
+  (`PAYMENT_PROVIDER=stripe`), whatever its `APP_ENV`, so a staging that runs
+  Stripe test mode cannot send InPost more than production does. Only a
+  deployment with the fake directory (`PAYMENT_PROVIDER=fake`) uses the
+  development values (3,000 per address, 60,000 per workspace, 120,000 global,
+  60,000 public), and none of them reaches the carrier.
+- A claim on either budget that throws (a lock or statement timeout on the
+  shared row) counts as a spent budget (`lookupBudgetSpentOnError` in
+  `apps/server/src/parcel-locker-budget.ts`): the carrier is not asked, the
+  error goes to the request span and the server log, and the lookup answers
+  `unavailable`, so checkout stores the code as unverified instead of answering
+  500. The claim itself has no time bound of its own; it waits as long as any
+  other database statement. The per-address and per-workspace limits and the
+  checkout write limits are not wrapped: a throw there still fails the request.
+
+Checkout session creation asks the carrier through the same adapter, also
+within the existing checkout write limits. See [the shop guide](shop.md#parcel-locker-lookup-at-the-carrier).
 
 ## InPost ShipX credentials
 
-The ShipX organization id and API token are encrypted tenant secrets
-(`shipx.organizationId`, `shipx.token`), written only through the owner-only
+Each workspace keeps two ShipX connections, `production` for live orders and
+`sandbox` for test-mode orders. Their organization ids and API tokens are
+encrypted tenant secrets (`shipx.production.organizationId`,
+`shipx.production.token`, `shipx.sandbox.organizationId`,
+`shipx.sandbox.token`), written only through the owner-only
 session route `POST /api/integrations/shipx/configure` (or the owner-only
 generic tenant-secret route) and through the keyed
 `POST /api/m2m/shop/integrations/shipx/configure` with a
 [shop management key](#shop-management-keys) holding
 `shop:integrations:write`. A shop management key may write them only through
 the ShipX configure use-case, never through the generic tenant-secret write;
-the keyed generic secret route refuses both names. They are returned only as
+the keyed generic secret route refuses all four names, which stay off the
+shop-key secret allow-list, and the configure route writes no other secret
+name. Saving or clearing one connection never touches the other's rows. They
+are returned only as
 masked previews. They are not part of tenant
 settings, the public offer or the public payment configuration. The server
-decrypts them only for a ShipX call; the readiness check on the order page asks
-the secret repository whether both secrets exist without decrypting them. Each
+decrypts them only for a ShipX call, and only the connection of the order's
+mode: a test-mode order never resolves the production credentials or the
+production URL, and a live order never the sandbox ones. The readiness check on
+the order page asks the secret repository whether both secrets of that
+connection exist without decrypting them. There is no data migration: the
+legacy single-connection rows (`shipx.organizationId`, `shipx.token`) keep
+serving only the connection that the workspace's stored environment names, for
+each value that connection has no row of; a connection row that cannot be
+decrypted never falls back to them, and an order of the other mode never reads
+them. Removing the credentials of that connection deletes the legacy rows as
+well (see
+[Upgrade from the single connection](shop.md#upgrade-from-the-single-connection)). None of these ShipX secrets is inherited from an organization: an organization may store ShipX credentials, but a workspace always reads its own, so one connection never combines an organization value with a workspace value. Each
 `order_shipments` row keeps a plain copy of the organization id it was created
 with (an identifier that also appears in every ShipX URL), so later calls for
-that shipment can refuse to run against another organization; the shipment
+that shipment can refuse to run against another organization or another
+connection than the order's mode; the shipment
 view returned to staff omits it, and the token is never copied. Error envelopes carry
 only the ShipX error key, a description cut to 300 characters with control
 characters removed and the field keys of the validation details, never the raw
@@ -843,9 +1513,9 @@ Labels are proxied: `POST /api/orders/<orderId>/shipx/label` returns the PDF wit
 ShipX origin is added to any content security policy and the browser never
 contacts ShipX. Deployments with `PAYMENT_PROVIDER=fake` use the in-process
 fake client for every order and never call InPost; with `PAYMENT_PROVIDER=stripe`
-the workspace's ShipX environment decides: the sandbox serves test-mode orders
-only and refuses paid orders, production serves paid orders and leaves test-mode
-orders to the fake client. See [Which ShipX client answers](shop.md#which-shipx-client-answers).
+the real client serves every order, against the sandbox for test-mode orders and
+against production for paid orders, and a missing connection refuses the
+order. See [Which ShipX client answers](shop.md#which-shipx-client-answers).
 
 ## Meta conversions credentials
 

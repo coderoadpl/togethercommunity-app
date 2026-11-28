@@ -1,7 +1,9 @@
 import {
   CART_LINES_PARAM,
+  CHECKOUT_RETURN_PARAM,
   HOSTED_CART_PATH,
   SALES_LINK_VARIANT_PARAM,
+  SINGLE_CHECKOUT_LINE_QUANTITY,
   formatCartLinesParam,
   formatSalesLinkVariantParam,
   attributionSchema,
@@ -38,16 +40,18 @@ import type {
   ProductPriceRepository,
   ProductPriceHistoryRepository,
   ProductRepository,
+  SalesLinkRepository,
   SecretCrypto,
+  StripeTermsCollection,
   TenantSecretRepository,
   TenantRepository,
 } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
-import type { SalesLinkRepository } from '../sales-link-ports.js';
+import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
-import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
-import { buildCheckoutLines, captureCheckoutSelection } from './checkout-lines.js';
+import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
+import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
 import { cleanUpFailedCheckout, ensureProductsInStock, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold, type CheckoutStockDeps } from './stock.js';
 
 export interface CheckoutDeps {
@@ -68,9 +72,12 @@ export interface CheckoutDeps {
   clock?: Clock;
   stock?: StockRepository;
   logger?: CheckoutStockDeps['logger'];
+  pickupPoints?: PickupPointDirectory;
 }
 
 export type { CheckoutSelection } from './checkout-selection.js';
+
+const TERMS_REQUIRED_MESSAGE = 'Accepting the terms and privacy policy is required';
 
 export const getPaymentConfig = async (
   tenantId: string,
@@ -139,7 +146,7 @@ const selectCheckoutProducts = async (
     if (!resolvedPrices.ok) return resolvedPrices;
     const product = products[0];
     if (product === undefined) return err(notFound('Sales link not found'));
-    const inStock = await ensureProductsInStock(tenantId, products.map((item) => ({ product: item, quantity: 1 })), deps);
+    const inStock = await ensureProductsInStock(tenantId, products.map((item) => ({ product: item, quantity: SINGLE_CHECKOUT_LINE_QUANTITY })), deps);
     if (!inStock.ok) return inStock;
     return ok({ product, price: null, products, productPrices: resolvedPrices.value, salesLinkId: link.id, salesLinkSlug: link.slug, variantSelections: selections.filter((selection) => selection.productId !== selection.variantProductId) });
   }
@@ -162,7 +169,7 @@ const selectCheckoutProducts = async (
   if (product.type === 'membership' && price?.kind !== 'recurring') {
     return err(validation('Membership products require a recurring price'));
   }
-  const inStock = await ensureProductsInStock(tenantId, [{ product, quantity: 1 }], deps);
+  const inStock = await ensureProductsInStock(tenantId, [{ product, quantity: SINGLE_CHECKOUT_LINE_QUANTITY }], deps);
   if (!inStock.ok) return inStock;
 
   return ok({ product, price });
@@ -170,15 +177,17 @@ const selectCheckoutProducts = async (
 
 export const validateCheckoutSelection = async (
   tenantId: string,
-  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl'>,
-  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants'>,
+  input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations'>,
+  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints'>,
   options: { shipping: 'resolve' | 'ignore' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const returns = await resolveCheckoutReturnAddresses(tenantId, input, deps);
   if (!returns.ok) return returns;
   const selection = await selectCheckoutProducts(tenantId, input, deps);
   if (!selection.ok) return selection;
-  const withReturns = { ...selection.value, ...returns.value };
+  const personalized = withCheckoutPersonalizations(selection.value, input.personalizations, deps.clock);
+  if (!personalized.ok) return personalized;
+  const withReturns = { ...personalized.value, ...returns.value };
   return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps);
 };
 
@@ -209,6 +218,7 @@ export const startCheckoutSession = async (
   deps: CheckoutDeps,
   checkoutConsentCaptureId?: string,
   testSession?: { mode: 'test'; memberId: string },
+  stripeTerms?: StripeTermsCollection,
 ): Promise<Result<{
   url: string;
   coupon?: CouponCheckoutBreakdown;
@@ -240,6 +250,8 @@ export const startCheckoutSession = async (
   const checkoutQuery = selection.salesLinkId === undefined ? '' : `&salesLinkId=${encodeURIComponent(selection.salesLinkId)}`;
   const campaignQuery = attributionToSearchParams(fields).toString();
   const variantQuery = new URLSearchParams((selection.variantSelections ?? []).map((item) => [SALES_LINK_VARIANT_PARAM, formatSalesLinkVariantParam(item)])).toString();
+  const returnQuery = selection.returnUrl === undefined || selection.salesLinkId !== undefined
+    ? '' : `&${CHECKOUT_RETURN_PARAM}=${encodeURIComponent(selection.returnUrl)}`;
   const purchaseKind = price?.kind === 'recurring' ? 'subscription' : 'one_time';
   const reserveStock = () => mode === 'test' ? Promise.resolve(ok(null)) : reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.products ?? [product], lines }, deps);
   let applied:
@@ -266,11 +278,13 @@ export const startCheckoutSession = async (
       amountCents: totalCents, currency,
     }, selection, deps);
     if (!validated.ok) return validated;
-    if (input.email === undefined) return err(validation('An email is required to use a coupon'));
-    const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email }, selection, deps);
+    const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
+    if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
+    if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
+    const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
     if (!capturedCoupon.ok) return capturedCoupon;
     const checkoutSessionId = capturedCoupon.value;
-    if (validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring') {
+    if (freeCoupon) {
       if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
       const freeHold = await reserveStock();
       if (!freeHold.ok) return freeHold;
@@ -293,6 +307,7 @@ export const startCheckoutSession = async (
   if (totalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring') {
     if (shipping !== undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
     if (input.email === undefined) return err(validation('An email is required for free checkout'));
+    if (stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
     const freeHold = await reserveStock();
     if (!freeHold.ok) return freeHold;
     return ok({ url: `${checkoutPath}?status=success&purchase_kind=${purchaseKind}`, free: true, ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }) });
@@ -301,6 +316,9 @@ export const startCheckoutSession = async (
     const configured = await getPaymentConfig(tenant.id, deps, mode);
     if (!configured.ok) return configured;
     if (!configured.value.stripeConfigured) return err(validation('Stripe is not configured for this tenant'));
+  }
+  if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
+    return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
   const tenantSettings = await deps.tenants?.findSettings(tenant.id);
   const checkoutBranding = tenantSettings == null ? undefined : resolveCheckoutBranding(tenantSettings, tenantBaseUrl);
@@ -316,7 +334,7 @@ export const startCheckoutSession = async (
     productName: product.title,
     ...(selection.salesLinkId === undefined ? {} : { salesLinkId: selection.salesLinkId }),
     ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }),
-    ...(selection.products === undefined ? {} : { lines: productLines(lines) }),
+    ...(selection.products === undefined ? {} : { lines: paymentLines(productLines(lines)) }),
     ...(shipping === undefined ? {} : {
       shipping: {
         allowedCountries: shipping.allowedCountries,
@@ -332,7 +350,7 @@ export const startCheckoutSession = async (
     priceCents: totalCents,
     currency,
     successUrl: `${checkoutPath}?status=success${mode === 'test' ? '&test_purchase=1' : ''}&purchase_kind=${purchaseKind}${checkoutQuery}&session_id={CHECKOUT_SESSION_ID}`,
-    cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}`,
+    cancelUrl: selection.cancelUrl ?? `${checkoutPath}?status=cancelled${cartQuery}${selection.salesLinkId !== undefined ? '&checkout=together' : ''}${checkoutQuery}${couponQuery}${campaignQuery === '' ? '' : `&${campaignQuery}`}${variantQuery === '' ? '' : `&${variantQuery}`}${returnQuery}`,
     ...(input.email === undefined ? {} : { customerEmail: input.email }),
     ...(input.language === undefined ? {} : { language: input.language }),
     ...(price === null ? {} : { priceId: price.id }),
@@ -340,6 +358,7 @@ export const startCheckoutSession = async (
       ? { recurringInterval: price.interval }
       : {}),
     ...(checkoutConsentCaptureId === undefined ? {} : { checkoutConsentCaptureId }),
+    ...(stripeTerms === undefined ? {} : { stripeTerms }),
     ...(applied === undefined
       ? {}
       : {

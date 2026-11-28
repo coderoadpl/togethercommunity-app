@@ -1,14 +1,13 @@
 import { z } from 'zod';
 
-import { shopSettingsPatchSchema, shopSettingsSchema, type ShopManagementScope } from '#core/domain/index.js';
+import { shopSettingsSchema, strictInput, strictShopSettingsPatchInputSchema, type ShopManagementScope } from '#core/domain/index.js';
 
 import {
-  imageAssetCompleteOutputSchema,
   imageAssetCompleteRequestSchema,
-  imageAssetUploadOutputSchema,
   imageAssetUploadRequestSchema,
+  shopImageAssetCompleteOutputSchema,
+  shopImageAssetUploadOutputSchema,
 } from './routes.js';
-import { strictInput } from './strict-input.js';
 
 const READ = 'shop:settings:read' satisfies ShopManagementScope;
 const WRITE = 'shop:settings:write' satisfies ShopManagementScope;
@@ -24,7 +23,7 @@ const shopSettingsOutputSchema = z.object({ settings: shopSettingsSchema });
 
 export const shopSettingsContracts = {
   getSettings: { output: shopSettingsOutputSchema },
-  updateSettings: { input: strictInput(shopSettingsPatchSchema), output: shopSettingsOutputSchema },
-  brandingAssetUpload: { input: strictInput(imageAssetUploadRequestSchema), output: imageAssetUploadOutputSchema },
-  brandingAssetComplete: { input: strictInput(imageAssetCompleteRequestSchema), output: imageAssetCompleteOutputSchema },
+  updateSettings: { input: strictShopSettingsPatchInputSchema, output: shopSettingsOutputSchema },
+  brandingAssetUpload: { input: strictInput(imageAssetUploadRequestSchema), output: shopImageAssetUploadOutputSchema },
+  brandingAssetComplete: { input: strictInput(imageAssetCompleteRequestSchema), output: shopImageAssetCompleteOutputSchema },
 } as const;

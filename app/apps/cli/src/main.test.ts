@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -6,8 +6,8 @@ import type * as ClientModule from '#core/client/index.js';
 import { REDACTED_OPERATOR_SECRET, REDACTED_SECRET_FINGERPRINT_READ_SECRET } from '#core/client/index.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { SECRET_FINGERPRINT_READ_SECRET_HEADER } from '#core/contract/index.js';
-import { appError, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, type AppError, type Result } from '#core/domain/index.js';
+import { EXIT_CODE_BY_ERROR_CODE, SECRET_FINGERPRINT_READ_SECRET_HEADER } from '#core/contract/index.js';
+import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
 
 import pkg from '../../../package.json' with { type: 'json' };
 
@@ -33,7 +33,14 @@ interface Hoisted {
   verifyOrder: ReturnType<typeof vi.fn>;
   issueOrderLine: ReturnType<typeof vi.fn>;
   shipOrder: ReturnType<typeof vi.fn>;
+  orderRefundPreview: ReturnType<typeof vi.fn>;
+  createOrderRefund: ReturnType<typeof vi.fn>;
+  shipOrderAnyway: ReturnType<typeof vi.fn>;
+  correctOrderPersonalization: ReturnType<typeof vi.fn>;
+  getOrder: ReturnType<typeof vi.fn>;
+  correctOrderDelivery: ReturnType<typeof vi.fn>;
   ordersPackingList: ReturnType<typeof vi.fn>;
+  listPaymentEventRejections: ReturnType<typeof vi.fn>;
   shipxShipment: ReturnType<typeof vi.fn>;
   shipxRefresh: ReturnType<typeof vi.fn>;
   shipxCreate: ReturnType<typeof vi.fn>;
@@ -52,6 +59,14 @@ interface Hoisted {
   revokeShopManagementKey: ReturnType<typeof vi.fn>;
   purgeShopManagementKeys: ReturnType<typeof vi.fn>;
   listShopManagementKeyEvents: ReturnType<typeof vi.fn>;
+  listChangeProposals: ReturnType<typeof vi.fn>;
+  getChangeProposal: ReturnType<typeof vi.fn>;
+  getChangeProposalFileLink: ReturnType<typeof vi.fn>;
+  rejectChangeProposal: ReturnType<typeof vi.fn>;
+  approveChangeProposal: ReturnType<typeof vi.fn>;
+  getChangeProposalGroup: ReturnType<typeof vi.fn>;
+  approveChangeProposalGroup: ReturnType<typeof vi.fn>;
+  rejectChangeProposalGroup: ReturnType<typeof vi.fn>;
   listSurveys: ReturnType<typeof vi.fn>;
   createSurvey: ReturnType<typeof vi.fn>;
   deleteSurvey: ReturnType<typeof vi.fn>;
@@ -63,12 +78,14 @@ interface Hoisted {
   saved: CliConfig[];
   createProduct: ReturnType<typeof vi.fn>;
   updateProduct: ReturnType<typeof vi.fn>;
+  uploadProductImage: ReturnType<typeof vi.fn>;
   archiveCourse: ReturnType<typeof vi.fn>;
   restoreCourse: ReturnType<typeof vi.fn>;
   restoreContentVersion: ReturnType<typeof vi.fn>;
   deleteProductDraft: ReturnType<typeof vi.fn>;
   listProducts: ReturnType<typeof vi.fn>;
   getProductStock: ReturnType<typeof vi.fn>;
+  publicOffer: ReturnType<typeof vi.fn>;
   enableProductStock: ReturnType<typeof vi.fn>;
   adjustProductStock: ReturnType<typeof vi.fn>;
   setProductStockThreshold: ReturnType<typeof vi.fn>;
@@ -92,6 +109,17 @@ interface Hoisted {
   listTenantTeam: ReturnType<typeof vi.fn>;
   addTenantAdmin: ReturnType<typeof vi.fn>;
   removeTenantAdmin: ReturnType<typeof vi.fn>;
+  listOrganizations: ReturnType<typeof vi.fn>;
+  addOrganizationMember: ReturnType<typeof vi.fn>;
+  setOrganizationMemberRole: ReturnType<typeof vi.fn>;
+  removeOrganizationMember: ReturnType<typeof vi.fn>;
+  updateOrganization: ReturnType<typeof vi.fn>;
+  listOrganizationSecrets: ReturnType<typeof vi.fn>;
+  setOrganizationSecret: ReturnType<typeof vi.fn>;
+  deleteOrganizationSecret: ReturnType<typeof vi.fn>;
+  listOrganizationWorkspaces: ReturnType<typeof vi.fn>;
+  getWorkspaceConfigSources: ReturnType<typeof vi.fn>;
+  unlinkTenantFromOrganization: ReturnType<typeof vi.fn>;
   getTenantSettings: ReturnType<typeof vi.fn>;
   updateTenantSettings: ReturnType<typeof vi.fn>;
   getTenantRouting: ReturnType<typeof vi.fn>;
@@ -120,7 +148,14 @@ const h = vi.hoisted(
     verifyOrder: vi.fn(),
     issueOrderLine: vi.fn(),
     shipOrder: vi.fn(),
+    orderRefundPreview: vi.fn(),
+    createOrderRefund: vi.fn(),
+    shipOrderAnyway: vi.fn(),
+    correctOrderPersonalization: vi.fn(),
+    getOrder: vi.fn(),
+    correctOrderDelivery: vi.fn(),
     ordersPackingList: vi.fn(),
+    listPaymentEventRejections: vi.fn(),
     shipxShipment: vi.fn(),
     shipxRefresh: vi.fn(),
     shipxCreate: vi.fn(),
@@ -139,6 +174,14 @@ const h = vi.hoisted(
     revokeShopManagementKey: vi.fn(),
     purgeShopManagementKeys: vi.fn(),
     listShopManagementKeyEvents: vi.fn(),
+    listChangeProposals: vi.fn(),
+    getChangeProposal: vi.fn(),
+    getChangeProposalFileLink: vi.fn(),
+    rejectChangeProposal: vi.fn(),
+    approveChangeProposal: vi.fn(),
+    getChangeProposalGroup: vi.fn(),
+    approveChangeProposalGroup: vi.fn(),
+    rejectChangeProposalGroup: vi.fn(),
     listSurveys: vi.fn(),
     createSurvey: vi.fn(),
     deleteSurvey: vi.fn(),
@@ -156,6 +199,7 @@ const h = vi.hoisted(
     loadError: null,
     saved: [],
     createProduct: vi.fn(),
+    uploadProductImage: vi.fn(),
     updateProduct: vi.fn(),
     archiveCourse: vi.fn(),
     restoreCourse: vi.fn(),
@@ -163,6 +207,7 @@ const h = vi.hoisted(
     deleteProductDraft: vi.fn(),
     listProducts: vi.fn(),
     getProductStock: vi.fn(),
+    publicOffer: vi.fn(),
     enableProductStock: vi.fn(),
     adjustProductStock: vi.fn(),
     setProductStockThreshold: vi.fn(),
@@ -186,6 +231,17 @@ const h = vi.hoisted(
     listTenantTeam: vi.fn(),
     addTenantAdmin: vi.fn(),
     removeTenantAdmin: vi.fn(),
+    listOrganizations: vi.fn(),
+    addOrganizationMember: vi.fn(),
+    setOrganizationMemberRole: vi.fn(),
+    removeOrganizationMember: vi.fn(),
+    updateOrganization: vi.fn(),
+    listOrganizationSecrets: vi.fn(),
+    setOrganizationSecret: vi.fn(),
+    deleteOrganizationSecret: vi.fn(),
+    listOrganizationWorkspaces: vi.fn(),
+    getWorkspaceConfigSources: vi.fn(),
+    unlinkTenantFromOrganization: vi.fn(),
     getTenantSettings: vi.fn(),
     updateTenantSettings: vi.fn(),
     getTenantRouting: vi.fn(),
@@ -255,7 +311,14 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     verifyOrder: h.verifyOrder,
     issueOrderLine: h.issueOrderLine,
     shipOrder: h.shipOrder,
+    orderRefundPreview: h.orderRefundPreview,
+    createOrderRefund: h.createOrderRefund,
+    shipOrderAnyway: h.shipOrderAnyway,
+    correctOrderPersonalization: h.correctOrderPersonalization,
+    getOrder: h.getOrder,
+    correctOrderDelivery: h.correctOrderDelivery,
     ordersPackingList: h.ordersPackingList,
+    listPaymentEventRejections: h.listPaymentEventRejections,
     shipxShipment: h.shipxShipment,
     shipxRefresh: h.shipxRefresh,
     shipxCreate: h.shipxCreate,
@@ -274,6 +337,14 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     revokeShopManagementKey: h.revokeShopManagementKey,
     purgeShopManagementKeys: h.purgeShopManagementKeys,
     listShopManagementKeyEvents: h.listShopManagementKeyEvents,
+    listChangeProposals: h.listChangeProposals,
+    getChangeProposal: h.getChangeProposal,
+    getChangeProposalFileLink: h.getChangeProposalFileLink,
+    rejectChangeProposal: h.rejectChangeProposal,
+    approveChangeProposal: h.approveChangeProposal,
+    getChangeProposalGroup: h.getChangeProposalGroup,
+    approveChangeProposalGroup: h.approveChangeProposalGroup,
+    rejectChangeProposalGroup: h.rejectChangeProposalGroup,
     listSurveys: h.listSurveys,
     createSurvey: h.createSurvey,
     deleteSurvey: h.deleteSurvey,
@@ -281,6 +352,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     getMarketingSignupForm: h.getMarketingSignupForm,
     createMarketingSignupForm: h.createMarketingSignupForm,
     createProduct: h.createProduct,
+    uploadProductImage: h.uploadProductImage,
     updateProduct: h.updateProduct,
     archiveCourse: h.archiveCourse,
     restoreCourse: h.restoreCourse,
@@ -288,6 +360,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     deleteProductDraft: h.deleteProductDraft,
     listProducts: h.listProducts,
     getProductStock: h.getProductStock,
+    publicOffer: h.publicOffer,
     enableProductStock: h.enableProductStock,
     adjustProductStock: h.adjustProductStock,
     setProductStockThreshold: h.setProductStockThreshold,
@@ -298,6 +371,17 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     listTenantTeam: h.listTenantTeam,
     addTenantAdmin: h.addTenantAdmin,
     removeTenantAdmin: h.removeTenantAdmin,
+    listOrganizations: h.listOrganizations,
+    addOrganizationMember: h.addOrganizationMember,
+    setOrganizationMemberRole: h.setOrganizationMemberRole,
+    removeOrganizationMember: h.removeOrganizationMember,
+    updateOrganization: h.updateOrganization,
+    listOrganizationSecrets: h.listOrganizationSecrets,
+    setOrganizationSecret: h.setOrganizationSecret,
+    deleteOrganizationSecret: h.deleteOrganizationSecret,
+    listOrganizationWorkspaces: h.listOrganizationWorkspaces,
+    getWorkspaceConfigSources: h.getWorkspaceConfigSources,
+    unlinkTenantFromOrganization: h.unlinkTenantFromOrganization,
     getTenantSettings: h.getTenantSettings,
     updateTenantSettings: h.updateTenantSettings,
     health: h.health,
@@ -342,6 +426,10 @@ const redirectFixture = {
   createdAt: '1998-08-14T10:00:00.000Z',
 };
 
+const shipxOrderView: ShipxOrderView = {
+  available: true, reason: null, environment: 'sandbox', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null,
+};
+
 const originalArgv = process.argv;
 let logSpy: MockInstance<typeof console.log>;
 let errorSpy: MockInstance<typeof console.error>;
@@ -380,14 +468,31 @@ beforeEach(() => {
   h.verifyOrder.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', status: 'paid' } }));
   h.issueOrderLine.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', lines: [{ productId: 'physical', issuedCount: 1 }] } }));
   h.shipOrder.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'shipped', shipment: { carrier: 'inpost', trackingNumber: 'ABCD1234' } } }));
+  h.orderRefundPreview.mockReset().mockResolvedValue(ok({
+    orderId: 'order-number', refundable: true, blockedReason: null, paidCents: 4099, refundedCents: 0, remainderCents: 4099, currency: 'PLN',
+    mode: 'live', remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: false, returnableStock: [], onPackingList: true, hasShipment: false, hasInvoice: false, cancelsSubscription: false,
+    fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
+    waitingRefundId: null,
+  }));
+  h.createOrderRefund.mockReset().mockResolvedValue(ok({ created: true, refund: { id: 'refund-1', kind: 'amount', status: 'pending', amountCents: 1250, currency: 'PLN', restocked: false, removedFromPackingList: false } }));
+  h.shipOrderAnyway.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack' } }));
+  h.getOrder.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', shipping: { phone: null, pickupPoint: { code: 'ABC02M' }, address: { name: 'Original Buyer', line1: 'Street 1', line2: 'Apartment 2', postalCode: '00-001', city: 'City' } } } }));
+  h.correctOrderDelivery.mockReset().mockResolvedValue(ok({ order: { id: 'order-number' } }));
+  h.correctOrderPersonalization.mockReset().mockResolvedValue(ok({ order: { id: 'order-number' } }));
+  h.listPaymentEventRejections.mockReset().mockResolvedValue(ok({ rejections: [] }));
   h.ordersPackingList.mockReset().mockResolvedValue(ok({ filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number,paid_at' }));
-  h.shipxShipment.mockReset().mockResolvedValue(ok({ available: true, reason: null, service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null }));
-  h.shipxRefresh.mockReset().mockResolvedValue(ok({ available: true, reason: null, service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null }));
-  h.shipxCreate.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'shipped' }, shipment: { shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311' } }));
+  h.shipxShipment.mockReset().mockResolvedValue(ok(shipxOrderView));
+  h.shipxRefresh.mockReset().mockResolvedValue(ok(shipxOrderView));
+  h.shipxCreate.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack', label: { carrier: 'inpost', trackingNumber: '520000011395200025754311' } }, shipment: { shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311' } }));
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
   h.shipxLabel.mockReset().mockResolvedValue(ok({ filename: 'inpost-520000011395200025754311.pdf', contentType: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4') }));
-  h.shipxSettings.mockReset().mockResolvedValue(ok({ environment: 'sandbox', sender: null, organizationId: null, token: null, configured: false }));
-  h.shipxConfigure.mockReset().mockResolvedValue(ok({ environment: 'production', sender: null, organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' }, token: { maskedPreview: '••••5678', updatedAt: '2026-11-08T10:00:00.000Z' }, configured: false }));
+  const unconnected = { organizationId: null, token: null, configured: false };
+  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, sandbox: unconnected, production: unconnected }));
+  h.shipxConfigure.mockReset().mockResolvedValue(ok({
+    sender: null,
+    sandbox: unconnected,
+    production: { organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' }, token: { maskedPreview: '••••5678', updatedAt: '2026-11-08T10:00:00.000Z' }, configured: true },
+  }));
   h.listSurveys.mockReset().mockResolvedValue(ok({ surveys: [] }));
   h.createSurvey.mockReset();
   h.deleteSurvey.mockReset().mockResolvedValue(ok({ deleted: true }));
@@ -396,6 +501,7 @@ beforeEach(() => {
   h.createMarketingSignupForm.mockReset().mockResolvedValue(ok({ form: { id: 'form-newsletter' } }));
   h.createProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
   h.updateProduct.mockReset().mockResolvedValue(ok({ product: { id: 'product-1', title: 'Course' } }));
+  h.uploadProductImage.mockReset().mockResolvedValue(ok({ url: '/api/public/assets/product-image/1.png' }));
   h.archiveCourse.mockReset().mockResolvedValue(ok({ course: { id: 'course-1', name: 'Course' } }));
   h.restoreCourse.mockReset().mockResolvedValue(ok({ course: { id: 'course-1', name: 'Course' } }));
   h.restoreContentVersion.mockReset().mockResolvedValue(ok({ restored: { entityKind: 'course', entityId: 'course-1', restoredFromOrdinal: 2 } }));
@@ -526,6 +632,10 @@ describe('terms acceptance flag', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it.each(['checkout', 'simulate-purchase'])('passes the delivery phone through %s', async (command) => {
+    await run('--json', command, ...(command === 'checkout' ? ['session'] : []), '--product', 'product-1', '--email', 'buyer@example.test', '--shipping-rate', 'locker', '--pickup-point', 'ABC01M', '--shipping-phone', '+48 500 000 000');
+    expect(command === 'checkout' ? h.createCheckoutSession : h.simulatePurchase).toHaveBeenCalledWith(expect.objectContaining({ shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost', code: 'ABC01M' } } }));
+  });
   it('simulates a purchase with termsAccepted only when --accept-terms is given', async () => {
     await run('--json', 'simulate-purchase', '--product', 'product-1', '--email', 'buyer@example.test');
     expect(h.simulatePurchase).toHaveBeenCalledExactlyOnceWith({ productId: 'product-1', email: 'buyer@example.test' });
@@ -1346,6 +1456,24 @@ describe('lesson preview commands', () => {
   });
 });
 
+describe('tenant organization unlink', () => {
+  it('unlinks the active tenant', async () => {
+    h.unlinkTenantFromOrganization.mockReset().mockResolvedValue(ok({
+      workspace: { id: 'tenant-acme', slug: 'acme', name: 'Acme', status: 'active' }, changed: true,
+    }));
+    await run('tenant', 'organization', 'unlink');
+    expect(h.unlinkTenantFromOrganization).toHaveBeenCalledExactlyOnceWith();
+    expect(logSpy).toHaveBeenCalledWith('unlinked: Acme (acme)');
+  });
+
+  it('reports a refusal with the forbidden exit code', async () => {
+    h.unlinkTenantFromOrganization.mockReset().mockResolvedValue(err(appError('forbidden', 'Direct owner required')));
+    await run('--json', 'tenant', 'organization', 'unlink');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(process.exitCode).toBe(4);
+  });
+});
+
 describe('tenant accent settings', () => {
   it('returns the forbidden exit code when a member reads staff settings', async () => {
     h.getTenantSettings.mockResolvedValue(err(appError('forbidden', 'Staff role is required')));
@@ -1486,11 +1614,11 @@ describe('activity report CLI parsing', () => {
   });
   it('lists and revokes shop management keys through the shop-management group', async () => {
     h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
-      id: 'shop-key', tenantId: 'acme', name: 'Shop', scopes: ['shop:catalog:read'], issuedByUserId: 'owner-1',
+      id: 'shop-key', tenantId: 'acme', name: 'Shop', scopes: ['shop:catalog:read'], mode: 'direct', issuedByUserId: 'owner-1',
       createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-08T00:00:00.000Z', revokedAt: null,
     }] }));
     await run('api-key', 'shop-management', 'list');
-    expect(logSpy).toHaveBeenCalledWith('Shop\tactive\texpires 1998-08-08T00:00:00.000Z\tshop:catalog:read\t(shop-key)');
+    expect(logSpy).toHaveBeenCalledWith('Shop\tactive\texpires 1998-08-08T00:00:00.000Z\tshop:catalog:read\t(shop-key)\tdirect');
     h.revokeShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'shop-key', name: 'Shop' } }));
     await run('--json', 'api-key', 'shop-management', 'revoke', 'shop-key');
     expect(h.revokeShopManagementKey).toHaveBeenCalledWith({ id: 'shop-key' });
@@ -1525,6 +1653,25 @@ describe('activity report CLI parsing', () => {
     await run('--json', 'api-key', 'shop-management', 'events');
     expect(h.listShopManagementKeyEvents).toHaveBeenCalledWith({});
     expect(soleJson()).toEqual({ ok: true, data: { events: [], nextCursor: null } });
+  });
+  it('creates a propose-mode shop management key with --mode propose and refuses an unknown mode', async () => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Agent', mode: 'propose' }, secret: 'shop-secret' }));
+    await run('api-key', 'shop-management', 'create', 'Agent', '--scope', 'shop:catalog:read', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose');
+    expect(h.createShopManagementKey).toHaveBeenCalledWith({
+      name: 'Agent', scopes: ['shop:catalog:read', 'shop:catalog:write'], expiresAt: '1998-08-08T00:00:00.000Z', mode: 'propose',
+    });
+    expect(logSpy).toHaveBeenCalledWith('created propose-mode shop management key Agent (key)\nsecret (shown once): shop-secret');
+    h.createShopManagementKey.mockReset();
+    logSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Agent', '--scope', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'draft');
+    expect(h.createShopManagementKey).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+  it('keeps the direct-mode create confirmation line unchanged', async () => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct' }, secret: 'shop-secret' }));
+    await run('api-key', 'shop-management', 'create', 'Backend', '--scope', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(h.createShopManagementKey).toHaveBeenCalledWith({ name: 'Backend', scopes: ['shop:catalog:write'], expiresAt: '1998-08-08T00:00:00.000Z' });
+    expect(logSpy).toHaveBeenCalledWith('created shop management key Backend (key)\nsecret (shown once): shop-secret');
   });
   it('keeps the legacy api-key create free of shop options', async () => {
     h.createApiKey.mockReset();
@@ -1859,6 +2006,45 @@ describe('order verification commands', () => {
   });
 });
 
+describe('orders rejected-payments command', () => {
+  const rejection = {
+    tenantId: 'workspace', eventId: 'evt_1', eventType: 'checkout.session.completed', checkoutSessionId: 'cs_1',
+    reasonCode: 'validation', reasonMessage: 'Checkout snapshot not found', firstSeenAt: '2026-11-20T10:00:00.000Z',
+    lastSeenAt: '2026-11-20T12:00:00.000Z', attempts: 3, resolvedAt: null,
+  };
+
+  it('emits the unresolved records in one JSON envelope', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [rejection] }));
+    await run('--json', 'orders', 'rejected-payments');
+    expect(h.listPaymentEventRejections).toHaveBeenCalledExactlyOnceWith({});
+    expect(soleJson()).toEqual({ ok: true, data: { rejections: [rejection] } });
+  });
+
+  it('prints one line per record with its reason, sightings and ids', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(ok({ rejections: [rejection] }));
+    await run('orders', 'rejected-payments', '--limit', '5');
+    expect(h.listPaymentEventRejections).toHaveBeenCalledExactlyOnceWith({ limit: 5 });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('2026-11-20T10:00:00.000Z\t2026-11-20T12:00:00.000Z\t3 attempts\tvalidation: Checkout snapshot not found\tevt_1\tcs_1');
+  });
+
+  it('says so when every payment was recorded', async () => {
+    await run('orders', 'rejected-payments');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no payments that could not be recorded');
+  });
+
+  it('rejects a limit that is not a positive integer before calling the API', async () => {
+    await run('--json', 'orders', 'rejected-payments', '--limit', '0');
+    expect(h.listPaymentEventRejections).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('preserves the forbidden exit code for a member', async () => {
+    h.listPaymentEventRejections.mockResolvedValue(err(appError('forbidden', 'order:reconcile is not permitted')));
+    await run('--json', 'orders', 'rejected-payments');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(process.exitCode).toBe(4);
+  });
+});
 
 describe('consumer sales CLI parity', () => {
   it('emits one summary envelope and forwards the calendar range', async () => {
@@ -1902,6 +2088,18 @@ it.each(['live', 'test'] as const)('emits the %s Stripe permission check envelop
   await run('--json', 'stripe', 'probe-permissions', '--mode', mode);
   expect(h.probeStripePermissions).toHaveBeenCalledExactlyOnceWith({ mode });
   expect(soleJson()).toEqual({ ok: true, data: result });
+});
+
+it('prints a missing refund permission with its detail and exits successfully', async () => {
+  h.probeStripePermissions.mockReset();
+  const detail = 'This key needs more permissions';
+  h.probeStripePermissions.mockResolvedValue(ok({ mode: 'live', allOk: false, checkedAt: '2026-10-10T12:00:00.000Z', checks: [
+    { resource: 'Checkout Sessions', permission: 'write', status: 'ok' },
+    { resource: 'Charges and Refunds', permission: 'write', status: 'missing', detail },
+  ] }));
+  await run('stripe', 'probe-permissions', '--mode', 'live');
+  expect(logSpy).toHaveBeenCalledExactlyOnceWith(`Checkout Sessions (write): ok\nCharges and Refunds (write): missing — ${detail}`);
+  expect(process.exitCode).toBe(0);
 });
 
 
@@ -2035,6 +2233,38 @@ describe('product stock CLI', () => {
   });
 });
 
+describe('public offer CLI', () => {
+  const offerProduct = (id: string, title: string, stock: { tracked: boolean; soldOut: boolean; low: boolean; available: number | null }, maxQuantity: number) => ({
+    id, title, priceCents: 4900, currency: 'PLN', stock, maxQuantity,
+  });
+  const offer = {
+    tenant: { slug: 'acme', name: 'Acme' },
+    products: [
+      offerProduct('poster', 'Poster', { tracked: true, soldOut: false, low: true, available: 3 }, 3),
+      offerProduct('mug', 'Mug', { tracked: true, soldOut: true, low: false, available: 0 }, 0),
+      offerProduct('course', 'Course', { tracked: false, soldOut: false, low: false, available: null }, 1),
+    ],
+  };
+
+  beforeEach(() => {
+    h.publicOffer.mockReset().mockResolvedValue(ok(offer));
+  });
+
+  it('appends how many units of a tracked product are left', async () => {
+    await run('public', 'offer');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toEqual([
+      '- Poster  4900 PLN  (poster)  3 left',
+      '- Mug  4900 PLN  (mug)  sold out',
+      '- Course  4900 PLN  (course)',
+    ]);
+  });
+
+  it('passes the counts through the JSON envelope unchanged', async () => {
+    await run('--json', 'public', 'offer');
+    expect(soleJson()).toEqual({ ok: true, data: offer });
+  });
+});
+
 describe('team CLI', () => {
   beforeEach(() => {
     h.listTenantTeam.mockReset().mockResolvedValue(ok({
@@ -2068,12 +2298,131 @@ describe('team CLI', () => {
     expect(process.exitCode).toBe(5);
   });
 
+  it('sends an organization-only address to the server, which answers organization_managed', async () => {
+    h.listTenantTeam.mockResolvedValue(ok({
+      members: [],
+      organization: { id: 'org-1', slug: 'holding', name: 'Holding', members: [{ userId: 'org-user', email: 'org@example.test', name: null, role: 'owner', source: 'organization' }] },
+    }));
+    h.removeTenantAdmin.mockResolvedValue(err(appError('organization_managed', 'This access comes from the organization')));
+    await run('--json', 'team', 'remove', 'org@example.test');
+    expect(h.removeTenantAdmin).toHaveBeenCalledWith({ userId: 'org-user' });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'organization_managed' } });
+    expect(process.exitCode).toBe(32);
+  });
+
   it('propagates owner-only authorization failures without attempting a removal', async () => {
     h.listTenantTeam.mockResolvedValue(err(appError('forbidden', 'Owner role required')));
     await run('--json', 'team', 'remove', 'admin@example.test');
     expect(h.removeTenantAdmin).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(process.exitCode).toBe(4);
+  });
+});
+
+describe('organization member CLI', () => {
+  const member = { userId: 'member-user', email: 'member@example.test', role: 'owner', createdAt: '2026-11-15T12:00:00.000Z' };
+  beforeEach(() => {
+    h.listOrganizations.mockReset().mockResolvedValue(ok({
+      organizations: [{ id: 'org-1', slug: 'holding', name: 'Holding', status: 'active', role: 'owner' }],
+    }));
+    h.addOrganizationMember.mockReset().mockResolvedValue(ok({ member, changed: true }));
+    h.setOrganizationMemberRole.mockReset().mockResolvedValue(ok({ member, changed: false }));
+    h.removeOrganizationMember.mockReset().mockResolvedValue(ok({ member, changed: true }));
+  });
+
+  it('adds a member with a normalised address and role in the selected organization', async () => {
+    await run('--json', 'org', 'member', 'add', ' Member@Example.test ', '--role', 'owner', '--org', 'holding');
+    expect(h.addOrganizationMember).toHaveBeenCalledExactlyOnceWith({ organizationId: 'org-1', email: 'member@example.test', role: 'owner' });
+    expect(soleJson()).toEqual({ ok: true, data: { member, changed: true } });
+  });
+
+  it('changes a role and removes a member by address', async () => {
+    await run('--json', 'org', 'member', 'role', 'member@example.test', '--role', 'admin', '--org', 'org-1');
+    expect(h.setOrganizationMemberRole).toHaveBeenCalledExactlyOnceWith({ organizationId: 'org-1', email: 'member@example.test', role: 'admin' });
+    logSpy.mockClear();
+    await run('--json', 'org', 'member', 'remove', 'member@example.test', '--org', 'holding');
+    expect(h.removeOrganizationMember).toHaveBeenCalledExactlyOnceWith({ organizationId: 'org-1', email: 'member@example.test' });
+    expect(soleJson()).toEqual({ ok: true, data: { member, changed: true } });
+  });
+
+  it.each([
+    ['add', 'member@example.test', '--org', 'holding'],
+    ['role', 'member@example.test', '--role', 'member', '--org', 'holding'],
+    ['remove', 'not-an-email', '--org', 'holding'],
+  ])('refuses %s with a missing role, an unknown role or a malformed address before calling the API', async (...args) => {
+    await run('--json', 'org', 'member', ...args);
+    expect(h.addOrganizationMember).not.toHaveBeenCalled();
+    expect(h.setOrganizationMemberRole).not.toHaveBeenCalled();
+    expect(h.removeOrganizationMember).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('propagates the last-owner conflict with its exit code', async () => {
+    h.removeOrganizationMember.mockResolvedValue(err(appError('conflict', 'The last owner of an organization cannot be demoted or removed')));
+    await run('--json', 'org', 'member', 'remove', 'member@example.test', '--org', 'holding');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(process.exitCode).toBe(6);
+  });
+});
+
+describe('organization settings, secrets and sources CLI', () => {
+  const secret = { key: 'smtp.password', maskedPreview: '••••1234', updatedAt: '2026-11-15T12:00:00.000Z' };
+  beforeEach(() => {
+    h.listOrganizations.mockReset().mockResolvedValue(ok({
+      organizations: [{ id: 'org-1', slug: 'holding', name: 'Holding', status: 'active', role: 'owner' }],
+    }));
+    h.updateOrganization.mockReset().mockResolvedValue(ok({ organization: { id: 'org-1' }, settings: {}, changed: true }));
+    h.listOrganizationSecrets.mockReset().mockResolvedValue(ok({ secrets: [secret] }));
+    h.setOrganizationSecret.mockReset().mockResolvedValue(ok({ secret }));
+    h.deleteOrganizationSecret.mockReset().mockResolvedValue(ok({ key: 'smtp.password' }));
+    h.listOrganizationWorkspaces.mockReset().mockResolvedValue(ok({ workspaces: [{ id: 'tenant-acme', slug: 'acme', name: 'Acme', status: 'active' }] }));
+    h.getWorkspaceConfigSources.mockReset().mockResolvedValue(ok({ workspace: { id: 'tenant-acme' }, sources: [] }));
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('reads a secret value from the named environment variable and never takes it from arguments', async () => {
+    vi.stubEnv('ORG_SMTP_PASSWORD', ' smtp-secret-1234 ');
+    await run('--json', 'org', 'secret', 'set', 'smtp.password', '--value-env', 'ORG_SMTP_PASSWORD', '--org', 'holding');
+    expect(h.setOrganizationSecret).toHaveBeenCalledExactlyOnceWith({ organizationId: 'org-1', key: 'smtp.password', value: 'smtp-secret-1234' });
+    expect(soleJson()).toEqual({ ok: true, data: { secret } });
+  });
+
+  it.each([
+    ['stripe.restrictedKey', '--value-env', 'ORG_SMTP_PASSWORD'],
+    ['s3.accessKeyId', '--value-env', 'ORG_SMTP_PASSWORD'],
+    ['smtp.password', '--value-env', 'ORG_UNSET_VARIABLE'],
+  ])('refuses secret set %s with %s before calling the API', async (...args) => {
+    vi.stubEnv('ORG_SMTP_PASSWORD', 'smtp-secret-1234');
+    await run('--json', 'org', 'secret', 'set', ...args, '--org', 'holding');
+    expect(h.setOrganizationSecret).not.toHaveBeenCalled();
+    const output = soleJson();
+    expect(output).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(JSON.stringify(output)).not.toContain('smtp-secret-1234');
+  });
+
+  it('lists and deletes secrets, updates settings and shows workspace sources', async () => {
+    await run('--json', 'org', 'secret', 'list', '--org', 'holding');
+    expect(soleJson()).toEqual({ ok: true, data: { secrets: [secret] } });
+    logSpy.mockClear();
+    await run('--json', 'org', 'secret', 'delete', 'smtp.password', '--org', 'holding');
+    expect(h.deleteOrganizationSecret).toHaveBeenCalledExactlyOnceWith({ organizationId: 'org-1', key: 'smtp.password' });
+    logSpy.mockClear();
+    await run('--json', 'org', 'update', '--org', 'holding', '--legal-name', 'Holding Ltd', '--legal-address', '', '--invoicing-provider', 'none', '--shipx-environment', 'production');
+    expect(h.updateOrganization).toHaveBeenCalledExactlyOnceWith({
+      organizationId: 'org-1', update: { legalName: 'Holding Ltd', legalAddress: null, invoicingProvider: null, shipxEnvironment: 'production' },
+    });
+    logSpy.mockClear();
+    await run('--json', 'org', 'workspace', 'sources', 'ACME', '--org', 'holding');
+    expect(h.getWorkspaceConfigSources).toHaveBeenCalledExactlyOnceWith({ organizationId: 'org-1', tenantId: 'tenant-acme' });
+  });
+
+  it('refuses an update without settings or with an invalid sender before calling the API', async () => {
+    await run('--json', 'org', 'update', '--org', 'holding');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    logSpy.mockClear();
+    await run('--json', 'org', 'update', '--org', 'holding', '--shipx-sender', '{not json');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.updateOrganization).not.toHaveBeenCalled();
   });
 });
 
@@ -2157,6 +2506,12 @@ describe('orders list CLI text', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('\t2 × Paperback; Poster\tbuyer@example.com\t'));
   });
 
+  it('prints label_ready for a to-pack order with a bought label', async () => {
+    h.listOrders.mockResolvedValue(ok({ orders: [{ ...order, fulfilmentStatus: 'to_pack', label: { carrier: 'inpost', trackingNumber: 'LABEL1234' } }], total: 1, page: 1, pageSize: 20, sources: [] }));
+    await run('orders', 'list', '--fulfilment', 'to_pack');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('\tlabel_ready\t'));
+  });
+
   it('shows the client reference only of an order that has one', async () => {
     h.listOrders.mockResolvedValue(ok({ orders: [{ ...order, clientReference: 'shop-cart-8812' }, { ...order, id: 'order-87654321' }], total: 2, page: 1, pageSize: 20, sources: [] }));
     await run('orders', 'list');
@@ -2202,6 +2557,20 @@ it('distinguishes the campaign source none from missing attribution in CLI lists
   expect(h.listOrders).toHaveBeenCalledExactlyOnceWith({ source: 'none', sourceMatch: 'exact' });
   await run('--json', 'orders', 'export', '--format', 'json', '--source', 'none', '--source-exact');
   expect(h.exportOrders).toHaveBeenCalledExactlyOnceWith({ format: 'json', source: 'none', sourceMatch: 'exact' });
+});
+
+it('passes the invoice, billing and sort flags to the order list and the export', async () => {
+  h.listOrders.mockReset().mockResolvedValue(ok({ orders: [], total: 0, page: 1, pageSize: 20, sources: [] }));
+  h.exportOrders.mockReset().mockResolvedValue(ok({ filename: 'orders.csv', mimeType: 'text/csv', content: '' }));
+  const flags = ['--invoice', 'without', '--billing', 'company', '--sort-by', 'amountCents', '--sort-direction', 'asc'];
+  const filters = { invoice: 'without', billing: 'company', sortBy: 'amountCents', sortDirection: 'asc' };
+  await run('--json', 'orders', 'list', ...flags);
+  expect(h.listOrders).toHaveBeenCalledExactlyOnceWith(filters);
+  await run('--json', 'orders', 'export', '--format', 'csv', ...flags);
+  expect(h.exportOrders).toHaveBeenCalledExactlyOnceWith({ format: 'csv', ...filters });
+  await run('--json', 'orders', 'list', '--billing', 'business');
+  expect(h.listOrders).toHaveBeenCalledTimes(1);
+  expect(process.exitCode).toBe(2);
 });
 
 describe('shipping CLI', () => {
@@ -2256,6 +2625,38 @@ describe('shipping CLI', () => {
   });
 });
 
+describe('staff refund CLI', () => {
+  it('parses the refund flags and sends a partial refund with stock and the packing list kept', async () => {
+    await run('order', 'refund', 'order-number', '--amount', '12.50', '--remainder', '40.99', '--reason', 'Damaged cover', '--request-key', 'retry-7', '--yes');
+    expect(h.orderRefundPreview).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number' });
+    expect(h.createOrderRefund).toHaveBeenCalledExactlyOnceWith({
+      orderId: 'order-number', requestKey: 'retry-7', amountCents: 1250, expectedRemainderCents: 4099, reason: 'Damaged cover', restock: false, removeFromPackingList: false,
+      expectedShipmentState: { onPackingList: true, hasShipmentOrLabel: false },
+    });
+    expect(logSpy).toHaveBeenCalledWith('refund refund-1: 12.50 PLN (partial), pending\nrequest key: retry-7 (repeat with --request-key retry-7 to retry without a second refund)');
+  });
+
+  it('leaves the full-refund defaults to the server and refuses without --yes', async () => {
+    await run('--json', 'orders', 'refund', 'order-number', '--request-key', 'auto-1');
+    expect(h.createOrderRefund).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Refunding 40.99 PLN of order order-number cannot be undone; to confirm, repeat it as: order refund order-number --remainder 40.99 --request-key auto-1 --yes', details: { command: 'order refund order-number --remainder 40.99 --request-key auto-1 --yes' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    process.exitCode = 0;
+    logSpy.mockClear();
+    await run('order', 'refund', 'order-number', '--yes', '--remainder', '40.99');
+    expect(h.createOrderRefund).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', requestKey: expect.stringMatching(/^cli-/), expectedAmountCents: 4099, expectedRemainderCents: 4099, expectedShipmentState: { onPackingList: true, hasShipmentOrLabel: false } });
+  });
+
+  it('prints the refund preview and puts an order back on the packing list', async () => {
+    await run('--json', 'order', 'refund-preview', 'order-number');
+    expect(soleJson()).toMatchObject({ ok: true, data: { orderId: 'order-number', remainderCents: 4099 } });
+    logSpy.mockClear();
+    await run('order', 'ship-anyway', 'order-number');
+    expect(h.shipOrderAnyway).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number' });
+    expect(logSpy).toHaveBeenCalledWith('back on the packing list: order-number');
+  });
+});
+
 describe('fulfilment CLI', () => {
   it('ships an order with the carrier and tracking number', async () => {
     await run('orders', 'ship', 'order-number', '--carrier', 'inpost', '--tracking', 'ABCD1234');
@@ -2299,10 +2700,24 @@ describe('fulfilment CLI', () => {
     await run('--json', 'product', 'create', '--title', 'Printed stand', '--type', 'physical', '--price-cents', '4900',
       '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA');
     expect(h.createProduct).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      compliance: { ...compliance, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA',
+      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA',
     }));
     await run('--json', 'product', 'update', 'product-1', '--compliance', 'null', '--clear-variant');
     expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null });
+  });
+
+  it('passes the responsible person of a manufacturer outside the EU and refuses it missing', async () => {
+    const compliance = {
+      manufacturerName: 'Example Lamp Works', manufacturerAddress: '1 Example Road', manufacturerEmail: 'safety@example.com', modelIdentifier: 'LAMP-2',
+      manufacturerOutsideEu: true,
+    };
+    const responsiblePerson = { responsiblePersonName: 'Example EU Representative', responsiblePersonAddress: 'Example Street 1, Warsaw', responsiblePersonEmail: 'eu-rep@example.com' };
+    await run('--json', 'product', 'create', '--title', 'Lamp', '--type', 'physical', '--price-cents', '4900', '--compliance', JSON.stringify(compliance));
+    expect(h.createProduct).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    process.exitCode = 0;
+    await run('--json', 'product', 'update', 'product-1', '--compliance', JSON.stringify({ ...compliance, ...responsiblePerson }));
+    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: { ...compliance, ...responsiblePerson, safetyWarnings: '' } });
   });
 
   it('rejects invalid product safety information before calling the server', async () => {
@@ -2312,11 +2727,152 @@ describe('fulfilment CLI', () => {
   });
 });
 
+describe('product image-upload CLI', () => {
+  const imageFile = async (name: string): Promise<string> => {
+    const directory = await mkdtemp(join(tmpdir(), 'product-image-'));
+    const path = join(directory, name);
+    await writeFile(path, new Uint8Array([137, 80, 78, 71]));
+    return path;
+  };
+
+  it('uploads a gallery image and prints only its URL', async () => {
+    const path = await imageFile('front.PNG');
+    await run('product', 'image-upload', path);
+    expect(h.uploadProductImage).toHaveBeenCalledExactlyOnceWith({
+      kind: 'product-image', fileName: 'front.PNG', contentType: 'image/png', sizeBytes: 4, body: new Uint8Array([137, 80, 78, 71]),
+    });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('/api/public/assets/product-image/1.png');
+    expect(h.createProduct).not.toHaveBeenCalled();
+    expect(h.updateProduct).not.toHaveBeenCalled();
+    await rm(join(path, '..'), { recursive: true, force: true });
+  });
+
+  it('prints the upload result as JSON with --json and passes a server refusal through', async () => {
+    const path = await imageFile('side.jpeg');
+    await run('--json', 'product', 'image-upload', path);
+    expect(soleJson()).toEqual({ ok: true, data: { url: '/api/public/assets/product-image/1.png' } });
+    expect(h.uploadProductImage).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'side.jpeg', contentType: 'image/jpeg' }));
+    logSpy.mockClear();
+    h.uploadProductImage.mockResolvedValue(err(appError('forbidden', 'Not allowed')));
+    await run('--json', 'product', 'image-upload', path);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.forbidden);
+    await rm(join(path, '..'), { recursive: true, force: true });
+  });
+
+  it('refuses a missing file and an unsupported type with the validation exit code before any upload', async () => {
+    const gif = await imageFile('front.gif');
+    for (const file of [join(gif, '..', 'missing.png'), gif]) {
+      process.exitCode = 0;
+      logSpy.mockClear();
+      await run('--json', 'product', 'image-upload', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    }
+    expect(h.uploadProductImage).not.toHaveBeenCalled();
+    await rm(join(gif, '..'), { recursive: true, force: true });
+  });
+});
+
+describe('personalisation CLI', () => {
+  const engraving = { label: 'Add an engraving', inputLabel: 'Engraving text', condition: 'I understand a personalised item is made to my order.' };
+  const settingFile = async (content: unknown): Promise<string> => {
+    const directory = await mkdtemp(join(tmpdir(), 'personalization-'));
+    const path = join(directory, 'personalization.json');
+    await writeFile(path, JSON.stringify(content));
+    return path;
+  };
+
+  it('sends the personalisation file with product create and update, null for --no-personalization and nothing when neither is given', async () => {
+    const path = await settingFile(engraving);
+    await run('--json', 'product', 'create', '--title', 'Printed book', '--type', 'physical', '--price-cents', '4900', '--personalization-file', path);
+    expect(h.createProduct).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      personalization: { ...engraving, description: '', maxLength: 200 },
+    }));
+    await run('--json', 'product', 'update', 'product-1', '--personalization-file', path);
+    expect(h.updateProduct).toHaveBeenLastCalledWith({ id: 'product-1', personalization: { ...engraving, description: '', maxLength: 200 } });
+    await run('--json', 'product', 'update', 'product-1', '--no-personalization');
+    expect(h.updateProduct).toHaveBeenLastCalledWith({ id: 'product-1', personalization: null });
+    await run('--json', 'product', 'update', 'product-1', '--title', 'Renamed');
+    expect(h.updateProduct).toHaveBeenLastCalledWith({ id: 'product-1', title: 'Renamed' });
+    await rm(join(path, '..'), { recursive: true, force: true });
+  });
+
+  it('refuses an invalid personalisation file and both personalisation flags before calling the server', async () => {
+    const invalid = await settingFile({ ...engraving, surchargeCents: 500 });
+    await run('--json', 'product', 'create', '--title', 'Printed book', '--price-cents', '4900', '--personalization-file', invalid);
+    expect(h.createProduct).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    process.exitCode = 0;
+    await run('--json', 'product', 'update', 'product-1', '--personalization-file', invalid, '--no-personalization');
+    expect(h.updateProduct).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    await rm(join(invalid, '..'), { recursive: true, force: true });
+  });
+
+  it.each([['--line1', 'Street 2'], ['--city', 'City'], ['--postal-code', '00-002'], ['--line2', 'Apartment 3']])('refuses incomplete delivery address flags %s', async (...args) => {
+    await run('--json', 'order', 'delivery', 'order-number', ...args);
+    expect(h.correctOrderDelivery).not.toHaveBeenCalled();
+    expect(h.getOrder).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('--line1, --postal-code and --city together') } });
+  });
+  it('keeps the current second address line when its flag is omitted', async () => {
+    await run('--json', 'order', 'delivery', 'order-number', '--line1', 'Street 2', '--postal-code', '00-002', '--city', 'Other City');
+    expect(h.correctOrderDelivery).toHaveBeenCalledWith(expect.objectContaining({ address: { line1: 'Street 2', line2: 'Apartment 2', postalCode: '00-002', city: 'Other City' }, expected: { address: { line1: 'Street 1', line2: 'Apartment 2', postalCode: '00-001', city: 'City' } } }));
+  });
+  it('corrects delivery details through the order alias', async () => {
+    await run('--json', 'order', 'delivery', 'order-number', '--phone', '500000000', '--recipient-name', 'Example Buyer', '--locker', 'ABC01M');
+    expect(h.correctOrderDelivery).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', expected: { phone: null, recipientName: 'Original Buyer', pickupPoint: 'ABC02M' }, phone: '500000000', recipientName: 'Example Buyer', pickupPoint: { code: 'ABC01M' } });
+    expect(soleJson()).toEqual({ ok: true, data: { order: { id: 'order-number' } } });
+  });
+
+  it('corrects the personalisation text of an order line through the order alias', async () => {
+    await run('order', 'personalization', 'order-number', 'product-1', '--text', 'For Ann: with love');
+    expect(h.correctOrderPersonalization).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', productId: 'product-1', text: 'For Ann: with love' });
+    expect(logSpy).toHaveBeenCalledWith('corrected personalisation: order-number (product-1)');
+    h.correctOrderPersonalization.mockResolvedValue(err(appError('validation', 'This order line has no personalisation')));
+    await run('--json', 'orders', 'personalization', 'order-number', 'product-2', '--text', 'For Bo');
+    expect(process.exitCode).toBe(2);
+  });
+
+  it('sends the requested personalisations with a checkout session and a simulated purchase', async () => {
+    await run('--json', 'checkout', 'session', '--sales-link', 'link-1', '--product', 'product-1',
+      '--personalization', 'product-1:For Ann: with love', '--personalization', 'product-2:For Bo', '--accept-condition');
+    expect(h.createCheckoutSession).toHaveBeenCalledExactlyOnceWith({
+      productId: 'product-1',
+      salesLinkId: 'link-1',
+      personalizations: [
+        { productId: 'product-1', text: 'For Ann: with love', conditionAccepted: true },
+        { productId: 'product-2', text: 'For Bo', conditionAccepted: true },
+      ],
+    });
+    await run('--json', 'simulate-purchase', '--product', 'product-1', '--email', 'buyer@example.test', '--personalization', 'product-1:For Ann');
+    expect(h.simulatePurchase).toHaveBeenCalledExactlyOnceWith({
+      productId: 'product-1',
+      email: 'buyer@example.test',
+      personalizations: [{ productId: 'product-1', text: 'For Ann', conditionAccepted: false }],
+    });
+  });
+
+  it('refuses a malformed personalisation, a condition acceptance without one and a personalised cart before calling the server', async () => {
+    await run('--json', 'checkout', 'session', '--product', 'product-1', '--personalization', 'product-1');
+    await run('--json', 'checkout', 'session', '--product', 'product-1', '--accept-condition');
+    await run('--json', 'checkout', 'session', '--line', 'product-1:1', '--personalization', 'product-1:For Ann');
+    await run('--json', 'simulate-purchase', '--product', 'product-1', '--email', 'buyer@example.test', '--accept-condition');
+    expect(h.createCheckoutSession).not.toHaveBeenCalled();
+    expect(h.createCartCheckoutSession).not.toHaveBeenCalled();
+    expect(h.simulatePurchase).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+  });
+});
+
 describe('InPost ShipX CLI', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it('creates the shipment through the order alias and maps ShipX failures to their exit codes', async () => {
     await run('order', 'shipx', 'create', 'order-number');
-    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number' });
-    expect(logSpy).toHaveBeenCalledWith('shipped: order-number (inpost 520000011395200025754311)');
+    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', markShipped: false });
+    expect(logSpy).toHaveBeenCalledWith('label ready; order still to pack: order-number (inpost 520000011395200025754311)');
     h.shipxCreate.mockResolvedValue(err(appError('shipx_unavailable', 'InPost ShipX is unavailable')));
     await run('--json', 'orders', 'shipx', 'create', 'order-number');
     expect(process.exitCode).toBe(28);
@@ -2326,9 +2882,37 @@ describe('InPost ShipX CLI', () => {
     expect(process.exitCode).toBe(29);
   });
 
+  it('treats whitespace around the bought and dispatched tracking numbers as immaterial', async () => {
+    h.shipxCreate.mockResolvedValue(ok({
+      order: { id: 'order-number', fulfilmentStatus: 'shipped', shipment: { carrier: 'inpost', trackingNumber: ' LABEL1234' } },
+      shipment: { trackingNumber: 'LABEL1234 ' },
+    }));
+    await run('order', 'shipx', 'create', 'order-number');
+    expect(logSpy).toHaveBeenCalledWith('shipped: order-number (inpost LABEL1234)');
+  });
+
+  it('warns when the bought label has no usable dispatch tracking number', async () => {
+    h.shipxCreate.mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack', label: null }, shipment: { trackingNumber: 'T1' } }));
+    await run('order', 'shipx', 'create', 'order-number');
+    expect(logSpy).toHaveBeenCalledWith('label bought, but its tracking number cannot be used for dispatch; check Manager Paczek: order-number (inpost T1)');
+  });
+
+  it.each([
+    ['fulfilment_conflict', 'The order was marked as shipped meanwhile', { state: 'manual_shipped', trackingNumber: 'LABEL1234', shipxShipmentId: '1001' }, 27],
+    ['conflict', 'The order left the packing list meanwhile', { trackingNumber: 'LABEL1234', shipxShipmentId: '1001' }, 6],
+  ] as const)('reports the bought-label %s on stderr with a non-zero exit', async (code, message, details, exitCode) => {
+    h.shipxCreate.mockResolvedValue(err(appError(code, message, details)));
+    await run('order', 'shipx', 'create', 'order-number');
+    expect(errorSpy).toHaveBeenCalledWith(`error(${code}): ${message}`);
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(exitCode);
+  });
+
   it('passes a chosen parcel template and rejects an unknown one before calling the server', async () => {
     await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large');
-    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large' });
+    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', markShipped: false });
+    await run('order', 'shipx', 'create', 'order-number', '--mark-shipped');
+    expect(h.shipxCreate).toHaveBeenLastCalledWith({ orderId: 'order-number', markShipped: true });
     h.shipxCreate.mockClear();
     await run('--json', 'order', 'shipx', 'create', 'order-number', '--parcel-template', 'huge');
     expect(h.shipxCreate).not.toHaveBeenCalled();
@@ -2368,14 +2952,41 @@ describe('InPost ShipX CLI', () => {
   it('shows the order readiness and configures the integration with a parsed sender', async () => {
     await run('orders', 'shipx', 'show', 'order-number');
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('available: true'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('environment: sandbox'));
     const sender = { name: 'Anna Sender', email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' };
-    await run('--json', 'tenant', 'shipx-set', '--environment', 'production', '--organization-id', '1234', '--token', 'token-5678', '--sender', JSON.stringify(sender));
+    vi.stubEnv('SHIPX_PRODUCTION_TOKEN', 'token-5678');
+    await run('--json', 'tenant', 'shipx-set', '--slot', 'production', '--organization-id', '1234', '--token-env', 'SHIPX_PRODUCTION_TOKEN', '--sender', JSON.stringify(sender));
     expect(h.shipxConfigure).toHaveBeenCalledExactlyOnceWith({
-      environment: 'production', organizationId: '1234', token: 'token-5678', sender: { ...sender, company: null },
+      production: { organizationId: '1234', token: 'token-5678' }, sender: { ...sender, company: null },
     });
+    expect(JSON.stringify(logSpy.mock.calls)).not.toContain('token-5678');
     await run('--json', 'tenant', 'shipx-set', '--sender', '{"name":"Only a name"}');
     expect(h.shipxConfigure).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(2);
+  });
+
+  it('changes one ShipX connection named by --slot and the sender without a slot', async () => {
+    await run('--json', 'tenant', 'shipx-set', '--slot', 'sandbox', '--clear-credentials');
+    expect(h.shipxConfigure).toHaveBeenLastCalledWith({ sandbox: { clearCredentials: true } });
+    await run('--json', 'tenant', 'shipx-set', '--sender', 'null');
+    expect(h.shipxConfigure).toHaveBeenLastCalledWith({ sender: null });
+    await run('tenant', 'shipx');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('production: not connected, organization id (not set), token (not set)'));
+    expect(h.shipxConfigure).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [['--organization-id', '1234']],
+    [['--clear-credentials']],
+    [['--slot', 'production']],
+    [['--slot', 'staging', '--organization-id', '1234']],
+    [['--environment', 'production', '--organization-id', '1234']],
+    [['--slot', 'production', '--token', 'token-5678']],
+    [['--slot', 'production', '--token-env', 'SHIPX_TOKEN', '--token-stdin']],
+  ])('refuses tenant shipx-set %j without calling the API', async (args) => {
+    await run('--json', 'tenant', 'shipx-set', ...args);
+    expect(h.shipxConfigure).not.toHaveBeenCalled();
+    expect(process.exitCode).not.toBe(0);
   });
 
   it('passes the parcel template to product create and update', async () => {
@@ -2386,5 +2997,390 @@ describe('InPost ShipX CLI', () => {
     await run('--json', 'product', 'update', 'product-1', '--parcel-template', 'huge');
     expect(h.updateProduct).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(2);
+  });
+});
+
+const ownerProposal = {
+  id: 'proposal-1', groupId: null, groupTitle: null, groupPosition: null, operation: 'product.update', target: { kind: 'product', id: 'product-1' },
+  targetLabel: 'Handbook',
+  input: { id: 'product-1', title: 'Renamed' }, effect: { title: { before: 'Handbook', after: 'Renamed' }, onHand: { delta: 5 } }, status: 'pending',
+  proposedBy: { keyId: 'shop-key', keyName: 'Catalogue agent', keyState: 'active', issuerUserId: 'owner-1', issuerEmail: 'owner@acme.example.test', issuerIsVerifiedOwner: true },
+  createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-31T00:00:00.000Z', decidedByUserId: null, decidedByEmail: null, decidedAt: null,
+  decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+};
+
+describe('owner change proposal commands', () => {
+  it('lists the workspace proposals with status and paging options', async () => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [ownerProposal], nextCursor: 'proposal-1' }));
+    await run('proposals', 'list', '--status', 'pending', '--limit', '10', '--cursor', 'proposal-0');
+    expect(h.listChangeProposals).toHaveBeenCalledWith({ status: 'pending', cursor: 'proposal-0', limit: 10 });
+    expect(logSpy).toHaveBeenCalledWith(
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update\tproduct:product-1\tCatalogue agent\t-\t(proposal-1)\nnext: --cursor proposal-1',
+    );
+  });
+  it('shows the group of each listed item and filters by group', async () => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [{ ...ownerProposal, groupId: 'group-1', groupTitle: 'Spring launch', groupPosition: 2 }], nextCursor: null }));
+    await run('proposals', 'list', '--group', 'group-1');
+    expect(h.listChangeProposals).toHaveBeenCalledWith({ groupId: 'group-1' });
+    expect(logSpy).toHaveBeenCalledWith(
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update\tproduct:product-1\tCatalogue agent\tgroup Spring launch #2 (group-1)\t(proposal-1)',
+    );
+  });
+  it('lists the decided proposals, the filter the history page uses', async () => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [], nextCursor: null }));
+    await run('proposals', 'list', '--status', 'decided');
+    expect(h.listChangeProposals).toHaveBeenCalledWith({ status: 'decided' });
+    expect(logSpy).toHaveBeenCalledWith('no change proposals');
+  });
+  it('names the decided filter in the list help', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await run('proposals', 'list', '--help');
+    expect(output).toHaveBeenCalledWith(expect.stringMatching(/expired,\s+or\s+decided\s+\(every\s+proposal\s+no\s+longer\s+waiting\)/));
+    output.mockRestore();
+  });
+  it('refuses an unknown status before calling the API', async () => {
+    h.listChangeProposals.mockReset();
+    await run('--json', 'proposals', 'list', '--status', 'approved');
+    expect(h.listChangeProposals).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+  it('shows one proposal with its before/after effect and history', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, events: [
+      { sequence: 1, kind: 'proposed', actorUserId: null, apiKeyId: 'shop-key', note: null, at: '1998-08-01T00:00:00.000Z' },
+    ] } }));
+    await run('proposals', 'show', 'proposal-1');
+    expect(h.getChangeProposal).toHaveBeenCalledWith({ id: 'proposal-1' });
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    expect(printed).toContain('  title: "Handbook" -> "Renamed"');
+    expect(printed).toContain('  onHand: +5');
+    expect(printed).toContain('proposed by key: Catalogue agent (shop-key, active), issued by owner-1');
+    expect(printed).toContain('  1998-08-01T00:00:00.000Z\tproposed\tshop-key');
+  });
+  it('lists the file a proposal attaches, its copy source and, while it is pending, whether it is held and how to download it', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'download.add', events: [], proposedFiles: [
+      { id: 'staged-1', available: true, copiedFrom: { productId: 'product-2', productTitle: 'Field guide', versionNumber: 2 } },
+    ] } }));
+    await run('proposals', 'show', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain('files:');
+    expect(printed).toContain('  staged-1: held by this proposal; copy of version 2 of Field guide (product-2)');
+    expect(printed).toContain('    download it with: together proposals file proposal-1 staged-1 --out <path>');
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'download.add', events: [], proposedFiles: [
+      { id: 'staged-1', available: false, copiedFrom: null },
+    ] } }));
+    await run('proposals', 'show', 'proposal-1');
+    const gone = String(logSpy.mock.calls[0]?.[0]);
+    expect(gone).toContain('  staged-1: no longer available; approving changes nothing');
+    expect(gone).not.toContain('download it with');
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'download.add', status: 'applied', events: [], proposedFiles: [
+      { id: 'staged-1', available: false, copiedFrom: null },
+    ] } }));
+    await run('proposals', 'show', 'proposal-1');
+    const applied = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(applied).toContain('  staged-1');
+    expect(applied.join('\n')).not.toContain('no longer available');
+  });
+  it('names the courses, modules and lessons of a proposed access change and says which no longer exist', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'product.set-access', events: [],
+      effect: { accessItems: { before: [{ level: 'course', courseId: 'course-1' }], after: [{ level: 'lessons', courseId: 'course-1', lessonIds: ['lesson-1', 'lesson-2'] }] } },
+      accessLabels: { courses: [{ id: 'course-1', title: 'Intro course' }], modules: [], lessons: [{ id: 'lesson-1', title: 'Welcome' }, { id: 'lesson-2', title: null }] },
+    } }));
+    await run('proposals', 'show', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toEqual(expect.arrayContaining([
+      'names:', '  course course-1: Intro course', '  lesson lesson-1: Welcome', '  lesson lesson-2: no longer exists',
+    ]));
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, events: [] } }));
+    await run('proposals', 'show', 'proposal-1');
+    expect(String(logSpy.mock.calls[0]?.[0])).not.toContain('names:');
+  });
+  it('downloads a proposed file through the short-lived link to --out, never printing the link, and refuses to overwrite without --force', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'proposal-file-cli-'));
+    const bytes = new TextEncoder().encode('%PDF-1.7\nreviewed\n');
+    const url = 'https://storage.example.test/acme/file?X-Amz-Signature=secret-signature';
+    const fetchSpy = vi.fn<typeof fetch>(async () => new Response(bytes));
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const out = join(directory, 'review.pdf');
+      h.getChangeProposalFileLink.mockReset().mockResolvedValue(ok({ download: { url, expiresAt: '1998-08-01T00:01:00.000Z', fileName: 'workbook.pdf', sizeBytes: bytes.byteLength } }));
+      await run('proposals', 'file', 'proposal-1', 'staged-1', '--out', out);
+      expect(h.getChangeProposalFileLink).toHaveBeenCalledWith({ id: 'proposal-1', fileId: 'staged-1' });
+      expect(fetchSpy).toHaveBeenCalledWith(url, { redirect: 'error', credentials: 'omit' });
+      expect(new Uint8Array(await readFile(out))).toEqual(bytes);
+      expect(logSpy).toHaveBeenCalledWith(`wrote workbook.pdf (${String(bytes.byteLength)} bytes) to ${out}`);
+      expect(JSON.stringify(logSpy.mock.calls)).not.toContain('secret-signature');
+      await writeFile(out, 'kept');
+      logSpy.mockClear();
+      fetchSpy.mockClear();
+      await run('--json', 'proposals', 'file', 'proposal-1', 'staged-1', '--out', out);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(await readFile(out, 'utf8')).toBe('kept');
+      logSpy.mockClear();
+      await run('--json', 'proposals', 'file', 'proposal-1', 'staged-1', '--out', out, '--force');
+      expect(soleJson()).toEqual({ ok: true, data: { fileName: 'workbook.pdf', sizeBytes: bytes.byteLength, out } });
+      expect(new Uint8Array(await readFile(out))).toEqual(bytes);
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true });
+    }
+  });
+  it('writes nothing when the proposed file is gone or the storage sends a different size', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'proposal-file-cli-'));
+    try {
+      const out = join(directory, 'review.pdf');
+      h.getChangeProposalFileLink.mockReset().mockResolvedValue(err(appError('not_found', 'No proposed file awaiting approval under this address')));
+      await run('--json', 'proposals', 'file', 'proposal-1', 'staged-1', '--out', out);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      logSpy.mockClear();
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(new Uint8Array(3))));
+      h.getChangeProposalFileLink.mockReset().mockResolvedValue(ok({ download: { url: 'https://storage.example.test/f', expiresAt: '1998-08-01T00:01:00.000Z', fileName: 'workbook.pdf', sizeBytes: 9 } }));
+      await run('--json', 'proposals', 'file', 'proposal-1', 'staged-1', '--out', out);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+      await expect(readFile(out)).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true });
+    }
+  });
+  it('rejects a proposal with an optional note', async () => {
+    h.rejectChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, status: 'rejected', decisionNote: 'Not now' } }));
+    await run('--json', 'proposals', 'reject', 'proposal-1', '--note', 'Not now');
+    expect(h.rejectChangeProposal).toHaveBeenCalledWith({ id: 'proposal-1', note: 'Not now' });
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { status: 'rejected', decisionNote: 'Not now' } } });
+    h.rejectChangeProposal.mockClear();
+    await run('--json', 'proposals', 'reject', 'proposal-1');
+    expect(h.rejectChangeProposal).toHaveBeenCalledWith({ id: 'proposal-1' });
+  });
+  it('approves a proposal and exits 0 when it was applied', async () => {
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, status: 'applied', appliedResourceId: 'product-1' } }));
+    await run('proposals', 'approve', 'proposal-1');
+    expect(h.approveChangeProposal).toHaveBeenCalledWith({ id: 'proposal-1' });
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    expect(printed.split('\n')[0]).toBe('applied: product product-1');
+    expect(printed).toContain('  title: "Handbook" -> "Renamed"');
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+  it.each([
+    ['stale', { status: 'stale' }, 'stale: the live state changed since this change was proposed; nothing was applied. The key can propose the change again from the current state.'],
+    ['failed', { status: 'failed', failureCode: 'conflict', failureMessage: 'Stock cannot go below zero' }, 'failed: conflict: Stock cannot go below zero; nothing was applied'],
+  ] as const)('prints a %s approval with its reason and exits with the conflict code', async (_status, fields, line) => {
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, ...fields } }));
+    await run('proposals', 'approve', 'proposal-1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')[0]).toBe(line);
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+    logSpy.mockClear();
+    process.exitCode = 0;
+    await run('--json', 'proposals', 'approve', 'proposal-1');
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: fields } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+  it.each([
+    ['file', 'file_unavailable: The proposed file staged-1 is no longer available, so the proposal cannot be applied; nothing was changed'],
+    ['image', 'image_unavailable: The proposed image /proposal-images/logo.png is no longer available, so the proposal cannot be applied; nothing was changed'],
+  ] as const)('prints why an approval ended stale when its %s is gone, without the note code', async (_kind, note) => {
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, status: 'stale' } }));
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, status: 'stale', events: [
+      { sequence: 1, kind: 'proposed', actorUserId: null, apiKeyId: 'shop-key', note: null, at: '1998-08-01T00:00:00.000Z' },
+      { sequence: 2, kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note, at: '1998-08-02T00:00:00.000Z' },
+    ] } }));
+    await run('proposals', 'approve', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    expect(printed.split('\n')[0]).toBe(`stale: ${note.slice(note.indexOf(': ') + 2)}`);
+    expect(printed).not.toContain('_unavailable');
+    expect(printed).not.toContain('the live state changed');
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+  it('answers a repeated approve with the conflict error and its exit code', async () => {
+    h.approveChangeProposal.mockReset().mockResolvedValue(err(appError('conflict', 'This change proposal is no longer pending', { changeProposalStatus: 'applied' })));
+    await run('--json', 'proposals', 'approve', 'proposal-1');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalStatus: 'applied' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+});
+
+const groupItem = (position: number, fields: Record<string, unknown> = {}) => ({
+  ...ownerProposal, id: `proposal-${String(position)}`, groupId: 'group-1', groupTitle: 'Spring launch', groupPosition: position, events: [], ...fields,
+});
+
+const ownerGroup = (status: string, items: ReturnType<typeof groupItem>[]) => ({
+  id: 'group-1', title: 'Spring launch', status,
+  proposedBy: { keyId: 'shop-key', keyName: 'Catalogue agent', issuerUserId: 'owner-1', issuerEmail: 'owner@acme.example.test', issuerIsVerifiedOwner: true, keyState: 'active' },
+  createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-31T00:00:00.000Z', items,
+});
+
+describe('owner change proposal group commands', () => {
+  const pending = ownerGroup('open', [
+    groupItem(1, { operation: 'product.create', target: { kind: 'product', id: null }, effect: { title: { before: null, after: 'Handbook' } } }),
+    groupItem(2, { operation: 'price.create', input: { productId: '$proposal:proposal-1', kind: 'one_time', amountCents: 4900 }, effect: { activePrices: { before: [], after: [{ amountCents: 4900 }] } } }),
+  ]);
+
+  const shownDigest = changeProposalGroupItemsDigest(['proposal-1', 'proposal-2']);
+
+  it('shows a group with its items in order, each effect, the items digest and the command that approves exactly them', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
+    await run('proposals', 'group', 'show', 'group-1');
+    expect(h.getChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1' });
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(shownDigest).toMatch(/^[0-9a-f]{16}$/u);
+    expect(printed.slice(-2)).toEqual([
+      `items digest: ${shownDigest}`,
+      `approve exactly these items with: together --tenant one proposals group approve group-1 --items-digest ${shownDigest}`,
+    ]);
+    expect(printed.slice(0, 6)).toEqual([
+      'group group-1: Spring launch [open]',
+      'proposed by key: Catalogue agent (shop-key, active), issued by owner-1',
+      'created: 1998-08-01T00:00:00.000Z',
+      'expires: 1998-08-31T00:00:00.000Z',
+      'items: 2',
+      'item 1: product.create [pending] product (new) (proposal-1)',
+    ]);
+    expect(printed.indexOf('item 2: price.create [pending] product product-1 (proposal-2)')).toBeGreaterThan(printed.indexOf('  title: null -> "Handbook"'));
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    expect(soleJson()).toMatchObject({
+      ok: true,
+      data: { group: { id: 'group-1' }, itemsDigest: shownDigest, approveCommand: `together --tenant one proposals group approve group-1 --items-digest ${shownDigest}` },
+    });
+  });
+
+  it.each([[[]], [['--json']]])('sends nothing when the group grew between show and approve (%j)', async (flags) => {
+    const grown = ownerGroup('open', [...pending.items, groupItem(3, { operation: 'product.publish', input: { id: '$proposal:proposal-1' } })]);
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: grown }));
+    h.approveChangeProposalGroup.mockReset();
+    await run(...flags, 'proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+    const grownDigest = changeProposalGroupItemsDigest(['proposal-1', 'proposal-2', 'proposal-3']);
+    if (flags.length === 0) {
+      const printed = String(logSpy.mock.calls[0]?.[0]);
+      expect(printed.split('\n')[0]).toBe('the group now holds:');
+      expect(printed).toContain('item 3: product.publish [pending]');
+      expect(printed).toContain(`--items-digest ${grownDigest}`);
+    } else {
+      expect(soleJson()).toMatchObject({
+        ok: false,
+        error: { code: 'conflict', details: { changeProposalGroupItemIds: ['proposal-1', 'proposal-2', 'proposal-3'], itemsDigest: grownDigest } },
+      });
+    }
+  });
+
+  const withFile = ownerGroup('open', [
+    pending.items[0] ?? groupItem(1),
+    groupItem(2, { operation: 'download.add', input: { productId: '$proposal:proposal-1', stagedFileId: 'staged-1' }, effect: { files: { before: [], after: [{ id: 'staged-1' }] } },
+      proposedFiles: [{ id: 'staged-1', available: true, copiedFrom: { productId: 'product-2', productTitle: 'Field guide', versionNumber: 2 } }] }),
+  ]);
+  const fileLines = [
+    '  files:',
+    '    staged-1: held by this proposal; copy of version 2 of Field guide (product-2)',
+    '      download it with: together proposals file proposal-2 staged-1 --out <path>',
+  ];
+
+  it('shows, before the group is approved, which staged file an item attaches, that it is a copy and how to download it', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: withFile }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const item = shown.indexOf('item 2: download.add [pending] product product-1 (proposal-2)');
+    expect(shown.slice(item + 2, item + 5)).toEqual(fileLines);
+
+    logSpy.mockClear();
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('applied', [groupItem(1, { status: 'applied' }), groupItem(2, { status: 'applied' })]) }));
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    const approving = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(approving[0]).toBe('approving:');
+    expect(approving).toEqual(expect.arrayContaining(fileLines));
+  });
+
+  it('prints the item whose file is gone as the reason a group approval ended stale, without the note code', async () => {
+    const note = 'file_unavailable: The proposed file staged-1 is no longer available, so the proposal cannot be applied; nothing was changed';
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: withFile }));
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('stale', [
+      groupItem(1, { status: 'stale', events: [{ sequence: 2, kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note: 'Not applied: item 2 (proposal-2) of this group could not be applied, so nothing in the group was changed', at: '1998-08-02T00:00:00.000Z' }] }),
+      groupItem(2, { status: 'stale', events: [{ sequence: 2, kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note, at: '1998-08-02T00:00:00.000Z' }] }),
+    ]) }));
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    const outcome = String(logSpy.mock.calls[1]?.[0]);
+    expect(outcome.split('\n')[0]).toBe('stale: item 2: The proposed file staged-1 is no longer available, so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
+    expect(outcome).not.toContain('file_unavailable');
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+
+  it('refuses an approval without a well-formed items digest before reading the group', async () => {
+    h.getChangeProposalGroup.mockReset();
+    h.approveChangeProposalGroup.mockReset();
+    await run('--json', 'proposals', 'group', 'approve', 'group-1', '--items-digest', 'not-a-digest');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.getChangeProposalGroup).not.toHaveBeenCalled();
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+  });
+
+  it('approves exactly the items it read and shown, in order, and exits 0 when the group was applied', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('applied', [
+      groupItem(1, { status: 'applied', operation: 'product.create', appliedResourceId: 'product-9' }),
+      groupItem(2, { status: 'applied', operation: 'price.create', appliedResourceId: 'price-9' }),
+    ]) }));
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    expect(h.approveChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1', itemIds: ['proposal-1', 'proposal-2'] });
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')[0]).toBe('approving:');
+    const outcome = String(logSpy.mock.calls[1]?.[0]);
+    expect(outcome.split('\n')[0]).toBe('applied: all 2 items of the group');
+    expect(outcome).toContain('  applied: product product-9');
+    expect(outcome).toContain('  applied: price price-9');
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it.each([
+    ['stale', 'stale: an item no longer applies to the live state; nothing in the group was applied. The key can propose the group again from the current state.'],
+    ['failed', 'failed: an item was refused by the live rules; nothing in the group was applied'],
+  ] as const)('prints a %s group approval and exits with the conflict code', async (status, line) => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
+    const note = 'Not applied: item 2 (proposal-2) of this group could not be applied, so nothing in the group was changed';
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup(status, [
+      groupItem(1, { status: 'stale', events: [{ sequence: 2, kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note, at: '1998-08-02T00:00:00.000Z' }] }),
+      groupItem(2, status === 'failed' ? { status: 'failed', failureCode: 'conflict', failureMessage: 'Stock cannot go below zero' } : { status: 'stale' }),
+    ]) }));
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    const outcome = String(logSpy.mock.calls[1]?.[0]);
+    expect(outcome.split('\n')[0]).toBe(line);
+    expect(outcome).toContain(`  stale: ${note}`);
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+    logSpy.mockClear();
+    process.exitCode = 0;
+    await run('--json', 'proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    expect(soleJson()).toMatchObject({ ok: true, data: { group: { status } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+
+  it('sends nothing when the group cannot be read', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(err(appError('not_found', 'No change proposal group "group-1" in this workspace')));
+    h.approveChangeProposalGroup.mockReset();
+    await run('--json', 'proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.not_found);
+  });
+
+  it('answers an approval of items that changed since they were read with the conflict error', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(err(appError('conflict', 'The items of this group differ from the ones you were shown', { changeProposalGroupItemIds: ['proposal-1', 'proposal-2', 'proposal-3'] })));
+    await run('--json', 'proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    expect(h.approveChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1', itemIds: ['proposal-1', 'proposal-2'] });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItemIds: ['proposal-1', 'proposal-2', 'proposal-3'] } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+
+  it('rejects a whole group with an optional note', async () => {
+    h.rejectChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('rejected', [groupItem(1, { status: 'rejected', decisionNote: 'Not now' })]) }));
+    await run('--json', 'proposals', 'group', 'reject', 'group-1', '--note', 'Not now');
+    expect(h.rejectChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1', note: 'Not now' });
+    expect(soleJson()).toMatchObject({ ok: true, data: { group: { status: 'rejected' } } });
+    h.rejectChangeProposalGroup.mockClear();
+    await run('--json', 'proposals', 'group', 'reject', 'group-1');
+    expect(h.rejectChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1' });
   });
 });

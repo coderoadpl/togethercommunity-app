@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   capabilitiesForApiKey,
+  PERSONALIZATION_MEMBERSHIP_MESSAGE,
   SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE,
   type Course,
   type CourseLesson,
@@ -26,6 +27,7 @@ const NOW = '1998-08-14T10:00:00.000Z';
 const TENANT_ID = 'tenant-1';
 const COURSE_ASSET_PATH = '/api/public/assets/course-cover/00000000-0000-4000-8000-000000000001.jpg';
 const PRODUCT_ASSET_PATH = '/api/public/assets/product-cover/00000000-0000-4000-8000-000000000002.webp';
+const GALLERY_ASSET_PATH = '/api/public/assets/product-image/00000000-0000-4000-8000-000000000003.webp';
 
 const apiKey: TenantApiKey = {
   id: 'key-1',
@@ -397,6 +399,24 @@ describe('m2m content import', () => {
     });
   });
 
+  it('imports the responsible person of a manufacturer outside the EU', async () => {
+    const h = harness();
+    const compliance = {
+      manufacturerName: 'Example Lamp Works', manufacturerAddress: '1 Example Road, Example City', manufacturerEmail: 'safety@example.com',
+      manufacturerOutsideEu: true, responsiblePersonName: 'Example EU Representative', responsiblePersonAddress: 'Example Street 1, Warsaw',
+      responsiblePersonEmail: 'eu-rep@example.com', modelIdentifier: 'LAMP-2',
+    };
+    const result = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1',
+      records: [{
+        importKey: 'lamp', type: 'physical', slug: 'lamp', title: 'Imported lamp', description: '',
+        coverUrl: null, priceCents: 4900, currency: 'PLN', accessItems: [], compliance,
+      }],
+    }, h.deps);
+    expect(result).toMatchObject({ ok: true, value: { summary: { created: 1 } } });
+    expect(h.products.get('lamp')).toMatchObject({ compliance: { ...compliance, safetyWarnings: '' } });
+  });
+
   it('creates an omitted sales channel as any and keeps the stored channel when an update omits it', async () => {
     const h = harness();
     await seedImportedProduct(h);
@@ -433,6 +453,116 @@ describe('m2m content import', () => {
     }, h.deps);
     expect(converted).toMatchObject({ ok: true, value: { results: [{ importKey: 'product-source', action: 'error', error: { code: 'validation' } }] } });
     expect(h.products.get('product-source')).toMatchObject({ type: 'course', salesChannel: 'sales_links_only' });
+  });
+
+  it('writes an imported personalisation, leaves the stored one untouched when an update omits it and clears it with null', async () => {
+    const h = harness();
+    await seedImportedProduct(h);
+    const engraving = { label: 'Add an engraving', description: '', inputLabel: 'Engraving text', maxLength: 200, condition: 'I understand a personalised item is made to my order.' };
+    const lastProduct = () => h.mutations.filter((mutation) => mutation.kind === 'product').at(-1)?.resource;
+    expect(lastProduct()).not.toHaveProperty('personalization');
+
+    const set = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), personalization: engraving }],
+    }, h.deps);
+    expect(set).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(lastProduct()).toMatchObject({ personalization: engraving });
+
+    const omitted = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), title: 'Renamed course' }],
+    }, h.deps);
+    expect(omitted).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(lastProduct()).toMatchObject({ title: 'Renamed course' });
+    expect(lastProduct()).not.toHaveProperty('personalization');
+
+    const cleared = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), personalization: null }],
+    }, h.deps);
+    expect(cleared).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(lastProduct()).toMatchObject({ personalization: null });
+  });
+
+  it('imports an ordered gallery with normalized URLs, keeps it when an update omits it and clears it with an empty list', async () => {
+    const h = harness();
+    h.domains.push(customDomain());
+    const write = (images?: unknown) => importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1',
+      records: [{ ...productRecord(), accessItems: [], ...(images === undefined ? {} : { images }) }],
+    }, h.deps);
+    const stored = [
+      { url: GALLERY_ASSET_PATH, alt: 'Front view' },
+      { url: 'https://cdn.example.org/side.jpg', alt: '' },
+    ];
+
+    expect(await write([
+      { url: `https://courses.example.org${GALLERY_ASSET_PATH}`, alt: ' Front view ' },
+      { url: 'https://cdn.example.org/side.jpg' },
+    ])).toMatchObject({ ok: true, value: { summary: { created: 1 } } });
+    expect(h.products.get('product-source')?.images).toEqual(stored);
+
+    expect(await write()).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(h.products.get('product-source')?.images).toEqual(stored);
+
+    expect(await write([{ url: GALLERY_ASSET_PATH }, { url: `https://courses.example.org${GALLERY_ASSET_PATH}` }]))
+      .toMatchObject({ ok: true, value: { results: [{ action: 'error', error: { code: 'validation' } }] } });
+    expect(await write([{ url: GALLERY_ASSET_PATH, caption: 'Front' }]))
+      .toMatchObject({ ok: true, value: { results: [{ action: 'error', error: { code: 'validation' } }] } });
+    expect(h.products.get('product-source')?.images).toEqual(stored);
+
+    expect(await write([])).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(h.products.get('product-source')?.images).toEqual([]);
+  });
+
+  it('audits a product import that omits the gallery under a payload with only keys the release without the gallery knows', async () => {
+    const PREVIOUS_RELEASE_IMPORT_PRODUCT_KEYS = [
+      'vatRate', 'vatExemptionBasis', 'importKey', 'legacyId', 'createdAt', 'type', 'slug', 'title', 'description', 'coverUrl',
+      'priceCents', 'currency', 'accessItems', 'compliance', 'variantGroup', 'variantLabel', 'salesChannel', 'personalization',
+    ];
+    const h = harness();
+    const write = (record: Record<string, unknown>) => importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1',
+      records: [{ ...productRecord(), accessItems: [], ...record }],
+    }, h.deps);
+    const auditedKeys = (): string[] => {
+      const payload: unknown = JSON.parse(h.audits.get('product:product-source')?.payloadHash ?? 'null');
+      return Object.keys(payload ?? {}).filter((key) => !PREVIOUS_RELEASE_IMPORT_PRODUCT_KEYS.includes(key)).sort();
+    };
+
+    expect(await write({ vatRate: 23 })).toMatchObject({ ok: true, value: { summary: { created: 1 } } });
+    expect(auditedKeys()).toEqual([]);
+
+    expect(await write({ images: [{ url: GALLERY_ASSET_PATH, alt: 'Front view' }] })).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(auditedKeys()).toEqual(['images']);
+
+    expect(await write({ title: 'Renamed course' })).toMatchObject({ ok: true, value: { summary: { updated: 1 } } });
+    expect(h.products.get('product-source')?.images).toEqual([{ url: GALLERY_ASSET_PATH, alt: 'Front view' }]);
+    expect(auditedKeys()).toEqual([]);
+  });
+
+  it('refuses a personalised membership and a personalisation record with unknown fields', async () => {
+    const h = harness();
+    await seedImportedProduct(h);
+    const engraving = { label: 'Add an engraving', inputLabel: 'Engraving text' };
+    const membership = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1',
+      records: [{ ...productRecord(), importKey: 'club', slug: 'club', type: 'membership', accessItems: [], personalization: engraving }],
+    }, h.deps);
+    expect(membership).toMatchObject({ ok: true, value: { results: [{ importKey: 'club', action: 'error', error: { code: 'validation', message: PERSONALIZATION_MEMBERSHIP_MESSAGE } }] } });
+    expect(h.products.has('club')).toBe(false);
+
+    const unknown = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), personalization: { ...engraving, surchargeCents: 500 } }],
+    }, h.deps);
+    expect(unknown).toMatchObject({ ok: true, value: { results: [{ importKey: 'product-source', action: 'error', error: { code: 'validation' } }] } });
+
+    await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), personalization: engraving }],
+    }, h.deps);
+    const converted = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), type: 'membership', accessItems: [] }],
+    }, h.deps);
+    expect(converted).toMatchObject({ ok: true, value: { results: [{ importKey: 'product-source', action: 'error', error: { code: 'validation', message: PERSONALIZATION_MEMBERSHIP_MESSAGE } }] } });
+    expect(h.products.get('product-source')).toMatchObject({ type: 'course' });
   });
 
   it('rejects import updates of content reachable from a published product', async () => {

@@ -14,11 +14,11 @@ import {
   Typography,
 } from '@mui/material';
 
-import { normalizeLockerPhone, pickupPointCodeValid, rateNeedsPolishMobile, type PublicShippingRate } from '#core/domain/index.js';
+import { effectiveShippingCents, normalizeLockerPhone, pickupPointCodeValid, rateNeedsPolishMobile, type PublicShippingRate } from '#core/domain/index.js';
 
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, MapPinIcon } from '../../components/ui/account-icons.js';
 import { useTranslations } from '../../i18n/index.js';
-import { formatPrice } from '../../lib/format.js';
+import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import { CheckoutDeliveryCard, CheckoutDeliveryLabel, CheckoutDeliveryPrice, CheckoutInlineToggle, CheckoutLockerChosen, CheckoutLockerChosenCaption, CheckoutLockerName, CheckoutLockerRejection, CheckoutPriceOption, FinePrint, VisuallyHidden } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 import { LockerPicker, pointSummary } from './LockerPicker.js';
@@ -38,8 +38,9 @@ import {
   type PickedPickupPoint,
 } from './index.web.js';
 
-export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
+export const DeliveryStep = ({ rates, productsTotalCents, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
   rates: PublicShippingRate[];
+  productsTotalCents: number;
   state: CheckoutState;
   dispatch: (event: CheckoutEvent) => void;
   checkLocker: CheckLocker;
@@ -50,6 +51,13 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
   layout?: 'list' | 'cards';
 }) => {
   const t = useTranslations();
+  const pricedRates = rates.map((rate) => {
+    const cents = effectiveShippingCents(rate, productsTotalCents);
+    const price = rate.freeFromCents === undefined ? formatPrice(cents, currency, language) : formatOfferPrice(cents, currency, language, t.common.free);
+    const freeDeliveryHint = rate.freeFromCents === undefined || cents === 0 ? null
+      : t.shipping.freeDeliveryFrom({ price: formatPrice(rate.freeFromCents, currency, language) });
+    return { rate, price, freeDeliveryHint };
+  });
   const lockerId = useId();
   const phoneId = useId();
   const [phoneTouched, setPhoneTouched] = useState(false);
@@ -264,7 +272,7 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
             value={state.shippingRateId ?? ''}
             onChange={(event) => dispatch({ type: 'shippingRateSelected', rateId: event.target.value })}
           >
-            {rates.map((rate) => (
+            {pricedRates.map(({ rate, price, freeDeliveryHint }) => (
               <Fragment key={rate.id}>
                 {layout === 'cards' ? (
                   <CheckoutDeliveryCard variant="outlined" selected={rate.id === state.shippingRateId} data-testid={`checkout-delivery-option-${rate.id}`}>
@@ -278,12 +286,15 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
                         <CheckoutDeliveryLabel>
                           <Typography component="span" sx={{ gridArea: 'name', overflowWrap: 'anywhere' }}>{rate.label}</Typography>
                           {' '}<VisuallyHidden>—</VisuallyHidden>{' '}
-                          <CheckoutDeliveryPrice data-testid={`checkout-delivery-price-${rate.id}`}>{formatPrice(rate.amountCents, currency, language)}</CheckoutDeliveryPrice>
+                          <CheckoutDeliveryPrice data-testid={`checkout-delivery-price-${rate.id}`}>{price}</CheckoutDeliveryPrice>
                           {rate.deliveryEstimateDays === undefined ? null : (
                             <FinePrint component="span" variant="caption" color="text.secondary" sx={{ gridArea: 'estimate' }}>
                               <VisuallyHidden>,</VisuallyHidden>{' '}
                               {t.shipping.deliveryEstimate(rate.deliveryEstimateDays)}
                             </FinePrint>
+                          )}
+                          {freeDeliveryHint === null ? null : (
+                            <FinePrint component="span" variant="caption" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>{freeDeliveryHint}</FinePrint>
                           )}
                         </CheckoutDeliveryLabel>
                       )}
@@ -298,10 +309,11 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
                       data-testid={`checkout-delivery-${rate.id}`}
                       label={(
                         <Stack useFlexGap spacing="0.1rem">
-                          <Typography>{`${rate.label} — ${formatPrice(rate.amountCents, currency, language)}`}</Typography>
+                          <Typography>{`${rate.label} — ${price}`}</Typography>
                           {rate.deliveryEstimateDays === undefined ? null : (
                             <FinePrint component="span" variant="caption">{t.shipping.deliveryEstimate(rate.deliveryEstimateDays)}</FinePrint>
                           )}
+                          {freeDeliveryHint === null ? null : <FinePrint component="span" variant="caption">{freeDeliveryHint}</FinePrint>}
                         </Stack>
                       )}
                     />

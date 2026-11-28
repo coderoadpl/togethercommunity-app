@@ -33,6 +33,13 @@ describe('shop manifest v1', () => {
     expect(shopManifestSchema.safeParse(input).success).toBe(false);
   });
 
+  it('keeps a shipping threshold when applying manifest settings', () => {
+    const rate = { id: 'courier', label: 'Courier', amountCents: 1000, freeFromCents: 9900, carrier: 'other', pickupPoint: 'none', active: true };
+    const input = { ...manifest, company: { settings: { shippingRates: [rate] } } };
+    const parsed = shopManifestSchema.parse(input);
+    expect(effectiveShopSettings(parsed.company?.settings, undefined)).toEqual({ shippingRates: [{ ...rate, vatRatePercent: 23 }] });
+  });
+
   it('carries checkout return origins normalized and treats an unchanged list as no change', () => {
     const parsed = shopManifestSchema.parse({ ...manifest, company: { settings: { checkoutReturnOrigins: ['https://Shop.Example.Test/'] } } });
     const desired = effectiveShopSettings(parsed.company?.settings, undefined);

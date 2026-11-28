@@ -66,7 +66,7 @@ interface StoredSettings {
   videoAutoplayDefault?: boolean;
   memberVideoAutoplayOverride?: boolean;
   defaultLanguage?: 'pl' | 'en';
-  shippingRates?: Array<{ id: string; label: string; amountCents: number; vatRatePercent: 5 | 8 | 23; carrier: 'inpost' | 'other'; pickupPoint: 'none' | 'inpost_locker'; active: boolean; deliveryEstimateDays?: { min: number; max: number } }>;
+  shippingRates?: Array<{ id: string; label: string; amountCents: number; freeFromCents?: number; vatRatePercent: 5 | 8 | 23; carrier: 'inpost' | 'other'; pickupPoint: 'none' | 'inpost_locker'; active: boolean; deliveryEstimateDays?: { min: number; max: number } }>;
   inpostGeowidgetToken?: string | null;
   checkoutReturnOrigins?: string[];
 }
@@ -1720,6 +1720,9 @@ describe('SettingsPanel shipping', () => {
     const price = screen.getByRole('textbox', { name: `${en.shipping.ratePrice} 2` });
     await userEvent.clear(price);
     await userEvent.type(price, '19,99');
+    const threshold = screen.getByRole('textbox', { name: `${en.shipping.rateFreeFrom} 2` });
+    expect(threshold).toHaveAccessibleDescription(en.shipping.rateFreeFromHint);
+    await userEvent.type(threshold, '99,50');
     await userEvent.type(screen.getByRole('textbox', { name: `${en.shipping.rateEstimateMin} 2` }), '1');
     await userEvent.type(screen.getByRole('textbox', { name: `${en.shipping.rateEstimateMax} 2` }), '3');
     await userEvent.click(screen.getByRole('switch', { name: `${en.shipping.rateActive} 1` }));
@@ -1731,10 +1734,28 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(updates).toContainEqual({
       shippingRates: [
         { ...locker, active: false },
-        { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 3 } },
+        { id: 'courier', label: 'Courier', amountCents: 1999, freeFromCents: 9950, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 3 } },
       ],
       inpostGeowidgetToken: 'public-map-token',
     }));
+  });
+
+  it('loads a saved threshold, rejects zero and malformed amounts, and removes the threshold when cleared', async () => {
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [{ ...locker, freeFromCents: 9900 }] });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const threshold = await screen.findByRole('textbox', { name: `${en.shipping.rateFreeFrom} 1` });
+    expect(threshold).toHaveValue('99.00');
+    const save = screen.getByRole('button', { name: en.common.save });
+    for (const invalid of ['0', '-1', '1.234', 'invalid']) {
+      await userEvent.clear(threshold);
+      await userEvent.type(threshold, invalid);
+      await userEvent.click(save);
+      expect(await screen.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
+      expect(updates).toEqual([]);
+    }
+    await userEvent.clear(threshold);
+    await userEvent.click(save);
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker], inpostGeowidgetToken: null }]));
   });
 
   it('caps the list at five options and refuses an invalid row before saving', async () => {

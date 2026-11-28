@@ -331,16 +331,36 @@ describe('checkout with shipping', () => {
     expect(h.snapshots[0]?.shipping?.pickupPoint).toEqual({ provider: 'inpost', code: TEST_PICKUP_POINTS.unavailable, name: null, address: null, verified: false });
   });
 
-  it('keeps the shipping fee out of the bundle line items', async () => {
+  it.each([
+    { freeFromCents: 9801, shippingCents: 1999, netCents: 1851, vatCents: 148 },
+    { freeFromCents: 9800, shippingCents: 0, netCents: 0, vatCents: 0 },
+  ])('sends the bundle delivery price of $shippingCents cents separately from the product lines', async ({ freeFromCents, shippingCents, netCents, vatCents }) => {
     const h = harness([accessory, course], [course.id, accessory.id]);
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, freeFromCents })) });
     const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
       productId: course.id, salesLinkId: h.link.id, shipping: { rateId: 'courier' },
     }, h.deps);
     expect(result).toMatchObject({ ok: true });
     expect(h.calls[0]?.lines?.map((line) => line.productId)).toEqual([course.id, accessory.id]);
-    expect(h.calls[0]?.shipping?.option).toEqual({ label: 'Courier', amountCents: 1999, currency: 'PLN' });
+    expect(h.calls[0]?.shipping?.option).toEqual({ label: 'Courier', amountCents: shippingCents, currency: 'PLN' });
+    expect(h.snapshots[0]?.shipping?.amountCents).toBe(shippingCents);
     expect(h.snapshots[0]?.lines.map((line) => line.productType)).toEqual(['course', 'physical', 'shipping']);
-    expect(h.snapshots[0]?.lines.at(-1)).toMatchObject({ grossCents: 1999, netCents: 1851, vatCents: 148, vatRate: 8 });
+    expect(h.snapshots[0]?.lines.at(-1)).toMatchObject({ grossCents: shippingCents, netCents, vatCents, vatRate: 8 });
+  });
+
+  it('uses the selected single-product price instead of the product fallback to resolve free delivery', async () => {
+    const h = harness();
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, freeFromCents: 6000 })) });
+    h.deps.prices.findById = async () => ({
+      id: 'price-accessory', tenantId: tenant.id, productId: accessory.id, kind: 'one_time', interval: null,
+      amountCents: 6000, currency: 'PLN', active: true, createdAt: now,
+    });
+    const result = await validateCheckoutSelection(tenant.id, {
+      productId: accessory.id, priceId: 'price-accessory', shipping: { rateId: 'courier' },
+    }, h.deps);
+    expect(result).toMatchObject({ ok: true, value: { shipping: { rateId: 'courier', amountCents: 0 } } });
   });
 
   it('records a staff test order with the shipping line and the shipped total', async () => {

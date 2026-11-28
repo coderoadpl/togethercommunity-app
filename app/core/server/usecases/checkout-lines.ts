@@ -1,5 +1,5 @@
 import { checkoutShippingSnapshotSchema, err, ok, orderLineSchema, resolveProductVat, SHIPPING_LINE_TYPE, splitProductGross, validation, type AppError, type CheckoutShippingSnapshot, type OrderAttribution, type OrderLine, type Result } from '#core/domain/index.js';
-import { resolveSalesLinkPrices, selectionLineQuantity, type CheckoutSelection } from './checkout-selection.js';
+import { checkoutProductPricing, selectionLineQuantity, type CheckoutSelection } from './checkout-selection.js';
 import type { TenantRepository, IdGenerator, Clock } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 
@@ -35,10 +35,9 @@ export const buildCheckoutLines = async (
 ): Promise<Result<CheckoutLines, AppError>> => {
   const { product, price } = selection;
   const selectedProducts = selection.products ?? [product];
-  const resolvedPrices = selection.products === undefined ? null : resolveSalesLinkPrices(selectedProducts, selection.productPrices ?? []);
-  if (resolvedPrices !== null && !resolvedPrices.ok) return resolvedPrices;
-  const productPrices = resolvedPrices?.value;
-  const totalCents = productPrices?.reduce((total, item) => total + item.amountCents * selectionLineQuantity(selection, item.productId), 0) ?? price?.amountCents ?? product.priceCents;
+  const pricing = checkoutProductPricing(selection);
+  if (!pricing.ok) return pricing;
+  const { productPrices, totalCents } = pricing.value;
   const settings = await deps.tenants?.findSettings(tenantId);
   const vatRequired = selection.salesLinkId !== undefined || selection.cartLines !== undefined;
   const lines: OrderLine[] = selectedProducts.map((item) => {

@@ -7381,19 +7381,19 @@ describe('public payment-config route', () => {
     } });
   });
 
-  it('exposes only active shipping rates with public fields and the parcel locker map token', async () => {
+  it.each([API_PATHS.publicPaymentConfig, API_PATHS.publicOffer])('exposes active shipping rates and the map token at %s', async (path) => {
     const base = deps();
     const app = buildApp({ ...base, tenants: { ...base.tenants, findSettings: async (tenantId) => {
       const settings = await base.tenants.findSettings(tenantId);
       return settings === null ? null : { ...settings, inpostGeowidgetToken: 'public-map-token', shippingRates: [
-        { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 2 } },
+        { id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 2 } },
         { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: false },
       ] };
     } } });
-    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });
+    const response = await app.request(path, { headers: { [TENANT_HEADER]: 'acme' } });
     expect(await response.json()).toMatchObject({ ok: true, data: {
       inpostGeowidgetToken: 'public-map-token',
-      shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
+      shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
     } });
   });
 
@@ -11706,7 +11706,7 @@ describe('cart checkout over the public checkout routes', () => {
   const foreignLamp = '00000000-0000-4000-8000-0000000000b1';
   const unknownProduct = '00000000-0000-4000-8000-0000000000c1';
   const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
-  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
+  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
     const catalogue: Product[] = [
       { ...product({ id: poster, tenantId: acme.id, title: 'Poster', published: true }), type: 'physical', vatRate: 8 },
       { ...product({ id: mug, tenantId: acme.id, title: 'Mug', published: true }), type: 'physical', vatRate: 23 },
@@ -11728,7 +11728,7 @@ describe('cart checkout over the public checkout routes', () => {
       const stored = found === null || options.legalUrls !== true ? found : { ...found, termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy' };
       const withOrigins = stored === null || options.returnOrigins === undefined ? stored : { ...stored, checkoutReturnOrigins: options.returnOrigins };
       return withOrigins === null || options.deliveryCents === undefined ? withOrigins : { ...withOrigins, shippingRates: [
-        { id: 'courier', label: 'Courier', amountCents: options.deliveryCents, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+        { id: 'courier', label: 'Courier', amountCents: options.deliveryCents, freeFromCents: options.freeFromCents, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
       ] };
     };
     const snapshots = new Map<string, CheckoutSnapshot>();
@@ -11918,6 +11918,22 @@ describe('cart checkout over the public checkout routes', () => {
     expect(h.createCheckoutSession).not.toHaveBeenCalled();
   });
 
+  it('sends free cart delivery to the payment adapter even when the coupon drops the total below the threshold', async () => {
+    const h = cartApp({ deliveryCents: 1500, freeFromCents: 9500 });
+    const response = await h.post(API_PATHS.checkoutSession, {
+      ...sessionBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { coupon: { originalCents: 9500, finalCents: 8550 } } });
+    expect(h.createCheckoutSession).toHaveBeenCalledOnce();
+    expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({
+      priceCents: 9500, promotionCodeId: 'promo-cart', shipping: { option: { amountCents: 0, currency: 'PLN' } },
+    });
+    const [snapshot] = h.snapshots.values();
+    expect(snapshot?.shipping?.amountCents).toBe(0);
+    expect(snapshot?.lines.at(-1)).toMatchObject({ productType: 'shipping', grossCents: 0, netCents: 0, vatCents: 0 });
+  });
+
   describe('a cart that a full coupon makes free', () => {
     const freeBody = { email: 'buyer@example.test', termsAccepted: true, couponCode: 'CART' };
 
@@ -11965,8 +11981,10 @@ describe('cart checkout over the public checkout routes', () => {
       expect(h.stock.levels.get(acme.id, frame)).toMatchObject({ onHand: 3, reserved: 2 });
     });
 
-    it('refuses a shipped cart with a free delivery rate before any snapshot, hold or order', async () => {
-      const h = cartApp({ couponPercent: 100, deliveryCents: 0 });
+    it.each([
+      { deliveryCents: 0 }, { deliveryCents: 1500, freeFromCents: 9500 },
+    ])('refuses a shipped cart with a free delivery rate before any snapshot, hold or order (%j)', async (delivery) => {
+      const h = cartApp({ couponPercent: 100, ...delivery });
       const response = await h.post(API_PATHS.checkoutSession, { ...freeBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' } });
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: 'Delivery is not available for free orders' } });

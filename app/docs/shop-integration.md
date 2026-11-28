@@ -109,6 +109,7 @@ Content-Type: application/json
       "id": "courier",
       "label": "Courier",
       "amountCents": 1500,
+      "freeFromCents": 9900,
       "vatRatePercent": 23,
       "carrier": "other",
       "pickupPoint": "none",
@@ -133,14 +134,26 @@ merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
 `amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Only active rates are public; the public
-projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
+(`none` or `inpost_locker`) and `active`. `freeFromCents` is an optional positive
+integer in cents: at or above this amount, the rate costs zero. Omit it to
+always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
+or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
 selected locker code; a typed code works without the optional map. A pickup
 product needs no shipping selection: publish practical pickup instructions in
 the product or storefront.
+
+The public `shippingRates` list in `GET /api/public/offer` and
+`GET /api/public/payment-config` includes only active rates. Each entry includes
+`id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured; it omits
+`vatRatePercent`. For a custom storefront, compare the threshold with the gross
+list-price subtotal of all product lines (unit price × quantity), excluding delivery
+and before coupon discounts. This applies to single-product, sales-link and cart
+checkout. A coupon cannot remove free delivery once the subtotal qualifies. Send
+only the delivery selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -583,9 +596,10 @@ quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
-applies to the subtotal of the product lines without the delivery fee. A coupon
-limited to some products is valid only when every product of the cart is in its
-scope; otherwise the answer is the usual unavailable-coupon `validation` error.
+applies to the subtotal of the product lines without the delivery fee. Free delivery
+uses the same subtotal before the discount. A coupon limited to some products is
+valid only when every product of the cart is in its scope; otherwise the answer
+is the usual unavailable-coupon `validation` error.
 
 The cart answers with the same error envelope as the other routes:
 

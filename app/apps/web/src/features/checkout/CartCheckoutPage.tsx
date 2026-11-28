@@ -25,6 +25,7 @@ import {
   CHECKOUT_RETURN_PARAM,
   cartCurrencies,
   cartLineMaxQuantity,
+  effectiveShippingCents,
   formatCartLinesParam,
   parseCartLinesParam,
   resolveHostedCheckoutReturnUrl,
@@ -275,9 +276,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shippingRequired = readyItems.some((item) => item.product.deliveryMethod === 'shipping');
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
-  const deliveryCents = delivery.status === 'ready'
-    ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId)?.amountCents ?? 0
-    : 0;
+  const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents);
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
@@ -509,6 +509,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         {shippingRequired && currency !== null ? (
           <DeliveryStep
             rates={shippingRates}
+            productsTotalCents={subtotalCents}
             state={checkoutState}
             dispatch={dispatchCheckout}
             checkLocker={checkLocker}

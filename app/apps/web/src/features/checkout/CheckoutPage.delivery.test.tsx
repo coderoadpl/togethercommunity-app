@@ -34,6 +34,7 @@ const shippingRates = [
 
 const serve = (input: {
   deliveryMethod?: 'pickup' | 'shipping';
+  freeFromCents?: number;
   inpostOnly?: boolean;
   token?: string | null;
   withheld?: boolean;
@@ -47,7 +48,9 @@ const serve = (input: {
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer(input.deliveryMethod ?? 'shipping') })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: input.inpostOnly ? shippingRates.filter((rate) => rate.carrier === 'inpost') : shippingRates, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
+      stripeConfigured: true, simulatedPaymentsEnabled: false, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
+      shippingRates: shippingRates.filter((rate) => !input.inpostOnly || rate.carrier === 'inpost')
+        .map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
       canTest: input.canTest ?? false, testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,
     } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
@@ -372,6 +375,20 @@ describe('checkout delivery step', () => {
     expect(lockerCard).not.toContainElement(picker);
     expect(lockerCard.nextElementSibling).toBe(picker);
     expect(within(picker).getByLabelText(en.shipping.lockerCodeLabel)).toBeInTheDocument();
+  });
+
+  it.each([
+    { freeFromCents: 9900, fee: 1999 }, { freeFromCents: 4900, fee: 0 },
+  ])('shows the effective delivery price of $fee cents in the card and payment total', async ({ freeFromCents, fee }) => {
+    serve({ freeFromCents });
+    renderCheckout();
+    const courier = await screen.findByTestId('checkout-delivery-option-courier');
+    expect(within(courier).getByTestId('checkout-delivery-price-courier')).toHaveTextContent(exact(fee === 0 ? en.common.free : pln(fee)));
+    const hint = within(courier).queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(freeFromCents) })));
+    if (fee === 0) expect(hint).not.toBeInTheDocument();
+    else expect(hint).toBeInTheDocument();
+    await userEvent.click(within(courier).getByRole('radio'));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(4900 + fee) })));
   });
 
   it('never loads the parcel locker map without a workspace token', async () => {

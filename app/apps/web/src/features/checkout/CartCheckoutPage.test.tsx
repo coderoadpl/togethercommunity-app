@@ -80,6 +80,7 @@ const shippingRates = [
 const serve = (input: {
   token?: string | null;
   checkoutReturnOrigins?: string[];
+  freeFromCents?: number;
   canTest?: boolean;
   testEnabled?: boolean;
   missing?: readonly string[];
@@ -106,7 +107,8 @@ const serve = (input: {
     http.get('/api/public/payment-config', ({ request }) => {
       record(request);
       return HttpResponse.json({ ok: true, data: {
-        stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates, analytics: analyticsConfig,
+        stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: analyticsConfig,
+        shippingRates: shippingRates.map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
         checkoutReturnOrigins: input.checkoutReturnOrigins ?? [],
         inpostGeowidgetToken: input.token ?? null, canTest: input.canTest ?? false,
         testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,
@@ -335,6 +337,20 @@ describe('hosted cart checkout', () => {
       `${en.checkout.breakdownTotal} ${pln(11499)}`,
     ]);
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(11499)));
+  });
+
+  it('updates the chosen delivery price when a quantity change reaches the free-delivery threshold', async () => {
+    serve({ freeFromCents: 9500 });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.1~${ebook}.1`);
+    const hint = en.shipping.freeDeliveryFrom({ price: pln(9500) });
+    await userEvent.click(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)} ${hint}`) }));
+    expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(1999)));
+    expect(summaryAmount('total')).toHaveTextContent(exact(pln(7999)));
+    await userEvent.click(line(poster).getByRole('button', { name: en.checkout.cartIncrease({ title: 'Poster' }) }));
+    expect(screen.getByRole('radio', { name: exact(`Courier — ${en.common.free}`) })).toBeChecked();
+    expect(screen.queryByText(exact(hint))).not.toBeInTheDocument();
+    expect(summaryAmount('delivery')).toHaveTextContent(exact(pln(0)));
+    expect(summaryAmount('total')).toHaveTextContent(exact(pln(9500)));
   });
 
   it('shows no delivery row for a cart that ships nothing', async () => {

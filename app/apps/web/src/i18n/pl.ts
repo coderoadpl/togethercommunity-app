@@ -1309,6 +1309,7 @@ export const pl: Messages = {
     courierSendingMethodLabel: 'Sposób nadania przesyłek kurierskich',
     courierAccountDefault: 'domyślny sposób z konta InPost',
     sendingMethodHint: 'Dotyczy obu połączeń.',
+    sendingMethodOverrideLabel: 'Sposób nadania tej przesyłki',
     sendingMethodSummary: ({ method }) => `Sposób nadania: ${method}`,
     sendingMethods: { parcel_locker: 'nadanie w Paczkomacie', dispatch_order: 'odbiór przez kuriera', pop: 'nadanie w punkcie InPost' },
     senderHeading: 'Nadawca (opcjonalnie)',

@@ -237,7 +237,7 @@ describe('order detail shipment', () => {
     expect(screen.queryByTestId('order-shipx-create')).toBeNull();
   });
 
-  it('discards an unconfirmed InPost attempt and creates the shipment again with the chosen parcel size', async () => {
+  it('discards an unconfirmed InPost attempt and creates the shipment again with the chosen parcel size and method', async () => {
     const calls: string[] = [];
     const createBodies: unknown[] = [];
     server.use(
@@ -245,7 +245,7 @@ describe('order detail shipment', () => {
       http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({
         ok: true,
         data: {
-          available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium',
+          available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: calls.includes('discard') ? 'parcel_locker' : null, sendingMethodAfterDiscard: 'parcel_locker', parcelTemplate: 'medium',
           shipment: calls.includes('discard') ? null : {
             shipxShipmentId: null, status: 'unknown', trackingNumber: null, environment: 'production', createAttemptedAt: '2026-11-08T09:55:00.000Z',
             boughtAt: null, labelFetchedAt: null, createdAt: '2026-11-08T09:55:00.000Z', updatedAt: '2026-11-08T09:55:00.000Z',
@@ -270,9 +270,13 @@ describe('order detail shipment', () => {
     expect(within(dialog).getByText(en.shipx.discardConfirmBody)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('combobox', { name: en.shipx.parcelTemplateOverrideLabel }));
     await userEvent.click(await screen.findByRole('option', { name: en.shipx.parcelTemplates.large }));
+    const method = within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel });
+    expect(method).toHaveTextContent(en.shipx.sendingMethods.parcel_locker);
+    await userEvent.click(method);
+    await userEvent.click(await screen.findByRole('option', { name: en.shipx.sendingMethods.pop }));
     await userEvent.click(within(dialog).getByRole('button', { name: en.shipx.discardConfirm }));
     await waitFor(() => expect(calls).toEqual(['discard', 'create']));
-    expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, parcelTemplate: 'large' }]);
+    expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, parcelTemplate: 'large', sendingMethod: 'pop' }]);
   });
 
   it('creates the InPost shipment with the parcel size staff chose and without one by default', async () => {
@@ -295,7 +299,7 @@ describe('order detail shipment', () => {
     expect(within(automatic).getByRole('combobox', { name: en.shipx.parcelTemplateOverrideLabel }))
       .toHaveTextContent(en.shipx.parcelTemplateAutomatic({ size: en.shipx.parcelTemplates.medium }));
     await userEvent.click(within(automatic).getByRole('button', { name: en.shipx.createConfirm }));
-    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false }]));
+    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, sendingMethod: 'parcel_locker' }]));
 
     await userEvent.click(await screen.findByRole('button', { name: en.shipx.create }));
     const chosen = await screen.findByRole('dialog');
@@ -303,7 +307,7 @@ describe('order detail shipment', () => {
     await userEvent.click(await screen.findByRole('option', { name: en.shipx.parcelTemplates.large }));
     expect(within(chosen).getByText(/Parcel locker shipment, size Large/)).toBeInTheDocument();
     await userEvent.click(within(chosen).getByRole('button', { name: en.shipx.createConfirm }));
-    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false }, { orderId: 'o1', markShipped: false, parcelTemplate: 'large' }]));
+    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, sendingMethod: 'parcel_locker' }, { orderId: 'o1', markShipped: false, parcelTemplate: 'large', sendingMethod: 'parcel_locker' }]));
   });
 
   it('shows the conflict when the order was shipped meanwhile', async () => {
@@ -389,7 +393,7 @@ it('keeps the stored label when the ShipX query returns stale data', async () =>
   server.use(
     http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: { ...order('o1', 'to_pack'), label }, invoice: null } })),
     http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({ ok: true, data: {
-      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null,
+      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null,
     } })),
   );
   const { queryClient } = await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
@@ -405,7 +409,7 @@ it('clears the ready chip and tracking prefill when the refreshed shipment is ca
   server.use(
     http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: { ...order('o1', 'to_pack'), label }, invoice: null } })),
     http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({ ok: true, data: {
-      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium',
+      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium',
       shipment: {
         shipxShipmentId: '1001', status: 'canceled', trackingNumber: label.trackingNumber, environment: 'production', createAttemptedAt: null,
         boughtAt: '2026-11-08T10:00:00.000Z', labelFetchedAt: null, createdAt: '2026-11-08T10:00:00.000Z', updatedAt: '2026-11-08T10:00:00.000Z',
@@ -424,7 +428,7 @@ it('shows a refreshed ready label on the Delivery card and dispatches with its s
   const trackingNumber = 'LABEL1234';
   const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
   const refreshed = vi.fn(() => HttpResponse.json({ ok: true, data: {
-    available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium',
+    available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium',
     shipment: {
       shipxShipmentId: '1001', status: 'confirmed', trackingNumber, environment: 'production', createAttemptedAt: null,
       boughtAt: '2026-11-08T10:00:00.000Z', labelFetchedAt: null, createdAt: '2026-11-08T10:00:00.000Z', updatedAt: '2026-11-08T10:00:00.000Z',

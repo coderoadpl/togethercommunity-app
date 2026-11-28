@@ -1,4 +1,4 @@
-import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
+import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSendingMethodSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -256,7 +256,7 @@ const ordersShipOptionsSchema = z.object({
 const ordersIssueOptionsSchema = z.object({
   count: z.string().regex(/^[1-9]\d*$/, 'Count must be a positive integer').transform((value) => Number.parseInt(value, 10)).optional(),
 });
-const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional(), markShipped: z.boolean().default(false) });
+const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional(), sendingMethod: shipxSendingMethodSchema.optional(), markShipped: z.boolean().default(false) });
 const ordersShipxLabelOptionsSchema = z.object({ out: z.string().min(1) });
 const tenantShipxSetOptionsSchema = z.object({
   ...shipxSendingMethodOptions,
@@ -2043,10 +2043,11 @@ ordersShipx
   .description('Create and pay the InPost label; keep the order to pack by default')
   .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
   .option('--parcel-template <size>', 'InPost parcel size for this shipment: small, medium or large (default: the largest product template)')
+  .option('--sending-method <parcel_locker|pop|dispatch_order>', 'override the workspace sending method for this new shipment')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipxCreateOptionsSchema]), async (ctx, [orderId, options]) => {
       emit(
-        await ctx.api.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.parcelTemplate === undefined ? {} : { parcelTemplate: options.parcelTemplate }) }),
+        await ctx.api.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.parcelTemplate === undefined ? {} : { parcelTemplate: options.parcelTemplate }), ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }) }),
         ctx.json,
         shipxCreateLine,
       );

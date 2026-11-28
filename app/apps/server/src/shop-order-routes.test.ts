@@ -495,7 +495,7 @@ describe('shop order routes with a shop management key', () => {
     expect(envelope(shopOrderContracts.getOrder.output).parse(await leasedOrder.json()).data.order).toMatchObject({ fulfilmentStatus: 'to_pack' });
   });
 
-  it('passes the parcel template from the keyed create body to ShipX, keeps the product template without one and refuses an unknown template', async () => {
+  it('passes the parcel template and sending method from the keyed create body and validates both', async () => {
     const configured = await ownerRequest(API_ROUTES.shipxConfigure.method, API_ROUTES.shipxConfigure.path, {
       production: { organizationId: '1234', token: 'shipx-token-5678' },
       sender: { name: 'Anna Sender', email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' },
@@ -512,16 +512,18 @@ describe('shop order routes with a shop management key', () => {
     const createWith = async (orderId: string, body?: unknown) => {
       createShipment.mockClear();
       const response = await keyed(secret, 'POST', orderPath(SHOP_ORDER_ROUTES.shipxCreate.path, orderId), body, akademiaHost);
-      return { status: response.status, body: z.unknown().parse(await response.json()), templates: createShipment.mock.calls.map((call) => call[1].parcelTemplate) };
+      return { status: response.status, body: z.unknown().parse(await response.json()), requests: createShipment.mock.calls.map((call) => call[1]) };
     };
 
     try {
-      expect(await createWith('akademia-template-large', { parcelTemplate: 'large' })).toMatchObject({ status: 200, templates: ['large'] });
-      expect(await createWith('akademia-template-default')).toMatchObject({ status: 200, templates: ['medium'] });
+      expect(await createWith('akademia-template-large', { parcelTemplate: 'large', sendingMethod: 'pop' })).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'large', sendingMethod: 'pop' }] });
+      expect(await createWith('akademia-template-default')).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'medium', sendingMethod: 'parcel_locker' }] });
+      expect(await createWith('akademia-template-invalid', { sendingMethod: 'branch' }))
+        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
       expect(await createWith('akademia-template-invalid', { parcelTemplate: 'huge' }))
-        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, templates: [] });
+        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
       expect(await createWith('akademia-template-invalid', { parcelTemplate: 'large', carrier: 'inpost' }))
-        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, templates: [] });
+        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
     } finally {
       createShipment.mockRestore();
     }

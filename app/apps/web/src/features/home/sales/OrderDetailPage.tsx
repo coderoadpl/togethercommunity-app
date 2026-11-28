@@ -14,6 +14,7 @@ import {
   staffRefundPreviewReadable,
   type OrderLine,
   type ParcelTemplate,
+  type ShipxSendingMethod,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -112,15 +113,14 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
-  const createShipmentWith = (parcelTemplate: ParcelTemplate | undefined, markShipped = false) => {
-    createShipment.mutate({ orderId, markShipped, ...(parcelTemplate === undefined ? {} : { parcelTemplate }) });
+  const createShipmentWith = (parcelTemplate: ParcelTemplate | undefined, sendingMethod: ShipxSendingMethod | undefined, markShipped = false) => {
+    createShipment.mutate({ orderId, markShipped, ...(parcelTemplate === undefined ? {} : { parcelTemplate }), ...(sendingMethod === undefined ? {} : { sendingMethod }) });
   };
-  const recreateTemplate = useRef<ParcelTemplate | undefined>(undefined);
   const discardShipment = useMutation({
-    ...actions.shipxDiscard,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.shipxShipmentInvalidates(orderId));
-      createShipmentWith(recreateTemplate.current);
+    mutationFn: ({ orderId: discardOrderId }: { orderId: string; parcelTemplate: ParcelTemplate | undefined; sendingMethod: ShipxSendingMethod | undefined }) => actions.shipxDiscard.mutationFn(discardOrderId),
+    onSuccess: async (_result, { orderId: discardOrderId, parcelTemplate, sendingMethod }) => {
+      await queryClient.invalidateQueries(actions.shipxShipmentInvalidates(discardOrderId));
+      createShipmentWith(parcelTemplate, sendingMethod);
     },
   });
   const downloadLabel = useMutation({
@@ -452,16 +452,15 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     error={createShipment.error ?? discardShipment.error ?? downloadLabel.error}
                     discarding={discardShipment.isPending}
                     downloading={downloadLabel.isPending}
-                    onCreate={(parcelTemplate, markShipped) => {
+                    onCreate={(parcelTemplate, markShipped, sendingMethod) => {
                       downloadLabel.reset();
                       discardShipment.reset();
-                      createShipmentWith(parcelTemplate, markShipped);
+                      createShipmentWith(parcelTemplate, sendingMethod, markShipped);
                     }}
-                    onDiscard={(parcelTemplate) => {
+                    onDiscard={(parcelTemplate, sendingMethod) => {
                       createShipment.reset();
                       downloadLabel.reset();
-                      recreateTemplate.current = parcelTemplate;
-                      discardShipment.mutate(order.id);
+                      discardShipment.mutate({ orderId: order.id, parcelTemplate, sendingMethod });
                     }}
                     onDownloadLabel={() => {
                       createShipment.reset();

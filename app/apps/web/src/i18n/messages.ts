@@ -1088,6 +1088,7 @@ export interface Messages {
     courierSendingMethodLabel: string;
     courierAccountDefault: string;
     sendingMethodHint: string;
+    sendingMethodOverrideLabel: string;
     sendingMethodSummary: (params: { method: string }) => string;
     sendingMethods: Record<ShipxLockerSendingMethod, string>;
     senderHeading: string;

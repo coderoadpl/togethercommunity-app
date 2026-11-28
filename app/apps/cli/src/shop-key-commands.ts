@@ -47,6 +47,7 @@ import {
   productVisibilitySchema,
   shippingCarrierSchema,
   shipxEnvironmentSchema,
+  shipxSendingMethodSchema,
   stripeModeSchema,
   validation,
   type AccessItem,
@@ -783,8 +784,10 @@ export const registerShopKeyCommands = (
   keyed(shipx.command('show <orderId>').description('Show whether the order can use InPost ShipX and its stored shipment'))
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [orderId]) => client.shipxShipment({ orderId }), shipxOrderLines));
   keyed(shipx.command('create <orderId>').description('Create and pay the InPost label; keep the order to pack by default')
-    .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false))
-    .action(run(z.tuple([idSchema, keyOnlySchema.extend({ markShipped: z.boolean().default(false) })]), (client, [orderId, options]) => client.shipxCreate({ orderId, markShipped: options.markShipped }), shipxCreateLine));
+    .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
+    .option('--sending-method <parcel_locker|pop|dispatch_order>', 'override the workspace sending method for this new shipment'))
+    .action(run(z.tuple([idSchema, keyOnlySchema.extend({ markShipped: z.boolean().default(false), sendingMethod: shipxSendingMethodSchema.optional() })]),
+      (client, [orderId, options]) => client.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }) }), shipxCreateLine));
   keyed(shipx.command('refresh <orderId>').description('Read the live ShipX status of a shipment not yet paid, store it and show the order'))
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [orderId]) => client.shipxRefresh({ orderId }), shipxOrderLines));
   keyed(shipx.command('discard <orderId>').description('Discard an InPost attempt that ShipX did not confirm, after checking Manager Paczek; this never cancels a shipment in ShipX'))

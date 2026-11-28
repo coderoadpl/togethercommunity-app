@@ -10,6 +10,7 @@ import {
   orderLabel,
   orderShipmentAllowed,
   productLines,
+  resolveShipxSendingMethod,
   SHIPX_LEGACY_SECRET_KEYS,
   SHIPX_ENVIRONMENTS,
   SHIPX_OPERATION_DEADLINE_MS,
@@ -44,6 +45,7 @@ import {
   type ShipxOperationOutcome,
   type ShipxOrderView,
   type ShipxRemoteShipment,
+  type ShipxSendingMethod,
   type ShipxWorkspaceSettings,
   type ShipxService,
   type ShipxSettingsView,
@@ -314,7 +316,8 @@ type ShipxViewDeps = Pick<ShipxOrderDeps, 'orderDetails' | 'products' | 'shipxSh
 
 interface OrderShipmentState {
   order: OrderListItem;
-  view: Omit<ShipxOrderView, 'shipment'>;
+  view: Omit<ShipxOrderView, 'shipment' | 'sendingMethod' | 'sendingMethodAfterDiscard'>;
+  defaultSendingMethod: ShipxSendingMethod | null;
   stored: ShipxShipmentRecord | null;
   credentials: boolean;
 }
@@ -332,9 +335,7 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
     credentialsPresent(tenantId, environment, deps),
     deps.shipxSettings.findSettings(tenantId),
   ]);
-  const sendingMethod = service !== null && stored?.shipxShipmentId == null && stored?.createAttemptedAt == null
-    ? shipxSendingMethodsFor(service, workspace).defaultMethod
-    : null;
+  const defaultSendingMethod = service === null ? null : shipxSendingMethodsFor(service, workspace).defaultMethod;
   const reason = service === null
     ? 'not_inpost'
     : order.value.fulfilmentStatus !== 'to_pack'
@@ -342,11 +343,18 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
       : !credentials
         ? 'credentials_missing'
         : null;
-  return ok({ order: order.value, view: { available: reason === null, reason, environment, service, sendingMethod, parcelTemplate }, stored, credentials });
+  return ok({ order: order.value, view: { available: reason === null, reason, environment, service, parcelTemplate }, defaultSendingMethod, stored, credentials });
 };
 
-const orderShipmentView = (state: OrderShipmentState, shipment: ShipxShipmentRecord | null): ShipxOrderView =>
-  ({ ...state.view, shipment: shipment === null ? null : { ...publicShipment(shipment), operationClaimed: shipment.operationToken !== null } });
+const orderShipmentView = (state: OrderShipmentState, shipment: ShipxShipmentRecord | null): ShipxOrderView => {
+  const unconfirmed = shipment !== null && shipxAttemptUnconfirmed(shipment);
+  return {
+    ...state.view,
+    sendingMethod: shipment?.shipxShipmentId == null && !unconfirmed ? state.defaultSendingMethod : null,
+    ...(unconfirmed && state.defaultSendingMethod !== null ? { sendingMethodAfterDiscard: state.defaultSendingMethod } : {}),
+    shipment: shipment === null ? null : { ...publicShipment(shipment), operationClaimed: shipment.operationToken !== null },
+  };
+};
 
 export const getInpostShipment = async (
   ctx: Ctx,
@@ -393,6 +401,7 @@ interface ShipmentRun {
   shipment: ShipxShipmentRecord;
   credentials: ShipxCredentials;
   parcelTemplate: ParcelTemplate | null;
+  sendingMethod: ShipxSendingMethod | undefined;
   token: string;
   deadline: number;
   lease: { released: boolean };
@@ -487,6 +496,7 @@ const createRemote = async (run: ShipmentRun, client: ShipxClient, deps: CreateI
     memberEmail: run.order.memberEmail,
     shipping: run.shipping,
     ...run.workspace,
+    sendingMethod: run.sendingMethod,
     parcelTemplate: run.parcelTemplate ?? await orderParcelTemplate(run.tenantId, run.order, deps),
   });
   if (!request.ok) return releaseAttempt(run, request, deps);
@@ -638,6 +648,8 @@ export const createInpostShipment = async (
   const credentials = await resolveCredentials(tenant.value, environment, deps);
   if (!credentials.ok) return credentials;
   const workspace = await deps.shipxSettings.findSettings(tenant.value);
+  const sendingMethod = resolveShipxSendingMethod(service, workspace, parsed.data.sendingMethod);
+  if (!sendingMethod.ok) return sendingMethod;
 
   const startedAt = deps.clock.nowIso();
   const token = deps.ids.nextId();
@@ -668,6 +680,7 @@ export const createInpostShipment = async (
     shipment: acquired.shipment,
     credentials: credentials.value,
     parcelTemplate: parsed.data.parcelTemplate ?? null,
+    sendingMethod: parsed.data.sendingMethod,
     token,
     deadline: Date.parse(startedAt) + SHIPX_OPERATION_DEADLINE_MS,
     lease: { released: false },

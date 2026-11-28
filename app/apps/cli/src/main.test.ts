@@ -2735,12 +2735,14 @@ describe('InPost ShipX CLI', () => {
     expect(process.exitCode).toBe(exitCode);
   });
 
-  it('passes a chosen parcel template and rejects an unknown one before calling the server', async () => {
-    await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large');
-    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', markShipped: false });
+  it('passes the chosen parcel template and sending method and rejects unknown values', async () => {
+    await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large', '--sending-method', 'pop');
+    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', sendingMethod: 'pop', markShipped: false });
     await run('order', 'shipx', 'create', 'order-number', '--mark-shipped');
     expect(h.shipxCreate).toHaveBeenLastCalledWith({ orderId: 'order-number', markShipped: true });
     h.shipxCreate.mockClear();
+    await run('--json', 'order', 'shipx', 'create', 'order-number', '--sending-method', 'branch');
+    expect(process.exitCode).toBe(2);
     await run('--json', 'order', 'shipx', 'create', 'order-number', '--parcel-template', 'huge');
     expect(h.shipxCreate).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);

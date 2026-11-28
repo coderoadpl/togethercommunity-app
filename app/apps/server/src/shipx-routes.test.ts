@@ -162,7 +162,7 @@ describe('InPost ShipX HTTP routes', () => {
     expect(envelope(shipxSettingsViewSchema).parse(await view.json()).data).toEqual({
       sender: null,
       lockerSendingMethod: 'parcel_locker',
-      courierSendingMethod: null,
+      courierSendingMethod: 'pop',
       sandbox: { organizationId: null, token: null, configured: false },
       production: { organizationId: null, token: null, configured: false },
     });
@@ -193,21 +193,22 @@ describe('InPost ShipX HTTP routes', () => {
     expect(new TextDecoder().decode((await label.arrayBuffer()).slice(0, 5))).toBe('%PDF-');
   });
 
-  it('passes the parcel template staff chose to ShipX and keeps the product template without one', async () => {
+  it('sends the chosen parcel template and method to ShipX and uses defaults without them', async () => {
     const createWith = async (init: RequestInit) => {
       const h = harness();
       await configure(h.app);
       const response = await h.app.request('/api/orders/order-1/shipx', { method: 'POST', ...init });
       const body: unknown = await response.json();
-      return { status: response.status, body, templates: h.carrier.createShipment.mock.calls.map((call) => call[1].parcelTemplate) };
+      return { status: response.status, body, requests: h.carrier.createShipment.mock.calls.map((call) => call[1]) };
     };
     const json = (body: unknown): RequestInit => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-    expect(await createWith(json({ orderId: 'order-1', parcelTemplate: 'large' }))).toMatchObject({ status: 200, templates: ['large'] });
-    expect(await createWith({})).toMatchObject({ status: 200, templates: ['medium'] });
-    expect(await createWith(json({}))).toMatchObject({ status: 200, templates: ['medium'] });
-    expect(await createWith(json({ parcelTemplate: 'huge' }))).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, templates: [] });
-    expect(await createWith({ headers: { 'content-type': 'application/json' }, body: '{' })).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, templates: [] });
+    expect(await createWith(json({ orderId: 'order-1', parcelTemplate: 'large', sendingMethod: 'pop' }))).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'large', sendingMethod: 'pop' }] });
+    expect(await createWith({})).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'medium', sendingMethod: 'parcel_locker' }] });
+    expect(await createWith(json({}))).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'medium', sendingMethod: 'parcel_locker' }] });
+    expect(await createWith(json({ sendingMethod: 'branch' }))).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
+    expect(await createWith(json({ parcelTemplate: 'huge' }))).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
+    expect(await createWith({ headers: { 'content-type': 'application/json' }, body: '{' })).toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
   });
 
   it.each([

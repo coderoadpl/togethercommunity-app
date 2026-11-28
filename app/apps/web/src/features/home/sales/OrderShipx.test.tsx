@@ -68,7 +68,7 @@ describe('OrderShipx', () => {
     expect(screen.getByText('Sending method: Drop off at an InPost point')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Sending method: Drop off at an InPost point')).toBeVisible();
+    expect(within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toHaveTextContent(en.shipx.sendingMethods.pop);
     expect(within(dialog).getByText('InPost creates and charges a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). The label will be ready to print; the order stays to pack until you mark it as shipped.')).toBeVisible();
     expect(within(dialog).getByRole('checkbox', { name: 'Mark as shipped right away and e-mail the buyer' })).not.toBeChecked();
     expect(onCreate).not.toHaveBeenCalled();
@@ -76,19 +76,19 @@ describe('OrderShipx', () => {
     expect(onCreate).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    [null, 'carrier account default'],
-    ['dispatch_order', 'Courier pickup'],
-  ] as const)('shows the localized courier method for %s before creating and in the confirmation', async (sendingMethod, label) => {
+  it('preselects the courier default and only offers point drop-off and courier pickup', async () => {
     const onCreate = vi.fn();
-    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, service: 'inpost_courier_standard', sendingMethod }} />);
-    const summary = `Sending method: ${label}`;
-    expect(screen.getByText(summary)).toBeVisible();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, service: 'inpost_courier_standard', sendingMethod: 'pop' }} />);
+    expect(screen.getByText('Sending method: Drop off at an InPost point')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(dialog.getByText(summary)).toBeVisible();
+    const method = dialog.getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel });
+    expect(method).toHaveTextContent(en.shipx.sendingMethods.pop);
+    await userEvent.click(method);
+    expect(screen.queryByRole('option', { name: en.shipx.sendingMethods.parcel_locker })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
     await userEvent.click(dialog.getByRole('button', { name: 'Create shipment' }));
-    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
   });
 
   it('offers the parcel size only when the click creates a shipment', async () => {
@@ -97,9 +97,9 @@ describe('OrderShipx', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByRole('combobox', { name: 'Parcel size for this shipment' })).toBeNull();
-    expect(within(dialog).queryByText(/Sending method:/)).toBeNull();
+    expect(within(dialog).queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toBeNull();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
-    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
   });
 
   it('keeps the sandbox confirmation with or without the one-step opt-in', async () => {
@@ -306,7 +306,7 @@ it('passes the one-step opt-in only when checked', async () => {
   expect(within(dialog).getByText(`InPost creates and charges a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). The order is then marked as shipped and ${toPack.memberEmail} receives the tracking e-mail.`)).toBeVisible();
   expect(within(dialog).queryByText(/order stays to pack/)).toBeNull();
   await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
-  expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, true);
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, true, 'parcel_locker');
 });
 
 it('never offers another create for a bought label on an order still to pack', () => {

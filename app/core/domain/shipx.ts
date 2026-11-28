@@ -52,6 +52,7 @@ export const SHIPX_LOCKER_SENDING_METHODS = ['parcel_locker', 'pop', 'dispatch_o
 export const SHIPX_COURIER_SENDING_METHODS = ['pop', 'dispatch_order'] as const;
 
 export const shipxLockerSendingMethodSchema = z.enum(SHIPX_LOCKER_SENDING_METHODS);
+export const shipxSendingMethodSchema = shipxLockerSendingMethodSchema;
 export const shipxCourierSendingMethodSchema = z.enum(SHIPX_COURIER_SENDING_METHODS);
 
 export type ShipxLockerSendingMethod = z.infer<typeof shipxLockerSendingMethodSchema>;
@@ -73,6 +74,17 @@ export const shipxSendingMethodsFor = (
   allowedMethods: shipxAllowedSendingMethods(service),
   defaultMethod: service === 'inpost_locker_standard' ? settings.lockerSendingMethod : settings.courierSendingMethod,
 });
+
+export const resolveShipxSendingMethod = (
+  service: ShipxService,
+  settings: Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>,
+  override: ShipxSendingMethod | undefined,
+): Result<ShipxSendingMethod, AppError> => {
+  const { allowedMethods, defaultMethod } = shipxSendingMethodsFor(service, settings);
+  return override === undefined || allowedMethods.includes(override)
+    ? ok(override ?? defaultMethod)
+    : err(validation('The sending method is not available for this InPost service'));
+};
 
 export const shipxServiceFor = (shipping: Pick<OrderShipping, 'carrier' | 'pickupPoint'>): ShipxService | null => {
   if (shipping.carrier !== 'inpost') return null;
@@ -209,7 +221,8 @@ export const shipxOrderViewSchema = z.object({
   reason: z.enum(SHIPX_UNAVAILABLE_REASONS).nullable(),
   environment: shipxEnvironmentSchema,
   service: shipxServiceSchema.nullable(),
-  sendingMethod: shipxLockerSendingMethodSchema.nullable(),
+  sendingMethod: shipxSendingMethodSchema.nullable(),
+  sendingMethodAfterDiscard: shipxSendingMethodSchema.optional(),
   parcelTemplate: parcelTemplateSchema,
   shipment: shipxShipmentSchema.extend({ operationClaimed: z.boolean().optional() }).nullable(),
 });
@@ -242,7 +255,11 @@ const receiverInvalid = (field: (typeof SHIPX_RECEIVER_GAPS)[number], message: s
 
 export const shipxOrderInputSchema = z.object({ orderId: z.string().min(1) }).strict();
 
-export const shipxCreateInputSchema = shipxOrderInputSchema.extend({ parcelTemplate: parcelTemplateSchema.optional(), markShipped: z.boolean().optional().default(false) }).strict();
+export const shipxCreateInputSchema = shipxOrderInputSchema.extend({
+  parcelTemplate: parcelTemplateSchema.optional(),
+  sendingMethod: shipxSendingMethodSchema.optional(),
+  markShipped: z.boolean().optional().default(false),
+}).strict();
 
 export const shipxDiscardOutputSchema = z.object({ discarded: z.literal(true) });
 
@@ -399,9 +416,12 @@ export const buildShipxShipmentRequest = (input: {
   memberEmail: string;
   shipping: OrderShipping;
   parcelTemplate: ParcelTemplate;
+  sendingMethod?: ShipxSendingMethod | undefined;
 } & ShipxWorkspaceSettings): Result<ShipxShipmentRequest, AppError> => {
   const service = shipxServiceFor(input.shipping);
   if (service === null) return err(validation('The order does not use an InPost delivery option'));
+  const method = resolveShipxSendingMethod(service, input, input.sendingMethod);
+  if (!method.ok) return method;
   const phone = input.shipping.phone === null ? null : normalizeShipxPhone(input.shipping.phone);
   if (phone === null) return err(receiverInvalid('phone', 'The delivery phone number is not a Polish 9-digit number'));
   const name = splitPersonName(input.shipping.address.name);
@@ -422,7 +442,7 @@ export const buildShipxShipmentRequest = (input: {
   return ok({
     reference: shipxReference(input.orderId),
     service,
-    sendingMethod: shipxSendingMethodsFor(service, input).defaultMethod,
+    sendingMethod: method.value,
     parcelTemplate: input.parcelTemplate,
     targetPoint,
     receiver: { ...name, email: input.memberEmail, phone, address },

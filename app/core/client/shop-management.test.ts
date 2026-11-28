@@ -273,7 +273,7 @@ describe('shop management client order calls', () => {
     }
   });
 
-  it('sends the chosen parcel template in the keyed ShipX create body', async () => {
+  it('sends the chosen parcel template and sending method in the keyed ShipX create body', async () => {
     const bodies: unknown[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
       bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
@@ -282,8 +282,8 @@ describe('shop management client order calls', () => {
     });
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl });
 
-    expect(await client.shipxCreate({ orderId: 'order-1', parcelTemplate: 'large', markShipped: true })).toMatchObject({ ok: true });
-    expect(bodies).toEqual([{ parcelTemplate: 'large', markShipped: true }]);
+    expect(await client.shipxCreate({ orderId: 'order-1', parcelTemplate: 'large', sendingMethod: 'pop', markShipped: true })).toMatchObject({ ok: true });
+    expect(bodies).toEqual([{ parcelTemplate: 'large', sendingMethod: 'pop', markShipped: true }]);
   });
 });
 

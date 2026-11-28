@@ -577,11 +577,11 @@ describe('create InPost shipment', () => {
     expect((await h.shipments.repository.listEvents('workspace', 'order-1')).at(-1)).toMatchObject({ type: 'operation_finished', details: { outcome: 'unconfirmed' } });
 
     h.advance(60_000);
-    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({
       ok: false,
       error: { code: 'conflict', message: 'ShipX did not confirm the previous attempt; check Manager Paczek', details: { state: 'unconfirmed', attemptedAt: NOW } },
     });
-    expect(real.calls.create).toHaveLength(1);
+    expect(real.calls.create.map((request) => request.sendingMethod)).toEqual(['parcel_locker']);
     expect(real.calls.find).toEqual(['order-1']);
     expect(h.row()).toMatchObject({ status: 'unknown', createAttemptedAt: NOW });
     expect(h.ship).not.toHaveBeenCalled();
@@ -712,7 +712,7 @@ describe('create InPost shipment', () => {
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: true, value: { available: true, sendingMethod: null },
     });
-    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({ ok: true });
     expect(h.real.calls.create).toEqual([]);
     expect(h.real.calls.get).toEqual(['1001']);
   });
@@ -1004,14 +1004,17 @@ describe('discard an unconfirmed InPost attempt', () => {
   it('removes the unconfirmed attempt so the next click creates the shipment', async () => {
     const h = harness();
     h.seed({ status: 'unknown', createAttemptedAt: '2026-11-08T09:55:00.000Z' });
+    expect(await getInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { sendingMethod: null, sendingMethodAfterDiscard: 'parcel_locker' },
+    });
     expect(await discardInpostShipmentAttempt(write, { orderId: 'order-1' }, h.deps)).toEqual({ ok: true, value: { discarded: true } });
     expect(h.row()).toBeUndefined();
     expect(await h.shipments.repository.listEvents('workspace', 'order-1')).toEqual([{
       orderId: 'order-1', shipxShipmentId: null, type: 'attempt_discarded', actorUserId: 'staff', operationToken: null,
       details: { status: 'unknown', createAttemptedAt: '2026-11-08T09:55:00.000Z' }, createdAt: NOW,
     }]);
-    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
-    expect(h.real.calls.create).toHaveLength(1);
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'pop' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create.map((request) => request.sendingMethod)).toEqual(['pop']);
   });
 
   it('resets a claim left before any ShipX call so a changed environment or organization cannot block the order', async () => {

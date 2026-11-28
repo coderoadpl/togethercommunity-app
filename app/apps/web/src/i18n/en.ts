@@ -1263,6 +1263,7 @@ export const en: Messages = {
     courierSendingMethodLabel: 'Sending method for courier shipments',
     courierAccountDefault: 'carrier account default',
     sendingMethodHint: 'Applies to both connections.',
+    sendingMethodOverrideLabel: 'Sending method for this shipment',
     sendingMethodSummary: ({ method }) => `Sending method: ${method}`,
     sendingMethods: { parcel_locker: 'Drop off at a parcel locker', dispatch_order: 'Courier pickup', pop: 'Drop off at an InPost point' },
     senderHeading: 'Sender (optional)',

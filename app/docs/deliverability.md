@@ -218,8 +218,20 @@ Buyer notices with a recorded order are attributed to that order's buyer, and
 transactional history is scoped to the contact's current address. Sends without
 a verified member link keep the delivery status and date and use the campaign
 name or message type instead of the rendered subject. These entries are marked
-`subjectRedacted` and have no send-detail link on the contact card. The workspace
-delivery log without `contactId` is unchanged.
+`subjectRedacted` and have no send-detail link on the contact card.
+
+Studio member history is scoped to the member's current address and confirmed
+member ownership. Campaign sends use the stored member ID and buyer notices use
+the order's buyer. Sends without confirmed ownership show the campaign name or
+message type and have no send-detail link.
+
+The workspace delivery log and CSV export are delivery records by address.
+Without `contactId`, the log lists every matching send to the filtered address
+with its rendered subject and a send-detail link. The CSV export preserves those
+subjects except for redacted auth sends, whose CSV subject is empty. Erased
+buyers' sends use a campaign name or neutral message label and are found under
+the retained delivery-log address, which is the tombstone address for campaign
+sends.
 
 The synthetic end-to-end regression is
 `scripts/marketing-contacts.e2e.test.ts`; it runs the real HTTP app, typed client,

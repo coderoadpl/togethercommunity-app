@@ -18,6 +18,7 @@ const courier = { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePer
 const locker = { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true } satisfies ShippingRate;
 const courierBuyer = 'courier-buyer@example.test';
 const lockerBuyer = 'locker-buyer@example.test';
+const lockerPhone = '500 600 700';
 
 export const prepareDeliveryCheckout = async (databaseUrl: string): Promise<void> => {
   const client = new pg.Client({ connectionString: databaseUrl });
@@ -109,10 +110,15 @@ const checkoutByLocker = async (page: Page, url: string): Promise<void> => {
   const { line1, line2 } = operatingLocker.point.address;
   const lockerAddress = [line1, line2].filter(Boolean).join(', ');
   await check.getByText(lockerAddress, { exact: true }).waitFor({ state: 'visible' });
+  const pay = page.getByTestId('checkout-pay-cta');
+  await waitForDisabled(page, pay, 'checkout allowed payment with a locker but without a delivery phone');
+  await waitForText(page.getByTestId('checkout-pay-reason'), en.checkout.payBlockedLockerPhone,
+    'checkout did not explain why locker delivery requires a phone');
+  await page.getByLabel(en.shipping.lockerPhoneLabel, { exact: true }).fill(lockerPhone);
   await code.fill(FAKE_PICKUP_POINT_CODES.notFound.toLowerCase());
   await code.blur();
   await check.getByText(en.shipping.lockerRejected.not_found, { exact: true }).waitFor({ state: 'visible' });
-  await waitForDisabled(page, page.getByTestId('checkout-pay-cta'), 'checkout allowed payment with an unknown parcel locker');
+  await waitForDisabled(page, pay, 'checkout allowed payment with an unknown parcel locker');
   await useKnownLocker();
   await buy(page);
 };
@@ -136,6 +142,7 @@ export const runDeliveryCheckout = async (page: Page, webBaseUrl: string, databa
     await checkoutByLocker(page, url);
     const lockerShipping = await assertDeliveryOrder(client, lockerBuyer, locker);
     assert.equal(lockerShipping.pickupPoint?.code, FAKE_PICKUP_POINT_CODES.operating, 'locker order did not retain the resolved pickup point code');
+    assert.equal(lockerShipping.phone, '+48500600700', 'locker order did not retain the normalized delivery phone');
   } finally {
     await client.end();
   }

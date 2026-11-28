@@ -36,6 +36,7 @@ const title = 'Rollback parcel fixture';
 const priceCents = 4900;
 const shippingCents = 1499;
 const locker = 'WAW01M';
+const lockerPhone = '+48500600700';
 const trackingNumber = '520000011395200025754311';
 const refundCents = 500;
 const proposedDescription = 'Pending rollback fixture change.';
@@ -189,7 +190,8 @@ const writeFixtures = async (api: Api) => {
   await api('Add parcel price', API_ROUTES.productPricesCreate.path, z.unknown(), { method: 'POST', body: { productId: product.id, kind: 'one_time', amountCents: priceCents } });
   await api('Publish parcel product', API_ROUTES.productsPublish.path, z.unknown(), { method: 'POST', body: { id: product.id } });
   const { url } = await api('Start parcel checkout', API_ROUTES.checkoutSession.path, checkoutSessionOutputSchema, { method: 'POST', body: {
-    productId: product.id, email: buyer, termsAccepted: true, shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: locker } },
+    productId: product.id, email: buyer, termsAccepted: true,
+    shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: locker }, phone: lockerPhone },
   } });
   const sessionId = new URL(url).pathname.slice(1);
   assert(sessionId.startsWith('cs_fake_'), 'Checkout did not return a fake Stripe session');
@@ -197,7 +199,7 @@ const writeFixtures = async (api: Api) => {
   await deliverPaymentEvent(api, 'checkout.session.completed', {
     id: sessionId, payment_intent: paymentIntentId, payment_status: 'paid', currency: 'pln',
     amount_total: priceCents + shippingCents, shipping_cost: { amount_total: shippingCents },
-    customer_details: { email: buyer, phone: '+48500600700' },
+    customer_details: { email: buyer, phone: lockerPhone },
     shipping_details: { name: 'Example Buyer', address: { line1: '1 Example Road', postal_code: '00-001', city: 'Warsaw', country: 'PL' } },
     metadata: { tenantId, productId: product.id, checkoutSnapshotId: await snapshotIdFor(sessionId) },
   });

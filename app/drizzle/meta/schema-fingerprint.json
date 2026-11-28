@@ -1,6 +1,6 @@
 {
-  "hash": "59b1d57731e3693985db9440be36acfc046cea2a46ef17fe3f405de880953177",
-  "shortId": "59b1d57731e3",
+  "hash": "fdf376005819d8abdb27de070b6b5f1e2d2e44f21fbf9a20d4af81be93511c7f",
+  "shortId": "fdf376005819",
   "schema": {
     "constraints": [
       {
@@ -1630,6 +1630,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "staff_list_layouts_tenant_id_fkey",
+        "table": "staff_list_layouts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "stock_events_tenant_id_fkey",
         "table": "stock_events"
       },
@@ -2002,6 +2007,11 @@
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "session_user_id_user_id_fk",
         "table": "session"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "staff_list_layouts_user_id_fkey",
+        "table": "staff_list_layouts"
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
@@ -2737,6 +2747,11 @@
         "definition": "PRIMARY KEY (tenant_id, survey_id, revision)",
         "name": "survey_events_pkey",
         "table": "survey_events"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, user_id, list_id)",
+        "name": "staff_list_layouts_tenant_id_user_id_list_id_pk",
+        "table": "staff_list_layouts"
       },
       {
         "definition": "PRIMARY KEY (transaction_id)",
@@ -10806,6 +10821,51 @@
           }
         ],
         "name": "order_feed_epoch"
+      },
+      {
+        "columns": [
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "layout",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "list_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "staff_list_layouts"
       },
       {
         "columns": [

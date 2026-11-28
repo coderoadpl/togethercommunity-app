@@ -80,6 +80,12 @@ describe('ShipX HTTP client', () => {
     });
   });
 
+  it('normalizes a legacy sender phone with a leading zero for the shipment request', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => json(fixture('create-locker-response.json'), 201));
+    await createShipxHttpClient({ fetchImpl }).createShipment(credentials, { ...lockerRequest, sender: { ...sender, phone: '+48 050 000 000' } });
+    expect(requestOf(fetchImpl).body).toMatchObject({ sender: { phone: '050000000' } });
+  });
+
   it.each(['dispatch_order', 'pop'] as const)('sends courier parcels with %s, dimensions, weight and receiver address', async (sendingMethod) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => json(fixture('create-locker-response.json'), 201));
     await createShipxHttpClient({ fetchImpl }).createShipment({ ...credentials, environment: 'production' }, {

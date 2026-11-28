@@ -120,6 +120,7 @@ const renderProductsPanel = async (
         title: input.title ?? existing.title,
         description: input.description ?? existing.description,
         coverUrl: input.coverUrl === undefined ? existing.coverUrl : input.coverUrl,
+        ...(input.images === undefined ? {} : { images: input.images }),
       };
       updatedProduct = product;
       products = products.map((candidate) => candidate.id === product.id ? product : candidate);
@@ -1076,6 +1077,201 @@ describe('ProductsPanel', () => {
     expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
     expect(rendered.updateInputs).toHaveLength(1);
     expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+  });
+
+  describe('product gallery', () => {
+    const galleryImage = (name: string, alt = '') => ({ url: `/api/public/assets/product-image/${name}.webp`, alt });
+    const renderWithGallery = async (images: { url: string; alt: string }[]) => {
+      const baseProduct = initialProducts[0];
+      if (baseProduct === undefined) throw new Error('Expected the base product fixture');
+      return renderProductsPanel([], '/panel/products/draft-1', [{ ...baseProduct, images }]);
+    };
+    const galleryItems = () => screen.queryAllByTestId('product-gallery-item');
+    const useUploadedImage = (servePath: string, options: { hold?: Promise<void>; storageMissing?: boolean } = {}) => {
+      server.use(
+        http.post('/api/image-assets/product-image/upload', async () => {
+          if (options.storageMissing === true) {
+            return HttpResponse.json({ ok: false, error: { code: 'integration_not_configured', message: 'Storage is not configured' } }, { status: 409 });
+          }
+          await options.hold;
+          return HttpResponse.json({
+            ok: true,
+            data: {
+              key: 'image-assets/t1/product-image/new.webp',
+              servePath,
+              upload: { url: 'https://storage.example.test/product-image', headers: { 'content-type': 'image/webp' }, expiresAt: '2026-07-12T12:15:00.000Z' },
+            },
+          });
+        }),
+        http.put('https://storage.example.test/product-image', () => new HttpResponse(null, { status: 200 })),
+        http.post('/api/image-assets/product-image/complete', () => HttpResponse.json({ ok: true, data: { url: servePath } })),
+      );
+    };
+
+    it('adds an uploaded image and saves it with the details', async () => {
+      const user = userEvent.setup();
+      const uploaded = '/api/public/assets/product-image/00000000-0000-4000-8000-000000000009.webp';
+      useUploadedImage(uploaded);
+      const rendered = await renderWithGallery([]);
+
+      expect(await screen.findByText(en.productGalleryField.empty)).toBeInTheDocument();
+      await user.upload(screen.getByTestId('product-gallery-file-input'), new File(['image'], 'front.webp', { type: 'image/webp' }));
+
+      await waitFor(() => expect(galleryItems()).toHaveLength(1));
+      expect(screen.getByTestId('product-gallery-count')).toHaveTextContent(en.productGalleryField.count({ count: 1, max: 12 }));
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
+      await user.type(screen.getByLabelText(en.productGalleryField.altFor({ position: 1 })), '  Front view  ');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs).toHaveLength(1);
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [{ url: uploaded, alt: 'Front view' }] });
+    });
+
+    it('removes, reorders with buttons and edits alt text before saving the new list', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second'), galleryImage('c', 'Third')]);
+
+      const moveLater = await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) });
+      expect(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 1 }) })).toBeDisabled();
+      await user.click(moveLater);
+      expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 2 }))).toHaveValue('First');
+      expect(screen.getByRole('button', { name: en.productGalleryField.moveLater({ position: 2 }) })).toHaveFocus();
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.moved({ position: 2, total: 3 }));
+
+      await user.keyboard('{Enter}');
+      expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 3 }))).toHaveValue('First');
+      expect(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 3 }) })).toHaveFocus();
+
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      expect(galleryItems()).toHaveLength(2);
+      expect(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) })).toHaveFocus();
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.removed({ count: 2, max: 12 }));
+
+      const alt = screen.getByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      await user.clear(alt);
+      await user.type(alt, 'Third, moved up');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({
+        images: [galleryImage('c', 'Third, moved up'), galleryImage('a', 'First')],
+      });
+    });
+
+    it('sends no images when the gallery ends up as stored', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
+    it('stops adding at the limit and says how many images the gallery holds', async () => {
+      await renderWithGallery(Array.from({ length: 12 }, (_, index) => galleryImage(`image-${String(index)}`)));
+
+      expect(await screen.findByTestId('product-gallery-count')).toHaveTextContent(en.productGalleryField.count({ count: 12, max: 12 }));
+      expect(screen.getByText(en.productGalleryField.full({ max: 12 }))).toBeInTheDocument();
+      expect(screen.getByTestId('product-gallery-upload')).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByTestId('product-gallery-file-input')).toBeDisabled();
+      expect(screen.getByLabelText(en.productGalleryField.urlLabel)).toBeDisabled();
+    });
+
+    it('adds an image by URL and refuses a duplicate or an invalid address', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First')]);
+
+      const url = await screen.findByLabelText(en.productGalleryField.urlLabel);
+      await user.type(url, galleryImage('a').url);
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.addUrl }));
+      expect(screen.getByText(en.productGalleryField.duplicate)).toBeInTheDocument();
+      expect(galleryItems()).toHaveLength(1);
+
+      await user.clear(url);
+      await user.type(url, 'ftp://cdn.test/photo.jpg{Enter}');
+      expect(screen.getByText(en.productGalleryField.invalidUrl)).toBeInTheDocument();
+      expect(galleryItems()).toHaveLength(1);
+
+      await user.clear(url);
+      await user.type(url, 'https://cdn.test/side.jpg{Enter}');
+      expect(galleryItems()).toHaveLength(2);
+      expect(url).toHaveValue('');
+      expect(rendered.updateInputs).toHaveLength(0);
+    });
+
+    it('rejects an oversized or unsupported file before uploading', async () => {
+      const user = userEvent.setup({ applyAccept: false });
+      await renderWithGallery([]);
+
+      await user.upload(
+        await screen.findByTestId('product-gallery-file-input'),
+        new File(['gif'], 'photo.gif', { type: 'image/gif' }),
+      );
+      expect(screen.getByText(en.imageAssets.invalidType)).toBeInTheDocument();
+      await user.upload(
+        screen.getByTestId('product-gallery-file-input'),
+        new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'photo.png', { type: 'image/png' }),
+      );
+      expect(screen.getByText(en.imageAssets.tooLarge)).toBeInTheDocument();
+      expect(galleryItems()).toHaveLength(0);
+    });
+
+    it('links to storage setup when the workspace has no storage', async () => {
+      const user = userEvent.setup();
+      useUploadedImage('/api/public/assets/product-image/unused.webp', { storageMissing: true });
+      await renderWithGallery([]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
+
+      expect(await screen.findByText(en.imageAssets.storageMissing)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: en.imageAssets.storageLink })).toHaveAttribute('href', '/panel/integrations#storage');
+      expect(galleryItems()).toHaveLength(0);
+    });
+
+    it('keeps the details save disabled while an image upload is pending', async () => {
+      const user = userEvent.setup();
+      let release: () => void = () => undefined;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      useUploadedImage('/api/public/assets/product-image/00000000-0000-4000-8000-000000000010.webp', { hold });
+      await renderWithGallery([]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
+
+      expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeDisabled();
+      release();
+      await waitFor(() => expect(galleryItems()).toHaveLength(1));
+      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeEnabled();
+    });
+
+    it('shows a gallery that fails validation next to the field without saving', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([{ url: 'not a url', alt: '' }]);
+
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(within(screen.getByTestId('product-gallery')).getByText(en.productGalleryField.invalidUrlAt({ position: 1 }))).toBeInTheDocument();
+      expect(rendered.updateInputs).toHaveLength(0);
+    });
+
+    it('shows a server refusal of the images next to the field', async () => {
+      const user = userEvent.setup();
+      await renderWithGallery([galleryImage('a')]);
+      server.use(http.post('/api/products/update', () => HttpResponse.json({
+        ok: false,
+        error: { code: 'validation', message: 'Invalid product update', details: { formErrors: [], fieldErrors: { images: ['Each product image URL may appear only once'] } } },
+      }, { status: 400 })));
+
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await within(screen.getByTestId('product-gallery')).findByText(en.productGalleryField.serverInvalid)).toBeInTheDocument();
+    });
   });
 
   it('offers no personalisation for a membership', async () => {

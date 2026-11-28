@@ -3963,6 +3963,46 @@ export const ProductViewerCaption = styled(Typography)<AsElement>(({ theme }) =>
   overflowWrap: 'anywhere',
 }));
 
+export const ProductGalleryEditorList = styled('ol')({
+  display: 'grid',
+  gap: '0.75rem',
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+});
+
+export const ProductGalleryEditorItem = styled('li')(({ theme }) => ({
+  display: 'grid',
+  gridTemplateColumns: '6rem minmax(0, 1fr)',
+  gap: '0.75rem',
+  alignItems: 'start',
+  padding: '0.75rem',
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+  [theme.breakpoints.down('sm')]: { gridTemplateColumns: '4.5rem minmax(0, 1fr)', padding: '0.5rem' },
+}));
+
+export const ProductGalleryEditorThumb = styled(Box)(({ theme }) => ({
+  position: 'relative',
+  width: '100%',
+  aspectRatio: '16 / 9',
+  overflow: 'hidden',
+  border: `1px solid ${theme.palette.divider}`,
+  borderRadius: theme.shape.borderRadius,
+  backgroundColor: theme.palette.action.hover,
+  color: theme.palette.text.secondary,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  '& img': { position: 'absolute', inset: 0, display: 'block', width: '100%', height: '100%', objectFit: 'cover' },
+}));
+
+export const ProductGalleryEditorPosition = styled(Typography)<AsElement>(({ theme }) => ({
+  fontSize: '0.8125rem',
+  fontWeight: 600,
+  color: theme.palette.text.secondary,
+}));
+
 /** Fixed page backgrounds a logo has to sit on, so a preview shows its real contrast. */
 const PREVIEW_SWATCH = {
   light: { surface: '#FFFFFF', ink: '#71717A' },

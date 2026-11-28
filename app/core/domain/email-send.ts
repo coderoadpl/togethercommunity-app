@@ -68,6 +68,7 @@ export const emailSendProjectionSchema = z.object({
   kind: emailEventMailKindSchema,
   recipient: z.string().transform(normalizeEmail),
   subject: z.string().min(1),
+  subjectRedacted: z.literal(true).optional(),
   sourceKind: emailSendSourceKindSchema,
   source: z.string().min(1),
   sourceApp: z.string().min(1).nullable(),

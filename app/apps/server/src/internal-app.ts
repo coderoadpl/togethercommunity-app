@@ -204,7 +204,7 @@ import {
   type MemberCourseProgress,
   type ProgressView,
   type Result,
-  type AppError
+  type AppError,
 } from '#core/domain/index.js';
 import {
   markLessonEdition, unmarkLessonEdition,
@@ -480,6 +480,8 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   ORDER_REFUND_CRON_TICK_MAX_JOBS,
   ORDER_REFUND_JOB_WORST_CASE_MS,
   ORDER_REFUND_TICK_BUDGET_MS,
@@ -1043,6 +1045,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       const body: unknown = await readJson(c.req.raw);
       const parsed = simulatePurchaseInputSchema.safeParse(body);
       if (!parsed.success) return respond(err(validation('Invalid purchase payload', parsed.error.flatten())));
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return respond(invoiceRequest);
+      const invoiceRequested = invoiceRequest.value;
 
       const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
       if (!selection.ok) return respond(selection);
@@ -1069,6 +1074,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             email: parsed.data.email,
             productId: parsed.data.productId,
             ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
+            ...(invoiceRequested === null ? {} : { invoiceRequested }),
           },
           selection.value,
           deps,
@@ -1114,15 +1120,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             const captureId = deps.ids.nextId();
             await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
               id: captureId,
-              capture: {
-                termsAccepted: parsed.data.termsAccepted === true,
-                selectedDefinitionIds: parsed.data.marketingConsentDefinitionIds,
+              capture: buildCheckoutConsentCapture(parsed.data, {
                 attachedDefinitionIds,
                 collectedAt: deps.clock.nowIso(),
                 confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
                 ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-                ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
-              },
+              }),
               createdAt: deps.clock.nowIso(),
             });
             await deps.couponCheckoutSessions.create(tenant.value.tenant.id, {
@@ -2968,6 +2971,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
       ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
       ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
       ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
       ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
       ...(c.req.query('page') === undefined ? {} : { page: c.req.query('page') }),
@@ -3017,6 +3021,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
       ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
       ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
       ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
       ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
     };

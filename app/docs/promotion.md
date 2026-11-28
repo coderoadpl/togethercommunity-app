@@ -135,10 +135,15 @@ stands and the gate says the step names are unavailable.
 
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
-`.github/actions/service-container`, which pulls the digest-pinned image with
-the error patterns and bounded backoff of `app/scripts/docker-pull.ts` (six
-attempts, about a minute of waiting at most), starts it on the same `localhost` port and waits for its health
-check. Its step is named `<serviceContainerStepPrefix>: <service>` (manifest
+`.github/actions/service-container`, which starts the image on the same
+`localhost` port and waits for its health check. The pinned images are kept in
+the Actions cache keyed by their digest, so a normal run pulls nothing. The
+registry is contacted only when there is no usable cache entry in the branch's
+scope (usually the first run after a new digest or after the cache expired),
+and that pull uses the error patterns and bounded backoff of
+`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most).
+A pull request can read its base branch's cache, and `main` has its own entry,
+written by its first push run. Its step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). A failed docker command prints its full
 output before the `::error` annotation. Only a pull that still fails after the
 last retry on registry throttling or a network error is annotated as CI

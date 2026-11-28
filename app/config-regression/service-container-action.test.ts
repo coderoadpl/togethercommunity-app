@@ -31,7 +31,7 @@ const actionSchema = z.object({
   inputs: z.record(z.object({ required: z.boolean().optional(), default: z.string().optional() })),
   runs: z.object({
     using: z.literal('composite'),
-    steps: z.array(z.object({ uses: z.string().optional(), shell: z.string().optional(), env: z.record(z.string()), run: z.string() })),
+    steps: z.array(stepSchema.extend({ id: z.string().optional(), shell: z.string().optional() })),
   }),
 });
 
@@ -107,15 +107,37 @@ describe('service containers in ci.yml', () => {
 });
 
 describe('service-container composite action', () => {
-  it('passes every input to the script through the environment, never through shell text', () => {
-    const [step] = action.runs.steps;
+  const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
 
-    expect(action.runs.steps).toHaveLength(1);
+  it('restores, starts the service, then saves a fresh image only on a cache miss', () => {
+    const [restore, start, save] = action.runs.steps;
+    const cache = {
+      path: cachePath,
+      key: 'service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}',
+    };
+    const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
+
+    expect(action.runs.steps).toHaveLength(3);
+    expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
+    expect(restore?.with).toEqual(cache);
+    expect(start?.run).toBeDefined();
+    expect(save?.uses).toBe(`actions/cache/save@${restorePin ?? ''}`);
+    expect(save?.with).toEqual(cache);
+    expect(restore?.id).toBeTruthy();
+    expect(start?.id).toBeTruthy();
+    expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
+  });
+
+  it('passes every input to the script through the environment, never through shell text', () => {
+    const step = action.runs.steps.find((entry) => entry.run !== undefined);
+
+    expect(action.runs.steps.filter((entry) => entry.run !== undefined)).toHaveLength(1);
     expect(step?.uses).toBeUndefined();
     expect(step?.run).toBe('node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"');
     expect(step?.run).not.toContain('${{');
+    expect(step?.env?.['SERVICE_CONTAINER_CACHE_DIR']).toBe(cachePath);
     expect(Object.values(step?.env ?? {}).sort())
-      .toEqual(Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`).sort());
+      .toEqual([...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath].sort());
   });
 
   it('requires the image, name, port and health command', () => {

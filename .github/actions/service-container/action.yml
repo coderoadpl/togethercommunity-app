@@ -1,7 +1,7 @@
 name: Service container
 description: >-
-  Pull a service image with a bounded retry on registry throttling, start it detached with a published port and
-  wait until it reports healthy. Runs app/scripts/service-container.ts, so Node 24 must already be on PATH.
+  Restore or pull a pinned service image, start it detached with a published port and wait until it reports healthy.
+  Runs app/scripts/service-container.ts, so Node 24 must already be on PATH.
 inputs:
   name:
     description: Container name, also the suffix of the calling step name.
@@ -34,8 +34,15 @@ inputs:
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/service-container/${{ inputs.name }}
+        key: service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+    - id: start
+      shell: bash
       env:
+        SERVICE_CONTAINER_CACHE_DIR: ${{ runner.temp }}/service-container/${{ inputs.name }}
         SERVICE_CONTAINER_NAME: ${{ inputs.name }}
         SERVICE_CONTAINER_IMAGE: ${{ inputs.image }}
         SERVICE_CONTAINER_PORT: ${{ inputs.port }}
@@ -45,3 +52,8 @@ runs:
         SERVICE_CONTAINER_HEALTH_TIMEOUT: ${{ inputs.health-timeout }}
         SERVICE_CONTAINER_HEALTH_RETRIES: ${{ inputs.health-retries }}
       run: node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"
+    - if: ${{ steps.restore.outputs.cache-hit != 'true' && steps.start.outputs.saved == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/service-container/${{ inputs.name }}
+        key: service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}

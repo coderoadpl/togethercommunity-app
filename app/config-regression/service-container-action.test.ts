@@ -113,7 +113,7 @@ describe('service-container composite action', () => {
     const [restore, start, save] = action.runs.steps;
     const cache = {
       path: cachePath,
-      key: 'service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}',
+      key: expect.stringMatching(/^service-image-v[1-9][0-9]*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.image \}\}$/),
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
@@ -123,21 +123,36 @@ describe('service-container composite action', () => {
     expect(start?.run).toBeDefined();
     expect(save?.uses).toBe(`actions/cache/save@${restorePin ?? ''}`);
     expect(save?.with).toEqual(cache);
+    expect(save?.with?.['key']).toBe(restore?.with?.['key']);
     expect(restore?.id).toBeTruthy();
     expect(start?.id).toBeTruthy();
     expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
   });
 
+  it('does not set a segment timeout on the cache restore', () => {
+    const [restore] = action.runs.steps;
+
+    expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBeUndefined();
+  });
+
+  it('passes the restore hit to the script through the environment', () => {
+    const [restore, start] = action.runs.steps;
+
+    expect(start?.env?.['SERVICE_CONTAINER_CACHE_HIT']).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`);
+  });
+
   it('passes every input to the script through the environment, never through shell text', () => {
-    const step = action.runs.steps.find((entry) => entry.run !== undefined);
+    const [restore, step] = action.runs.steps;
 
     expect(action.runs.steps.filter((entry) => entry.run !== undefined)).toHaveLength(1);
     expect(step?.uses).toBeUndefined();
     expect(step?.run).toBe('node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"');
     expect(step?.run).not.toContain('${{');
     expect(step?.env?.['SERVICE_CONTAINER_CACHE_DIR']).toBe(cachePath);
-    expect(Object.values(step?.env ?? {}).sort())
-      .toEqual([...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath].sort());
+    expect(Object.values(step?.env ?? {}).sort()).toEqual([
+      ...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath,
+      `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
+    ].sort());
   });
 
   it('requires the image, name, port and health command', () => {

@@ -140,16 +140,29 @@ stands and the gate says the step names are unavailable.
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
-`localhost` port and waits for its health check. The pinned images are kept in
-the Actions cache keyed by their digest, so a normal run pulls nothing. The
-registry is contacted only when there is no usable cache entry in the branch's
-scope (usually the first run after a new digest or after the cache expired),
-and that pull uses the error patterns and bounded backoff of
-`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most).
-A pull request can read its base branch's cache, and `main` has its own entry,
-written by its first push run. Its step is named `<serviceContainerStepPrefix>: <service>` (manifest
-field, `Start service container`). A failed docker command prints its full
-output before the `::error` annotation. Only a pull that still fails after the
+`localhost` port and waits for its health check. The Actions cache is keyed by
+its generation, runner platform and pinned image reference. Before Docker loads
+an archive, the script checks that its `manifest.json` describes one untagged
+image. Docker must then find the pinned reference digest or an image ID listed
+for that reference and runner architecture in `app/ci/service-images.json`.
+When changing a reference digest, add its platform manifest and image config
+digests to that file. The pull path logs the ID Docker reported and saves by
+verified ID, not by tag. If the reported ID is not accepted or the metadata is
+unusable, the script warns and runs the pinned reference without caching it.
+
+An unusable cache entry, including an exact hit without `image.tar`, warns and
+falls back to a pull. Raise the generation in both cache keys in
+`.github/actions/service-container/action.yml` to retire a bad entry.
+Restore, image start and save all run within the calling step's six-minute
+limit. The cache downloader has its own socket timeout and retries; a restore
+that still stalls fails the step at the six-minute limit. Pulls use the error
+patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
+about a minute of waiting at most). A pull request can read its base branch's
+cache, and `main` has its own entry, written by its first push run.
+The step is named `<serviceContainerStepPrefix>: <service>` (manifest
+field, `Start service container`). Captured Docker and tar output is logged
+with workflow command processing disabled. A failed Docker command prints its
+full output before the failure annotation. Only a pull that still fails after the
 last retry on registry throttling or a network error is annotated as CI
 infrastructure, not a test failure. A non-transient pull error (for example a
 mistyped digest), a failed `docker run`, and a container that is unhealthy,

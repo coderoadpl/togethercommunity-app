@@ -57,4 +57,12 @@ describe('test container images', () => {
     expect(ciServiceImages).toHaveLength(4);
     expect(ciServiceImages.every((image) => /@sha256:[0-9a-f]{64}$/.test(image))).toBe(true);
   });
+
+  it('lists valid cache image ids for exactly the CI service images', () => {
+    const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+    const imageIds = z.record(z.object({ amd64: z.array(digest).nonempty(), arm64: z.array(digest).optional() }).strict());
+    const pins = imageIds.parse(JSON.parse(readFileSync(new URL('../ci/service-images.json', import.meta.url), 'utf8')));
+
+    expect(Object.keys(pins).sort()).toEqual([...new Set(ciServiceImages)].sort());
+  });
 });

@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,7 @@ export interface ServiceDeps {
 
 interface ImageCache {
   file: string;
+  hit: boolean;
   outputFile: string | undefined;
 }
 
@@ -67,6 +69,8 @@ const matching = (value: string, key: string, pattern: RegExp): string => {
 };
 
 const duration = /^[1-9][0-9]*(ms|s|m)$/;
+const pinnedReference = /^[^@\s]+@sha256:([0-9a-fA-F]{64})$/;
+const imageIdsPath = 'app/ci/service-images.json';
 
 export const parseServiceSpec = (env: Env): ServiceSpec => {
   const pairs = (env['SERVICE_CONTAINER_ENV'] ?? '')
@@ -112,12 +116,45 @@ export const lastMessage = (output: string): string => {
   return lines.filter((line) => !line.includes('--help')).at(-1) ?? lines.at(-1) ?? '(no output)';
 };
 
-const logFailedCommand = (deps: ServiceDeps, args: string[], result: CommandResult): void => {
-  deps.log(`docker ${args[0] ?? ''} exited with ${String(result.code)}:\n${result.output}`);
+const logCommandOutput = (deps: ServiceDeps, output: string): void => {
+  const token = randomBytes(16).toString('hex');
+  deps.log(`::stop-commands::${token}\n${output}${output.endsWith('\n') ? '' : '\n'}::${token}::`);
+};
+
+const logFailedCommand = (deps: ServiceDeps, command: string, result: CommandResult): void => {
+  logCommandOutput(deps, `${command} exited with ${String(result.code)}:\n${result.output}`);
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const errorMessage = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+const readAcceptedImageIds = (reference: string, digest: string, arch: NodeJS.Architecture): ReadonlySet<string> | undefined => {
+  const url = new URL('../ci/service-images.json', import.meta.url);
+  const manifest: unknown = JSON.parse(readFileSync(url, 'utf8'));
+  if (!isRecord(manifest)) throw new Error('expected an object');
+  if (!Object.hasOwn(manifest, reference)) return undefined;
+
+  const platforms = manifest[reference];
+  if (!isRecord(platforms) || !Object.hasOwn(platforms, 'amd64')) {
+    throw new Error(`invalid image entry for ${reference}: expected an amd64 list`);
+  }
+  const platform = arch === 'x64' ? 'amd64' : arch === 'arm64' ? 'arm64' : undefined;
+  const ids = new Set<string>();
+  for (const [key, values] of Object.entries(platforms)) {
+    if ((key !== 'amd64' && key !== 'arm64') || !Array.isArray(values) || (key === 'amd64' && values.length === 0)) {
+      throw new Error(`invalid platform ${key} for ${reference}`);
+    }
+    for (const id of values) {
+      if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id)) {
+        throw new Error(`invalid image id for ${reference} (${key})`);
+      }
+      if (key === platform) ids.add(id);
+    }
+  }
+  return ids.add(digest);
+};
 
 interface ContainerState {
   status: string;
@@ -151,7 +188,7 @@ const pullImage = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartRes
     if (result.code === 0) return { ok: true, pullAttempts: attempt };
     const transient = isTransientPullFailure(result.output);
     if (!transient || attempt === MAX_PULL_ATTEMPTS) {
-      logFailedCommand(deps, args, result);
+      logFailedCommand(deps, 'docker pull', result);
       return {
         ok: false,
         infrastructure: transient,
@@ -160,7 +197,7 @@ const pullImage = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartRes
       };
     }
     const wait = backoffDelayMs(attempt, deps.random);
-    deps.log(`docker pull failed with a transient error (attempt ${String(attempt)}/${String(MAX_PULL_ATTEMPTS)}): ${lastMessage(result.output)}; retrying in ${String(Math.round(wait / 1000))} s`);
+    logCommandOutput(deps, `docker pull failed with a transient error (attempt ${String(attempt)}/${String(MAX_PULL_ATTEMPTS)}): ${lastMessage(result.output)}; retrying in ${String(Math.round(wait / 1000))} s`);
     await deps.sleep(wait);
   }
 };
@@ -177,7 +214,7 @@ const waitHealthy = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartR
     await deps.sleep(HEALTH_POLL_MS);
   }
   const logs = await deps.docker(['logs', '--tail', '50', spec.name]);
-  deps.log(logs.output);
+  logCommandOutput(deps, logs.output);
   const observed = state === null ? 'unknown' : `${state.status}, health ${state.health ?? 'none'}`;
   return {
     ok: false,
@@ -187,49 +224,121 @@ const waitHealthy = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartR
   };
 };
 
-const loadCachedImage = async (name: string, file: string, tag: string, deps: ServiceDeps): Promise<boolean> => {
-  if (!existsSync(file)) return false;
-  for (const args of [['load', '--input', file], ['image', 'inspect', tag]]) {
-    const result = await deps.docker(args);
-    if (result.code === 0) continue;
-    logFailedCommand(deps, args, result);
-    const command = args[0] === 'load' ? 'load' : 'image inspect';
-    deps.log(`service-container: ${name} cached image was unusable (docker ${command}): ${lastMessage(result.output)}`);
-    return false;
-  }
-  return true;
+const cacheWarning = (deps: ServiceDeps, message: string): void => {
+  deps.log(`::warning title=Service container cache::${annotation(message)}`);
 };
 
-const saveCachedImage = async (name: string, cache: ImageCache, tag: string, deps: ServiceDeps): Promise<boolean> => {
+const unusableCache = (deps: ServiceDeps, name: string, check: string, reason: string): void => {
+  cacheWarning(deps, `The cached image for ${name} was unusable (${check}): ${reason}. Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.`);
+};
+
+const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
+  deps.docker(['image', 'inspect', '--format', '{{.Id}}', image]);
+
+const readArchiveManifest = (file: string): Promise<CommandResult> =>
+  new Promise((resolve) => {
+    execFile('tar', ['-xOf', file, 'manifest.json'], (error, stdout, stderr) => {
+      if (error === null) resolve({ code: 0, output: stdout });
+      else resolve({ code: typeof error.code === 'number' ? error.code : 1, output: stderr || error.message });
+    });
+  });
+
+const archiveManifestProblem = (output: string): string | undefined => {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(output);
+  } catch (cause) {
+    return `invalid manifest.json: ${errorMessage(cause)}`;
+  }
+  if (!Array.isArray(manifest) || manifest.length !== 1 || !isRecord(manifest[0])) {
+    return 'manifest.json must describe exactly one image';
+  }
+  const tags = manifest[0]['RepoTags'];
+  if (tags === undefined || tags === null || (Array.isArray(tags) && tags.length === 0)) return undefined;
+  return 'manifest.json must not include repository tags';
+};
+
+const loadCachedImage = async (
+  name: string,
+  cache: ImageCache,
+  acceptedIds: ReadonlySet<string>,
+  deps: ServiceDeps,
+): Promise<string | undefined> => {
+  if (!existsSync(cache.file)) {
+    if (cache.hit) unusableCache(deps, name, 'archive', 'image.tar is missing');
+    return undefined;
+  }
+  const manifest = await readArchiveManifest(cache.file);
+  if (manifest.code !== 0) {
+    logFailedCommand(deps, 'tar', manifest);
+    unusableCache(deps, name, 'tar', lastMessage(manifest.output));
+    return undefined;
+  }
+  const problem = archiveManifestProblem(manifest.output);
+  if (problem !== undefined) {
+    unusableCache(deps, name, 'archive', problem);
+    return undefined;
+  }
+  const loaded = await deps.docker(['load', '--input', cache.file]);
+  if (loaded.code !== 0) {
+    logFailedCommand(deps, 'docker load', loaded);
+    unusableCache(deps, name, 'docker load', lastMessage(loaded.output));
+    return undefined;
+  }
+
+  const failedInspections: CommandResult[] = [];
+  for (const id of acceptedIds) {
+    const inspected = await inspectImage(id, deps);
+    if (inspected.code === 0 && inspected.output.trim() === id) return id;
+    failedInspections.push(inspected);
+  }
+  const reasons = new Set<string>();
+  for (const inspected of failedInspections) {
+    if (inspected.code !== 0) logFailedCommand(deps, 'docker image inspect', inspected);
+    reasons.add(inspected.code === 0
+      ? `image id ${inspected.output.trim() || '(no output)'} is not accepted`
+      : lastMessage(inspected.output));
+  }
+  unusableCache(deps, name, 'docker image inspect', `no accepted image id was found (${[...reasons].join('; ')})`);
+  return undefined;
+};
+
+const saveCachedImage = async (name: string, cache: ImageCache, id: string, deps: ServiceDeps): Promise<void> => {
   try {
     mkdirSync(dirname(cache.file), { recursive: true });
-    const args = ['save', '--output', cache.file, tag];
-    const result = await deps.docker(args);
+    const result = await deps.docker(['save', '--output', cache.file, id]);
     if (result.code !== 0) {
-      logFailedCommand(deps, args, result);
-      return false;
+      logFailedCommand(deps, 'docker save', result);
+      cacheWarning(deps, `${name} could not write image cache: ${lastMessage(result.output)}`);
+      return;
     }
     if (cache.outputFile !== undefined && cache.outputFile !== '') appendFileSync(cache.outputFile, 'saved=true\n');
-    return true;
   } catch (cause) {
-    deps.log(`service-container: ${name} could not write image cache: ${String(cause)}`);
-    return false;
+    cacheWarning(deps, `${name} could not write image cache: ${errorMessage(cause)}`);
   }
 };
 
-const tagAndCacheImage = async (spec: ServiceSpec, tag: string, deps: ServiceDeps, cache?: ImageCache): Promise<string> => {
-  const args = ['tag', spec.image, tag];
-  const result = await deps.docker(args);
-  if (result.code !== 0) {
-    logFailedCommand(deps, args, result);
-    return spec.image;
-  }
-  if (cache !== undefined && !await saveCachedImage(spec.name, cache, tag, deps)) return spec.image;
-  return tag;
+const verifyPulledImage = async (spec: ServiceSpec, acceptedIds: ReadonlySet<string> | undefined, deps: ServiceDeps): Promise<string | undefined> => {
+  const inspected = await inspectImage(spec.image, deps);
+  if (inspected.code !== 0) logFailedCommand(deps, 'docker image inspect', inspected);
+  const id = inspected.output.trim();
+  const reported = inspected.code === 0 ? id || '(no output)' : `(${lastMessage(inspected.output)})`;
+  logCommandOutput(deps, `service-container: ${spec.name} image id ${annotation(reported)}`);
+  if (inspected.code === 0 && acceptedIds?.has(id) === true) return id;
+
+  const reason = acceptedIds === undefined ? 'reference not listed'
+    : inspected.code !== 0 ? 'docker image inspect failed' : 'id not accepted on this runner';
+  cacheWarning(deps, `${spec.image} reported image id ${reported} (${reason}). Update ${imageIdsPath} with the expected ids for this reference.`);
+  return undefined;
 };
 
-export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps, cache?: ImageCache): Promise<StartResult> => {
-  const digest = /^[^@\s]+@sha256:([0-9a-fA-F]{64})$/.exec(spec.image)?.[1];
+export const startServiceContainer = async (
+  spec: ServiceSpec,
+  deps: ServiceDeps,
+  cache?: ImageCache,
+  arch = process.arch,
+): Promise<StartResult> => {
+  const digest = pinnedReference.exec(spec.image)?.[1];
   if (digest === undefined) {
     return {
       ok: false,
@@ -238,22 +347,37 @@ export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps
       lastMessage: 'expected an @sha256: digest with 64 hexadecimal characters',
     };
   }
-  const localTag = `service-container/${spec.name}:${digest.slice(0, 16)}`;
-  let image = localTag;
+  let acceptedIds: ReadonlySet<string> | undefined | null;
+  try {
+    acceptedIds = readAcceptedImageIds(spec.image, `sha256:${digest.toLowerCase()}`, arch);
+  } catch (cause) {
+    cacheWarning(deps, `Cannot use ${imageIdsPath}: ${errorMessage(cause)}. Pulling without the cache.`);
+    acceptedIds = null;
+  }
+  const loadedId = cache !== undefined && acceptedIds != null
+    ? await loadCachedImage(spec.name, cache, acceptedIds, deps)
+    : undefined;
+  let image = loadedId ?? spec.image;
   let pullAttempts = 0;
-  if (cache !== undefined && await loadCachedImage(spec.name, cache.file, localTag, deps)) {
+  if (loadedId !== undefined) {
     deps.log(`service-container: ${spec.name} from cache`);
   } else {
     const pulled = await pullImage(spec, deps);
     if (!pulled.ok) return pulled;
     pullAttempts = pulled.pullAttempts;
     deps.log(`service-container: ${spec.name} pulled (attempt ${String(pullAttempts)})`);
-    image = await tagAndCacheImage(spec, localTag, deps, cache);
+    if (acceptedIds !== null) {
+      const pulledId = await verifyPulledImage(spec, acceptedIds, deps);
+      if (pulledId !== undefined) {
+        image = pulledId;
+        if (cache !== undefined) await saveCachedImage(spec.name, cache, pulledId, deps);
+      }
+    }
   }
   const args = runArguments({ ...spec, image });
   const started = await deps.docker(args);
   if (started.code !== 0) {
-    logFailedCommand(deps, args, started);
+    logFailedCommand(deps, 'docker run', started);
     return {
       ok: false,
       infrastructure: false,
@@ -291,6 +415,7 @@ const main = async (env: Env): Promise<number> => {
   const directory = env['SERVICE_CONTAINER_CACHE_DIR'];
   const cache = directory === undefined || directory === '' ? undefined : {
     file: join(directory, 'image.tar'),
+    hit: env['SERVICE_CONTAINER_CACHE_HIT'] === 'true',
     outputFile: env['GITHUB_OUTPUT'],
   };
   const result = await startServiceContainer(spec, {
@@ -315,8 +440,7 @@ if (invokedDirectly) {
   main(process.env).then((code) => {
     process.exitCode = code;
   }, (cause: unknown) => {
-    const message = cause instanceof Error ? cause.message : String(cause);
-    process.stdout.write(`::error title=service-container::${annotation(message)}\n`);
+    process.stdout.write(`::error title=service-container::${annotation(errorMessage(cause))}\n`);
     process.exitCode = 1;
   });
 }

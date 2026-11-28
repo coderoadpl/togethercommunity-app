@@ -140,11 +140,20 @@ their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
 
-Delivery views apply redaction when they read sends owned by an erased member,
-linked to an erased contact, or addressed to an erasure placeholder. Lists and
-send details use the campaign name or a neutral message label. Detail events
-omit personal fields such as headers and recipient addresses. The member
-overview timeline also substitutes message types for copied email subjects.
+The erasure transaction marks transactional and marketing send rows owned by
+the member or a contact erased in that transaction. The mark does not change
+outbox payloads, recipients, attempts or dispatch status. Existing erasure of
+delivery address fields and personalisation text in outbox payloads, and
+cancellation of pending marketing mail, still apply. There is no new subject
+rewrite for queued, sending or failed transactional mail.
+
+Delivery lists, detail and export substitute a campaign name or neutral message
+label when the mark is set or a recorded owner is erased. Detail events omit
+personal fields such as headers and recipient addresses. The member timeline
+substitutes message types for copied email subjects without changing stored
+member events. Older sends without a recorded owner are also masked in the
+workspace delivery log when an erasure placeholder, erased buyer or contact,
+or an address HMAC establishes an erasure.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address

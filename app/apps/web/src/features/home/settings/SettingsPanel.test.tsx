@@ -20,6 +20,7 @@ import {
   type ShipxSettingsView,
 } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { FONT_MONO } from '../../../theme.js';
 import { en } from '../../../i18n/en.js';
@@ -1822,6 +1823,31 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(configured[1]).toEqual({ sender: null, courierSendingMethod: 'pop' }));
     expect(lockerMethod).toHaveTextContent(en.shipx.sendingMethods.pop);
     expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.pop);
+  });
+
+  it('keeps sending methods current and omits them when only the sender changes', async () => {
+    const configured: unknown[] = [];
+    const notConnected = { organizationId: null, token: null, configured: false };
+    const sender = { name: 'Anna Sender', company: null, email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' };
+    let view: ShipxSettingsView = { sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', sandbox: notConnected, production: notConnected };
+    server.use(
+      http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
+      http.post('*/api/integrations/shipx/configure', async ({ request }) => {
+        configured.push(await request.json());
+        return HttpResponse.json({ ok: true, data: view });
+      }),
+    );
+    const { queryClient } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker] });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipx-settings'));
+    const courierMethod = card.getByRole('combobox', { name: en.shipx.courierSendingMethodLabel });
+    await waitFor(() => expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.dispatch_order));
+    await userEvent.type(card.getByLabelText(en.shipx.senderName), ' Smith');
+    view = { ...view, courierSendingMethod: 'pop' };
+    await queryClient.invalidateQueries(actions.shipxSettingsInvalidates());
+    await waitFor(() => expect(courierMethod).toHaveTextContent(en.shipx.sendingMethods.pop));
+    await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
+    await waitFor(() => expect(configured).toEqual([{ sender: { ...sender, name: 'Anna Sender Smith' } }]));
   });
 
   it('saves the sandbox connection with the sender and removes the credentials of one slot only, keeping other unsaved input', async () => {

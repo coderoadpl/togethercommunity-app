@@ -844,9 +844,10 @@ value is refused with `validation` before anything is claimed or sent to ShipX.
 Without it the parcel takes the largest product size. The same request accepts
 an optional `sendingMethod` (CLI `--sending-method`), including on the shop
 management key route. An unsupported method returns `validation` before the
-request claims the shipment. Both overrides apply only to new shipments: a
-retry that finishes payment or reconciles an unconfirmed attempt does not
-change the existing shipment. **Discard the attempt and create again** offers
+request claims the shipment. Both overrides apply only to new shipments. A
+retry that finishes payment or reconciles an unconfirmed attempt returns
+`409 conflict` if it includes `sendingMethod`. Omit that field to continue
+the existing shipment. **Discard the attempt and create again** offers
 both choices for the new shipment. The receiver is the delivery name (split into
 first and last name at the last space), the member e-mail and the delivery phone. For courier shipments the
 street line is split into street and building number; an address without a

@@ -40,7 +40,8 @@ export interface ShipxShipmentRecord extends ShipxShipment {
 export type ShipxShipmentAcquisition =
   | { kind: 'acquired'; shipment: ShipxShipmentRecord }
   | { kind: 'in_progress'; shipment: ShipxShipmentRecord }
-  | { kind: 'order_changed' };
+  | { kind: 'order_changed' }
+  | { kind: 'shipment_already_attempted' };
 
 export interface ShipxLockedOrder {
   status: string;
@@ -101,6 +102,7 @@ export interface ShipxShipmentRepository {
     now: string;
     leaseExpiredBefore: string;
     actorUserId: string | null;
+    requireNewShipment?: boolean;
     // A label purchase must serialise with a staff refund that takes the order off the packing list.
     orderShippable(order: ShipxLockedOrder | null): boolean;
   }): Promise<ShipxShipmentAcquisition>;

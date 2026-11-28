@@ -85,6 +85,22 @@ describe('ShipX shipment repository', () => {
     ]);
   });
 
+  it.each([
+    { orderId: 'order-existing-id', patch: { shipxShipmentId: '555', status: 'offers_prepared' } },
+    { orderId: 'order-existing-attempt', patch: { createAttemptedAt: now, status: 'unknown' } },
+  ])('does not acquire $orderId when a new shipment is required', async ({ orderId, patch }) => {
+    const repository = createShipxShipmentRepository(database.db);
+    await repository.acquire('workspace', { id: `seed-${orderId}`, orderId, token: 'seed', ...context, now, leaseExpiredBefore });
+    await repository.update('workspace', orderId, 'seed', { ...patch, updatedAt: now }, synced);
+    await repository.finishOperation('workspace', orderId, 'seed', finished);
+    const events = await repository.listEvents('workspace', orderId);
+    expect(await repository.acquire('workspace', {
+      id: `override-${orderId}`, orderId, token: 'override', ...context, now, leaseExpiredBefore, requireNewShipment: true,
+    })).toEqual({ kind: 'shipment_already_attempted' });
+    expect(await readRow(repository, orderId)).toMatchObject({ ...patch, operationToken: null });
+    expect(await repository.listEvents('workspace', orderId)).toEqual(events);
+  });
+
   it('lets exactly one of several concurrent requests acquire a free row', async () => {
     const repository = createShipxShipmentRepository(database.db);
     await seedShipment(repository, 'order-race', '555');

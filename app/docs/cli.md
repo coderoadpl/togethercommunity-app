@@ -157,8 +157,9 @@ Use these flags with `tenant shipx-set` or with
 `shop integrations shipx configure` (scope `shop:integrations:write`), without
 `--slot`. For a single new shipment, pass `--sending-method` to either create
 command. The allowed values depend on the order's service, as above. A retry
-or reconciliation cannot change an already attempted shipment; after a
-successful discard, the next create can choose a new method.
+that finishes or reconciles an existing attempt rejects `--sending-method`
+with `409 conflict`. Omit the flag to continue the existing shipment, or
+choose a method for a new shipment after a successful discard.
 
 On rollback, the previous release does not select the two settings columns;
 its writes keep working because both columns have database defaults. See

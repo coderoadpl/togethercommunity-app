@@ -92,6 +92,9 @@ export const createShipxShipmentRepositoryFake = () => {
         record(tenantId, input.orderId, shipment, { ...claim, type: 'attempt_claimed', details: { environment: input.environment } });
         return { kind: 'acquired', shipment };
       }
+      if (input.requireNewShipment === true && (existing.shipxShipmentId !== null || existing.createAttemptedAt !== null)) {
+        return { kind: 'shipment_already_attempted' };
+      }
       if (!free(existing, input.leaseExpiredBefore)) return { kind: 'in_progress', shipment: existing };
       const taken = { ...existing, operationToken: input.token, operationStartedAt: input.now };
       rows.set(key(tenantId, input.orderId), taken);

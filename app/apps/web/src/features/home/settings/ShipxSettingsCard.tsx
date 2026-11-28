@@ -35,7 +35,7 @@ interface SlotDraft {
   token: string;
 }
 
-interface ShipxDraft extends Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'> {
+interface ShipxDraft extends Partial<Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>> {
   slots: Record<ShipxEnvironment, SlotDraft>;
   sender: SenderDraft;
 }
@@ -46,8 +46,6 @@ const emptySlot: SlotDraft = { organizationId: '', token: '' };
 
 const draftFrom = (view: ShipxSettingsView | undefined): ShipxDraft => ({
   slots: { sandbox: emptySlot, production: emptySlot },
-  lockerSendingMethod: view?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
-  courierSendingMethod: view?.courierSendingMethod ?? DEFAULT_SHIPX_COURIER_SENDING_METHOD,
   sender: view?.sender == null ? emptySender : { ...view.sender, company: view.sender.company ?? '' },
 });
 
@@ -119,8 +117,8 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         const production = slotInput(value.slots.production);
         save.mutate({
           sender: sender === null ? null : sender.data,
-          ...(value.lockerSendingMethod === settings.data?.lockerSendingMethod ? {} : { lockerSendingMethod: value.lockerSendingMethod }),
-          ...(value.courierSendingMethod === settings.data?.courierSendingMethod ? {} : { courierSendingMethod: value.courierSendingMethod }),
+          ...(value.lockerSendingMethod === undefined ? {} : { lockerSendingMethod: value.lockerSendingMethod }),
+          ...(value.courierSendingMethod === undefined ? {} : { courierSendingMethod: value.courierSendingMethod }),
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(production === undefined ? {} : { production }),
         }, { onSuccess: () => setDraft(null) });
@@ -174,7 +172,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         id="shipx-locker-sending-method"
         label={t.shipx.lockerSendingMethodLabel}
         helperText={t.shipx.sendingMethodHint}
-        value={value.lockerSendingMethod}
+        value={value.lockerSendingMethod ?? settings.data?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD}
         disabled={disabled}
         onChange={(event) => change({ lockerSendingMethod: shipxLockerSendingMethodSchema.parse(event.target.value) })}
       >
@@ -185,7 +183,7 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         id="shipx-courier-sending-method"
         label={t.shipx.courierSendingMethodLabel}
         helperText={t.shipx.sendingMethodHint}
-        value={value.courierSendingMethod}
+        value={value.courierSendingMethod ?? settings.data?.courierSendingMethod ?? DEFAULT_SHIPX_COURIER_SENDING_METHOD}
         disabled={disabled}
         onChange={(event) => change({ courierSendingMethod: shipxCourierSendingMethodSchema.parse(event.target.value) })}
       >

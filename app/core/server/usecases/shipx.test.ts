@@ -186,6 +186,8 @@ const harness = (options: {
   return { deps, real, fake, shipments, settings, ship, wait, resolve, findByKey, row, eventTypes, seed, advance };
 };
 
+const sendingMethodConflict = appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Discard the attempt and create again, or change it in Manager Paczek');
+
 const write = ctx(['order:write', 'order:read']);
 const TRACKING = '520000011395200025754311';
 const noCalls = { create: [], get: [], find: [], buy: [], label: [], credentials: [] };
@@ -577,7 +579,11 @@ describe('create InPost shipment', () => {
     expect((await h.shipments.repository.listEvents('workspace', 'order-1')).at(-1)).toMatchObject({ type: 'operation_finished', details: { outcome: 'unconfirmed' } });
 
     h.advance(60_000);
-    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(real.calls.find).toEqual([]);
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: false,
       error: { code: 'conflict', message: 'ShipX did not confirm the previous attempt; check Manager Paczek', details: { state: 'unconfirmed', attemptedAt: NOW } },
     });
@@ -712,9 +718,29 @@ describe('create InPost shipment', () => {
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: true, value: { available: true, sendingMethod: null },
     });
-    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({ ok: true });
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(h.real.calls).toEqual(noCalls);
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
     expect(h.real.calls.create).toEqual([]);
     expect(h.real.calls.get).toEqual(['1001']);
+  });
+
+  it('refuses an override without taking a claim if a shipment appears during acquisition', async () => {
+    const h = harness({ order: courierOrder });
+    const repository = h.shipments.repository;
+    h.deps.shipxShipments = {
+      ...repository,
+      acquire: (tenantId, input) => {
+        h.seed({ shipxShipmentId: '1001', status: 'offer_selected' });
+        return repository.acquire(tenantId, input);
+      },
+    };
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(await h.eventTypes()).toEqual([]);
+    expect(h.row()).toMatchObject({ shipxShipmentId: '1001', operationToken: null });
+    expect(h.real.calls).toEqual(noCalls);
   });
 
   it('requires the credentials of the order slot before calling ShipX and creates without a sender when none is saved', async () => {

@@ -572,9 +572,10 @@ falls back to the other environment's secrets.
 | `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` | not read | runner restricted `rk_test_` key of the dedicated production fixture sandbox |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
 
-Optional on both modes: `PURCHASE_E2E_PLATFORM_DOMAIN` (defaults to
-`togethercommunity.app`) and `PURCHASE_E2E_RUN_ID` (defaults to the current
-Unix time in milliseconds). Optional on staging only:
+`PURCHASE_E2E_RUN_ID` is optional in both modes and defaults to the current
+Unix time in milliseconds. `PURCHASE_E2E_PLATFORM_DOMAIN` applies only to staging
+and defaults to `togethercommunity.app`. Production always targets the fixture
+host `acme.togethercommunity.app`. Also optional on staging only:
 `PURCHASE_E2E_STAFF_EMAIL`, `PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT`,
 `PURCHASE_E2E_LOCKER_CODE` (default `WAW01M`) and `PURCHASE_E2E_TEST_ORDER_CAP`.
 

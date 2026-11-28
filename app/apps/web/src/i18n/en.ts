@@ -1194,7 +1194,7 @@ export const en: Messages = {
     rateLabel: 'Name shown to buyers',
     ratePrice: 'Price',
     rateFreeFrom: 'Free from',
-    rateFreeFromHint: 'Uses the products total before discount codes. Leave blank to always charge the rate price.',
+    rateFreeFromHint: 'Uses the product subtotal before discount codes. Leave blank to always charge the rate price.',
     rateVat: 'VAT rate',
     rateCarrier: 'Carrier',
     ratePickupPoint: 'Pickup point',

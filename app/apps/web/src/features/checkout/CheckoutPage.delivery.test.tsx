@@ -388,7 +388,7 @@ describe('checkout delivery step', () => {
     if (fee === 0) expect(hint).not.toBeInTheDocument();
     else expect(hint).toBeInTheDocument();
     await userEvent.click(within(courier).getByRole('radio'));
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.payIdle({ price: pln(4900 + fee) })));
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(4900 + fee) })));
   });
 
   it('never loads the parcel locker map without a workspace token', async () => {

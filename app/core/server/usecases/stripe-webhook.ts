@@ -219,6 +219,7 @@ const enqueueSubscriptionNotice = async (
     id: deps.ids.nextId(),
     tenantId: tenant.id,
     to: member.email,
+    owner: { memberId: member.id, contactId: null },
     payload,
     now: deps.clock.nowIso(),
   });
@@ -489,6 +490,7 @@ const enqueueSoldOutRefundEmail = async (
     id: `order-sold-out-refund:${tenant.id}:${order.id}`,
     tenantId: tenant.id,
     to: member?.email ?? input.buyerEmail,
+    owner: { memberId: order.memberId, contactId: null },
     payload: {
       kind: 'order-sold-out-refund',
       language: resolveEmailLanguage(member?.language, input.buyerLanguage, settings?.defaultLanguage),
@@ -526,6 +528,7 @@ const recordOutOfStockCancellation = async (
       id: deps.ids.nextId(),
       tenantId: tenant.id,
       to: recipient.email,
+      owner: { memberId: null, contactId: null },
       payload: {
         kind: 'order-out-of-stock', language: recipient.language, tenantName: tenant.name, orderId: order.id,
         buyerEmail: input.buyerEmail, amountCents: order.amountCents, currency: order.currency, productTitles, orderUrl,

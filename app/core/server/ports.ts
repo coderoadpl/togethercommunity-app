@@ -690,7 +690,7 @@ export interface NotificationFanoutBatchRepository {
   listStaffPage(
     tenantId: string,
     input: { afterUserId: string | null; limit: number },
-  ): Promise<Array<{ userId: string; email: string; language: Member['language'] }>>;
+  ): Promise<Array<{ userId: string; email: string; language: Member['language']; memberId?: string | null }>>;
   subscribeStaff(
     tenantId: string,
     input: { rootPostId: string; userIds: string[]; createdAt: string },
@@ -718,6 +718,7 @@ export interface NotificationFanoutJobRepository {
 }
 
 export interface NotificationDeliveryContext {
+  recipientMemberId: string | null;
   recipientEmail: string | null;
   tenantName: string;
   /** Lesson name for lesson contexts, space name for space contexts. */
@@ -2086,7 +2087,13 @@ export interface EmailOutboxItem {
   tenantTransportRequired: boolean;
 }
 
+export interface EmailSendOwner {
+  memberId: string | null;
+  contactId: string | null;
+}
+
 export interface EmailOutboxEnqueueInput {
+  owner: EmailSendOwner | 'by-address';
   id: string;
   tenantId: string | null;
   to: string;
@@ -2114,7 +2121,7 @@ export interface EmailOutboxRepository {
 }
 
 export interface PlatformAuthSendLog {
-  queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; now: string }): Promise<Result<void, AppError>>;
+  queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; authUserId?: string | null; now: string }): Promise<Result<void, AppError>>;
   settle(input: {
     id: string;
     tenantId: string;

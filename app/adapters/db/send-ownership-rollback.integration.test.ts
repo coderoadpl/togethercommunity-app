@@ -133,7 +133,7 @@ describe('send ownership schema compatibility', () => {
       .where(eq(previousCampaignSends.tenantId, tenantId)).orderBy(asc(previousCampaignSends.createdAt), asc(previousCampaignSends.id));
     expect(campaignJournal).toContainEqual(expect.objectContaining({ id: 'owned-marketing', sesMessageId: 'ses-m', status: 'sent' }));
     const diagnostic = await db.execute(sql`select id, email, status, skip_reason, consent_row_id, ses_message_id, delivery_status from campaign_sends where id = any(array[${'owned-marketing'}]::text[])`);
-    expect(diagnostic.rows).toEqual([expect.objectContaining({ id: 'owned-marketing', ses_message_id: 'ses-m', status: 'sent' })]);
+    expect(diagnostic).toMatchObject({ rows: [{ id: 'owned-marketing', ses_message_id: 'ses-m', status: 'sent' }] });
     const eventPayload = { sendId: 'owned-transactional', mailKind: 'transactional', subject: payload.subject, source: payload.kind, transport: 'tenant-ses' };
     await db.insert(previousMemberEvents).values({ id: 'event', tenantId, memberId: 'buyer', type: 'email-sent', payload: eventPayload, occurredAt: at });
     expect(await db.select().from(previousMemberEvents).where(and(eq(previousMemberEvents.tenantId, tenantId), eq(previousMemberEvents.memberId, 'buyer')))

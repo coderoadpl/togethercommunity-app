@@ -1046,7 +1046,7 @@ describe('marketing e-mail use-case integration', () => {
     'correlates a transactional SNS $name',
     async (input) => {
     const deps = await setup();
-    await deps.outbox.enqueue({
+    await deps.outbox.enqueue({ owner: { memberId: null, contactId: null },
       id: 'outbox-transactional',
       tenantId: 'tenant-1',
       to: 'transactional@example.test',

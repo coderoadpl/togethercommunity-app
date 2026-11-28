@@ -165,6 +165,7 @@ export const sendM2mTransactionalMessage = async (
     }));
   }
   const queued = await deps.outbox.enqueue({
+    owner: 'by-address',
     id: messageId,
     tenantId: tenantId.value,
     to: recipient,

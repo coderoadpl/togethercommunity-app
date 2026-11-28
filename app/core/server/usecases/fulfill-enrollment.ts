@@ -138,6 +138,7 @@ export const queueEnrollmentWelcome = async (
     language,
   });
   const queued = await outbox.enqueue({
+    owner: { memberId: member.id, contactId: null },
     id: deps.ids.nextId(),
     tenantId: tenant.id,
     to: member.email,

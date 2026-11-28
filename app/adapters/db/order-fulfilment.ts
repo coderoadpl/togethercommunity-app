@@ -3,6 +3,7 @@ import { correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, 
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { orders } from './app-schema.js';
+import { contactForMember } from './email-send-ownership.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { orderFulfilmentEvents } from './order-fulfilment-schema.js';
 import { normalizeOrderDates } from './order-dates.js';
@@ -34,6 +35,7 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
         if (input.email !== null && lockedOrder.shipping != null) {
           const queued = await createEmailOutboxRepository(tx).enqueue({
             ...input.email,
+            owner: { memberId: lockedOrder.memberId, contactId: await contactForMember(tx, tenantId, lockedOrder.memberId) },
             payload: { ...input.email.payload, shipment: { ...input.email.payload.shipment, delivery: orderDeliveryDetails(lockedOrder.shipping) } },
             tenantId,
             now: input.shipment.shippedAt,

@@ -6,13 +6,31 @@ import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js'
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 
 import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { marketingOutbox, campaignSends, unsubscribeTokens, emailEvents } from './schema.js';
+import { marketingOutbox, campaignSends, unsubscribeTokens, emailEvents, members } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
 const message = (to: string) => ({ to, memberId: null, campaignId: null, source: 'api' as const, consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p><a href="https://courses.example.org/course">Learn</a></p>', data: {} });
 
 describe('durable marketing outbox', () => {
+  it('records the consent member when the API only supplies an address', async () => {
+    fixture = await createDeliveryFixture();
+    const email = 'member@example.test';
+    await fixture.db.insert(members).values({ id: 'member-a', tenantId: 'delivery-a', userId: 'user-a', email, createdAt: DELIVERY_NOW });
+    await fixture.consent(email, 'member-a');
+    const result = await sendMarketingMessages(deliveryCtx(), [message(email)], fixture.deps);
+    expect(result.ok && result.value[0]?.status).toBe('queued');
+    expect(await fixture.db.select().from(campaignSends)).toEqual([
+      expect.objectContaining({ memberId: null, ownerMemberId: 'member-a', ownerRecordedAt: expect.any(String) }),
+    ]);
+    await fixture.deps.suppressions.record('delivery-a', { id: 'suppression', tenantId: 'delivery-a', email, emailHmac: fixture.deps.hmac.compute('delivery-a', email), reason: 'manual', sourceRef: null, meta: null, createdAt: DELIVERY_NOW, liftedAt: null, liftedBy: null });
+    const skipped = await sendMarketingMessages(deliveryCtx(), [message(email)], fixture.deps);
+    expect(skipped.ok && skipped.value[0]?.status).toBe('skipped');
+    expect(await fixture.db.select().from(campaignSends).where(eq(campaignSends.status, 'skipped'))).toEqual([
+      expect.objectContaining({ memberId: null, ownerMemberId: 'member-a', ownerRecordedAt: expect.any(String) }),
+    ]);
+  }, 60000);
+
   it('persists both bodies and Reply-To atomically, and suppresses after enqueue', async () => {
     fixture = await createDeliveryFixture();
     await fixture.consent('member@example.test');

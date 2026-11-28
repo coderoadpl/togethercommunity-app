@@ -476,6 +476,8 @@ export const emailLayoutSchema = z.object({
 export type EmailLayout = z.output<typeof emailLayoutSchema>;
 
 export const campaignSendSchema = z.object({
+  ownerMemberId: z.string().nullable().optional(),
+  ownerContactId: z.string().nullable().optional(),
   id: z.string().min(1),
   runId: z.string().min(1).nullable().optional(),
   contactId: z.string().nullable().optional(),

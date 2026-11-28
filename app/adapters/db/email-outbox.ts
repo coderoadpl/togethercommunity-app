@@ -5,6 +5,7 @@ import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort,
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
+import { contactForAddress, contactForMember, memberForAuthUser, resolveAddressOwner } from './email-send-ownership.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
 import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
@@ -62,7 +63,10 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
   queue: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        const ownerMemberId = input.authUserId == null ? null : await memberForAuthUser(tx, input.tenantId, input.authUserId);
         await tx.insert(emailOutbox).values({
+          ownerMemberId,
+          ownerRecordedAt: input.now,
           id: input.id,
           tenantId: input.tenantId,
           kind: input.kind,
@@ -149,6 +153,16 @@ export const createEmailOutboxRepository = (
     try {
       const payload = emailOutboxPayloadSchema.parse(input.payload);
       await db.transaction(async (tx) => {
+        const owner = input.tenantId === null ? null : input.owner === 'by-address'
+          ? await resolveAddressOwner(tx, input.tenantId, input.to)
+          : input.owner;
+        const ownerContactId = owner === null || input.tenantId === null ? null : owner.contactId ?? (
+          payload.kind === 'marketing-consent-confirmation'
+            ? (await contactForAddress(tx, input.tenantId, input.to))?.id ?? null
+            : payload.kind === 'order-sold-out-refund' && owner.memberId !== null
+              ? await contactForMember(tx, input.tenantId, owner.memberId)
+              : null
+        );
         const inserted = await tx.insert(emailOutbox).values({
           id: input.id,
           tenantId: input.tenantId,
@@ -157,6 +171,9 @@ export const createEmailOutboxRepository = (
           payload,
           nextAttemptAt: input.now,
           createdAt: input.now,
+          ownerMemberId: owner?.memberId ?? null,
+          ownerContactId,
+          ownerRecordedAt: owner === null ? null : input.now,
           sourceApp: input.sourceApp ?? null,
           tenantTransportRequired: input.tenantTransportRequired ?? false,
         }).onConflictDoNothing({ target: emailOutbox.id }).returning({ id: emailOutbox.id });

@@ -55,14 +55,14 @@ const payload = (url = 'https://example.test/sign-in') => ({
 });
 
 const enqueue = async (id: string, now = NOW, tenantId: string | null = null) => {
-  const result = await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: `${id}@example.test`, payload: payload(`https://example.test/${id}`), now });
+  const result = await createEmailOutboxRepository(db).enqueue({ owner: { memberId: null, contactId: null }, id, tenantId, to: `${id}@example.test`, payload: payload(`https://example.test/${id}`), now });
   expect(result.ok).toBe(true);
 };
 
 describe('email outbox database adapter', () => {
   it('atomically deduplicates concurrent notification enqueues and their queued events', async () => {
     const repo = createEmailOutboxRepository(db);
-    const input = { id: 'notification:retry-1', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
+    const input = { owner: { memberId: null, contactId: null }, id: 'notification:retry-1', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
     const results = await Promise.all(Array.from({ length: 4 }, () => repo.enqueue(input)));
     expect(results.every((result) => result.ok)).toBe(true);
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id))).toHaveLength(1);
@@ -77,7 +77,7 @@ describe('email outbox database adapter', () => {
 
   it('keeps an existing message after recipient and payload changes only when explicitly requested', async () => {
     const repo = createEmailOutboxRepository(db);
-    const input = { id: 'notification:context-change', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
+    const input = { owner: { memberId: null, contactId: null }, id: 'notification:context-change', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
     expect((await repo.enqueue(input)).ok).toBe(true);
     await db.update(emailOutbox).set({ status: 'sent', sentAt: NOW }).where(eq(emailOutbox.id, input.id));
     const original = await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id));
@@ -100,7 +100,7 @@ describe('email outbox database adapter', () => {
     { field: 'transport requirement', replacement: { tenantTransportRequired: true } },
   ])('rejects a conflicting $field without changing the existing message', async ({ field, replacement }) => {
     const repo = createEmailOutboxRepository(db);
-    const input = { id: 'collision-' + field, tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
+    const input = { owner: { memberId: null, contactId: null }, id: 'collision-' + field, tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
     expect((await repo.enqueue(input)).ok).toBe(true);
     expect(await repo.enqueue({ ...input, ...replacement })).toMatchObject({ ok: false, error: { code: 'internal' } });
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id)))
@@ -342,7 +342,7 @@ describe('email outbox database adapter', () => {
     const result = await createEnrollmentTransactionPort(db).run(async (transaction) => {
       await transaction.members.create('tenant-outbox', member);
       await transaction.grants.createGrant('tenant-outbox', grant);
-      await transaction.emailOutbox.enqueue({ id: 'email-rollback', tenantId: 'tenant-outbox', to: member.email, payload: payload(), now: NOW });
+      await transaction.emailOutbox.enqueue({ owner: { memberId: null, contactId: null }, id: 'email-rollback', tenantId: 'tenant-outbox', to: member.email, payload: payload(), now: NOW });
       return err(internal('forced rollback'));
     });
     expect(result).toEqual(err(internal('forced rollback')));

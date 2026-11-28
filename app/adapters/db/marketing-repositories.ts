@@ -1,3 +1,4 @@
+import { contactForAddress, contactForMember } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 
@@ -448,7 +449,8 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
   },
 });
 
-const sendValues = (tenantId: string, send: CampaignSend): CampaignSend => campaignSendSchema.parse({ ...send, tenantId });
+const sendUpdateValues = (tenantId: string, send: CampaignSend) =>
+  campaignSendSchema.omit({ ownerMemberId: true, ownerContactId: true }).parse({ ...send, tenantId });
 
 export const createCampaignSendRepository = (db: Db): CampaignSendRepository => ({
   results: async (tenantId, campaignIds) => {
@@ -495,7 +497,12 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
   claimRecipient: async (tenantId, send, events = []) => {
     try {
       await db.transaction(async (tx) => {
-        await tx.insert(campaignSends).values(sendValues(tenantId, send));
+        const values = campaignSendSchema.parse({ ...send, tenantId });
+        const ownerMemberId = values.ownerMemberId === undefined ? values.memberId : values.ownerMemberId;
+        const ownerContactId = values.ownerContactId ?? values.contactId ?? (values.source === 'api'
+          ? (await contactForAddress(tx, tenantId, values.email))?.id ?? null
+          : ownerMemberId === null ? null : await contactForMember(tx, tenantId, ownerMemberId));
+        await tx.insert(campaignSends).values({ ...values, ownerMemberId, ownerContactId, ownerRecordedAt: values.createdAt });
         if (events.length > 0) {
           await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
         }
@@ -512,7 +519,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
   },
   update: async (tenantId, send, events = []) => {
     return db.transaction(async (tx) => {
-      const [row] = await tx.update(campaignSends).set(sendValues(tenantId, send)).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id))).returning();
+      const [row] = await tx.update(campaignSends).set(sendUpdateValues(tenantId, send)).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id))).returning();
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }

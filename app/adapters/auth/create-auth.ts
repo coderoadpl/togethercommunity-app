@@ -684,6 +684,7 @@ const createAuthEmailSender = (settings: AuthSettings) => {
      */
     send: async (input: {
       tenantId: string | undefined;
+      authUserId: string | null;
       to: string;
       kind: RedactedAuthEmailKind;
       message: EmailMessage;
@@ -695,6 +696,7 @@ const createAuthEmailSender = (settings: AuthSettings) => {
         const queued = await settings.emailOutbox.enqueue({
           id,
           tenantId: null,
+          owner: { memberId: null, contactId: null },
           to: input.to,
           payload: input.outboxPayload,
           now: settings.clock.nowIso(),
@@ -708,6 +710,7 @@ const createAuthEmailSender = (settings: AuthSettings) => {
         tenantId,
         to: input.to,
         kind: input.kind,
+        authUserId: input.authUserId,
         now: settings.clock.nowIso(),
       });
       if (!queued.ok) {
@@ -862,6 +865,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
         await authEmails.send({
           tenantId: context.tenantId,
           to: normalizedEmail,
+          authUserId: user.id,
           kind: 'auth-password-reset',
           message: renderResetPassword(context.language, { actionUrl }),
           outboxPayload: { kind: 'reset-password', language: context.language, actionUrl },
@@ -887,6 +891,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
         await authEmails.send({
           tenantId: context.tenantId,
           to: normalizedEmail,
+          authUserId: user.id,
           kind: 'auth-email-verification',
           message: renderVerifyEmail(context.language, { actionUrl: rebaseUrl(url, context.baseUrl) }),
           outboxPayload: {
@@ -910,7 +915,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       // Magic-link auto-signup intentionally defers consent until first checkout because enrollment and login share this path.
       magicLink({
         expiresIn: MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS,
-        sendMagicLink: async ({ email, url, token }) => {
+        sendMagicLink: async ({ email, url, token }, ctx) => {
           const normalizedEmail = normalizeEmail(email);
           const context = deliveryContexts.get(normalizedEmail) ?? {
             language: DEFAULT_LANGUAGE,
@@ -925,6 +930,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
             await authEmails.send({
               tenantId: context.tenantId,
               to: normalizedEmail,
+              authUserId: context.tenantId === undefined ? null : (await ctx?.context.internalAdapter.findUserByEmail(normalizedEmail))?.user.id ?? null,
               kind: 'auth-magic-link',
               message: renderMagicLink(context.language, {
                 tenantName,

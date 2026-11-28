@@ -33,7 +33,6 @@ import {
   type TransactionalEmailTransport,
   type TenantDocumentVersion,
   type UnsubscribeToken,
-  type EmailOutboxPayload,
 } from '#core/domain/index.js';
 
 import type {
@@ -49,6 +48,7 @@ import type {
   MarketingThrottleRepository,
   MarketingAudienceMember,
   MarketingAudienceRepository,
+  EmailOutboxEnqueueInput,
   EmailOutboxItem,
   EmailOutboxRepository,
   SchedulerPort,
@@ -874,9 +874,9 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     private readonly attemptsCap = 3,
   ) {}
 
-  async enqueue(input: { id: string; tenantId: string | null; to: string; payload: EmailOutboxPayload; now: string; sourceApp?: string | null; tenantTransportRequired?: boolean }): Promise<Result<{ id: string }, AppError>> {
+  async enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>> {
     this.items.push({
-      ...structuredClone(input),
+      id: input.id, tenantId: input.tenantId, to: input.to, payload: structuredClone(input.payload),
       attempts: 0,
       status: 'queued',
       sesMessageId: null,

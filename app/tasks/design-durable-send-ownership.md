@@ -71,9 +71,10 @@ New `markOwnerSendsRedacted(tx, tenantId, { memberId, contactIds, at })` in adap
 `redacted_at = at` on `email_outbox` and `campaign_sends` rows of that tenant where `redacted_at is null` and
 (`owner_member_id = memberId` or `owner_contact_id = any(contactIds)`). Called from `pseudonymize`
 (adapters/db/repositories.ts) in its transaction, after `eraseMarketingMemberContact`, which returns the ids of the
-contacts it erased (it nulls `marketing_contacts.member_id`, so the ids are collected there). The update touches only
-the marker: payload, `to`, status and attempts are unchanged, so queued/sending/failed mail is still sent exactly as
-queued; `eraseMemberSendSubjects` and the pending-marketing cancellation stay as they are.
+contacts it erased (it nulls `marketing_contacts.member_id`, so the ids are collected there). The marker update touches only
+`redacted_at`. Erasure still strips the same delivery address fields and personalisation text from outbox payloads;
+no other payload fields, including subjects of queued/sending/failed rows, change. The dispatcher can still use the
+existing payload format. `eraseMemberSendSubjects` and pending marketing cancellation stay as they are.
 
 Reads (`transactionalRows`, `marketingRows`, `getEmailSend` event stripping, CSV export, member timeline) treat a row as
 redacted when `redacted_at is not null` or the recorded owner member has `deleted_at` or the recorded owner contact has
@@ -120,8 +121,9 @@ proofs (`erasurePlaceholder`, erased order buyer) stay for owner-unknown rows on
 2. M2M to a member's address → erase without address change → list, detail and CSV redacted; legacy M2M row
    with only the HMAC proof redacted after backfill.
 3. API marketing send with `memberId` null, consent row of A → `owner_member_id = A`; erase A → redacted.
-4. Queued mail unchanged: owned queued/sending/failed rows get `redacted_at`; payload byte-identical; dispatcher sends
-   the original; the resulting event carries the kind label.
+4. Owned queued/sending/failed rows get `redacted_at`; each payload differs from before erasure only in the delivery
+   address fields and personalisation text erasure already strips. Subjects stay intact in outbox payloads; the
+   resulting event carries the kind label.
 5. Cross-tenant: same member id in two tenants; erasure marks only its tenant; owner FK rejects a cross-tenant owner.
 6. Ambiguous address (two live members) → no owner; contact-only owner redacted via `owner_contact_id`.
 7. Legacy: owner-unknown rows redacted or hidden per section 5; workspace log unchanged without proof; backfill

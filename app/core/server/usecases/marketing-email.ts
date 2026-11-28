@@ -213,6 +213,7 @@ export const recordMarketingConsent = async (
   const resolveLanguage = input.resolveLanguage
     ?? consentEmailLanguage(tenantId.value, consent.email, deps);
   const queued = await deps.outbox.enqueue({
+    owner: { memberId: consent.memberId, contactId: null },
     id: deps.ids.nextId(), tenantId: tenantId.value, to: consent.email, now,
     payload: {
       kind: 'marketing-consent-confirmation',
@@ -1006,6 +1007,8 @@ const enqueueMarketingMessagesExecution = async (
         id: skippedId, runId: deps.runId ?? null, tenantId: tenantId.value, campaignId: input.campaignId, source: input.source,
         contactId: input.contactId ?? null, audienceSnapshotId: input.audienceSnapshotId ?? null,
         memberId: input.memberId, email: normalizeEmail(input.to), subject: input.subject,
+        ownerMemberId: input.memberId ?? (input.source === 'api' ? initial.latest?.memberId ?? null : null),
+        ownerContactId: input.contactId ?? null,
         consentRowId: initial.latest?.id ?? null,
         unsubscribeTokenId: null, status: 'skipped', skipReason: initial.eligibility.reason,
         sesMessageId: null, deliveryStatus: null, deliveryOccurredAt: null,
@@ -1031,6 +1034,8 @@ const enqueueMarketingMessagesExecution = async (
       id: sendId, runId: deps.runId ?? null, tenantId: tenantId.value, campaignId: input.campaignId, source: input.source,
       contactId: input.contactId ?? null, audienceSnapshotId: input.audienceSnapshotId ?? null,
       memberId: input.memberId, email: normalizeEmail(input.to), subject: input.subject,
+      ownerMemberId: input.memberId ?? (input.source === 'api' ? initial.eligibility.consentRow.memberId : null),
+      ownerContactId: input.contactId ?? null,
       consentRowId: initial.eligibility.consentRow.id,
       unsubscribeTokenId: null, status: 'pending', skipReason: null, sesMessageId: null,
       deliveryStatus: null, deliveryOccurredAt: null, idempotencySource: input.idempotencySource ?? null,

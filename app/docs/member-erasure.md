@@ -83,8 +83,9 @@ follow the same member-erasure selection as live orders.
   [Personalisation](shop.md#personalisation)); an abandoned checkout snapshot
   is bound to no order and keeps its text;
 - replaces rendered subjects of the member's campaign sends with the campaign
-  name or a neutral campaign label and replaces their recipient with the
-  tombstone address; the member’s rendered marketing outbox payloads are purged;
+  name or a neutral campaign label. Sends to the member's current address use
+  the tombstone address. Sends to prior addresses keep their delivery
+  correlation. The member's rendered marketing outbox payloads are purged;
 - order-linked buyer notices show only their message type,
   including pre-rendered refund notices whose stored subject is replaced;
 - scrubs related marketing and transactional e-mail event metadata and rewrites

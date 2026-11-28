@@ -73,6 +73,7 @@ describe('send subjects after member erasure', () => {
   it('stores campaign labels for the erased member and keeps another member’s subject', async () => {
     const address = 'campaign-buyer@example.test';
     const nextAddress = 'campaign-current@example.test';
+    const oldAddress = 'old-address@example.test';
     await addMember('campaign-buyer', address);
     await addMember('campaign-current', nextAddress);
     const campaign = directoryValue(await api.createMarketingCampaign({
@@ -85,16 +86,16 @@ describe('send subjects after member erasure', () => {
     const send = { tenantId, contactId: 'campaign-contact', source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
     await fixture.db.insert(campaignSends).values([
       { ...send, id: 'named-send', campaignId: campaign.id, memberId: 'campaign-buyer', email: address, subject: 'Buyer update' },
-      { ...send, id: 'old-address-send', memberId: 'campaign-buyer', email: 'old-address@example.test', subject: 'Historical buyer update' },
-      { ...send, id: 'current-send', campaignId: campaign.id, memberId: 'campaign-current', email: nextAddress, subject: 'Current update' },
+      { ...send, id: 'old-address-send', memberId: 'campaign-buyer', email: oldAddress, subject: 'Historical buyer update' },
+      { ...send, id: 'current-send', campaignId: campaign.id, memberId: 'campaign-current', email: address, subject: 'Current update' },
     ]);
 
     await fixture.db.insert(marketingOutbox).values(['old-address-send', 'current-send'].map((id) => ({
       id, tenantId, campaignSendId: id, status: 'sent' as const, nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
       payload: {
-        campaignSendId: id, consentDefinitionId: 'consent', to: id === 'old-address-send' ? 'old-address@example.test' : address,
+        campaignSendId: id, consentDefinitionId: 'consent', to: id === 'old-address-send' ? oldAddress : address,
         subject: 'Rendered update', html: '<p>News</p>', text: 'News', headers: {},
-        from: { address: 'sender@example.test', name: 'Example' }, replyTo: null, configurationSet: null,
+        from: { address: 'sender@example.test', name: 'Example' }, replyTo: 'reply@example.test', configurationSet: null,
       },
     })));
 
@@ -104,18 +105,18 @@ describe('send subjects after member erasure', () => {
     const { send: detail } = directoryValue(await api.getEmailSend('marketing', 'named-send'));
     expect(detail).toMatchObject({ subject: campaign.name, recipient: erasedAddress });
     expect(directoryValue(await api.getEmailSend('marketing', 'old-address-send')).send).toMatchObject({
-      subject: 'marketing-campaign', recipient: erasedAddress,
+      subject: 'marketing-campaign', recipient: oldAddress,
     });
     expect(directoryValue(await api.listEmailSends({ contactId: 'campaign-contact' })).sends).toMatchObject([
-      { id: 'old-address-send', subject: 'marketing-campaign', subjectRedacted: true },
       { id: 'named-send', subject: campaign.name, subjectRedacted: true },
       { id: 'current-send', subject: 'Current update' },
     ]);
     const rows = await fixture.db.query.campaignSends.findMany({
-      columns: { subject: true },
-      where: (send, { and, eq }) => and(eq(send.tenantId, tenantId), eq(send.email, erasedAddress)),
+      columns: { id: true, subject: true },
+      where: (send, { and, eq, inArray }) => and(eq(send.tenantId, tenantId), inArray(send.id, ['named-send', 'old-address-send'])),
+      orderBy: (send, { asc }) => asc(send.id),
     });
-    expect(rows.map(({ subject }) => subject).sort()).toEqual([campaign.name, 'marketing-campaign']);
+    expect(rows).toEqual([{ id: 'named-send', subject: campaign.name }, { id: 'old-address-send', subject: 'marketing-campaign' }]);
     const outbox = await fixture.db.query.marketingOutbox.findMany({
       where: (row, { and, eq, inArray }) => and(eq(row.tenantId, tenantId), inArray(row.id, ['old-address-send', 'current-send'])),
       orderBy: (row, { asc }) => asc(row.id),

@@ -7,14 +7,15 @@ import { campaigns, campaignSends, emailOutbox, orders, orderStaffRefunds } from
 export const eraseMemberSendSubjects = async (
   db: Db,
   tenantId: string,
-  input: { memberId: string; tombstoneEmail: string },
+  input: { memberId: string; email: string; tombstoneEmail: string },
 ): Promise<void> => {
   const campaignName = db.select({ name: campaigns.name }).from(campaigns).where(and(
     eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId),
   ));
+  const addressedToCurrentEmail = eq(campaignSends.email, input.email);
   await db.update(campaignSends).set({
-    memberId: null,
-    email: input.tombstoneEmail,
+    memberId: sql`case when ${addressedToCurrentEmail} then null else ${campaignSends.memberId} end`,
+    email: sql`case when ${addressedToCurrentEmail} then ${input.tombstoneEmail} else ${campaignSends.email} end`,
     subject: sql`coalesce(nullif((${campaignName}), ''), 'marketing-campaign')`,
   }).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.memberId, input.memberId)));
 

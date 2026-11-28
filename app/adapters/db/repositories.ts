@@ -3125,7 +3125,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         emailHmac: emailHmac.compute(tenantId, member.email), reason: 'erasure',
         sourceRef: input.memberId, createdAt: input.deletedAt,
       }).onConflictDoNothing();
-      await eraseMemberSendSubjects(tx, tenantId, input);
+      await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
       await tx
         .update(couponRedemptions)
         .set({ email: input.tombstoneEmail })

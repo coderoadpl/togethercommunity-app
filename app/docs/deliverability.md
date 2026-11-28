@@ -230,8 +230,8 @@ Without `contactId`, the log lists every matching send to the filtered address
 with its rendered subject and a send-detail link. The CSV export preserves those
 subjects except for redacted auth sends, whose CSV subject is empty. Erased
 buyers' sends use a campaign name or neutral message label and are found under
-the retained delivery-log address, which is the tombstone address for campaign
-sends.
+the retained delivery-log address. Campaign sends to the address held at
+erasure are listed under the tombstone address.
 
 The synthetic end-to-end regression is
 `scripts/marketing-contacts.e2e.test.ts`; it runs the real HTTP app, typed client,

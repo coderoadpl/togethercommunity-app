@@ -12,7 +12,7 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
-  ShipxSendingMethod,
+  ShipxLockerSendingMethod,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -1084,11 +1084,12 @@ export interface Messages {
     credentialSaved: (params: { preview: string }) => string;
     credentialMissing: string;
     clearCredentials: string;
-    sendingMethodLabel: string;
+    lockerSendingMethodLabel: string;
+    courierSendingMethodLabel: string;
+    courierAccountDefault: string;
     sendingMethodHint: string;
     sendingMethodSummary: (params: { method: string }) => string;
-    sendingMethodIncompatible: string;
-    sendingMethods: Record<ShipxSendingMethod, string>;
+    sendingMethods: Record<ShipxLockerSendingMethod, string>;
     senderHeading: string;
     senderHint: string;
     senderName: string;

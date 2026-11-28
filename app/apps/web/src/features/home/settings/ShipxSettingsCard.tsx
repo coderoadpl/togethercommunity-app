@@ -2,7 +2,19 @@ import { useState } from 'react';
 import { Alert, Button, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { DEFAULT_SHIPX_SENDING_METHOD, SHIPX_SENDING_METHODS, shipxSenderSchema, shipxSendingMethodSchema, type ConfigureShipxSlotInput, type ShipxEnvironment, type ShipxSendingMethod, type ShipxSettingsView, type ShipxSlotView } from '#core/domain/index.js';
+import {
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+  SHIPX_COURIER_SENDING_METHODS,
+  SHIPX_LOCKER_SENDING_METHODS,
+  shipxCourierSendingMethodSchema,
+  shipxLockerSendingMethodSchema,
+  shipxSenderSchema,
+  type ConfigureShipxSlotInput,
+  type ShipxEnvironment,
+  type ShipxSettingsView,
+  type ShipxSlotView,
+  type ShipxWorkspaceSettings,
+} from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -13,6 +25,8 @@ const SENDER_FIELDS = ['name', 'company', 'email', 'phone', 'street', 'buildingN
 
 const SLOT_ORDER = ['production', 'sandbox'] as const satisfies readonly ShipxEnvironment[];
 
+const ACCOUNT_DEFAULT = 'account-default';
+
 type SenderField = (typeof SENDER_FIELDS)[number];
 
 type SenderDraft = Record<SenderField, string>;
@@ -22,10 +36,9 @@ interface SlotDraft {
   token: string;
 }
 
-interface ShipxDraft {
+interface ShipxDraft extends Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'> {
   slots: Record<ShipxEnvironment, SlotDraft>;
   sender: SenderDraft;
-  sendingMethod: ShipxSendingMethod;
 }
 
 const emptySender: SenderDraft = { name: '', company: '', email: '', phone: '', street: '', buildingNumber: '', city: '', postCode: '' };
@@ -34,7 +47,8 @@ const emptySlot: SlotDraft = { organizationId: '', token: '' };
 
 const draftFrom = (view: ShipxSettingsView | undefined): ShipxDraft => ({
   slots: { sandbox: emptySlot, production: emptySlot },
-  sendingMethod: view?.sendingMethod ?? DEFAULT_SHIPX_SENDING_METHOD,
+  lockerSendingMethod: view?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+  courierSendingMethod: view?.courierSendingMethod ?? null,
   sender: view?.sender == null ? emptySender : { ...view.sender, company: view.sender.company ?? '' },
 });
 
@@ -106,7 +120,8 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         const production = slotInput(value.slots.production);
         save.mutate({
           sender: sender === null ? null : sender.data,
-          ...(value.sendingMethod === settings.data?.sendingMethod ? {} : { sendingMethod: value.sendingMethod }),
+          ...(value.lockerSendingMethod === settings.data?.lockerSendingMethod ? {} : { lockerSendingMethod: value.lockerSendingMethod }),
+          ...(value.courierSendingMethod === settings.data?.courierSendingMethod ? {} : { courierSendingMethod: value.courierSendingMethod }),
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(production === undefined ? {} : { production }),
         }, { onSuccess: () => setDraft(null) });
@@ -157,14 +172,26 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
       })}
       <TextField
         select
-        id="shipx-sending-method"
-        label={t.shipx.sendingMethodLabel}
+        id="shipx-locker-sending-method"
+        label={t.shipx.lockerSendingMethodLabel}
         helperText={t.shipx.sendingMethodHint}
-        value={value.sendingMethod}
+        value={value.lockerSendingMethod}
         disabled={disabled}
-        onChange={(event) => change({ sendingMethod: shipxSendingMethodSchema.parse(event.target.value) })}
+        onChange={(event) => change({ lockerSendingMethod: shipxLockerSendingMethodSchema.parse(event.target.value) })}
       >
-        {SHIPX_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
+        {SHIPX_LOCKER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
+      </TextField>
+      <TextField
+        select
+        id="shipx-courier-sending-method"
+        label={t.shipx.courierSendingMethodLabel}
+        helperText={t.shipx.sendingMethodHint}
+        value={value.courierSendingMethod ?? ACCOUNT_DEFAULT}
+        disabled={disabled}
+        onChange={(event) => change({ courierSendingMethod: event.target.value === ACCOUNT_DEFAULT ? null : shipxCourierSendingMethodSchema.parse(event.target.value) })}
+      >
+        <MenuItem value={ACCOUNT_DEFAULT}>{t.shipx.courierAccountDefault}</MenuItem>
+        {SHIPX_COURIER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
       </TextField>
       <Typography variant="subtitle2" component="h3">{t.shipx.senderHeading}</Typography>
       <Typography variant="body2" color="text.secondary" data-testid="shipx-sender-hint">{t.shipx.senderHint}</Typography>

@@ -70,12 +70,11 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       ? t.shipx.createConfirmBodyShipped({ service, size, email: order.memberEmail })
       : t.shipx.createConfirmBody({ service, size });
   const reason = canCreate ? hintReason(view.reason) : null;
-  const hint = canCreate && view.reason === 'sending_method_incompatible'
-    ? t.shipx.sendingMethodIncompatible
-    : reason === null ? null : t.shipx.unavailableReasons[reason][view.environment];
-  const sendingMethod = createsShipment && view.sendingMethod !== null
-    ? t.shipx.sendingMethodSummary({ method: t.shipx.sendingMethods[view.sendingMethod] })
-    : null;
+  const hint = reason === null ? null : t.shipx.unavailableReasons[reason][view.environment];
+  const method = view.sendingMethod !== null
+    ? t.shipx.sendingMethods[view.sendingMethod]
+    : view.service === 'inpost_courier_standard' ? t.shipx.courierAccountDefault : null;
+  const sendingMethod = createsShipment && method !== null ? t.shipx.sendingMethodSummary({ method }) : null;
   const busy = pending || discarding;
   if (!labelReady && !showCreate && hint === null && shipment === null) return null;
   const parcelTemplateField = (

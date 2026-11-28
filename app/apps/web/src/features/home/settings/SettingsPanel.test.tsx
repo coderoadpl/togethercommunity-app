@@ -13,6 +13,7 @@ import { z } from 'zod';
 
 import {
   PASSWORD_MIN_LENGTH,
+  configureShipxInputSchema,
   deriveLightAccent,
   TENANT_OG_DESCRIPTION_MAX_LENGTH,
   TENANT_OG_TITLE_MAX_LENGTH,
@@ -1766,19 +1767,20 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(updates).toContainEqual({ checkoutReturnOrigins: ['https://shop.example.test', 'https://www.shop.example.test:8443'] }));
   });
 
-  it('saves the sending method and the production connection without touching the sandbox', async () => {
+  it('saves independent sending methods and clears the courier method without touching either connection', async () => {
     const configured: unknown[] = [];
     const notConnected = { organizationId: null, token: null, configured: false };
-    let view: ShipxSettingsView = { sender: null, sendingMethod: 'parcel_locker', sandbox: notConnected, production: notConnected };
+    let view: ShipxSettingsView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null, sandbox: notConnected, production: notConnected };
     server.use(
       http.get('*/api/integrations/shipx', () => HttpResponse.json({ ok: true, data: view })),
       http.post('*/api/integrations/shipx/configure', async ({ request }) => {
-        const body: unknown = await request.json();
+        const body = configureShipxInputSchema.parse(await request.json());
         configured.push(body);
         view = {
           ...view,
-          sendingMethod: 'pop',
-          production: {
+          lockerSendingMethod: body.lockerSendingMethod ?? view.lockerSendingMethod,
+          courierSendingMethod: body.courierSendingMethod === undefined ? view.courierSendingMethod : body.courierSendingMethod,
+          production: body.production === undefined ? view.production : {
             organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' },
             token: { maskedPreview: '••••5678', updatedAt: '2026-11-08T10:00:00.000Z' },
             configured: true,
@@ -1795,18 +1797,31 @@ describe('SettingsPanel shipping', () => {
     expect(await production.findByText(en.shipx.slotNotConnected)).toBeVisible();
     expect(sandbox.getByText(en.shipx.slotNotConnected)).toBeVisible();
     expect(card.getByText(en.shipx.senderHint)).toBeVisible();
-    const method = card.getByRole('combobox', { name: en.shipx.sendingMethodLabel });
-    expect(method).toHaveTextContent(en.shipx.sendingMethods.parcel_locker);
-    await userEvent.click(method);
+    const lockerMethod = card.getByRole('combobox', { name: en.shipx.lockerSendingMethodLabel });
+    const courierMethod = card.getByRole('combobox', { name: en.shipx.courierSendingMethodLabel });
+    expect(lockerMethod).toHaveTextContent(en.shipx.sendingMethods.parcel_locker);
+    expect(courierMethod).toHaveTextContent(en.shipx.courierAccountDefault);
+    await userEvent.click(lockerMethod);
     await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.pop }));
+    await userEvent.click(courierMethod);
+    expect(screen.queryByRole('option', { name: en.shipx.sendingMethods.parcel_locker })).toBeNull();
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
     await userEvent.type(production.getByLabelText(en.shipx.organizationId), '1234');
     await userEvent.type(production.getByLabelText(en.shipx.token), 'secret-token-5678');
     await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
-    await waitFor(() => expect(configured).toEqual([{ sender: null, sendingMethod: 'pop', production: { organizationId: '1234', token: 'secret-token-5678' } }]));
+    await waitFor(() => expect(configured).toEqual([{
+      sender: null, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', production: { organizationId: '1234', token: 'secret-token-5678' },
+    }]));
     await waitFor(() => expect(production.getByLabelText(en.shipx.token)).toHaveValue(''));
     expect(production.getByText(en.shipx.credentialSaved({ preview: '••••5678' }))).toBeVisible();
     expect(production.getByText(en.shipx.slotConnected)).toBeVisible();
     expect(sandbox.getByText(en.shipx.slotNotConnected)).toBeVisible();
+    await userEvent.click(courierMethod);
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.courierAccountDefault }));
+    await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
+    await waitFor(() => expect(configured[1]).toEqual({ sender: null, courierSendingMethod: null }));
+    expect(lockerMethod).toHaveTextContent(en.shipx.sendingMethods.pop);
+    expect(courierMethod).toHaveTextContent(en.shipx.courierAccountDefault);
   });
 
   it('saves the sandbox connection with the sender and removes the credentials of one slot only, keeping other unsaved input', async () => {
@@ -1814,7 +1829,8 @@ describe('SettingsPanel shipping', () => {
     const stored = { maskedPreview: '••••9999', updatedAt: '2026-11-08T10:00:00.000Z' };
     const view: ShipxSettingsView = {
       sender: null,
-      sendingMethod: 'parcel_locker',
+      lockerSendingMethod: 'parcel_locker',
+      courierSendingMethod: null,
       sandbox: { organizationId: null, token: null, configured: false },
       production: { organizationId: stored, token: stored, configured: true },
     };

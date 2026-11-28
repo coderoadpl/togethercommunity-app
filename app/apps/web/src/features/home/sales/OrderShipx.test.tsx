@@ -68,6 +68,7 @@ describe('OrderShipx', () => {
     expect(screen.getByText('Sending method: Drop off at an InPost point')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Sending method: Drop off at an InPost point')).toBeVisible();
     expect(within(dialog).getByText('InPost creates and charges a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). The label will be ready to print; the order stays to pack until you mark it as shipped.')).toBeVisible();
     expect(within(dialog).getByRole('checkbox', { name: 'Mark as shipped right away and e-mail the buyer' })).not.toBeChecked();
     expect(onCreate).not.toHaveBeenCalled();
@@ -75,10 +76,19 @@ describe('OrderShipx', () => {
     expect(onCreate).toHaveBeenCalledTimes(1);
   });
 
-  it('explains why an incompatible sending method prevents creation', () => {
-    renderWithProviders(<OrderShipx {...props} view={{ ...ready, service: 'inpost_courier_standard', available: false, reason: 'sending_method_incompatible' }} />);
-    expect(screen.getByText(/courier shipments cannot be sent from a parcel locker/)).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
+  it.each([
+    [null, 'carrier account default'],
+    ['dispatch_order', 'Courier pickup'],
+  ] as const)('shows the localized courier method for %s before creating and in the confirmation', async (sendingMethod, label) => {
+    const onCreate = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, service: 'inpost_courier_standard', sendingMethod }} />);
+    const summary = `Sending method: ${label}`;
+    expect(screen.getByText(summary)).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(summary)).toBeVisible();
+    await userEvent.click(dialog.getByRole('button', { name: 'Create shipment' }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
 
   it('offers the parcel size only when the click creates a shipment', async () => {
@@ -87,6 +97,7 @@ describe('OrderShipx', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByRole('combobox', { name: 'Parcel size for this shipment' })).toBeNull();
+    expect(within(dialog).queryByText(/Sending method:/)).toBeNull();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
     expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });

@@ -47,7 +47,6 @@ import {
   productVisibilitySchema,
   shippingCarrierSchema,
   shipxEnvironmentSchema,
-  shipxSendingMethodSchema,
   stripeModeSchema,
   validation,
   type AccessItem,
@@ -69,7 +68,7 @@ import { imageUploadInput, productImagesFileOption } from './image-files.js';
 import { emit, orderStatusLabel } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
 import { shipxCreateLine } from './shipx-output.js';
-import { SHIPX_SENDING_METHOD_HELP, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { formatProductStock } from './stock-commands.js';
 
 export const DEFAULT_SHOP_KEY_ENV = 'TOGETHER_SHOP_KEY';
@@ -277,7 +276,7 @@ const storageConfigureSchema = keyOnlySchema.extend({
   secretAccessKeyEnv: envNameSchema,
 });
 const shipxConfigureSchema = keyOnlySchema.extend({
-  sendingMethod: shipxSendingMethodSchema.optional(),
+  ...shipxSendingMethodOptions,
   slot: shipxEnvironmentSchema.optional(),
   senderJsonFile: z.string().min(1).optional(),
   clearSender: z.boolean().optional(),
@@ -308,7 +307,7 @@ const shipxConfigureInput = async (options: z.output<typeof shipxConfigureSchema
   return contractInput(shopIntegrationContracts.shipxConfigure.input, {
     ...(options.senderJsonFile === undefined ? {} : { sender }),
     ...(options.clearSender === true ? { sender: null } : {}),
-    ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }),
+    ...shipxSendingMethodsPatch(options),
     ...slot.value,
   }, 'Invalid InPost ShipX settings');
 };
@@ -1014,11 +1013,12 @@ export const registerShopKeyCommands = (
       return input.ok ? client.configureStorage(input.value) : input;
     }, (data) => `stored storage configuration: ${data.diagnostic.message}`));
 
-  const shipxSettings = integrations.command('shipx').description('InPost ShipX sender and the sandbox and production connections');
-  keyed(shipxSettings.command('show').description('Show the sending method, sender and masked credentials of both ShipX connections'))
+  const shipxSettings = integrations.command('shipx').description('InPost ShipX sending methods, sender and the sandbox and production connections');
+  keyed(shipxSettings.command('show').description('Show the sending methods, sender and masked credentials of both ShipX connections'))
     .action(run(z.tuple([keyOnlySchema]), (client) => client.getShipxSettings(), shipxSettingsLines));
-  keyed(shipxSettings.command('configure').description('Change the ShipX sender, sending method or credentials; omitted parts keep their value')
-    .option('--sending-method <method>', SHIPX_SENDING_METHOD_HELP)
+  keyed(shipxSettings.command('configure').description('Change the ShipX sender, sending methods or credentials; omitted parts keep their value')
+    .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
+    .option('--courier-sending-method <dispatch_order|pop|account-default>', 'how the sender hands over courier shipments; account-default clears the setting')
     .option('--sender-json-file <path>', 'JSON file with the sender address, or - for stdin')
     .option('--clear-sender', 'remove the sender address; InPost then uses the organization data')
     .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')

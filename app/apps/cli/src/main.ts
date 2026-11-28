@@ -1,4 +1,4 @@
-import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, shipxSendingMethodSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
+import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -75,7 +75,7 @@ import {
 import { registerReportCommands } from './report-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
 import { shipxCreateLine } from './shipx-output.js';
-import { SHIPX_SENDING_METHOD_HELP, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
@@ -259,7 +259,7 @@ const ordersIssueOptionsSchema = z.object({
 const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional(), markShipped: z.boolean().default(false) });
 const ordersShipxLabelOptionsSchema = z.object({ out: z.string().min(1) });
 const tenantShipxSetOptionsSchema = z.object({
-  sendingMethod: shipxSendingMethodSchema.optional(),
+  ...shipxSendingMethodOptions,
   slot: shipxEnvironmentSchema.optional(),
   organizationId: z.string().min(1).optional(),
   tokenEnv: z.string().min(1).optional(),
@@ -1229,8 +1229,9 @@ tenant.command('shipx').description('Show the InPost ShipX settings (credentials
 
 tenant
   .command('shipx-set')
-  .description('Update the InPost ShipX sender, sending method or credentials of one connection (owner)')
-  .option('--sending-method <method>', SHIPX_SENDING_METHOD_HELP)
+  .description('Update the InPost ShipX sender, sending methods or credentials of one connection (owner)')
+  .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
+  .option('--courier-sending-method <dispatch_order|pop|account-default>', 'how the sender hands over courier shipments; account-default clears the setting')
   .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')
   .option('--organization-id <id>', 'ShipX organization id from Manager Paczek')
   .option('--token-env <name>', 'environment variable holding the ShipX API token from Manager Paczek; stored encrypted')
@@ -1257,7 +1258,7 @@ tenant
       emit(
         await ctx.api.shipxConfigure({
           ...(sender === undefined ? {} : { sender }),
-          ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }),
+          ...shipxSendingMethodsPatch(options),
           ...slot.value,
         }),
         ctx.json,

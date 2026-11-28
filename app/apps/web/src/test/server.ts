@@ -42,7 +42,8 @@ export const server = setupServer(
   http.get('*/api/integrations/shipx', () =>
     HttpResponse.json({ ok: true, data: {
       sender: null,
-      sendingMethod: 'parcel_locker',
+      lockerSendingMethod: 'parcel_locker',
+      courierSendingMethod: null,
       sandbox: { organizationId: null, token: null, configured: false },
       production: { organizationId: null, token: null, configured: false },
     } }),

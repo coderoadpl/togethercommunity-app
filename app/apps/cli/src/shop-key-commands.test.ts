@@ -96,7 +96,8 @@ const orderData = (pathname: string, method: string): unknown => {
 
 const maskedCredential = { maskedPreview: '••••2345', updatedAt: '2026-11-15T10:00:00.000Z' };
 const shipxView = {
-  sendingMethod: 'parcel_locker',
+  lockerSendingMethod: 'parcel_locker',
+  courierSendingMethod: 'pop',
   sandbox: { configured: true, organizationId: maskedCredential, token: maskedCredential },
   production: { configured: false, organizationId: null, token: null },
   sender: { name: 'Warehouse', company: null, email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' },
@@ -697,6 +698,9 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'storage', 'configure', '--provider', 'minio', '--endpoint', 'ftp://storage.example.test', '--region', 'eu', '--bucket', 'assets', '--access-key-id', 'id', '--secret-access-key-env', 'RAW_VALUE']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--organization-id', 'not-a-number']],
     [['shop', 'integrations', 'shipx', 'configure', '--organization-id', '12345']],
+    [['shop', 'integrations', 'shipx', 'configure', '--sending-method', 'pop']],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'account-default']],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'parcel_locker']],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-credentials']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'staging', '--clear-credentials']],
@@ -720,13 +724,19 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { production: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sandbox: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-sender'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sender: null }],
-    [['shop', 'integrations', 'shipx', 'configure', '--sending-method', 'dispatch_order'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sendingMethod: 'dispatch_order' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'account-default'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { courierSendingMethod: null }],
   ])('sends %j to the integration route', async (args, method, path, body) => {
     await run(...args);
     expect(soleJson()).toMatchObject({ ok: true });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ method, path, body });
     expect(calls[0]?.headers.has('authorization')).toBe(false);
+  });
+
+  it('prints both ShipX sending methods in text output', async () => {
+    await runPlain('shop', 'integrations', 'shipx', 'show');
+    expect(printedOutput()).toContain('locker sending method: parcel_locker\ncourier sending method: pop');
   });
 
   it('configures Stripe with the restricted key from the environment or stdin, never from argv', async () => {

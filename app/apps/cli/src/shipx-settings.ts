@@ -1,18 +1,38 @@
+import { z } from 'zod';
+
 import {
   err,
   ok,
   SHIPX_ENVIRONMENTS,
-  SHIPX_SENDING_METHODS,
+  SHIPX_COURIER_SENDING_METHODS,
+  shipxLockerSendingMethodSchema,
   validation,
   type AppError,
   type Result,
   type ShipxEnvironment,
   type ShipxSettingsView,
+  type ShipxWorkspaceSettings,
 } from '#core/domain/index.js';
 
 import { secretInput } from './secret-input.js';
 
-export const SHIPX_SENDING_METHOD_HELP = `How the sender hands over parcels: ${SHIPX_SENDING_METHODS.join(", ")}`;
+const ACCOUNT_DEFAULT = 'account-default';
+
+export const shipxSendingMethodOptions = {
+  lockerSendingMethod: shipxLockerSendingMethodSchema.optional(),
+  courierSendingMethod: z.enum([...SHIPX_COURIER_SENDING_METHODS, ACCOUNT_DEFAULT])
+    .transform((method) => method === ACCOUNT_DEFAULT ? null : method).optional(),
+};
+
+type ShipxSendingMethods = Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>;
+
+export const shipxSendingMethodsPatch = (options: {
+  lockerSendingMethod?: ShipxSendingMethods['lockerSendingMethod'] | undefined;
+  courierSendingMethod?: ShipxSendingMethods['courierSendingMethod'] | undefined;
+}): Partial<ShipxSendingMethods> => ({
+  ...(options.lockerSendingMethod === undefined ? {} : { lockerSendingMethod: options.lockerSendingMethod }),
+  ...(options.courierSendingMethod === undefined ? {} : { courierSendingMethod: options.courierSendingMethod }),
+});
 
 export interface ShipxSlotOptions {
   slot?: ShipxEnvironment | undefined;
@@ -49,6 +69,7 @@ export const shipxSettingsLines = (view: ShipxSettingsView): string => [
     const connection = view[slot];
     return `${slot}: ${connection.configured ? 'connected' : 'not connected'}, organization id ${connection.organizationId?.maskedPreview ?? '(not set)'}, token ${connection.token?.maskedPreview ?? '(not set)'}`;
   }),
-  `sending method: ${view.sendingMethod}`,
+  `locker sending method: ${view.lockerSendingMethod}`,
+  `courier sending method: ${view.courierSendingMethod ?? ACCOUNT_DEFAULT}`,
   `sender: ${view.sender === null ? '(not set; InPost uses the organization data)' : `${view.sender.name}, ${view.sender.street} ${view.sender.buildingNumber}, ${view.sender.postCode} ${view.sender.city}`}`,
 ].join('\n');

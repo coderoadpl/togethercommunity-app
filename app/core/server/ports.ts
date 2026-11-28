@@ -2065,6 +2065,7 @@ export interface EmailSendRepository {
     id: string,
   ): Promise<EmailSendProjection | null>;
   listByEmailAcrossKinds(tenantId: string, email: string): Promise<EmailSendProjection[]>;
+  listForMember(tenantId: string, input: { memberId: string; email: string }): Promise<EmailSendProjection[]>;
 }
 
 export interface EmailOutboxItem {

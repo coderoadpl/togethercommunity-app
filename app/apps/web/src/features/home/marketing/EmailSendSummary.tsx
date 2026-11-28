@@ -139,19 +139,23 @@ export const EmailSendSummary = ({ send }: { send: EmailSendProjection }) => {
           </Typography>
         </Stack>
         <Box>
-          <Typography variant="subtitle1">{sendSubjectLabel(send, t)}</Typography>
+          <Typography variant="subtitle1">{send.subjectRedacted
+            ? send.campaignName || sourceKindLabel(send.sourceKind, t)
+            : sendSubjectLabel(send, t)}</Typography>
           <Typography variant="body2" color="text.secondary">{send.recipient}</Typography>
         </Box>
         <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Typography variant="body2">{deliveryStatusLabel(send.deliveryStatus, t)}</Typography>
           <Box sx={{ flex: 1 }} />
-          <Button
-            component={Link}
-            size="small"
-            to={`/panel/marketing/sends/${encodeURIComponent(send.kind)}/${encodeURIComponent(send.id)}`}
-          >
-            {t.marketing.sendDetails}
-          </Button>
+          {send.subjectRedacted ? null : (
+            <Button
+              component={Link}
+              size="small"
+              to={`/panel/marketing/sends/${encodeURIComponent(send.kind)}/${encodeURIComponent(send.id)}`}
+            >
+              {t.marketing.sendDetails}
+            </Button>
+          )}
         </Stack>
       </Stack>
     </Paper>

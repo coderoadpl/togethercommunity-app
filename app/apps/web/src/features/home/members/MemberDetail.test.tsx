@@ -129,7 +129,7 @@ const emailSends: EmailSendProjection[] = [
   },
 ];
 
-const setup = (): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
+const setup = (sends = emailSends): { banBodies: unknown[]; grantBodies: unknown[]; revoked: string[] } => {
   const banBodies: unknown[] = [];
   const grantBodies: unknown[] = [];
   const revoked: string[] = [];
@@ -219,7 +219,7 @@ const setup = (): { banBodies: unknown[]; grantBodies: unknown[]; revoked: strin
     })),
     http.get('/api/members/:memberId/emails', () => HttpResponse.json({
       ok: true,
-      data: { sends: emailSends },
+      data: { sends },
     })),
     http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
     http.post('/api/grants', async ({ request }) => {
@@ -458,6 +458,20 @@ describe('MemberDetail', () => {
     await waitFor(() => expect(banBodies).toEqual([
       { memberId: 'member-1', banned: true, reason: 'Repeated abuse' },
     ]));
+  });
+
+  it('shows the message type with no details link for an unattributed send', async () => {
+    const send = emailSends[1];
+    if (send === undefined) throw new Error('Missing transactional test send');
+    setup([{ ...send, subject: send.sourceKind, subjectRedacted: true }]);
+    renderMemberDetail();
+
+    await userEvent.click(await screen.findByRole('tab', { name: en.members.emailsTab }));
+
+    const row = await screen.findByTestId('member-email-send');
+    expect(within(row).queryByRole('link', { name: en.marketing.sendDetails })).not.toBeInTheDocument();
+    expect(within(row).queryByText(send.sourceKind)).not.toBeInTheDocument();
+    expect(within(row).getAllByText(en.marketing.sourceKindLabels.welcomeSignIn).length).toBeGreaterThan(0);
   });
 
   it('shows all email kinds newest-first in the email tab and links to send history', async () => {

@@ -49,7 +49,7 @@ export const listMemberEmailSends = async (
   if (!tenantId.ok) return tenantId;
   const member = await deps.members.findById(tenantId.value, input.memberId);
   if (member === null) return err(notFound('Member was not found'));
-  return ok({ sends: await deps.sends.listByEmailAcrossKinds(tenantId.value, member.email) });
+  return ok({ sends: await deps.sends.listForMember(tenantId.value, { memberId: member.id, email: member.email }) });
 };
 
 const neutralizeFormula = (value: string): string =>

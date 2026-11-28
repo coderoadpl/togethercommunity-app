@@ -122,6 +122,7 @@
             "sourceKind": "auth-magic-link",
             "status": "sent",
             "subject": "auth-magic-link",
+            "subjectRedacted": true,
             "tenantId": "tenant-studio",
             "transport": "platform"
           },
@@ -144,6 +145,7 @@
             "sourceKind": "auth-password-reset",
             "status": "sent",
             "subject": "auth-password-reset",
+            "subjectRedacted": true,
             "tenantId": "tenant-studio",
             "transport": "platform"
           },
@@ -165,7 +167,8 @@
             "sourceApp": null,
             "sourceKind": "welcome-sign-in",
             "status": "sent",
-            "subject": "Hello, your Studio Demo account is ready",
+            "subject": "welcome-sign-in",
+            "subjectRedacted": true,
             "tenantId": "tenant-studio",
             "transport": "platform"
           },

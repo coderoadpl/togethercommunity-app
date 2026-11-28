@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
+import { createMemberRepository } from '#adapters/db/repositories.js';
 import { campaignSends, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
@@ -35,8 +36,8 @@ beforeAll(async () => {
 
 afterAll(async () => { await fixture?.close(); });
 
-const addMember = async (id: string, email: string) => {
-  await fixture.db.insert(user).values({ id, email, name: 'Member' });
+const addMember = async (id: string, email: string, accountEmail = email) => {
+  await fixture.db.insert(user).values({ id, email: accountEmail, name: 'Member' });
   await fixture.db.insert(members).values({ id, tenantId, userId: id, email, createdAt: DELIVERY_NOW });
 };
 
@@ -155,5 +156,49 @@ describe('send subjects after member erasure', () => {
       where: (send, { and, eq }) => and(eq(send.tenantId, tenantId), eq(send.id, 'order-refund-issued:erased-refund')),
     });
     expect(row?.payload).toMatchObject({ kind: 'm2m-transactional', subject: 'm2m-transactional' });
+  });
+});
+
+describe('member email history', () => {
+  it('shows only the current owner’s rendered subjects after an address changes owners', async () => {
+    const address = 'reassigned@example.test';
+    await addMember('previous-owner', address, 'previous-account@example.test');
+    await addOrder('previous-order', 'previous-owner');
+    await addRefundNotice('previous-refund', 'previous-order', address, 'Previous refund');
+    const campaign = directoryValue(await api.createMarketingCampaign({
+      name: 'Newsletter', subject: 'News', bodyHtml: '<p>News</p>', consentDefinitionId: 'consent',
+    })).campaign;
+    const send = { tenantId, email: address, campaignId: campaign.id, source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
+    await fixture.db.insert(campaignSends).values([
+      { ...send, id: 'previous-campaign', memberId: 'previous-owner', subject: 'Previous campaign' },
+      { ...send, id: 'unattributed-campaign', memberId: null, subject: 'Guest campaign' },
+    ]);
+    await addOutboxSend('unattributed-notice', address, { kind: 'm2m-transactional', subject: 'Guest notice', text: 'Notice' });
+    expect(directoryValue(await api.listMemberEmailSends('previous-owner')).sends.map(({ id, subject }) => ({ id, subject }))).toContainEqual({
+      id: 'previous-campaign', subject: 'Previous campaign',
+    });
+
+    expect(await createMemberRepository(fixture.db).updateEmail(tenantId, 'previous-owner', 'previous@example.test')).not.toBeNull();
+    await addMember('current-owner', address, 'current-account@example.test');
+    await addOrder('current-order', 'current-owner');
+    await addRefundNotice('current-refund', 'current-order', address, 'Current refund');
+    await fixture.db.insert(campaignSends).values({ ...send, id: 'current-campaign', memberId: 'current-owner', subject: 'Current campaign' });
+
+    const { sends } = directoryValue(await api.listMemberEmailSends('current-owner'));
+    expect(sends).toMatchObject([
+      { id: 'unattributed-notice', subject: 'm2m-transactional', subjectRedacted: true },
+      { id: 'order-refund-issued:current-refund', subject: 'Current refund' },
+      { id: 'unattributed-campaign', subject: campaign.name, subjectRedacted: true },
+      { id: 'current-campaign', subject: 'Current campaign' },
+    ]);
+    expect(sends.filter(({ subjectRedacted }) => subjectRedacted !== true).map(({ id }) => id)).toEqual([
+      'order-refund-issued:current-refund', 'current-campaign',
+    ]);
+    expect(directoryValue(await api.listEmailSends({ recipient: address })).sends.map(({ subject }) => subject)).toEqual([
+      'Guest notice', 'Previous refund', 'Current refund', 'Guest campaign', 'Previous campaign', 'Current campaign',
+    ]);
+    const { content } = directoryValue(await api.exportEmailSends({ recipient: address, format: 'csv' }));
+    expect(content).toContain('"Previous refund"');
+    expect(content).toContain('"Previous campaign"');
   });
 });

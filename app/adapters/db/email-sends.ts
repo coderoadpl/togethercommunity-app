@@ -11,7 +11,8 @@ import {
 import type { EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, orders, orderStaffRefunds } from './schema.js';
+import { buyerNoticeOrderId, buyerRefundNoticeMatch } from './email-send-ownership.js';
+import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders, orderStaffRefunds } from './schema.js';
 
 interface Cursor {
   createdAt: string;
@@ -117,14 +118,6 @@ const marketingProjection = (
   sentAt: send.sentAt === null ? null : new Date(send.sentAt).toISOString(),
 });
 
-const refundNoticePrefix = 'order-refund-issued:';
-const buyerNoticeOrderId = sql<string>`case ${emailOutbox.payload}->>'kind'
-  when 'order-shipped' then ${emailOutbox.payload}#>>'{shipment,orderNumber}'
-  when 'welcome-sign-in' then ${emailOutbox.payload}#>>'{purchase,orderNumber}'
-  when 'order-sold-out-refund' then ${emailOutbox.payload}->>'orderId'
-  when 'm2m-transactional' then ${orderStaffRefunds.orderId}
-end`;
-
 const transactionalRows = async (
   db: Db,
   tenantId: string,
@@ -153,22 +146,17 @@ const transactionalRows = async (
   const contactId = query.contactId;
   const sends = db.select({
     send: emailOutbox,
-    subjectRedacted: contactId === undefined ? sql<boolean>`false` : sql<boolean>`${orders.memberId} is null`,
-  }).from(emailOutbox);
+    subjectRedacted: sql<boolean>`${members.deletedAt} is not null${contactId === undefined ? sql`` : sql` or ${orders.memberId} is null`}`,
+  }).from(emailOutbox)
+    .leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
+    .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
+    .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, orders.memberId)));
   const scoped = contactId === undefined ? sends : sends
     .innerJoin(marketingContacts, and(
       eq(marketingContacts.tenantId, tenantId),
       eq(marketingContacts.id, contactId),
       eq(recipient, marketingContacts.email),
-    ))
-    .leftJoin(orderStaffRefunds, and(
-      eq(orderStaffRefunds.tenantId, tenantId),
-      eq(emailOutbox.sourceApp, 'staff-refunds'),
-      eq(emailOutbox.kind, 'm2m-transactional'),
-      sql`starts_with(${emailOutbox.id}, ${refundNoticePrefix})`,
-      eq(orderStaffRefunds.id, sql`substring(${emailOutbox.id}, ${refundNoticePrefix.length + 1}::int)`),
-    ))
-    .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)));
+    ));
   const ownerMatches = or(isNull(orders.memberId), eq(orders.memberId, marketingContacts.memberId));
   const rows = await scoped.where(and(...filters, contactId === undefined ? undefined : ownerMatches))
     .orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id))

@@ -27,9 +27,9 @@ it('erases queued bodies and recipient-bearing SNS payloads while preserving aud
   await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Updates', bodyHtml: '<p>Updates</p>', data: {} }], fixture.deps);
   const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId: 'provider-id' }, delivery: { timestamp: DELIVERY_NOW, recipients: ['member@example.test'] } });
   await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { type: 'Notification', topicArn: 'topic-a', messageId: 'sns-id', timestamp: DELIVERY_NOW, message, subscribeUrl: null } }, fixture.deps);
-  await fixture.db.transaction((tx) => eraseMarketingDeliveryPayloads(tx, 'delivery-b', { email: 'member@example.test', deletedAt: DELIVERY_NOW }));
+  await fixture.db.transaction((tx) => eraseMarketingDeliveryPayloads(tx, 'delivery-b', { memberId: 'member', email: 'member@example.test', deletedAt: DELIVERY_NOW }));
   expect((await fixture.db.select().from(marketingOutbox))[0]?.payload).not.toBeNull();
-  await fixture.db.transaction((tx) => eraseMarketingDeliveryPayloads(tx, 'delivery-a', { email: 'member@example.test', deletedAt: DELIVERY_NOW }));
+  await fixture.db.transaction((tx) => eraseMarketingDeliveryPayloads(tx, 'delivery-a', { memberId: 'member', email: 'member@example.test', deletedAt: DELIVERY_NOW }));
   expect((await fixture.db.select().from(marketingOutbox))[0]).toMatchObject({ payload: null, status: 'skipped' });
   expect((await fixture.db.select().from(marketingSnsInbox))[0]).toMatchObject({ rawBody: null, status: 'ignored', ignoreReason: 'Recipient erasure' });
   expect((await fixture.db.select().from(marketingSnsInboxEvents)).map((event) => event.type)).toContain('payload_erased');

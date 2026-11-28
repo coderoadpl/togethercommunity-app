@@ -82,6 +82,11 @@ follow the same member-erasure selection as live orders.
   wording, the condition and its acceptance time stay (see
   [Personalisation](shop.md#personalisation)); an abandoned checkout snapshot
   is bound to no order and keeps its text;
+- replaces rendered subjects of the member's campaign sends with the campaign
+  name or a neutral campaign label and replaces their recipient with the
+  tombstone address; the member’s rendered marketing outbox payloads are purged;
+- order-linked buyer notices show only their message type,
+  including pre-rendered refund notices whose stored subject is replaced;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased

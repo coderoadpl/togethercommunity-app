@@ -3531,6 +3531,9 @@ export const createOrderRepository = (
     if (query.billing === 'none') conditions.push(isNull(orders.billing));
     if (query.billing === 'company') conditions.push(sql`${orders.billing} IS NOT NULL AND ${orders.billing}->>'nip' IS NOT NULL`);
     if (query.billing === 'private') conditions.push(sql`${orders.billing} IS NOT NULL AND ${orders.billing}->>'nip' IS NULL`);
+    if (query.invoiceRequested === 'yes') conditions.push(eq(orders.invoiceRequested, true));
+    if (query.invoiceRequested === 'no') conditions.push(eq(orders.invoiceRequested, false));
+    if (query.invoiceRequested === 'unknown') conditions.push(isNull(orders.invoiceRequested));
     if (query.search !== undefined) {
       const pattern = `%${query.search.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
       const search = or(
@@ -3589,6 +3592,7 @@ export const createOrderRepository = (
       const [row] = await tx.update(orders).set({
         status: 'paid', paidAt: order.paidAt, providerObjectIds: order.providerObjectIds,
         billing: order.billing ?? null,
+        invoiceRequested: order.invoiceRequested ?? null,
         attribution: order.attribution ?? null,
         shipping: order.shipping ?? null,
         fulfilmentStatus: order.fulfilmentStatus ?? null,
@@ -3623,6 +3627,7 @@ export const createOrderRepository = (
           couponId: order.couponId,
           discountCents: order.discountCents,
           billing: order.billing ?? null,
+          invoiceRequested: order.invoiceRequested ?? null,
           attribution: order.attribution ?? null,
           clientReference: order.clientReference ?? null,
           paidAt: order.paidAt ?? null,
@@ -3892,7 +3897,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3900,6 +3905,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         and(
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+          ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))

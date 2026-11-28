@@ -251,6 +251,17 @@ describe('SalesPanel', () => {
 
 describe('OrderDetailPage', () => {
   it.each([
+    { fields: { invoiceRequested: true }, value: 'Yes' },
+    { fields: {}, value: 'Unknown' },
+  ])('shows the invoice choice next to the invoice status ($value)', async ({ fields, value }) => {
+    server.use(http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: {
+      order: { ...sampleBundleOrder, id: 'o1', ...fields }, invoice: null,
+    } })));
+    await renderOrderDetail();
+    expect(await screen.findByTestId('sales-invoice-request-labelled')).toHaveTextContent(`Invoice requested: ${value}`);
+  });
+
+  it.each([
     { paidAt: '2026-10-08T10:03:00.000Z', expected: '8 Oct 2026, 12:03' },
     { paidAt: null, expected: '8 Oct 2026, 12:00' },
   ])('shows both commerce dates when paidAt is $paidAt', async ({ paidAt, expected }) => {
@@ -589,7 +600,7 @@ describe('controlled KSeF submission', () => {
       http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
       http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
       http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-07-28T10:00:00.000Z' } })),
-      http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [{ ...heldOrder('o1'), invoice: heldInvoice('o1') }], total: 1, page: 1, pageSize: 25 } })),
+      http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [{ ...heldOrder('o1'), invoice: heldInvoice('o1'), invoiceRequested: true }], total: 1, page: 1, pageSize: 25 } })),
       http.post('/api/orders/:orderId/invoice/send', async () => {
         await released;
         return HttpResponse.json({ ok: true, data: { invoice: heldInvoice('o1') } });
@@ -602,6 +613,7 @@ describe('controlled KSeF submission', () => {
       await router.load();
       renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
       const card = within(await screen.findByTestId('sales-cards')).getByTestId('sales-row');
+      expect(within(card).getByTestId('sales-invoice-request-labelled')).toHaveTextContent('Invoice requested: Yes');
       const send = within(card).getByRole('button', { name: en.sales.sendToKsef });
       await userEvent.click(send);
       await waitFor(() => expect(send).toBeDisabled());

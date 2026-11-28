@@ -89,10 +89,10 @@ export const useInvoiceFields = () => {
     city: { id: 'checkout-city', label: t.checkout.cityLabel, value: city, setValue: setCity, autoComplete: 'address-level2' },
     country: { id: 'checkout-country', label: t.checkout.countryLabel, value: country, setValue: setCountry, autoComplete: 'country' },
   } satisfies Record<string, InvoiceField>;
-  const billing: { billing?: BillingData } = visible
-    ? { billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
-    : {};
-  return { visible, toggle: () => setVisible((current) => !current), fields, billing };
+  const request: { invoiceRequested: boolean; billing?: BillingData } = visible
+    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
+    : { invoiceRequested: false };
+  return { visible, toggle: () => setVisible((current) => !current), fields, request };
 };
 
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {

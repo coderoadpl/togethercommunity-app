@@ -68,6 +68,7 @@ const useGalleryViewer = (slides: readonly Slide[]) => {
   const [viewer, setViewer] = useState(CLOSED_VIEWER);
   const opener = useRef<HTMLButtonElement | null>(null);
   const primaryTrigger = useRef<HTMLButtonElement>(null);
+  const fallback = useRef<HTMLDivElement>(null);
   const { open, frame } = viewer;
 
   if (open && frame !== null) {
@@ -91,6 +92,7 @@ const useGalleryViewer = (slides: readonly Slide[]) => {
 
   return {
     primaryTrigger,
+    fallback,
     openFrom,
     viewerProps: {
       open,
@@ -101,7 +103,7 @@ const useGalleryViewer = (slides: readonly Slide[]) => {
         setViewer(CLOSED_VIEWER);
         const trigger = opener.current?.isConnected === true ? opener.current : primaryTrigger.current;
         opener.current = null;
-        trigger?.focus();
+        (trigger ?? fallback.current)?.focus();
       },
     },
   };
@@ -234,7 +236,7 @@ export const ProductGallery = ({
   const t = useTranslations();
   const { slides, markFailed } = useGallerySlides(coverUrl, images, title);
   const showGallery = hasGalleryImages(images);
-  const { primaryTrigger, openFrom, viewerProps } = useGalleryViewer(showGallery ? slides : []);
+  const { primaryTrigger, fallback, openFrom, viewerProps } = useGalleryViewer(showGallery ? slides : []);
   const [primary, ...rest] = slides;
   const total = slides.length;
 
@@ -243,7 +245,9 @@ export const ProductGallery = ({
       {!showGallery ? (
         <Cover src={coverUrl} title={title} alt={title} frame={frame} whenMissing={whenMissing} testId={testId} fallbackTestId={fallbackTestId} />
       ) : primary === undefined ? (
-        <Cover src={null} title={title} alt={title} frame={frame} fallbackTestId={fallbackTestId} />
+        <Box ref={fallback} tabIndex={-1}>
+          <Cover src={null} title={title} alt={title} frame={frame} fallbackTestId={fallbackTestId} />
+        </Box>
       ) : (
         <Stack useFlexGap spacing="0.5rem" data-testid="product-gallery">
           <ProductGalleryTrigger
@@ -306,13 +310,17 @@ export const ProductGalleryThumb = ({
 }) => {
   const t = useTranslations();
   const { slides, markFailed } = useGallerySlides(coverUrl, images, title);
-  const { primaryTrigger, openFrom, viewerProps } = useGalleryViewer(slides);
+  const { primaryTrigger, fallback, openFrom, viewerProps } = useGalleryViewer(slides);
   const [primary] = slides;
   const total = slides.length;
 
   return (
     <>
-      {primary === undefined ? <Cover src={null} title={title} alt={title} frame={frame} /> : (
+      {primary === undefined ? (
+        <Box ref={fallback} tabIndex={-1}>
+          <Cover src={null} title={title} alt={title} frame={frame} />
+        </Box>
+      ) : (
         <ProductGalleryTrigger
           ref={primaryTrigger}
           frame={frame}

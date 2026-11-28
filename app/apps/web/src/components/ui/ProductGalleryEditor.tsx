@@ -109,6 +109,11 @@ export const ProductGalleryEditor = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [urlDraft, setUrlDraft] = useState('');
   const [announcement, setAnnouncement] = useState('');
+  const [previousFeedback, setPreviousFeedback] = useState(appendFeedback);
+  if (appendFeedback !== previousFeedback) {
+    setPreviousFeedback(appendFeedback);
+    if (appendFeedback !== undefined) setAnnouncement('');
+  }
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const fileInput = useRef<HTMLInputElement>(null);
   const controls = useRef(new Map<string, HTMLElement>());

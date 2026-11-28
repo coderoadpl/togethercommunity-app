@@ -57,7 +57,10 @@ const meta = {
     allowedContentTypes: contentTypes,
     maxBytes: IMAGE_ASSET_MAX_BYTES,
     isValidUrl: (url) => /^(https?:\/\/|\/\S)/u.test(url),
-    onUpload: () => false,
+    onUpload: (file, onUploaded): boolean => {
+      onUploaded(`${asset('stand-detail')}?file=${encodeURIComponent(file.name)}`);
+      return true;
+    },
   },
 } satisfies Meta<typeof ProductGalleryEditor>;
 
@@ -75,6 +78,6 @@ export const ThreeImagesMobile: Story = { globals: { viewport: { value: 'mobile-
 export const Full: Story = { args: { images: twelveImages } };
 export const FullMobile: Story = { args: { images: twelveImages }, globals: { viewport: { value: 'mobile-375' } } };
 export const Uploading: Story = { args: { uploading: true } };
-export const UploadError: Story = { args: { uploadError: 'The upload failed. Try again in a moment.' } };
-export const StorageMissing: Story = { args: { images: [], storageMissing: true } };
+export const UploadError: Story = { args: { uploadError: 'The upload failed. Try again in a moment.', onUpload: () => false } };
+export const StorageMissing: Story = { args: { images: [], storageMissing: true, onUpload: () => false } };
 export const ValidationError: Story = { args: { error: 'Image 2 has an invalid address. Remove it and add it again.' } };

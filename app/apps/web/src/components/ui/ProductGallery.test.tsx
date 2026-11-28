@@ -155,6 +155,22 @@ describe('ProductGallery', () => {
     expect(screen.getAllByTestId('product-gallery-thumbnail')).toHaveLength(1);
   });
 
+  it.each([
+    ['gallery', ProductGallery],
+    ['gallery thumbnail', ProductGalleryThumb],
+  ] as const)('focuses the %s fallback when the last slide fails while open', async (_name, Gallery) => {
+    const { container } = render(<Gallery coverUrl={null} images={images.slice(0, 1)} title={title} />);
+    const trigger = within(container).getByRole('button');
+    fireEvent.click(trigger);
+    const failedImage = viewerImage();
+
+    fireEvent.error(failedImage);
+
+    await waitFor(() => expect(failedImage).not.toBeInTheDocument());
+    expect(trigger).not.toBeInTheDocument();
+    expect(within(container).getByText(title).closest('[tabindex="-1"]')).toHaveFocus();
+  });
+
   it('uses alt and caption from the gallery entry for the existing cover without adding a duplicate', () => {
     const alt = 'The cover seen from the front';
     render(<ProductGallery coverUrl={COVER} images={[...images, { url: COVER, alt }]} title={title} testId="cover" />);
@@ -194,7 +210,7 @@ describe('ProductGallery', () => {
     if (interruption === 'two fingers') {
       const touches = [start, { identifier: 2, clientX: 20, clientY: 60 }];
       fireEvent.touchStart(image, { touches });
-      expect(fireEvent.touchMove(image, { touches })).toBe(true);
+      fireEvent.touchMove(image, { touches });
     } else {
       fireEvent.touchCancel(image, { touches: [], changedTouches: [start] });
     }

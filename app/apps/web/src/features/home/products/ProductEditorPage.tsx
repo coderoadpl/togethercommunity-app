@@ -65,6 +65,8 @@ import { ProductStockSection } from './ProductStockSection.js';
 
 type GalleryIssue = { path: readonly PropertyKey[]; code: string };
 
+const EMPTY_GALLERY: readonly ProductImage[] = [];
+
 const galleryIssueMessage = (issues: readonly GalleryIssue[], t: ReturnType<typeof useTranslations>): string => {
   const [issue] = issues;
   if (issue === undefined) return t.productGalleryField.invalid;
@@ -97,11 +99,17 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const [personalization, setPersonalization] = useState(personalizationDraftFrom(product.personalization));
   const [personalizationTouched, setPersonalizationTouched] = useState(false);
   const [personalizationInvalid, setPersonalizationInvalid] = useState(false);
-  const storedImages = product.images ?? [];
+  const [confirmedGallery, setConfirmedGallery] = useState<{
+    images: readonly ProductImage[];
+    previousImages: Product['images'];
+  } | null>(null);
+  const usesConfirmedGallery = confirmedGallery !== null && confirmedGallery.previousImages === product.images;
+  if (confirmedGallery !== null && !usesConfirmedGallery) setConfirmedGallery(null);
+  const storedImages = usesConfirmedGallery ? confirmedGallery.images : product.images ?? EMPTY_GALLERY;
   const latestStoredImages = useRef(storedImages);
   useLayoutEffect(() => {
-    latestStoredImages.current = product.images ?? [];
-  }, [product.images]);
+    latestStoredImages.current = storedImages;
+  }, [storedImages]);
   const [{ imagesDraft, appendFeedback }, setGallery] = useState<{
     imagesDraft: ProductImage[] | null;
     appendFeedback: GalleryAppendFeedback | undefined;
@@ -124,13 +132,15 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (galleryUploading) return;
-    const parsedImages = imagesDraft === null ? null : productImagesSchema.safeParse(imagesDraft);
-    setGalleryIssue(parsedImages === null || parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
+    const parsedImages = productImagesSchema.safeParse(imagesDraft ?? storedImages);
+    setGalleryIssue(parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
     const parsedCompliance = complianceFromDraft(compliance);
     setComplianceFailing(parsedCompliance.ok ? [] : parsedCompliance.failing);
     const parsedPersonalization = personalizationTouched && product.type !== 'membership' ? personalizationFromDraft(personalization) : null;
     setPersonalizationInvalid(parsedPersonalization?.ok === false);
-    if (!parsedCompliance.ok || parsedPersonalization?.ok === false || parsedImages?.success === false) return;
+    if (!parsedCompliance.ok || parsedPersonalization?.ok === false || !parsedImages.success) return;
+    const previousImages = product.images;
+    const images = imagesDraft !== null && !sameImages(parsedImages.data, storedImages) ? parsedImages.data : undefined;
     save.mutate({
       id: product.id,
       title: title.trim(),
@@ -148,9 +158,10 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       ...(parsedPersonalization?.ok === true ? { personalization: parsedPersonalization.value } : {}),
       description,
       coverUrl: coverUrl.trim() === '' ? null : coverUrl.trim(),
-      ...(parsedImages?.success === true && !sameImages(parsedImages.data, storedImages) ? { images: parsedImages.data } : {}),
+      ...(images === undefined ? {} : { images }),
     }, {
       onSuccess: () => {
+        if (images !== undefined) setConfirmedGallery({ images, previousImages });
         if (imagesDraft === null) return;
         setGallery((current) => current.imagesDraft !== null && sameImages(current.imagesDraft, imagesDraft)
           ? { ...current, imagesDraft: null }

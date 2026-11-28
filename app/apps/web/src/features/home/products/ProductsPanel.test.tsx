@@ -1195,6 +1195,31 @@ describe('ProductsPanel', () => {
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
     });
 
+    it('keeps the saved gallery when the product prop stays stale, then adopts a refreshed gallery', async () => {
+      const user = userEvent.setup();
+      const originalImages = [galleryImage('a')];
+      const rendered = await renderWithGallery(originalImages);
+      const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      rendered.changeEditedProductElsewhere(productWithGallery(originalImages));
+      await user.type(alt, '  Saved alt  ');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
+      expect(galleryAlt(1)).toHaveValue('Saved alt');
+
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
+      expect(rendered.updateInputs[1]).not.toHaveProperty('images');
+      expect(galleryAlt(1)).toHaveValue('Saved alt');
+
+      rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('b', 'Refreshed alt')]));
+      expect(galleryAlt(1)).toHaveValue('Refreshed alt');
+      expect(screen.getByRole('img', { name: 'Refreshed alt' })).toHaveAttribute('src', galleryImage('b').url);
+    });
+
     it('preserves gallery edits made while a save is pending', async () => {
       const user = userEvent.setup();
       const original = galleryImage('a', 'First');
@@ -1273,6 +1298,28 @@ describe('ProductsPanel', () => {
       expect(galleryItems()).toHaveLength(2);
       expect(url).toHaveValue('');
       expect(rendered.updateInputs).toHaveLength(0);
+    });
+
+    it('does not repeat the removal announcement after an add and a later file selection', async () => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      useUploadedImage(galleryImage('uploaded').url, { hold });
+      await renderWithGallery([galleryImage('a')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      const status = within(screen.getByTestId('product-gallery')).getByRole('status');
+      expect(status).toHaveTextContent(en.productGalleryField.removed({ count: 0, max: 12 }));
+      await user.type(screen.getByLabelText(en.productGalleryField.urlLabel), 'https://cdn.test/side.jpg{Enter}');
+      expect(status).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
+
+      await user.upload(screen.getByTestId('product-gallery-file-input'), new File(['image'], 'front.webp', { type: 'image/webp' }));
+      try {
+        expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+        expect(status).toBeEmptyDOMElement();
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(status).toHaveTextContent(en.productGalleryField.added({ count: 2, max: 12 })));
     });
 
     it('rejects an oversized or unsupported file before uploading', async () => {
@@ -1361,6 +1408,22 @@ describe('ProductsPanel', () => {
       expect(galleryItems()).toHaveLength(0);
     });
 
+    it('shows a localized upload error without changing the gallery', async () => {
+      const user = userEvent.setup();
+      server.use(http.post('/api/image-assets/product-image/upload', () => HttpResponse.json({
+        ok: false,
+        error: { code: 'internal', message: 'The upload could not be started' },
+      }, { status: 500 })));
+      await renderWithGallery([galleryImage('a', 'Front view')]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.webp', { type: 'image/webp' }));
+
+      expect(await screen.findByTestId('product-gallery-upload-error')).toHaveTextContent(en.errors.messageInternal);
+      expect(galleryItems()).toHaveLength(1);
+      expect(galleryAlt(1)).toHaveValue('Front view');
+      expect(screen.getByRole('img', { name: 'Front view' })).toHaveAttribute('src', galleryImage('a').url);
+    });
+
     it('keeps the details save disabled while an image upload is pending', async () => {
       const user = userEvent.setup();
       const { hold, release } = holdRequest();
@@ -1374,6 +1437,64 @@ describe('ProductsPanel', () => {
       release();
       await waitFor(() => expect(galleryItems()).toHaveLength(1));
       expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeEnabled();
+    });
+
+    it('locks add, move and remove controls until an upload finishes', async () => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      useUploadedImage(galleryImage('uploaded').url, { hold });
+      await renderWithGallery([galleryImage('a'), galleryImage('b'), galleryImage('c')]);
+
+      const url = await screen.findByLabelText(en.productGalleryField.urlLabel);
+      await user.type(url, 'https://cdn.test/side.jpg');
+      const fileInput = screen.getByTestId('product-gallery-file-input');
+      const controls = [
+        screen.getByRole('button', { name: en.productGalleryField.upload }),
+        fileInput,
+        url,
+        screen.getByRole('button', { name: en.productGalleryField.addUrl }),
+        screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }),
+        screen.getByRole('button', { name: en.productGalleryField.moveLater({ position: 2 }) }),
+        screen.getByRole('button', { name: en.productGalleryField.remove({ position: 2 }) }),
+      ];
+      for (const control of controls) expect(control).toBeEnabled();
+
+      await user.upload(fileInput, new File(['image'], 'front.webp', { type: 'image/webp' }));
+      try {
+        expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+        for (const control of controls) expect(control).toBeDisabled();
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(galleryItems()).toHaveLength(4));
+      for (const control of controls) expect(control).toBeEnabled();
+    });
+
+    it('saves an empty images list after every stored image is removed', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a'), galleryImage('b')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      expect(screen.getByTestId('product-gallery-empty')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs).toHaveLength(1);
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [] });
+    });
+
+    it.each([
+      ['an alt longer than 250 characters', [galleryImage('a', 'a'.repeat(251))], en.productGalleryField.altTooLong({ position: 1, max: 250 })],
+      ['a duplicate URL', [galleryImage('a', 'First'), galleryImage('a', 'Second')], en.productGalleryField.duplicate],
+    ] as const)('rejects a seeded gallery with %s without saving', async (_case, images, message) => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([...images]);
+
+      await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+
+      expect(screen.getByTestId('product-gallery-error')).toHaveTextContent(message);
+      expect(rendered.updateInputs).toHaveLength(0);
     });
 
     it('shows a gallery that fails validation next to the field without saving', async () => {

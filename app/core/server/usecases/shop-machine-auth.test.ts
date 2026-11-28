@@ -318,6 +318,7 @@ describe('purchase-smoke shop management keys', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.ctx.identity.staffRole).toBe('owner');
     expect(result.value.ctx.capabilities).toEqual([]);
+    expect(shopManagementKeyCapabilities({ purpose: 'purchase-smoke', scopes: ['shop:catalog:read'], mode: 'direct' })).toEqual([]);
   });
 
   it('rejects an otherwise valid key at and after its purpose expiry', async () => {

@@ -8,7 +8,7 @@ import cloverAddressPaid from '#adapters/payment/fixtures/checkout-completed-202
 import cloverLockerFree from '#adapters/payment/fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
 import { API_KEY_HEADER, API_PATHS, healthOutputSchema, PURCHASE_SMOKE_ROUTES } from '#core/contract/index.js';
-import { DEMO_SEED_PASSWORD, err, internal, PURCHASE_SMOKE_PHONE, purchaseSmokeStartSchema, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, type PurchaseSmokeScenario } from '#core/domain/index.js';
+import { DEMO_SEED_PASSWORD, err, internal, PURCHASE_SMOKE_PHONE, purchaseSmokeStartSchema, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, type PurchaseSmokeCheckout, type PurchaseSmokeScenario } from '#core/domain/index.js';
 
 import {
   assertTargetIdentity,
@@ -210,6 +210,18 @@ describe('purchaseE2eOptionsFromEnv', () => {
       .toEqual({ problems: [HOST_PROBLEM] });
   });
 
+  it.each([
+    ['userinfo', 'https://fixture-user@acme.togethercommunity.app'],
+    ['a query', `${productionEnv.PURCHASE_E2E_BASE_URL}?fixture=true`],
+    ['a fragment', `${productionEnv.PURCHASE_E2E_BASE_URL}#fixture`],
+    ['a non-default port', `${productionEnv.PURCHASE_E2E_BASE_URL}:8443`],
+    ['a non-root path', `${productionEnv.PURCHASE_E2E_BASE_URL}/fixture`],
+    ['plain HTTP', 'http://acme.togethercommunity.app'],
+  ])('refuses a production base URL with %s', (_label, baseUrl) => {
+    expect(purchaseE2eOptionsFromEnv({ ...productionEnv, PURCHASE_E2E_BASE_URL: baseUrl }))
+      .toEqual({ problems: ['PURCHASE_E2E_BASE_URL: the base URL must be the https origin of the production acme fixture workspace'] });
+  });
+
   it('keeps production on the platform domain whatever the domain override says', () => {
     expect(purchaseE2eOptionsFromEnv({ ...productionEnv, PURCHASE_E2E_PLATFORM_DOMAIN: 'example.test', PURCHASE_E2E_BASE_URL: 'https://acme.example.test' }))
       .toEqual({ problems: ['PURCHASE_E2E_BASE_URL: the base URL must be the https origin of the production acme fixture workspace'] });
@@ -382,6 +394,15 @@ describe('assertTargetIdentity', () => {
       .toThrow('production answers from database c0ffee000000');
     expect(() => { assertTargetIdentity(healthOutputSchema.parse(health('production', false)), 'production', production); })
       .toThrow('health reports production=false for a production run');
+  });
+
+  it.each([
+    [{ database: 'down' }, 'health reported the database down'],
+    [{ databaseFingerprint: null }, 'health reported no database fingerprint'],
+  ])('refuses production when %j', (override, problem) => {
+    const production = { expected: PRODUCTION_FINGERPRINT, production: PRODUCTION_FINGERPRINT };
+    const response = healthOutputSchema.parse({ ...health('production', true), ...override });
+    expect(() => { assertTargetIdentity(response, 'production', production); }).toThrow(problem);
   });
 
   it('refuses a staging deployment on the production database', () => {
@@ -635,7 +656,11 @@ interface FakeProductionOverrides {
   noReceiptVersion?: PurchaseSmokeScenario;
   publicStatusStaysPending?: PurchaseSmokeScenario;
   ownStatusStaysUnpaid?: PurchaseSmokeScenario;
+  wrongResultIdentity?: Partial<Pick<PurchaseSmokeCheckout, 'runId' | 'scenario' | 'reference' | 'sessionId'>>;
+  startSessionOverride?: Pick<PurchaseSmokeCheckout, 'scenario' | 'sessionId'>;
+  fixtureEndpointCount?: number;
   noRefundReceipt?: boolean;
+  noEventPaymentIntent?: PurchaseSmokeScenario;
   wrongRefundPaymentIntent?: boolean;
   pendingWebhooks?: number;
 }
@@ -657,8 +682,8 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
         const started = purchaseSmokeStartSchema.parse(JSON.parse(String(init?.body)));
         const selected = productionScenarios.find(({ scenario }) => scenario === started.scenario);
         if (selected === undefined) throw new Error('unexpected scenario');
-        const { reference, sessionId } = selected;
-        return okResponse({ ...started, reference, sessionId, url: `https://checkout.stripe.com/c/pay/${sessionId}` });
+        const sessionId = overrides.startSessionOverride?.scenario === started.scenario ? overrides.startSessionOverride.sessionId : selected.sessionId;
+        return okResponse({ ...started, reference: selected.reference, sessionId, url: `https://checkout.stripe.com/c/pay/${sessionId}` });
       }
       const scenario = productionScenarios.find(({ reference, sessionId }) =>
         url.pathname === PURCHASE_SMOKE_ROUTES.result.path.replace(':reference', reference) ||
@@ -677,6 +702,7 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
         const reflected = count > 1 ? refunded : 0;
         return okResponse({
           runId: productionEnv.PURCHASE_E2E_RUN_ID, scenario: scenario.scenario, reference, sessionId,
+          ...(scenario.scenario === 'digital-course' ? overrides.wrongResultIdentity : undefined),
           paid: paid && scenario.scenario !== overrides.ownStatusStaysUnpaid,
           refundedAmountCents: reflected,
           refundState: reflected === 0 ? 'none' : reflected === scenario.amount ? 'full' : 'partial',
@@ -695,17 +721,19 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
     if (url.origin === PROVIDER_API_ORIGIN) {
       if (method === 'POST' && url.pathname === '/v1/payment_methods') return jsonResponse({ id: 'pm_fixture' });
       if (method === 'GET' && url.pathname === '/v1/events') {
-        return jsonResponse({ data: productionScenarios.filter(({ sessionId }) => confirmed.has(sessionId)).map(({ sessionId, paymentIntent, eventId }) => ({
+        return jsonResponse({ data: productionScenarios.filter(({ sessionId }) => confirmed.has(sessionId)).map(({ scenario, sessionId, paymentIntent, eventId }) => ({
           id: eventId, type: 'checkout.session.completed', livemode: false, api_version: '2020-03-02',
-          pending_webhooks: overrides.pendingWebhooks ?? 5, data: { object: { id: sessionId, payment_intent: paymentIntent } },
+          pending_webhooks: overrides.pendingWebhooks ?? 5,
+          data: { object: { id: sessionId, ...(scenario === overrides.noEventPaymentIntent ? {} : { payment_intent: paymentIntent }) } },
         })), has_more: false });
       }
       if (method === 'GET' && url.pathname === '/v1/webhook_endpoints') {
         const webhookPath = API_PATHS.stripeWebhook.replace(':tenantId', SMOKE_TENANT_ID);
-        return jsonResponse({ data: [{
-          id: 'we_production', url: `${productionEnv.PURCHASE_E2E_BASE_URL}${webhookPath}?mode=test`,
+        const data = Array.from({ length: overrides.fixtureEndpointCount ?? 1 }, (_entry, index) => ({
+          id: `we_production_${String(index)}`, url: `${productionEnv.PURCHASE_E2E_BASE_URL}${webhookPath}?mode=test`,
           api_version: '2025-09-30.clover', livemode: false,
-        }], has_more: false });
+        }));
+        return jsonResponse({ data, has_more: false });
       }
       if (method === 'POST' && url.pathname === '/v1/refunds') {
         const params = new URLSearchParams(String(init?.body));
@@ -809,6 +837,36 @@ describe('production purchase machine run', () => {
     expect(checkByName(result, 'refund full')?.status).toBe('skipped');
   });
 
+  it.each([
+    { runId: 'another-run' },
+    { scenario: 'parcel-courier' },
+    { reference: '00000000-0000-4000-8000-000000000002' },
+    { sessionId: 'cs_test_2' },
+  ] as const)('fails paid proof when the own-checkout result changes identity (%o)', async (wrongResultIdentity) => {
+    const { request } = productionFetch({ wrongResultIdentity });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual(['paid digital-course']);
+    expect(checkByName(result, 'paid digital-course')?.detail).toBe('the purchase smoke result does not belong to this checkout');
+    expect(checkByName(result, 'refund full')?.status).toBe('skipped');
+  });
+
+  it('refuses a checkout start that reuses the test session from a previous scenario', async () => {
+    const { calls, request } = productionFetch({ startSessionOverride: { scenario: 'parcel-courier', sessionId: 'cs_test_1' } });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual(['start parcel-courier']);
+    expect(checkByName(result, 'start parcel-courier')?.detail).toBe('the purchase smoke start did not return a distinct test session for this run and scenario');
+    expect(checkByName(result, 'pay parcel-courier')?.status).toBe('skipped');
+    expect(checkByName(result, 'paid parcel-courier')?.status).toBe('skipped');
+    expect(calls.filter(({ method, url }) => method === 'POST' && url.pathname === '/v1/payment_pages/cs_test_1/confirm')).toHaveLength(1);
+  });
+
+  it.each([0, 2])('fails the API version check when there are %i fixture test endpoints', async (fixtureEndpointCount) => {
+    const { request } = productionFetch({ fixtureEndpointCount });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual(['api version']);
+    expect(checkByName(result, 'api version')?.detail).toBe('the provider must list exactly one test-mode endpoint of the fixture workspace');
+  });
+
   it('fails the API version check when the app did not record the received version', async () => {
     const { request } = productionFetch({ noReceiptVersion: 'parcel-locker' });
     const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
@@ -822,6 +880,15 @@ describe('production purchase machine run', () => {
     expect(result.failing).toEqual(['refund full', 'refund partial']);
     expect(checkByName(result, 'refund full')?.detail).toContain('state=full, refunded=9900, matching refund receipt=false');
     expect(checkByName(result, 'refund partial')?.detail).toContain('state=partial, refunded=500, matching refund receipt=false');
+  });
+
+  it('refuses to refund when the applied checkout event has no payment intent', async () => {
+    const { calls, request } = productionFetch({ noEventPaymentIntent: 'digital-course' });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual(['refund full']);
+    expect(checkByName(result, 'refund full')?.detail).toBe('the checkout event for cs_test_1 names no payment intent');
+    expect(calls.filter(({ method, url }) => method === 'POST' && url.pathname === '/v1/refunds').map(({ init }) => String(init?.body)))
+      .toEqual(['payment_intent=pi_2&amount=500']);
   });
 
   it('refuses to refund when the provider reports a different payment intent for the confirmed session', async () => {

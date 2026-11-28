@@ -1,0 +1,143 @@
+# Durable send ownership (design note)
+
+Base: branch `run-contact-sends-owner` (staging + PR #512).
+All paths are relative to `app/`.
+
+## 1. Invariant
+
+Every send row records, in the transaction that queues it, the member and/or contact it was meant for (or that it was
+meant for an address only); person-scoped reads match only that recorded owner, never the current address; erasure
+sets a redaction marker on the owner's rows inside the erasure transaction, and reads treat the marker (or an erased
+recorded owner) as redaction without comparing clocks.
+
+## 2. Columns (additive, nullable, no new enum)
+
+On `email_outbox` and on `campaign_sends`:
+
+| column | type | meaning |
+|---|---|---|
+| `owner_member_id` | text null | member the mail was for; composite FK `(tenant_id, owner_member_id)` → `members(tenant_id, id)` |
+| `owner_contact_id` | text null | marketing contact the mail was for; composite FK `(tenant_id, owner_contact_id)` → `marketing_contacts(tenant_id, id)` |
+| `owner_recorded_at` | timestamptz null | read only as null / not null: not null = ownership was recorded (both owner ids may still be null = address-only mail); null = owner unknown (legacy row, or written by 0.49.0 during a rollback window) |
+| `redacted_at` | timestamptz null | read only as null / not null: erasure marker |
+
+- No ownership epoch: the owner is fixed at queue time and never re-derived, so no epoch is needed.
+- `campaign_sends.member_id` / `contact_id` stay as they are (erasure still nulls `member_id`; the FK still sets null).
+  The owner columns are separate because they are written once at `claimRecipient` and never cleared; pseudonymous ids
+  are not personal data, and members/contacts are never hard-deleted (no `delete(members|marketingContacts)` in adapters).
+- Owner data never goes into `email_outbox.payload`: 0.49.0 parses payloads with strict schemas (`m2m-transactional` is
+  `.strict()`), so a new payload key would make its dispatcher fail the row.
+- `member_events` gets no column and no payload change: the `email-sent` payload stays the strict five-key shape
+  (`core/domain/member-event.ts`); the row's `member_id` already is the owner once attribution is fixed (section 3).
+- Indexes, per table: `(tenant_id, owner_member_id, created_at, id) where owner_member_id is not null` and
+  `(tenant_id, owner_contact_id, created_at, id) where owner_contact_id is not null` (person-scoped reads, erasure
+  update). No index on the markers. Plain `CREATE INDEX` (migration-lint forbids `CONCURRENTLY`); the columns are all
+  null at migration time, so the build is one table scan.
+
+## 3. How each write path gets its owner
+
+Port change: `EmailOutboxEnqueueInput` (core/server/ports.ts) gains `owner: { memberId: string | null; contactId: string | null } | 'by-address'`
+(a TypeScript union, not a DB enum). `createEmailOutboxRepository.enqueue` (adapters/db/email-outbox.ts) writes the
+owner columns and `owner_recorded_at = now` in its insert. `'by-address'` resolves inside the same insert transaction
+with a new `resolveAddressOwner(tx, tenantId, address)` in adapters/db/email-send-ownership.ts: exactly one live member
+(`deleted_at is null`, `lower(btrim(email))` match) → member; more than one → none (ambiguous, `members` has no unique
+email); contact = the `marketing_contacts` row with that email and `source <> 'erasure'`, its id; if it has a
+`member_id` and no member matched, that member.
+
+| path | owner |
+|---|---|
+| order notices: `order-shipped` (adapters/db/order-fulfilment.ts), `order-sold-out-refund` (stripe-webhook.ts `enqueueSoldOutRefundEmail`), staff refund buyer notice (adapters/db/refund-job-queue.ts) | `orders.member_id` of the locked order; contact = the member's contact |
+| welcome/sign-in: `welcome-sign-in` (fulfill-enrollment.ts, stripe-webhook.ts:217) | the enrolled member |
+| platform auth mail (`createPlatformAuthSendLog.queue`, adapters/auth/create-auth.ts `send`) | the tenant member of the auth user when known, else `{null, null}`; null-tenant rows: no owner columns |
+| community notifications (adapters/notifications/email.ts) | new `NotificationDeliveryContext.recipientMemberId`, set where `recipientEmail` is set (notification-fanout.ts, direct-messages.ts) |
+| M2M transactional (m2m-transactional-email.ts `sendM2mTransactionalMessage`) | the API has no target field, so `'by-address'` at enqueue: the person holding the address when the integration asked; none → address-only |
+| staff/operator mail (stock-low, reputation-alert, order-out-of-stock, payment-event rejections, erasure-request alert, support) | `{null, null}` with `owner_recorded_at` set: address-only, never person-scoped |
+| marketing consent confirmation (marketing-email.ts:215, marketing-signup-forms.ts) | the consent row's `member_id`; contact by address |
+| campaign broadcast sends (`campaignTickExecution` → `enqueueMarketingMessagesExecution`) | contact mode: snapshot `contactId` + `memberIdSnapshot`; member mode: the audience member + its contact |
+| API marketing sends (`sendMarketingMessages`) | `input.memberId ?? consentRow.memberId` (the consent row used for this send, also for skipped rows via `initial.latest`); `input.contactId ?? ` contact by address |
+
+`CampaignSend` (core/domain/marketing-email.ts) gains `ownerMemberId`, `ownerContactId` (nullable, optional);
+`claimRecipient` writes them and `owner_recorded_at`; `update` never changes them.
+
+Member events: `appendEmailSentMemberEvents` (adapters/db/member-events.ts) takes `ownerMemberId: string | null` instead
+of `recipient` and appends one event for that member (same id format `email-sent:<kind>:<sendId>:<memberId>`), or none
+when the owner is null or unknown. Callers (`markSent`, `createPlatformAuthSendLog.settle`, campaign `update`) read the
+owner from the row they just updated (`returning`). If the row has `redacted_at`, the event `subject` is the kind label
+(`row.kind` / campaign name), so no erased subject enters a new append-only row.
+
+## 4. Erasure
+
+New `markOwnerSendsRedacted(tx, tenantId, { memberId, contactIds, at })` in adapters/db/email-send-erasure.ts sets
+`redacted_at = at` on `email_outbox` and `campaign_sends` rows of that tenant where `redacted_at is null` and
+(`owner_member_id = memberId` or `owner_contact_id = any(contactIds)`). Called from `pseudonymize`
+(adapters/db/repositories.ts) in its transaction, after `eraseMarketingMemberContact`, which returns the ids of the
+contacts it erased (it nulls `marketing_contacts.member_id`, so the ids are collected there). The update touches only
+the marker: payload, `to`, status and attempts are unchanged, so queued/sending/failed mail is still sent exactly as
+queued; `eraseMemberSendSubjects` and the pending-marketing cancellation stay as they are.
+
+Reads (`transactionalRows`, `marketingRows`, `getEmailSend` event stripping, CSV export, member timeline) treat a row as
+redacted when `redacted_at is not null` or the recorded owner member has `deleted_at` or the recorded owner contact has
+`source = 'erasure'`; the owner-state joins cover erasures run by 0.49.0 during a rollback window. The existing
+proofs (`erasurePlaceholder`, erased order buyer) stay for owner-unknown rows only.
+
+## 5. Existing rows (no guessing)
+
+- Person-scoped views (member email tab `listForMember`, contact tab, `findById` with person context, member timeline,
+  buyer timeline): owned by this person → shown; owned by someone else → hidden; owner unknown → the email/contact
+  tabs and the member timeline show the row matched by current address with `subjectRedacted` and no diagnostics; the
+  buyer timeline hides it. Content is never shown without a recorded owner, and no history staff can already see
+  disappears.
+- Workspace delivery log by address (`listPage`, `listByEmailAcrossKinds`): owner-unknown rows keep their content unless
+  an existing erasure proof applies: address placeholder, erased order buyer, erased contact, or the address HMAC in
+  `erased_member_imports.email_hmac` / `suppressions` (reason `erasure`). The HMAC proof can over-redact a later
+  holder's mail; that is the safe direction for legacy M2M rows.
+  Defensible because staff keep the operational record (status, delivery, kind) and only content tied to a proven erasure goes.
+- Backfill `scripts/backfill-send-ownership.ts` (TypeScript, idempotent, batched by tenant and id, run after
+  `db:migrate`; needs the HMAC key, so not SQL): sets owners only where provable: order notices via `buyerNoticeOrderId`
+  → `orders.member_id`; `notification:<id>` rows → the notification's recipient member; `welcome-sign-in` via
+  `purchase.orderNumber`; `campaign_sends` with non-null `member_id` / `contact_id`. Sets `redacted_at` on rows whose
+  backfilled owner is already erased or that carry an HMAC proof. Everything else stays owner-unknown. Until it runs,
+  reads behave like section 4 plus the existing proofs.
+
+## 6. Migration and rollback
+
+- Provisional `drizzle/0174_send_ownership.sql` (latest on this branch: `0173_staff_list_layouts`); renumber at rebase if
+  staging takes 0174. `ALTER TABLE … ADD COLUMN` (nullable, no default), the four FKs, four partial indexes; no backfill
+  in SQL, no data change.
+- Rollback to 0.49.0: forward-only; its migrator applies nothing (journal fence). 0.49.0 selects explicit drizzle
+  columns, so it ignores the new ones; its inserts leave them null (= owner unknown); its erasure sets no marker (owner-
+  state join covers it); its dispatcher attributes `email-sent` by address again for the rollback window (known gap).
+- Test against literal copies of the 0.49.0 shapes (pattern: adapters/db/staff-refunds-rollback.integration.test.ts):
+  the `email_outbox`, `campaign_sends`, `member_events` column lists; the strict `email-sent` payload schema; the
+  `emailOutboxPayload` kinds and the `m2m-transactional` strict payload; `campaignSendSchema`. Readers to cover:
+  `claimBatch`/`markSent`/`correlateBySesMessageId`, campaign `findById`/`update`/`listByCampaign`/`listAll`,
+  `createMemberEventRepository.listForMember`, `email-sends.ts` list/detail, scripts/marketing-e2e.ts raw SQL.
+
+## 7. Tests
+
+1. refund notice for buyer A queued; A changes address; B takes it; dispatch → event on A only; B's timeline
+   and email tab show nothing; A's show it (redacted once A is erased).
+2. M2M to a member's address → erase without address change → list, detail and CSV redacted; legacy M2M row
+   with only the HMAC proof redacted after backfill.
+3. API marketing send with `memberId` null, consent row of A → `owner_member_id = A`; erase A → redacted.
+4. Queued mail unchanged: owned queued/sending/failed rows get `redacted_at`; payload byte-identical; dispatcher sends
+   the original; the resulting event carries the kind label.
+5. Cross-tenant: same member id in two tenants; erasure marks only its tenant; owner FK rejects a cross-tenant owner.
+6. Ambiguous address (two live members) → no owner; contact-only owner redacted via `owner_contact_id`.
+7. Legacy: owner-unknown rows redacted or hidden per section 5; workspace log unchanged without proof; backfill
+   idempotent and never assigns an owner without a provable link.
+8. Rollback: 0.49.0-shaped inserts read as owner-unknown; new rows read and parse with the 0.49.0 copies; 0.49.0
+   erasure, then roll-forward → redacted via the owner join.
+
+## 8. Buyer timeline (slice 2, option 1)
+
+Entries come only from `email_outbox` / `campaign_sends` rows with `owner_member_id` = buyer or `owner_contact_id` =
+buyer's contact (two index ranges per table, no address match), plus provably backfilled rows; redacted rows show the
+kind label. Owner-unknown history is not on the buyer timeline; staff find it in the workspace log by address.
+
+## 9. Out of scope
+
+Optional `memberId`/`contactId` target on the M2M API; queued mail still delivered to an address someone else now
+holds (delivery, not attribution); a contact-only erasure path (none today; it must call `markOwnerSendsRedacted`);
+rewriting existing `member_events` rows; ownership of staff/operator mail; retention purge; the stale visual goldens
+.

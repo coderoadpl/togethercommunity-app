@@ -129,10 +129,10 @@ describe('service-container composite action', () => {
     expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
   });
 
-  it('gives up on a stalled cache download after two minutes per segment', () => {
+  it('does not set a segment timeout on the cache restore', () => {
     const [restore] = action.runs.steps;
 
-    expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBe('2');
+    expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBeUndefined();
   });
 
   it('passes the restore hit to the script through the environment', () => {

@@ -149,10 +149,12 @@ unusable, the script warns and runs the pinned reference without caching it.
 An unusable cache entry, including an exact hit without `image.tar`, warns and
 falls back to a pull. Raise the generation in both cache keys in
 `.github/actions/service-container/action.yml` to retire a bad entry.
-The restore step gives up on a download segment after two minutes. Pulls use
-the error patterns and bounded backoff of `app/scripts/docker-pull.ts` (six
-attempts, about a minute of waiting at most). A pull request can read its base
-branch's cache, and `main` has its own entry, written by its first push run.
+Restore, image start and save all run within the calling step's six-minute
+limit. The cache downloader has its own socket timeout and retries; a restore
+that still stalls fails the step at the six-minute limit. Pulls use the error
+patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
+about a minute of waiting at most). A pull request can read its base branch's
+cache, and `main` has its own entry, written by its first push run.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Captured Docker and tar output is logged
 with workflow command processing disabled. A failed Docker command prints its

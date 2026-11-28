@@ -3,6 +3,8 @@ import { metaCapiActions } from '#core/client/index.js';
 import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/client/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { correctOrderDeliveryMutation, correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
+import { furgonetkaActions } from '#core/client/furgonetka.js';
+
 import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery } from '#core/client/index.js';
 import { salesLinkActions } from '#core/client/index.js';
 import { listLayoutActions, surveyActions } from '#core/client/index.js';
@@ -460,6 +462,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   shipxLabel: downloadShipxLabelMutation(apiClient),
   shipxShipmentInvalidates,
   shipxSettings: shipxSettingsQuery(apiClient),
+  furgonetka: furgonetkaActions(apiClient),
+
   shipxConfigure: configureShipxMutation(apiClient),
   shipxSettingsInvalidates,
   packingList: (input: Parameters<typeof packingListQuery>[1]) => packingListQuery(apiClient, input),

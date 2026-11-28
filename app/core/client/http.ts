@@ -37,6 +37,8 @@ import { API_KEY_HEADER, SHOP_CATALOG_ROUTES, SHOP_ORDER_ROUTES, shopCatalogCont
 import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js';
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
+import { FURGONETKA_PATHS as furgonetkaPaths, furgonetkaContracts } from '#core/contract/furgonetka.js';
+
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
 import {
   changeProposalApproveOutputSchema,
@@ -645,6 +647,13 @@ export const createApiClient = (options: ApiClientOptions) => ({
   shipxCreate: (input: z.input<typeof shipxContracts.shipxCreate.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxCreate.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxCreate.output, input, signal),
   shipxDiscard: (input: z.input<typeof shipxContracts.shipxDiscard.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxDiscard.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxDiscard.output, {}, signal),
   shipxLabel: (input: z.input<typeof shipxContracts.shipxLabel.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxLabel.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxLabel.output, {}, signal, { headers: {}, responseBinary: 'application/pdf' }),
+  furgonetkaSettings: (signal?: AbortSignal) => request(options, 'GET', furgonetkaPaths.settings, furgonetkaContracts.settings.output, undefined, signal),
+  furgonetkaConfigure: (input: FurgonetkaConfigureInput, signal?: AbortSignal) => request(options, 'POST', furgonetkaPaths.configure, furgonetkaContracts.configure.output, input, signal),
+  furgonetkaServices: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, 'GET', serviceQuery(furgonetkaPaths.services, input), furgonetkaContracts.services.output, undefined, signal),
+  furgonetkaOAuthStart: (input: z.input<typeof furgonetkaContracts.start.input>) => request(options, 'POST', furgonetkaPaths.start, furgonetkaContracts.start.output, input),
+  furgonetkaDisconnect: (input: FurgonetkaSlotInput) => request(options, 'POST', furgonetkaPaths.disconnect, furgonetkaContracts.disconnect.output, input),
+  furgonetkaMapClient: (input: FurgonetkaSlotInput) => request(options, 'POST', furgonetkaPaths.mapClient, furgonetkaContracts.mapClient.output, input),
+
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),
   shipxConfigure: (input: z.input<typeof shipxContracts.shipxConfigure.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxConfigure.path, shipxContracts.shipxConfigure.output, input, signal),
   shipOrder: (input: z.input<typeof orderFulfilmentContracts.shipOrder.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipOrder.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.shipOrder.output, input, signal),
@@ -3450,6 +3459,10 @@ const shopDownloadMethods = (options: ApiClientOptions) => {
   };
 };
 
+type FurgonetkaSlotInput = z.input<typeof furgonetkaContracts.services.input>;
+type FurgonetkaConfigureInput = z.input<typeof furgonetkaContracts.configure.input>;
+const serviceQuery = (path: string, input: FurgonetkaSlotInput) => `${path}?${new URLSearchParams(input)}`;
+
 type ShopIntegrationInput<K extends 'setSecret' | 'deleteSecret' | 'stripeConfigure' | 'stripeProbe' | 'storageConfigure' | 'shipxConfigure'> =
   z.input<(typeof shopIntegrationContracts)[K]['input']>;
 
@@ -3469,6 +3482,10 @@ const shopIntegrationMethods = (options: ApiClientOptions) => {
       request(options, routes.stripeProbe.method, routes.stripeProbe.path, contracts.stripeProbe.output, input, signal),
     configureStorage: (input: ShopIntegrationInput<'storageConfigure'>, signal?: AbortSignal) =>
       request(options, routes.storageConfigure.method, routes.storageConfigure.path, contracts.storageConfigure.output, input, signal),
+    getFurgonetkaSettings: (signal?: AbortSignal) => request(options, 'GET', routes.furgonetkaSettings.path, furgonetkaContracts.settings.output, undefined, signal),
+    configureFurgonetka: (input: FurgonetkaConfigureInput, signal?: AbortSignal) => request(options, 'POST', routes.furgonetkaConfigure.path, furgonetkaContracts.configure.output, input, signal),
+    listFurgonetkaServices: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, 'GET', serviceQuery(routes.furgonetkaServices.path, input), furgonetkaContracts.services.output, undefined, signal),
+
     getShipxSettings: (signal?: AbortSignal) =>
       request(options, routes.shipxSettings.method, routes.shipxSettings.path, contracts.shipxSettings.output, undefined, signal),
     configureShipx: (input: ShopIntegrationInput<'shipxConfigure'>, signal?: AbortSignal) =>

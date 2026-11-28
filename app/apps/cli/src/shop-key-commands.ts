@@ -1,3 +1,4 @@
+import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
 import { openAsBlob } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
@@ -1009,6 +1010,16 @@ export const registerShopKeyCommands = (
       }, 'Invalid storage configuration');
       return input.ok ? client.configureStorage(input.value) : input;
     }, (data) => `stored storage configuration: ${data.diagnostic.message}`));
+
+  const furgonetka = integrations.command('furgonetka').description('Furgonetka app, sender defaults and map settings');
+  keyed(furgonetka.command('show')).action(run(z.tuple([keyOnlySchema]), (client) => client.getFurgonetkaSettings(), furgonetkaSettingsText));
+  keyed(furgonetka.command('services').requiredOption('--slot <slot>', 'sandbox or production'))
+    .action(run(z.tuple([keyOnlySchema.merge(furgonetkaCliSlot)]), (client, [{ slot }]) => client.listFurgonetkaServices({ slot }), furgonetkaServicesText));
+  keyed(furgonetkaConfigureOptions(furgonetka.command('configure')))
+    .action(run(z.tuple([keyOnlySchema.merge(furgonetkaCliOptions)]), async (client, [options]) => {
+      const input = await furgonetkaCliInput(options);
+      return input.ok ? client.configureFurgonetka(input.value) : input;
+    }, furgonetkaSlotText));
 
   const shipxSettings = integrations.command('shipx').description('InPost ShipX sender and the sandbox and production connections');
   keyed(shipxSettings.command('show').description('Show the sender and the masked credentials of both ShipX connections'))

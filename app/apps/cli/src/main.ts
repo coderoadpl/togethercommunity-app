@@ -1,3 +1,4 @@
+import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
 import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
@@ -1218,6 +1219,20 @@ tenant.command('settings').description('Show tenant settings').action(
     );
   }),
 );
+
+tenant.command('furgonetka').description('Show the masked Furgonetka settings for both connections')
+  .action(withCtx(async (ctx) => emit(await ctx.api.furgonetkaSettings(), ctx.json, furgonetkaSettingsText)));
+
+tenant.command('furgonetka-services').description('List services available to the connection')
+  .requiredOption('--slot <slot>', 'sandbox or production')
+  .action(withInput(z.tuple([furgonetkaCliSlot]), async (ctx, [{ slot }]) =>
+    emit(await ctx.api.furgonetkaServices({ slot }), ctx.json, furgonetkaServicesText)));
+
+furgonetkaConfigureOptions(tenant.command('furgonetka-set').description('Set the Furgonetka app, sender defaults or a map key'))
+  .action(withInput(z.tuple([furgonetkaCliOptions]), async (ctx, [options]) => {
+    const input = await furgonetkaCliInput(options);
+    emit(input.ok ? await ctx.api.furgonetkaConfigure(input.value) : input, ctx.json, furgonetkaSlotText);
+  }));
 
 tenant.command('shipx').description('Show the InPost ShipX settings (credentials masked)').action(
   withCtx(async (ctx) => {

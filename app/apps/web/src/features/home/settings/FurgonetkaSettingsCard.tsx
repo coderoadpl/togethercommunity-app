@@ -1,0 +1,134 @@
+import { useState, type FormEvent } from 'react';
+import { Alert, Button, Checkbox, Divider, FormControlLabel, Link, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { useQuery } from '@tanstack/react-query';
+import { furgonetkaSlotSchema, type FurgonetkaSlot, type FurgonetkaSlotView } from '#core/domain/furgonetka.js';
+import { actions } from '../../../api.js';
+import { SectionCard } from '../../../components/layout/index.js';
+import { errorCodeOf, localizePanelError, useTranslations } from '../../../i18n/index.js';
+
+const senderFields = ['name', 'company', 'email', 'phone', 'street', 'city', 'postcode'] as const;
+const dimensions = ['lengthCm', 'widthCm', 'heightCm', 'weightKg'] as const;
+const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
+
+const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
+  slot: FurgonetkaSlot; view: FurgonetkaSlotView; canEdit: boolean; redirectUri: string; refresh(): Promise<unknown>;
+}) => {
+  const t = useTranslations();
+  const m = t.furgonetka;
+  const [replaceCompany, setReplaceCompany] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
+  const origin = new URL(redirectUri).origin;
+  const canonical = window.location.origin === origin;
+  const rerun = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await action();
+      await refresh();
+      setNotice({ error: false, text: t.common.saved });
+    } catch (error) {
+      setNotice({ error: true, text: localizePanelError(error, t) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = (event: FormEvent<HTMLFormElement>, action: (form: FormData) => Promise<unknown>) => {
+    event.preventDefault();
+    const target = event.currentTarget;
+    const form = new FormData(target);
+    void rerun(async () => { await action(form); target.reset(); });
+  };
+  const defaults = view.defaults;
+  const senderLabels = { name: t.shipx.senderName, company: t.shipx.senderCompany, email: t.shipx.senderEmail, phone: t.shipx.senderPhone,
+    street: t.shipx.senderStreet, city: t.shipx.senderCity, postcode: t.shipx.senderPostCode };
+  const connect = async () => {
+    const { url } = await actions.furgonetka.start({ slot, ...(replaceCompany ? { replaceCompany: true } : {}) });
+    window.location.assign(url);
+  };
+  const disabled = !canEdit || busy;
+  return (
+    <Stack spacing={2}>
+      <Typography>{m[view.status]}</Typography>
+      {notice === null ? null : <Alert severity={notice.error ? 'error' : 'success'}>{notice.text}</Alert>}
+      {!canEdit ? null : <>
+        <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, app: { clientId: text(form, 'clientId'), clientSecret: text(form, 'clientSecret') } }))}>
+          <Stack spacing={1.5}>
+            <TextField name="clientId" label={m.clientId} helperText={view.clientId ?? undefined} required disabled={disabled} />
+            <TextField name="clientSecret" label={m.clientSecret} helperText={view.clientSecret ?? undefined} required type="password" autoComplete="new-password" disabled={disabled} />
+            <Button type="submit" disabled={disabled}>{m.saveApp}</Button>
+          </Stack>
+        </form>
+        {canonical ? <Stack spacing={1} direction="row" useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button onClick={() => void rerun(connect)} disabled={disabled || view.status === 'not_configured'}>{m.connect}</Button>
+          {view.companyId === null ? null : <FormControlLabel control={<Checkbox checked={replaceCompany} onChange={(_, checked) => setReplaceCompany(checked)} disabled={disabled} />} label={m.replaceCompany} />}
+          {view.status !== 'connected' && view.status !== 'reconnect_required' ? null : <Button onClick={() => void rerun(() => actions.furgonetka.disconnect({ slot }))} disabled={disabled}>{m.disconnect}</Button>}
+        </Stack> : <Link href={`${origin}/panel/settings#shipping`}>{m.openCanonical}</Link>}
+        <Divider />
+        <Typography variant="subtitle1">{m.mapHeading}</Typography>
+        {view.map === null ? null : <Typography>{m[view.map.status]}</Typography>}
+        {canonical && origin.startsWith('https://') ? <Button onClick={() => void rerun(() => actions.furgonetka.createMapClient({ slot }))} disabled={disabled || view.status !== 'connected' || view.map?.status === 'configured'}>{m.createMap}</Button> : null}
+        <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, map: { apiKey: text(form, 'apiKey'), origin } }))}>
+          <Stack spacing={1.5}>
+            <TextField name="apiKey" label={m.mapKey} type="password" autoComplete="new-password" required disabled={disabled} />
+            <Button type="submit" disabled={disabled}>{m.saveMap}</Button>
+          </Stack>
+        </form>
+        <Divider />
+        <Typography variant="subtitle1">{m.defaultsHeading}</Typography>
+        <form method="post" onSubmit={(event) => submit(event, (form) => {
+          const company = text(form, 'company');
+          const sendingPoints = Object.fromEntries(text(form, 'sendingPoints').split('\n').filter(Boolean).map((line) => {
+            const separator = line.indexOf('=');
+            const carrier = separator < 0 ? '' : line.slice(0, separator).trim();
+            return [carrier, line.slice(separator + 1).trim() || null];
+          }));
+          return actions.furgonetka.configure({ slot, defaults: {
+            sender: { name: text(form, 'name'), ...(company ? { company } : {}), email: text(form, 'email'), phone: text(form, 'phone'), street: text(form, 'street'), city: text(form, 'city'), postcode: text(form, 'postcode') },
+            sendingPoints,
+            parcel: { lengthCm: Number(text(form, 'lengthCm')), widthCm: Number(text(form, 'widthCm')), heightCm: Number(text(form, 'heightCm')), weightKg: Number(text(form, 'weightKg')), contents: text(form, 'contents') || undefined },
+            labelMode: text(form, 'labelMode') === 'digital' ? 'digital' : 'printed',
+            printFormat: text(form, 'printFormat') === 'zpl' ? 'zpl' : 'pdf_a6',
+          } });
+        })}>
+          <Stack key={JSON.stringify(defaults)} spacing={1.5}>
+            {senderFields.map((field) => <TextField key={field} name={field} label={senderLabels[field]} defaultValue={defaults?.sender[field] ?? ''} required={field !== 'company'} disabled={disabled} />)}
+            <TextField name="sendingPoints" label={m.sendingPoints} helperText={m.sendingPointsHint} defaultValue={Object.entries(defaults?.sendingPoints ?? {}).map(([carrier, point]) => `${carrier}=${point ?? ''}`).join('\n')} multiline disabled={disabled} />
+            <Stack spacing={1} direction={{ xs: 'column', sm: 'row' }}>
+              {dimensions.map((field) => <TextField key={field} name={field} label={m[field]} defaultValue={defaults?.parcel[field] ?? ''} type="number" slotProps={{ htmlInput: { step: 'any', min: '0.01' } }} required disabled={disabled} />)}
+            </Stack>
+            <TextField name="contents" label={m.contents} defaultValue={defaults?.parcel.contents ?? ''} disabled={disabled} />
+            <TextField select name="labelMode" label={m.labelMode} defaultValue={defaults?.labelMode ?? 'printed'} disabled={disabled}>
+              <MenuItem value="printed">{m.printed}</MenuItem><MenuItem value="digital">{m.digital}</MenuItem>
+            </TextField>
+            <TextField select name="printFormat" label={m.printFormat} defaultValue={defaults?.printFormat ?? 'pdf_a6'} disabled={disabled}>
+              <MenuItem value="pdf_a6">{m.pdf}</MenuItem><MenuItem value="zpl">{m.zpl}</MenuItem>
+            </TextField>
+            <Button type="submit" disabled={disabled}>{m.saveDefaults}</Button>
+          </Stack>
+        </form>
+      </>}
+    </Stack>
+  );
+};
+
+export const FurgonetkaSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
+  const t = useTranslations();
+  const m = t.furgonetka;
+  const [slot, setSlot] = useState<FurgonetkaSlot>('production');
+  const settings = useQuery({ ...actions.furgonetka.settings, retry: false });
+  const result = new URLSearchParams(window.location.search).get('furgonetka');
+  if (settings.isError && errorCodeOf(settings.error) === 'integration_not_configured') return null;
+  return <SectionCard title={m.name} description={m.description}>
+    {settings.isError ? <Alert severity="error">{localizePanelError(settings.error, t)}</Alert> : null}
+    {settings.data === undefined ? null : <Stack spacing={2}>
+      {result === 'failed' ? <Alert severity="warning">{m.connectFailed}</Alert> : result === 'denied' ? <Alert severity="info">{m.connectDenied}</Alert> : result === 'connected' ? <Alert severity="success">{m.connected}</Alert> : null}
+      <TextField label={m.redirectUri} value={settings.data.redirectUri} slotProps={{ htmlInput: { readOnly: true } }} />
+      <Button onClick={() => void navigator.clipboard?.writeText(settings.data?.redirectUri ?? '')}>{m.copyUri}</Button>
+      <TextField select label={m.connection} value={slot} onChange={(event) => setSlot(furgonetkaSlotSchema.parse(event.target.value))}>
+        <MenuItem value="production">{m.production}</MenuItem><MenuItem value="sandbox">{m.sandbox}</MenuItem>
+      </TextField>
+      <SlotSettings key={slot} slot={slot} view={settings.data.slots[slot]} canEdit={canEdit} redirectUri={settings.data.redirectUri} refresh={settings.refetch} />
+    </Stack>}
+  </SectionCard>;
+};

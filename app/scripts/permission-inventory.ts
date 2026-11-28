@@ -282,6 +282,9 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/integrations/stripe/configure') return 'tenant:secret:write';
   if (path === '/api/integrations/shipx') return 'tenant:secret:read';
   if (path === '/api/integrations/shipx/configure') return 'tenant:secret:write';
+  if (path === '/api/integrations/furgonetka' || path === '/api/integrations/furgonetka/services') return 'tenant:secret:read';
+  if (path.startsWith('/api/integrations/furgonetka/')) return 'tenant:secret:write';
+
   if (path === '/api/integrations/bunny/videos') return 'course:read';
   if (path === '/api/integrations/storage/configure') return 'tenant:secret:write';
   if (path.startsWith('/api/integrations/telemetry')) return method === 'GET' ? 'tenant:secret:read' : 'tenant:settings:write';
@@ -407,6 +410,8 @@ const beforeForRoute = (
   }
   if (path === '/api/integrations/telemetry' && method === 'GET') return staff;
   if (path === '/api/integrations/shipx' && method === 'GET') return staff;
+  if (path === '/api/integrations/furgonetka' || path === '/api/integrations/furgonetka/services') return staff;
+
   if (path === '/api/tenant/settings' && method === 'GET') return staff;
   if (path.startsWith('/api/tenant/team')) return owner;
   if (path === '/api/tenant/organization/unlink') return owner;
@@ -910,6 +915,8 @@ const beforeForUseCase = (
   if (file === 'storage-configuration.ts') return owner;
   if (file === 'configure-stripe.ts' || file === 'probe-stripe-permissions.ts') return owner;
   if (file === 'shipx.ts' && name === 'configureShipx') return owner;
+  if (file === 'furgonetka-settings.ts') return capability === 'tenant:secret:write' ? owner : staff;
+
   if (file === 'stripe-test-session.ts') return staff;
   if (capability === 'integration:test') return owner;
   if (file === 'community.ts' && name === 'purgePost') return staff;

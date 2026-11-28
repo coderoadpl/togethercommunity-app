@@ -1,3 +1,5 @@
+import { furgonetkaEn } from './furgonetka.en.js';
+
 import { format, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
@@ -1246,6 +1248,8 @@ export const en: Messages = {
     memberShipped: ({ date, carrier }) => `Shipped on ${date} · ${carrier}`,
     memberBeingPrepared: 'Being prepared for shipping',
   },
+  furgonetka: furgonetkaEn,
+
   shipx: {
     settingsHeading: 'InPost ShipX',
     settingsIntro: 'Create InPost shipments and print labels from the order page. Paid orders use the production connection, test-mode orders the sandbox. Generate the organization id and the API token in Manager Paczek under My account → API. The sandbox needs a separate Manager Paczek sandbox account.',

@@ -1,6 +1,6 @@
 {
-  "hash": "cbf524c96d809d489eacd0258a5bed520184ac8bcb8432c39e2e0e6eb5d9b7e4",
-  "shortId": "cbf524c96d80",
+  "hash": "ecc1672e6c522a0f2ef48bb694349752e45bbdcd277097df1872dc576dc35814",
+  "shortId": "ecc1672e6c52",
   "schema": {
     "constraints": [
       {
@@ -689,6 +689,11 @@
         "table": "tenants"
       },
       {
+        "definition": "CHECK ((slot = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "furgonetka_slots_slot_check",
+        "table": "furgonetka_slots"
+      },
+      {
         "definition": "CHECK ((source = 'organization'::text))",
         "name": "tenant_config_sources_source_check",
         "table": "tenant_config_sources"
@@ -1287,6 +1292,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "fiscal_artifacts_tenant_id_tenants_id_fk",
         "table": "fiscal_artifacts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "furgonetka_slots_tenant_id_fkey",
+        "table": "furgonetka_slots"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1967,6 +1977,11 @@
         "definition": "FOREIGN KEY (tenant_id, proposal_id) REFERENCES change_proposals(tenant_id, id)",
         "name": "change_proposal_events_tenant_proposal_fk",
         "table": "change_proposal_events"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, slot) REFERENCES furgonetka_slots(tenant_id, slot) ON DELETE CASCADE",
+        "name": "furgonetka_oauth_states_slot_fk",
+        "table": "furgonetka_oauth_states"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, snapshot_id) REFERENCES marketing_campaign_audience_snapshots(tenant_id, id) ON DELETE CASCADE",
@@ -2732,6 +2747,16 @@
         "definition": "PRIMARY KEY (tenant_id, sequence)",
         "name": "change_proposal_download_upload_events_pkey",
         "table": "change_proposal_download_upload_events"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, slot)",
+        "name": "furgonetka_oauth_states_tenant_id_slot_pk",
+        "table": "furgonetka_oauth_states"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, slot)",
+        "name": "furgonetka_slots_tenant_id_slot_pk",
+        "table": "furgonetka_slots"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, snapshot_id, contact_id)",
@@ -3791,6 +3816,11 @@
         "definition": "CREATE UNIQUE INDEX fiscal_artifacts_tenant_invoice_kind_uidx ON fiscal_artifacts USING btree (tenant_id, invoice_id, kind)",
         "name": "fiscal_artifacts_tenant_invoice_kind_uidx",
         "table": "fiscal_artifacts"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX furgonetka_oauth_states_tenant_hash_uidx ON furgonetka_oauth_states USING btree (tenant_id, hash)",
+        "name": "furgonetka_oauth_states_tenant_hash_uidx",
+        "table": "furgonetka_oauth_states"
       },
       {
         "definition": "CREATE UNIQUE INDEX invoices_tenant_order_current_uidx ON invoices USING btree (tenant_id, order_id) WHERE (status <> 'failed'::text)",
@@ -9613,6 +9643,107 @@
             "default": "0",
             "generated": "",
             "identity": "",
+            "name": "refresh_version",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": "false",
+            "generated": "",
+            "identity": "",
+            "name": "reconnect_required",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "attempt",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "company_id",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "defaults",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "grant",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "map",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "refresh_claim_until",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "slot",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "furgonetka_slots"
+      },
+      {
+        "columns": [
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
             "name": "reserved",
             "notNull": true,
             "type": "integer"
@@ -11642,6 +11773,83 @@
           }
         ],
         "name": "tenant_audit_events"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "actor_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_uri",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "replace_company",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "slot",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "furgonetka_oauth_states"
       },
       {
         "columns": [

@@ -1,3 +1,5 @@
+import type { furgonetkaEn } from './furgonetka.en.js';
+
 import type {
   ChangeProposalDisplayStatus,
   ChangeProposalEventKind,
@@ -1070,6 +1072,8 @@ export interface Messages {
     memberShipped: (params: { date: string; carrier: string }) => string;
     memberBeingPrepared: string;
   };
+  furgonetka: typeof furgonetkaEn;
+
   shipx: {
     settingsHeading: string;
     settingsIntro: string;

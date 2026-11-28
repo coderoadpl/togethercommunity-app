@@ -1,0 +1,50 @@
+import type { AppError, Result, TenantSecret } from '#core/domain/index.js';
+import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
+
+export type FurgonetkaGrant = FurgonetkaTokens & { expiresIn: number };
+export type FurgonetkaAccount = { tenantId: string; accessToken: string; companyId: number };
+export type FurgonetkaMapClient = { uuid: string; urls: string[]; status: string };
+export type FurgonetkaFailure = 'unauthorized' | 'denied' | 'retryable' | 'ambiguous';
+export type FurgonetkaResponse<T> = Result<T, FurgonetkaFailure>;
+
+export interface FurgonetkaProvider {
+  authorize(slot: FurgonetkaSlot, clientId: string, redirectUri: string, state: string): string;
+  exchange(slot: FurgonetkaSlot, app: FurgonetkaApp, code: string, redirectUri: string): Promise<FurgonetkaResponse<FurgonetkaGrant>>;
+  refresh(slot: FurgonetkaSlot, app: FurgonetkaApp, refreshToken: string): Promise<FurgonetkaResponse<FurgonetkaGrant>>;
+  company(slot: FurgonetkaSlot, accessToken: string): Promise<FurgonetkaResponse<number>>;
+  services(slot: FurgonetkaSlot, account: FurgonetkaAccount): Promise<FurgonetkaResponse<FurgonetkaService[]>>;
+  listMapClients(slot: FurgonetkaSlot, account: FurgonetkaAccount): Promise<FurgonetkaResponse<FurgonetkaMapClient[]>>;
+  createMapClient(slot: FurgonetkaSlot, account: FurgonetkaAccount, origin: string): Promise<FurgonetkaResponse<{ uuid: string; apiKey: string }>>;
+}
+
+export interface FurgonetkaConnection {
+  generation: string;
+  attempt: string | null;
+  defaults: FurgonetkaDefaults | null;
+  companyId: number | null;
+  grant: FurgonetkaEnvelope | null;
+  expiresAt: number | null;
+  refreshVersion: number;
+  refreshClaimUntil: number | null;
+  reconnectRequired: boolean;
+  map: FurgonetkaMap | null;
+}
+
+export interface FurgonetkaState {
+  hash: string;
+  sessionId: string;
+  actorId: string;
+  redirectUri: string;
+  generation: string;
+  replaceCompany: boolean;
+  expiresAt: number;
+}
+
+export interface FurgonetkaSettingsStore {
+  read(tenantId: string, slot: FurgonetkaSlot): Promise<{ connection: FurgonetkaConnection; credentials: TenantSecret[] } | null>;
+  findStateSlot(tenantId: string, hash: string): Promise<FurgonetkaSlot | null>;
+
+  change<T>(tenantId: string, slot: FurgonetkaSlot, fn: (
+    connection: FurgonetkaConnection, credentials: TenantSecret[], state: FurgonetkaState | null,
+  ) => Result<{ value: T; credentials?: TenantSecret[]; state?: FurgonetkaState | null }, AppError>): Promise<Result<T, AppError>>;
+}

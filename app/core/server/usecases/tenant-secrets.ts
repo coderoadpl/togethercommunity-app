@@ -150,7 +150,7 @@ export const getTenantSecretsMasked = async (
   if (!tenant.ok) return tenant;
   const rows = await deps.tenantSecrets.listByTenant(tenant.value);
   return ok({
-    secrets: rows.map(masked),
+    secrets: rows.filter((row) => !row.key.startsWith('furgonetka.')).map(masked),
     stripeTestLastEventAt: rows.find((row) => row.key === 'stripe.testLastEventAt')?.updatedAt ?? null,
     stripeMode: readStripeMode(rows, deps.secretCrypto),
     stripeWebhookUrl: stripeWebhookUrl(ctx.identity.tenantSlug, tenant.value, deps),
@@ -164,6 +164,7 @@ export const deleteTenantSecret = async (
 ): Promise<Result<{ key: TenantSecretKey }, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:secret:write', { shopManagementKeyGrant: { secretKey: key } });
   if (!tenant.ok) return tenant;
+  if (key.startsWith('furgonetka.')) return err(validation('Use the Furgonetka configuration flow'));
   if (key === 'telemetry.mongodb') return err(validation('Use the telemetry disconnect flow'));
   if (!(await deps.tenantSecrets.delete(tenant.value, key))) {
     return err(notFound(`No secret "${key}" in this tenant`));

@@ -189,6 +189,11 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.storageProbe,
     API_ROUTES.storageConfigure,
     API_ROUTES.shipxConfigure,
+    API_ROUTES.furgonetkaConfigure,
+    API_ROUTES.furgonetkaOAuthStart,
+    API_ROUTES.furgonetkaDisconnect,
+    API_ROUTES.furgonetkaMapClient,
+
     API_ROUTES.stripeProbePermissions,
     API_ROUTES.stripeConfigure,
     API_ROUTES.ifirmaTestConnection,

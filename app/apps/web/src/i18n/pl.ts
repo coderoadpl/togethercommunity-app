@@ -1,3 +1,5 @@
+import { furgonetkaPl } from './furgonetka.pl.js';
+
 import { format, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, few: string, many: string): string => {
@@ -1292,6 +1294,8 @@ export const pl: Messages = {
     memberShipped: ({ date, carrier }) => `Wysłano ${date} · ${carrier}`,
     memberBeingPrepared: 'Przygotowujemy do wysyłki',
   },
+  furgonetka: furgonetkaPl,
+
   shipx: {
     settingsHeading: 'InPost ShipX',
     settingsIntro: 'Twórz przesyłki InPost i drukuj etykiety ze strony zamówienia. Opłacone zamówienia korzystają z połączenia produkcyjnego, a zamówienia testowe z sandboksa. ID organizacji i token API wygenerujesz w Managerze Paczek w zakładce Moje konto → API. Sandbox wymaga osobnego konta w sandboksowym Managerze Paczek.',

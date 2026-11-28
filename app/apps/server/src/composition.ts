@@ -30,6 +30,11 @@ import { createOrderVerificationRepository } from '#adapters/db/order-verificati
 import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
+import { createFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
+import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
+import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
+import type { FurgonetkaSettingsDeps } from '#core/server/usecases/furgonetka-settings.js';
+
 import { createShipxSettingsRepository, createShipxShipmentRepository } from '#adapters/db/shipx.js';
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
@@ -580,6 +585,8 @@ export interface AppDeps {
   orderDeliveries?: OrderDeliveryRepository;
   orderChangeFeed?: OrderChangeFeedDeps;
   shipxIntegration?: ShipxIntegrationDeps;
+  furgonetka?: FurgonetkaSettingsDeps;
+
   pickupPoints?: PickupPointDirectory;
   paymentRefunds: PaymentRefundRepository;
   subscriptions: MemberSubscriptionRepository;
@@ -1192,6 +1199,8 @@ export const createDeps = (
   const sanitizeStagingSecrets: SanitizeStagingSecretsDeps = {
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
+    sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),
     environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
@@ -1683,6 +1692,14 @@ export const createDeps = (
     orderPersonalizations: createOrderPersonalizationRepository(db),
     orderDeliveries: createOrderDeliveryRepository(db),
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
+    ...(env.PAYMENT_PROVIDER === 'fake' || env.FURGONETKA_HTTP === 'enabled' ? { furgonetka: {
+      store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
+      provider: env.PAYMENT_PROVIDER === 'fake' ? createFakeFurgonetkaProvider() : createFurgonetkaHttpProvider(),
+      randomState: () => randomBytes(32).toString('base64url'),
+      hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
+      wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    } } : {}),
+
     shipxIntegration: {
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),

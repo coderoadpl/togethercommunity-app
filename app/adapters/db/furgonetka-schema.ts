@@ -1,0 +1,40 @@
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, check, foreignKey, integer, jsonb, pgTable, primaryKey, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { furgonetkaSlotSchema } from '#core/domain/furgonetka.js';
+import { tenants } from './app-schema.js';
+
+const millis = (name: string) => bigint(name, { mode: 'number' });
+
+export const furgonetkaSlots = pgTable('furgonetka_slots', {
+  tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  slot: text('slot', { enum: furgonetkaSlotSchema.options }).notNull(),
+  generation: text('generation').notNull(),
+  attempt: text('attempt'),
+  companyId: bigint('company_id', { mode: 'number' }),
+  defaults: jsonb('defaults'),
+  grant: jsonb('grant'),
+  expiresAt: millis('expires_at'),
+  refreshVersion: integer('refresh_version').notNull().default(0),
+  refreshClaimUntil: millis('refresh_claim_until'),
+  reconnectRequired: boolean('reconnect_required').notNull().default(false),
+  map: jsonb('map'),
+}, (t) => [
+  primaryKey({ columns: [t.tenantId, t.slot] }),
+  check('furgonetka_slots_slot_check', sql`${t.slot} IN ('sandbox', 'production')`),
+]);
+
+export const furgonetkaOAuthStates = pgTable('furgonetka_oauth_states', {
+  tenantId: text('tenant_id').notNull(),
+  slot: text('slot', { enum: furgonetkaSlotSchema.options }).notNull(),
+  hash: text('hash').notNull(),
+  sessionId: text('session_id').notNull(),
+  actorId: text('actor_id').notNull(),
+  redirectUri: text('redirect_uri').notNull(),
+  generation: text('generation').notNull(),
+  replaceCompany: boolean('replace_company').notNull(),
+  expiresAt: millis('expires_at').notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.tenantId, t.slot] }),
+  foreignKey({ columns: [t.tenantId, t.slot], foreignColumns: [furgonetkaSlots.tenantId, furgonetkaSlots.slot], name: 'furgonetka_oauth_states_slot_fk' }).onDelete('cascade'),
+  uniqueIndex('furgonetka_oauth_states_tenant_hash_uidx').on(t.tenantId, t.hash),
+]);

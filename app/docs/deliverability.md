@@ -210,7 +210,17 @@ the send projection into waiting, sent, failed, skipped, delivered, bounced,
 complained and unresolved-delivery counts. Waiting excludes sends whose provider
 acceptance is uncertain.
 The separate queued and unresolved acceptance counters come from indexed
-send/outbox aggregates. Contact send history uses the same journal and events as
-member campaigns. The synthetic end-to-end regression is
+send/outbox aggregates.
+
+The contact card uses `GET /api/marketing/sends` with `contactId`. Campaign
+sends with a recorded member appear only for the currently linked member.
+Buyer notices with a recorded order are attributed to that order's buyer, and
+transactional history is scoped to the contact's current address. Sends without
+a verified member link keep the delivery status and date and use the campaign
+name or message type instead of the rendered subject. These entries are marked
+`subjectRedacted` and have no send-detail link on the contact card. The workspace
+delivery log without `contactId` is unchanged.
+
+The synthetic end-to-end regression is
 `scripts/marketing-contacts.e2e.test.ts`; it runs the real HTTP app, typed client,
 CLI and PostgreSQL repositories with fake SES/clock boundaries and signed feedback.

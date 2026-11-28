@@ -227,8 +227,10 @@ pnpm --silent run cli campaign sends --contact contact-id
 
 `campaign create --audience <json>` selects the same contract. The dedicated
 setter uses `POST /api/marketing/campaigns/audience` and only accepts drafts.
-The existing send journal accepts `contactId` on list and CSV-export queries;
-Studio contact detail links each send to its delivery/event timeline.
+The send journal accepts `contactId` on list and CSV-export queries to scope
+history to the contact's current owner. Studio contact detail links sends
+attributed to that owner to their delivery timelines. Unattributed entries
+show a campaign name or message type with status and date.
 
 ## Public signup forms
 

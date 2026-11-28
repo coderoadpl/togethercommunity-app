@@ -7,7 +7,7 @@ import { server } from '../../../test/server.js';
 import { en } from '../../../i18n/en.js';
 import { formatDateTime } from '../../../lib/format.js';
 
-const ContactHistory = () => <ContactSendsSection contactId="contact-id" email="contact@example.test" />;
+const ContactHistory = () => <ContactSendsSection contactId="contact-id" email="contact@example.test" memberId="member-id" />;
 
 const chipIn = (row: HTMLElement, label: string): Element => {
   const chip = within(row)
@@ -28,9 +28,9 @@ describe('contact send history', () => {
         ok: true,
         data: {
           sends: [
-            { id: 'auth-send', tenantId: 'tenant-studio', kind: 'transactional', recipient: 'contact@example.test', sourceKind: 'auth-magic-link', subject: 'auth-magic-link', source: 'auth-magic-link', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: null, deliveryOccurredAt: null, campaignId: null, campaignName: null, sesMessageId: 'ses-auth-send', transport: 'platform', createdAt: '2026-09-09T12:00:00.000Z', sentAt: '2026-09-09T12:00:10.000Z' },
+            { id: 'auth-send', tenantId: 'tenant-studio', kind: 'transactional', recipient: 'contact@example.test', sourceKind: 'auth-magic-link', subject: 'auth-magic-link', subjectRedacted: true, source: 'auth-magic-link', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: null, deliveryOccurredAt: null, campaignId: null, campaignName: null, sesMessageId: 'ses-auth-send', transport: 'platform', createdAt: '2026-09-09T12:00:00.000Z', sentAt: '2026-09-09T12:00:10.000Z' },
             { id: 'delivered-send', tenantId: 'tenant-studio', kind: 'marketing', recipient: 'contact@example.test', sourceKind: 'marketing-campaign', subject: 'Delivered campaign with a long subject that still needs to wrap cleanly on narrow screens', source: 'broadcast', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: 'delivered', deliveryOccurredAt: '2026-09-09T11:30:00.000Z', campaignId: 'campaign', campaignName: 'Campaign', contactId: 'contact-id', sesMessageId: null, transport: 'tenant-ses', createdAt: '2026-09-09T11:00:00.000Z', sentAt: '2026-09-09T11:05:00.000Z' },
-            { id: 'bounced-send', tenantId: 'tenant-studio', kind: 'marketing', recipient: 'contact@example.test', sourceKind: 'marketing-campaign', subject: 'Bounced campaign', source: 'broadcast', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: 'bounced', deliveryOccurredAt: '2026-09-09T10:30:00.000Z', campaignId: 'campaign', campaignName: 'Campaign', contactId: 'contact-id', sesMessageId: null, transport: 'tenant-ses', createdAt: '2026-09-09T10:00:00.000Z', sentAt: '2026-09-09T10:05:00.000Z' },
+            { id: 'bounced-send', tenantId: 'tenant-studio', kind: 'marketing', recipient: 'contact@example.test', sourceKind: 'marketing-campaign', subject: 'Monthly newsletter', subjectRedacted: true, source: 'broadcast', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: 'bounced', deliveryOccurredAt: '2026-09-09T10:30:00.000Z', campaignId: 'campaign', campaignName: 'Monthly newsletter', contactId: 'contact-id', sesMessageId: null, transport: 'tenant-ses', createdAt: '2026-09-09T10:00:00.000Z', sentAt: '2026-09-09T10:05:00.000Z' },
             { id: 'complained-send', tenantId: 'tenant-studio', kind: 'marketing', recipient: 'contact@example.test', sourceKind: 'marketing-campaign', subject: 'Complained campaign', source: 'broadcast', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: 'complained', deliveryOccurredAt: '2026-09-09T09:30:00.000Z', campaignId: 'campaign', campaignName: 'Campaign', contactId: 'contact-id', sesMessageId: null, transport: 'tenant-ses', createdAt: '2026-09-09T09:00:00.000Z', sentAt: '2026-09-09T09:05:00.000Z' },
             { id: 'sent-without-delivery-send', tenantId: 'tenant-studio', kind: 'marketing', recipient: 'contact@example.test', sourceKind: 'marketing-campaign', subject: 'Sent without delivery event', source: 'broadcast', sourceApp: null, status: 'sent', skipReason: null, failureCode: null, failureMessage: null, deliveryStatus: null, deliveryOccurredAt: null, campaignId: 'campaign', campaignName: 'Campaign', contactId: 'contact-id', sesMessageId: null, transport: 'tenant-ses', createdAt: '2026-09-08T11:00:00.000Z', sentAt: null },
             { id: 'skipped-send', tenantId: 'tenant-studio', kind: 'marketing', recipient: 'contact@example.test', sourceKind: 'marketing-campaign', subject: 'Skipped campaign', source: 'broadcast', sourceApp: null, status: 'skipped', skipReason: 'suppressed', failureCode: null, failureMessage: null, deliveryStatus: null, deliveryOccurredAt: null, campaignId: 'campaign', campaignName: 'Campaign', contactId: 'contact-id', sesMessageId: null, transport: 'tenant-ses', createdAt: '2026-09-08T10:00:00.000Z', sentAt: null },
@@ -47,15 +47,16 @@ describe('contact send history', () => {
     expect(rows).toHaveLength(6);
     const [authRow, deliveredRow, bouncedRow, complainedRow, sentWithoutDeliveryRow, skippedRow] = rows;
     if (authRow === undefined || deliveredRow === undefined || bouncedRow === undefined || complainedRow === undefined || sentWithoutDeliveryRow === undefined || skippedRow === undefined) throw new Error('Expected contact send rows');
-    expect(within(authRow).getByRole('link', { name: en.marketing.sourceKindLabels.authMagicLink })).toHaveAttribute('href', '/panel/marketing/sends/transactional/auth-send');
-    expect(chipIn(authRow, en.marketing.sourceKindLabels.authMagicLink)).toHaveClass('MuiChip-outlined');
+    expect(within(authRow).getByText(en.marketing.sourceKindLabels.authMagicLink)).toBeInTheDocument();
+    expect(within(authRow).queryByRole('link')).not.toBeInTheDocument();
     expect(deliveredRow).toHaveStyle({ flexWrap: 'wrap' });
     expect(within(deliveredRow).getByRole('link', { name: 'Delivered campaign with a long subject that still needs to wrap cleanly on narrow screens' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/delivered-send');
     expect(chipIn(deliveredRow, en.marketing.deliveryDelivered)).toHaveClass('MuiChip-colorSuccess');
     expect(chipIn(deliveredRow, en.marketing.sourceKindLabels.marketingCampaign)).toHaveClass('MuiChip-outlined');
     expect(within(deliveredRow).getByText(formatDateTime('2026-09-09T11:05:00.000Z', 'en'))).toBeInTheDocument();
 
-    expect(within(bouncedRow).getByRole('link', { name: 'Bounced campaign' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/bounced-send');
+    expect(within(bouncedRow).getByText('Monthly newsletter')).toBeInTheDocument();
+    expect(within(bouncedRow).queryByRole('link')).not.toBeInTheDocument();
     expect(chipIn(bouncedRow, en.marketing.deliveryBounced)).toHaveClass('MuiChip-colorError');
     expect(within(bouncedRow).queryByText(en.marketing.statusSent)).not.toBeInTheDocument();
     expect(within(bouncedRow).getByText(formatDateTime('2026-09-09T10:05:00.000Z', 'en'))).toBeInTheDocument();

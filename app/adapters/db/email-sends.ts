@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, exists, ilike, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import {
   emailOutboxPayloadSchema,
@@ -125,6 +125,14 @@ const marketingProjection = (
 type SendFilters = Omit<EmailSendListQuery, 'limit'> & { limit?: number };
 type SendSelection = { cursor?: Cursor | undefined; sendId?: string; memberId?: string };
 
+const currentMemberRecipient = (db: Db, tenantId: string, memberId: string, recipient: SQL<string>) => exists(
+  db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, tenantId),
+    eq(members.id, memberId),
+    eq(sql<string>`lower(btrim(${members.email}))`, recipient),
+  )),
+);
+
 const transactionalRows = async (
   db: Db,
   tenantId: string,
@@ -146,6 +154,7 @@ const transactionalRows = async (
       and ${emailEvents.meta}->>'runId' = ${query.runId}
   )`);
   const recipient = sql<string>`lower(btrim(${emailOutbox.to}))`;
+  if (memberId !== undefined) filters.push(currentMemberRecipient(db, tenantId, memberId, recipient));
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(emailOutbox.to, `%${query.search}%`));
   if (cursor !== undefined) filters.push(beforeCursor(emailOutbox.createdAt, emailOutbox.id, 'transactional', cursor));
@@ -195,6 +204,7 @@ const marketingRows = async (
     when ${campaignSends.memberId} is null then ${marketingContacts.email}
     else ${campaignSends.email}
   end`;
+  if (memberId !== undefined) filters.push(currentMemberRecipient(db, tenantId, memberId, recipient));
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(recipient, `%${normalizeEmail(query.search)}%`));
   if (cursor !== undefined) filters.push(beforeCursor(campaignSends.createdAt, campaignSends.id, 'marketing', cursor));
@@ -223,7 +233,7 @@ const marketingRows = async (
   const sorted = sends.where(and(...filters, ownerMatches)).orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
   return rows.map(({ send, campaignName, contactEmail, subjectRedacted }) => {
-    const currentAddress = contactEmail ?? (memberId === undefined ? undefined : query.recipient);
+    const currentAddress = contactEmail ?? (memberId === undefined ? undefined : send.email);
     return marketingProjection(tenantId, send, campaignName, subjectRedacted, send.memberId === null ? currentAddress : undefined);
   });
 };
@@ -252,10 +262,12 @@ export const createEmailSendRepository = (db: Db): EmailSendRepository => {
   };
   return {
     listPage,
-    findById: async (tenantId, kind, id) => {
+    findById: async (tenantId, kind, id, context) => {
+      const query = { kind, limit: 1, contactId: context?.contactId };
+      const selection = { sendId: id, ...(context?.memberId === undefined ? {} : { memberId: context.memberId }) };
       const rows = kind === 'transactional'
-        ? await transactionalRows(db, tenantId, { kind, limit: 1 }, { sendId: id })
-        : await marketingRows(db, tenantId, { kind, limit: 1 }, { sendId: id });
+        ? await transactionalRows(db, tenantId, query, selection)
+        : await marketingRows(db, tenantId, query, selection);
       return rows[0] ?? null;
     },
     listByEmailAcrossKinds: (tenantId, email) => listRows(tenantId, { recipient: normalizeEmail(email) }),

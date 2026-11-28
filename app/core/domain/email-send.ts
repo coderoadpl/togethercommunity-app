@@ -103,6 +103,13 @@ export const emailSendListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 
+export const emailSendPersonContextSchema = z.object({
+  contactId: z.string().trim().min(1).optional(),
+  memberId: z.string().trim().min(1).optional(),
+}).refine(({ contactId, memberId }) => contactId === undefined || memberId === undefined, {
+  message: 'Choose either a contact or a member',
+});
+
 export const emailSendExportQuerySchema = emailSendListQuerySchema
   .omit({ cursor: true, limit: true })
   .extend({ format: z.literal('csv') });
@@ -120,3 +127,4 @@ export type EmailSendSourceKind = z.output<typeof emailSendSourceKindSchema>;
 export type EmailSendProjection = z.output<typeof emailSendProjectionSchema>;
 export type EmailSendListQuery = z.output<typeof emailSendListQuerySchema>;
 export type EmailSendExportFile = z.output<typeof emailSendExportFileSchema>;
+export type EmailSendPersonContext = z.output<typeof emailSendPersonContextSchema>;

@@ -40,7 +40,7 @@ describe('contact send history', () => {
       });
     }));
     await renderDirectory(ContactHistory, '/panel/marketing/contacts/contact-id');
-    expect(await screen.findByRole('link', { name: 'Skipped campaign' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/skipped-send');
+    expect(await screen.findByRole('link', { name: 'Skipped campaign' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/skipped-send?contactId=contact-id');
     expect(filters).toEqual({ contactId: 'contact-id', recipient: 'contact@example.test' });
 
     const rows = await screen.findAllByTestId('contact-send-row');
@@ -50,7 +50,7 @@ describe('contact send history', () => {
     expect(within(authRow).getByText(en.marketing.sourceKindLabels.authMagicLink)).toBeInTheDocument();
     expect(within(authRow).queryByRole('link')).not.toBeInTheDocument();
     expect(deliveredRow).toHaveStyle({ flexWrap: 'wrap' });
-    expect(within(deliveredRow).getByRole('link', { name: 'Delivered campaign with a long subject that still needs to wrap cleanly on narrow screens' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/delivered-send');
+    expect(within(deliveredRow).getByRole('link', { name: 'Delivered campaign with a long subject that still needs to wrap cleanly on narrow screens' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/delivered-send?contactId=contact-id');
     expect(chipIn(deliveredRow, en.marketing.deliveryDelivered)).toHaveClass('MuiChip-colorSuccess');
     expect(chipIn(deliveredRow, en.marketing.sourceKindLabels.marketingCampaign)).toHaveClass('MuiChip-outlined');
     expect(within(deliveredRow).getByText(formatDateTime('2026-09-09T11:05:00.000Z', 'en'))).toBeInTheDocument();

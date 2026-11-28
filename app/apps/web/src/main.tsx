@@ -86,6 +86,7 @@ import {
   SchedulerActivityPanel,
   SendDetailPage,
   SendsPanel,
+  validateSendDetailSearch,
   validateSendsSearch,
   validateOrdersSearch,
   PanelCourseDetailRoute,
@@ -496,6 +497,7 @@ const panelMarketingActivityDetailRoute = createRoute({
 const panelMarketingSendDetailRoute = createRoute({
   getParentRoute: () => panelLayoutRoute,
   path: 'marketing/sends/$kind/$sendId',
+  validateSearch: validateSendDetailSearch,
   component: SendDetailPage,
 });
 const panelMarketingCampaignCreateRoute = createRoute({

@@ -9,6 +9,7 @@ import {
   validation,
   type AppError,
   type EmailSendExportFile,
+  type EmailSendPersonContext,
   type Result,
 } from '#core/domain/index.js';
 
@@ -30,12 +31,12 @@ export const listEmailSends = async (
 
 export const getEmailSend = async (
   ctx: Ctx,
-  input: { kind: 'transactional' | 'marketing'; id: string },
+  input: { kind: 'transactional' | 'marketing'; id: string; context?: EmailSendPersonContext },
   deps: { sends: EmailSendRepository; events: EmailEventRepository },
 ) => {
   const tenantId = authorizeRequiredTenant(ctx, 'marketing:delivery:read');
   if (!tenantId.ok) return tenantId;
-  const send = await deps.sends.findById(tenantId.value, input.kind, input.id);
+  const send = await deps.sends.findById(tenantId.value, input.kind, input.id, input.context);
   if (send === null) return err(notFound('E-mail send was not found'));
   const events = await deps.events.listByRef(tenantId.value, input.kind, input.id);
   return ok({ send, events: send.subjectRedacted ? events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })) : events });

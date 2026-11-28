@@ -123,7 +123,7 @@ export const reasonLabel = (reason: string, t: Messages): { label: string; value
     ? { label: t.marketing.suppressionReason, value: suppressionReasonLabel(reason, t) }
     : { label: t.marketing.skipReason, value: skipReasonLabel(reason, t) };
 
-export const EmailSendSummary = ({ send }: { send: EmailSendProjection }) => {
+export const EmailSendSummary = ({ send, memberId }: { send: EmailSendProjection; memberId: string }) => {
   const t = useTranslations();
   const { language } = useLanguage();
 
@@ -151,7 +151,9 @@ export const EmailSendSummary = ({ send }: { send: EmailSendProjection }) => {
             <Button
               component={Link}
               size="small"
-              to={`/panel/marketing/sends/${encodeURIComponent(send.kind)}/${encodeURIComponent(send.id)}`}
+              to="/panel/marketing/sends/$kind/$sendId"
+              params={{ kind: send.kind, sendId: send.id }}
+              search={{ memberId }}
             >
               {t.marketing.sendDetails}
             </Button>

@@ -22,6 +22,7 @@ import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/rea
 import {
   isRedactedAuthEmailKind,
   type EmailDeliveryStatus,
+  type EmailSendPersonContext,
   type EmailSendProjection,
   type EmailSendStatus,
   type TransactionalEmailTransport,
@@ -52,6 +53,11 @@ export const validateSendsSearch = (search: Record<string, unknown>): { runId?: 
     ...(typeof status === 'string' && isSendStatus(status) ? { status } : {}),
   };
 };
+
+export const validateSendDetailSearch = ({ contactId, memberId }: Record<string, unknown>): EmailSendPersonContext => ({
+  ...(contactId === undefined ? {} : { contactId: typeof contactId === 'string' ? contactId : '' }),
+  ...(memberId === undefined ? {} : { memberId: typeof memberId === 'string' ? memberId : '' }),
+});
 
 const isDeliveryStatus = (value: string): value is EmailDeliveryStatus =>
   value === 'delivered' || value === 'bounced' || value === 'complained';
@@ -461,13 +467,15 @@ export const SendDetailPage = () => {
   const params = useParams({ strict: false });
   const kind = params.kind === 'transactional' || params.kind === 'marketing' ? params.kind : null;
   const sendId = params.sendId;
+  const { contactId, memberId } = useSearch({ strict: false });
+  const context = contactId === undefined && memberId === undefined ? undefined : { contactId, memberId };
   const detail = useQuery({
-    ...actions.emailSend(kind ?? 'transactional', sendId ?? ''),
+    ...actions.emailSend(kind ?? 'transactional', sendId ?? '', context),
     enabled: kind !== null && sendId !== undefined,
   });
 
   if (kind === null || sendId === undefined) return <Navigate to="/panel/marketing/sends" />;
-  if (detail.isPending) return <PanelPage title={t.marketing.sendDetails} state={{ kind: 'loading', label: t.marketing.sendsLoading }} />;
+  if (detail.isPending || (context !== undefined && detail.isFetching)) return <PanelPage title={t.marketing.sendDetails} state={{ kind: 'loading', label: t.marketing.sendsLoading }} />;
   if (detail.isError) return <PanelPage title={t.marketing.sendDetails}><StatusView state={{ kind: 'error', message: localizePanelError(detail.error, t), retry: { label: t.common.retry, onRetry: () => void detail.refetch() } }} /></PanelPage>;
 
   const send = detail.data.send;

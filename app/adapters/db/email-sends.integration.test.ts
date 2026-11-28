@@ -2,8 +2,9 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
-import { createCampaign, listEmailSends } from '#core/server/index.js';
+import { createCampaign, getEmailSend, listEmailSends } from '#core/server/index.js';
 
+import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
@@ -56,6 +57,12 @@ const list = async (query: unknown, tenant = tenantId) => directoryValue(await l
   deliveryCtx(tenant), query, { sends: createEmailSendRepository(fixture.db) },
 ));
 
+const detail = (kind: 'marketing' | 'transactional', id: string, contactId?: string) => getEmailSend(
+  deliveryCtx(), { kind, id, ...(contactId === undefined ? {} : { context: { contactId } }) }, {
+    sends: createEmailSendRepository(fixture.db), events: createEmailEventRepository(fixture.db),
+  },
+);
+
 describe('contact send history', () => {
   it('shows only campaign sends owned by the currently linked member', async () => {
     const address = 'shared@example.test';
@@ -67,6 +74,7 @@ describe('contact send history', () => {
     expect((await list({ contactId: 'shared-contact' })).sends).toMatchObject([
       { id: 'send-shared-contact', subject: newsletterSubject },
     ]);
+    expect(directoryValue(await detail('marketing', 'send-shared-contact', 'shared-contact')).send.subject).toBe(newsletterSubject);
     await fixture.db.update(marketingContacts).set({ memberId: 'shared-current' }).where(eq(marketingContacts.id, 'shared-contact'));
     await fixture.db.insert(campaignSends).values({
       id: 'current-send', tenantId, source: 'api', memberId: 'shared-current', contactId: 'shared-contact',
@@ -75,6 +83,8 @@ describe('contact send history', () => {
     const page = await list({ contactId: 'shared-contact', recipient: address, limit: 1 });
     expect(page.sends.map(({ id }) => id)).toEqual(['current-send']);
     expect(page.nextCursor).toBeNull();
+    expect(await detail('marketing', 'send-shared-contact', 'shared-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(directoryValue(await detail('marketing', 'send-shared-contact')).send.subject).toBe(newsletterSubject);
     expect((await list({ contactId: 'shared-contact' }, 'delivery-b')).sends).toEqual([]);
   });
 
@@ -162,8 +172,11 @@ describe('contact send history', () => {
       { id: 'automatic-send', subject: 'm2m-transactional', failureMessage: null },
     ]);
     expect((await list({ contactId: 'order-contact', recipient: 'separate@example.test' })).sends).toEqual([]);
+    expect(directoryValue(await detail('transactional', 'order-refund-issued:refund', 'order-contact')).send.subject).toBe('Refund update');
     await fixture.db.update(marketingContacts).set({ memberId: 'order-current' }).where(eq(marketingContacts.id, 'order-contact'));
     expect((await list({ contactId: 'order-contact', recipient: address })).sends.map(({ id }) => id)).toEqual(['automatic-send']);
+    expect(await detail('transactional', 'order-refund-issued:refund', 'order-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(directoryValue(await detail('transactional', 'order-refund-issued:refund')).send.subject).toBe('Refund update');
     const global = await list({ recipient: address });
     expect(global.sends).toHaveLength(5);
     expect(global.sends.at(-1)).toMatchObject({ id: 'automatic-send', subject: 'Automatic update', failureMessage: 'Recipient-specific diagnostic' });

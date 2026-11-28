@@ -1,4 +1,4 @@
-import type { Language, ListLayout, ListLayoutId } from '#core/domain/index.js';
+import type { EmailSendPersonContext, Language, ListLayout, ListLayoutId } from '#core/domain/index.js';
 import type { AddTenantAdminInput, RemoveTenantAdminInput } from '#core/domain/index.js';
 import type { StripeProbePermissionsInput } from '#core/domain/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
@@ -477,7 +477,8 @@ const marketingScopes = {
   identities: () => ['marketing', 'ses-identities'] as const,
   reputation: () => ['marketing', 'reputation'] as const,
   sends: (input: EmailSendsQueryInput) => ['marketing', 'sends', input] as const,
-  send: (kind: 'transactional' | 'marketing', id: string) => ['marketing', 'sends', kind, id] as const,
+  send: (kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) =>
+    context === undefined ? ['marketing', 'sends', kind, id] as const : ['marketing', 'sends', kind, id, context] as const,
   memberSends: (memberId: string) => ['marketing', 'member-sends', memberId] as const,
   sendsExport: (input: EmailSendsExportQueryInput) => ['marketing', 'sends-export', input] as const,
   schedulerRuns: (input: SchedulerRunsQueryInput) => ['marketing', 'scheduler-runs', input] as const,
@@ -572,8 +573,10 @@ export const updateMarketingSesSettingsMutation = (api: ApiClient) => defineMuta
 export const emailSendsQuery = (api: ApiClient, input: EmailSendsQueryInput) => defineQuery({
   queryKey: marketingScopes.sends(input), call: ({ signal }) => api.listEmailSends(input, signal),
 });
-export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string) => defineQuery({
-  queryKey: marketingScopes.send(kind, id), call: ({ signal }) => api.getEmailSend(kind, id, signal),
+export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) => defineQuery({
+  queryKey: marketingScopes.send(kind, id, context),
+  ...(context === undefined ? {} : { gcTime: 0, staleTime: 0 }),
+  call: ({ signal }) => api.getEmailSend(kind, id, context, signal),
 });
 export const memberEmailSendsQuery = (api: ApiClient, memberId: string) => defineQuery({
   queryKey: marketingScopes.memberSends(memberId), call: ({ signal }) => api.listMemberEmailSends(memberId, signal),

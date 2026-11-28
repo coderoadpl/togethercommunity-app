@@ -5,6 +5,7 @@ import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
+import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
 import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
@@ -243,6 +244,31 @@ describe('send subjects after member erasure', () => {
 });
 
 describe('member email history', () => {
+  it('projects message kinds in the member overview after erasure', async () => {
+    const memberId = 'timeline-member';
+    const address = 'timeline@example.test';
+    await addMember(memberId, address);
+    await appendEmailSentMemberEvents(fixture.db, {
+      tenantId, recipient: address, sendId: 'timeline-transactional', mailKind: 'transactional', source: 'order-shipped',
+      subject: 'Personal shipment subject', transport: 'platform', occurredAt: DELIVERY_NOW,
+    });
+    await appendEmailSentMemberEvents(fixture.db, {
+      tenantId, recipient: address, sendId: 'timeline-marketing', mailKind: 'marketing', source: 'broadcast',
+      subject: 'Personal campaign subject', transport: 'tenant-ses', occurredAt: DELIVERY_NOW,
+    });
+    expect(directoryValue(await api.memberTimeline(memberId)).events).toMatchObject([
+      { type: 'email-sent', payload: { subject: 'Personal campaign subject' } },
+      { type: 'email-sent', payload: { subject: 'Personal shipment subject' } },
+    ]);
+
+    directoryValue(await api.removeMember({ memberId }));
+
+    expect(directoryValue(await api.memberTimeline(memberId)).events).toMatchObject([
+      { type: 'email-sent', payload: { subject: 'marketing-campaign', subjectRedacted: true } },
+      { type: 'email-sent', payload: { subject: 'order-shipped', subjectRedacted: true } },
+    ]);
+  });
+
   it('shows only the current owner’s rendered subjects after an address changes owners', async () => {
     const address = 'reassigned@example.test';
     await addMember('previous-owner', address, 'previous-account@example.test');
@@ -263,6 +289,13 @@ describe('member email history', () => {
 
     expect(await createMemberRepository(fixture.db).updateEmail(tenantId, 'previous-owner', 'previous@example.test')).not.toBeNull();
     await addMember('current-owner', address, 'current-account@example.test');
+    expect(await api.getEmailSend('marketing', 'previous-campaign', { memberId: 'previous-owner' })).toMatchObject({
+      ok: false, error: { code: 'not_found' },
+    });
+    expect(await api.getEmailSend('marketing', 'previous-campaign', { memberId: 'current-owner' })).toMatchObject({
+      ok: false, error: { code: 'not_found' },
+    });
+    expect(directoryValue(await api.getEmailSend('marketing', 'previous-campaign')).send.subject).toBe('Previous campaign');
     await addOrder('current-order', 'current-owner');
     await addRefundNotice('current-refund', 'current-order', address, 'Current refund');
     await fixture.db.insert(campaignSends).values({ ...send, id: 'current-campaign', memberId: 'current-owner', subject: 'Current campaign' });

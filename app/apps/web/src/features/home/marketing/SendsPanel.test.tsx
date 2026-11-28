@@ -11,7 +11,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { sourceKindLabel } from './EmailSendSummary.js';
-import { SendDetailPage, SendsPanel, validateSendsSearch } from './SendsPanel.js';
+import { SendDetailPage, SendsPanel, validateSendDetailSearch, validateSendsSearch } from './SendsPanel.js';
 
 const baseSend: EmailSendProjection = {
   id: 'send-1',
@@ -74,6 +74,7 @@ const renderSendsPanel = async (initialEntry: string) => {
   const sendDetailRoute = createRoute({
     getParentRoute: () => root,
     path: '/panel/marketing/sends/$kind/$sendId',
+    validateSearch: validateSendDetailSearch,
     component: SendDetailPage,
   });
   const contactRoute = createRoute({
@@ -140,6 +141,20 @@ describe('sends panel scheduler run filter', () => {
         return params.get('runId') === 'run-linked' && params.get('status') === 'failed';
       })).toBe(true);
     });
+  });
+});
+
+describe('person send detail', () => {
+  it.each(['contactId', 'memberId'] as const)('requests the detail with %s', async (personKey) => {
+    const requestedContext: string[] = [];
+    server.use(http.get('/api/marketing/sends/:kind/:id', ({ request }) => {
+      requestedContext.push(new URL(request.url).searchParams.get(personKey) ?? '');
+      return HttpResponse.json({ ok: true, data: { send: baseSend, events: [] } });
+    }));
+    await renderSendsPanel(`/panel/marketing/sends/marketing/send-1?${personKey}=person-1`);
+
+    expect(await screen.findByRole('heading', { name: baseSend.subject })).toBeInTheDocument();
+    expect(requestedContext).toEqual(['person-1']);
   });
 });
 

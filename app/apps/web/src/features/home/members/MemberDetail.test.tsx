@@ -265,12 +265,12 @@ const renderMemberDetail = (value: MemberWithProductIds = member) => {
 describe('MemberDetail', () => {
   it('localizes a redacted auth send in the timeline and leaves look-alike subjects alone', async () => {
     setup();
-    const emailEvent = (id: string, source: string, subject: string) => ({
+    const emailEvent = (id: string, source: string, subject: string, subjectRedacted?: true) => ({
       id,
       tenantId: 't1',
       memberId: member.id,
       type: 'email-sent',
-      payload: { sendId: id, mailKind: 'transactional', subject, source, transport: 'platform' },
+      payload: { sendId: id, mailKind: 'transactional', subject, source, transport: 'platform', subjectRedacted },
       occurredAt: '1998-07-08T10:00:00.000Z',
     });
     server.use(
@@ -280,6 +280,7 @@ describe('MemberDetail', () => {
           events: [
             emailEvent('redacted', 'auth-magic-link', 'auth-magic-link'),
             emailEvent('campaign', 'broadcast', 'auth-magic-link'),
+            emailEvent('erased', 'order-shipped', 'order-shipped', true),
           ],
         },
       })),
@@ -291,6 +292,7 @@ describe('MemberDetail', () => {
       en.members.timelineEmail({ subject: en.marketing.sourceKindLabels.authMagicLink }),
     );
     expect(rows[1]).toHaveTextContent(en.members.timelineEmail({ subject: 'auth-magic-link' }));
+    expect(rows[2]).toHaveTextContent(en.members.timelineEmail({ subject: en.marketing.sourceKindLabels.orderShipped }));
   });
 
   it('shows the complete 360 overview from account through commerce and domain events', async () => {
@@ -488,7 +490,7 @@ describe('MemberDetail', () => {
     expect(within(marketingRow).getByText('July news')).toBeInTheDocument();
     expect(within(transactionalRow).getAllByText(en.marketing.sourceKindLabels.welcomeSignIn).length).toBeGreaterThan(0);
     expect(within(marketingRow).getByRole('link', { name: en.marketing.sendDetails }))
-      .toHaveAttribute('href', '/panel/marketing/sends/marketing/marketing-send');
+      .toHaveAttribute('href', '/panel/marketing/sends/marketing/marketing-send?memberId=member-1');
   });
 });
 

@@ -5,6 +5,7 @@ import type { RefundJobQueue } from '#core/server/index.js';
 
 import { orders } from './app-schema.js';
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { contactForMember } from './email-send-ownership.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -96,6 +97,7 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
     }
     const { now, ...fields } = update;
     return db.transaction(async (tx) => {
+      if (buyerNotice !== undefined) await lockEmailEventErasure(tx, tenantId);
       const [owner] = await tx.select({ orderId: orderStaffRefunds.orderId }).from(orderStaffRefunds)
         .where(and(eq(orderStaffRefunds.tenantId, tenantId), eq(orderStaffRefunds.id, jobId)));
       if (owner === undefined) return null;

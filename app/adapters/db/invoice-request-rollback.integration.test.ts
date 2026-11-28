@@ -3,7 +3,7 @@ import { foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueInde
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { orderSchema, type BillingData, type OrderAttribution, type OrderLine, type OrderShipment, type OrderShipping } from '#core/domain/index.js';
 import { createOrderRepository } from './repositories.js';
-import { coupons, members, productPrices, products, tenants, user } from './schema.js';
+import { coupons, members, orders, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 // Freeze the previous release's column list (identical at defcb65f and 0241773ec) to exercise its actual reads and inserts.
@@ -112,8 +112,12 @@ describe('invoice request rollback', () => {
     const expected = { ...base, id, billing: invoiceRequested ? billing : null };
     await repository.create(tenantId, orderSchema.parse({ ...expected, invoiceRequested }));
     const [row] = await database.db.select().from(previousOrders).where(eq(previousOrders.id, id));
+    const [current] = await database.db.select().from(orders).where(eq(orders.id, id));
+    if (current === undefined) throw new Error('Missing current order');
+    const { invoiceRequested: stored, ...previousColumns } = current;
+    expect(stored).toBe(invoiceRequested);
+    expect(row).toEqual(previousColumns);
     expect(row).toMatchObject(expected);
-    expect(row).not.toHaveProperty('invoiceRequested');
   });
 
   it('preserves an explicit no when a pending test checkout completes', async () => {

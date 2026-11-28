@@ -757,6 +757,7 @@
             "discountCents": 0,
             "fulfilmentStatus": null,
             "id": "order-studio-active-club",
+            "invoiceRequested": null,
             "kind": "recurring",
             "label": null,
             "lines": [
@@ -805,6 +806,7 @@
             "discountCents": 7980,
             "fulfilmentStatus": null,
             "id": "order-studio-active-js",
+            "invoiceRequested": null,
             "kind": "one_time",
             "label": null,
             "lines": [

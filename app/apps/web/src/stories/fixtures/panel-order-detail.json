@@ -23,6 +23,7 @@
           "discountCents": 7980,
           "fulfilmentStatus": null,
           "id": "order-studio-active-js",
+          "invoiceRequested": null,
           "kind": "one_time",
           "label": null,
           "lines": [

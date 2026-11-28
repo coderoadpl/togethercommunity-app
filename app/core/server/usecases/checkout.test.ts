@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   COUPON_CODE_MAX_LENGTH,
-  INVOICE_REQUEST_CONFLICT_MESSAGE,
   err,
   integrationUnavailable,
   ok,
@@ -531,7 +530,7 @@ it('rejects billing data when the invoice choice is explicitly no', async () => 
   const result = await startCheckoutSession(tenant, 'https://alpha.example.com', { productId: product.id, invoiceRequested: false,
     billing: { nip: null, companyName: 'Jane Example', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
   }, { product, price: null }, checkoutDeps());
-  expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: INVOICE_REQUEST_CONFLICT_MESSAGE } });
+  expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: 'billing requires invoiceRequested to be true or omitted' } });
 });
 
 const bundleCheckout = () => {

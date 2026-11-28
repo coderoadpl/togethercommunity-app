@@ -2,10 +2,11 @@ import { err, ok, validation, type AppError, type BillingData, type CheckoutCons
 
 type CheckoutInvoiceInput = {
   invoiceRequested?: boolean | undefined;
-  billing?: BillingData | null | undefined;
+  billing?: unknown;
 };
 
-type CheckoutConsentInput = CheckoutInvoiceInput & {
+type CheckoutConsentInput = Pick<CheckoutInvoiceInput, 'invoiceRequested'> & {
+  billing?: BillingData | undefined;
   termsAccepted?: boolean | undefined;
   marketingConsentDefinitionIds: string[];
 };
@@ -21,7 +22,7 @@ export const resolveCheckoutInvoiceRequest = (input: CheckoutInvoiceInput): Resu
     : ok(readCheckoutInvoiceRequest(input));
 
 export const buildCheckoutConsentCapture = (
-  input: CheckoutConsentInput & { billing?: BillingData | undefined },
+  input: CheckoutConsentInput,
   context: CheckoutConsentContext,
 ): CheckoutConsentCapture => {
   const invoiceRequested = readCheckoutInvoiceRequest(input);

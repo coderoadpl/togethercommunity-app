@@ -1507,6 +1507,7 @@ export interface Messages {
     invoiceRequestedColumn: string;
     invoiceRequestedStates: Record<'yes' | 'no' | 'unknown', string>;
     invoiceRequestedLabelled: (params: { value: string }) => string;
+    invoiceRequestedCaption: (params: { value: string }) => string;
     invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
   };
   coupons: {

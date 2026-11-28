@@ -1776,6 +1776,7 @@ export const en: Messages = {
     invoiceRequestedColumn: 'Invoice requested',
     invoiceRequestedStates: { yes: 'Yes', no: 'No', unknown: 'Unknown' },
     invoiceRequestedLabelled: ({ value }) => format('Invoice requested: {value}', { value }),
+    invoiceRequestedCaption: ({ value }) => format('Requested: {value}', { value }),
     invoiceRequestedHints: {
       yes: 'An invoice request was recorded at checkout or carried forward from an earlier order in this subscription.',
       no: 'Checkout recorded that no invoice was requested, or the value was carried forward from an earlier order in this subscription.',

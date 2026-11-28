@@ -53,12 +53,13 @@ export const OrderInvoiceRequestState = ({ order, variant = 'cell' }: {
 }) => {
   const t = useTranslations();
   const kind = orderInvoiceRequestKind(order);
+  if (variant === 'caption' && kind === 'unknown') return null;
   const value = t.sales.invoiceRequestedStates[kind];
   const Hint = variant === 'caption' ? StudioGridCaptionHint : kind === 'unknown' ? StudioGridMutedHint : StudioGridHint;
   return (
     <Tooltip title={t.sales.invoiceRequestedHints[kind]} describeChild>
       <Hint tabIndex={0} data-testid={`sales-invoice-request-${variant === 'cell' ? 'state' : variant}`}>
-        {variant === 'cell' ? value : t.sales.invoiceRequestedLabelled({ value })}
+        {variant === 'cell' ? value : variant === 'caption' ? t.sales.invoiceRequestedCaption({ value }) : t.sales.invoiceRequestedLabelled({ value })}
       </Hint>
     </Tooltip>
   );

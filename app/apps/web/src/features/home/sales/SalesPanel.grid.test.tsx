@@ -211,8 +211,8 @@ describe('orders grid', () => {
     ]);
     expect(screen.queryAllByTestId('sales-billing-state')).toEqual([]);
     expect(screen.queryAllByTestId('sales-invoice-request-state')).toEqual([]);
-    expect(rows.map((row) => within(row).getByTestId('sales-invoice-request-caption').textContent))
-      .toEqual(['Invoice requested: Yes', 'Invoice requested: Yes', 'Invoice requested: Unknown', 'Invoice requested: No']);
+    expect(rows.map((row) => within(row).queryByTestId('sales-invoice-request-caption')?.textContent ?? null))
+      .toEqual(['Requested: Yes', 'Requested: Yes', null, 'Requested: No']);
     expect(rows.map((row) => within(row).getByTestId('sales-billing-caption').textContent))
       .toEqual([en.sales.billings.company, en.sales.billings.company, en.sales.billings.private, en.sales.billings.none]);
     expect(within(rows[2] ?? document.body).getByTestId('sales-billing-caption')).toHaveAccessibleDescription(en.sales.billingHints.private);

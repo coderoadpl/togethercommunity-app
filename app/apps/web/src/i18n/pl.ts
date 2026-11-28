@@ -1822,6 +1822,7 @@ export const pl: Messages = {
     invoiceRequestedColumn: 'Prośba o fakturę',
     invoiceRequestedStates: { yes: 'Tak', no: 'Nie', unknown: 'Nie wiadomo' },
     invoiceRequestedLabelled: ({ value }) => format('Prośba o fakturę: {value}', { value }),
+    invoiceRequestedCaption: ({ value }) => format('Prośba: {value}', { value }),
     invoiceRequestedHints: {
       yes: 'Prośbę o fakturę zapisano przy zakupie lub przeniesiono z wcześniejszego zamówienia w tej subskrypcji.',
       no: 'Przy zakupie zapisano, że nie poproszono o fakturę, albo przeniesiono tę wartość z wcześniejszego zamówienia w tej subskrypcji.',

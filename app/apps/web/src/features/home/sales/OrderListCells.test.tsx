@@ -188,9 +188,14 @@ it.each([
   const cell = screen.getByTestId('sales-invoice-request-state');
   expect(cell).toHaveTextContent(value);
   expect(cell).toHaveAccessibleDescription(hint);
-  for (const variant of ['caption', 'labelled']) {
-    const label = screen.getByTestId(`sales-invoice-request-${variant}`);
-    expect(label).toHaveTextContent(dictionary.sales.invoiceRequestedLabelled({ value }));
-    expect(label).toHaveAccessibleDescription(hint);
+  const labelled = screen.getByTestId('sales-invoice-request-labelled');
+  expect(labelled).toHaveTextContent(dictionary.sales.invoiceRequestedLabelled({ value }));
+  expect(labelled).toHaveAccessibleDescription(hint);
+  const caption = screen.queryByTestId('sales-invoice-request-caption');
+  if (state === 'unknown') {
+    expect(caption).toBeNull();
+  } else {
+    expect(caption).toHaveTextContent(dictionary.sales.invoiceRequestedCaption({ value }));
+    expect(caption).toHaveAccessibleDescription(hint);
   }
 });

@@ -988,16 +988,19 @@ product size), `sendingMethod` and `markShipped` (boolean, defaults to `false`).
 For locker shipments, `sendingMethod` accepts `parcel_locker`, `pop` or
 `dispatch_order`; for courier shipments, it accepts `pop` or `dispatch_order`.
 Omit it to use the workspace setting for that service (`parcel_locker` for
-lockers and `pop` for couriers unless changed). An incompatible method returns
-`400 validation`; an override on a request that finishes an existing shipment
-or reconciles an unconfirmed attempt returns `409 conflict`. Neither claims
-the shipment. **The default changed:** a request with `{}` now buys the label and leaves the order to pack,
-without e-mailing the buyer. Send `{ "markShipped": true }` for the previous
-one-step behaviour: buy, mark as shipped, and e-mail the buyer for a live
-order. The previous release answers `400 validation` to a body containing
-`markShipped` (even if `false`) or `sendingMethod`. Invalid values or unknown
-fields answer `400 validation` before anything is sent to ShipX. A request
-that finds another request working on the same shipment answers
+lockers and `pop` for couriers unless changed). An incompatible method on a
+request to create a new shipment returns `400 validation`. If a shipment
+already exists or an attempt is unconfirmed, a request with `sendingMethod`
+returns `409 conflict` with `details.state: 'sending_method_locked'` before
+checking whether the method fits the service. Neither response claims the
+shipment. A request with `{}` buys the label and leaves the order to pack,
+without e-mailing the buyer. Send `{ "markShipped": true }` to buy, mark as
+shipped, and e-mail the buyer for a live order in one step. The previous
+release rejects a body containing `sendingMethod` with `400 validation` but
+accepts `{ "markShipped": false }`. It buys the label without `sending_method`,
+so the carrier account default applies and may be courier pickup. Invalid
+values or unknown fields answer `400 validation` before anything is sent to
+ShipX. A request that finds another request working on the same shipment answers
 `409 fulfilment_conflict` and should be retried later. Every such call that
 reaches its handler has its key history `request` row, written before the
 handler runs, including a call the handler refuses: a validation error, a
@@ -1077,11 +1080,11 @@ pnpm --silent run cli --tenant acme shop orders shipx label <order-id> --out lab
 pnpm --silent run cli --tenant acme shop orders shipx discard <order-id>
 ```
 
-`shop orders shipx create` now buys the label without dispatching the order
-or e-mailing the buyer. Use `--mark-shipped` for the previous one-step
-behaviour. The CLI sends `markShipped` as a boolean (`false` without the
-flag); use a matching server release, since the previous release rejects this
-field with `400 validation`.
+`shop orders shipx create` buys the label without dispatching the order
+or e-mailing the buyer. Use `--mark-shipped` to do both in one step. The CLI
+sends `markShipped` as a boolean (`false` without the flag). Use a matching
+server release for `--sending-method`; the previous release accepts
+`markShipped` but rejects `sendingMethod`.
 
 The typed client exposes the twelve calls with the session client's names:
 `listOrders`, `exportOrders`, `ordersPackingList`, `verifyOrder`, `getOrder`,

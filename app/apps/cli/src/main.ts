@@ -1221,7 +1221,7 @@ tenant.command('settings').description('Show tenant settings').action(
   }),
 );
 
-tenant.command('shipx').description('Show the InPost ShipX settings (credentials masked)').action(
+tenant.command('shipx').description('Show the InPost ShipX sender, shared sending methods and masked credentials').action(
   withCtx(async (ctx) => {
     emit(await ctx.api.shipxSettings(), ctx.json, shipxSettingsLines);
   }),
@@ -1229,7 +1229,7 @@ tenant.command('shipx').description('Show the InPost ShipX settings (credentials
 
 tenant
   .command('shipx-set')
-  .description('Update the InPost ShipX sender, sending methods or credentials of one connection (owner)')
+  .description('Update the InPost ShipX sender, sending methods shared by both connections or credentials of one connection (owner)')
   .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
   .option('--courier-sending-method <pop|dispatch_order>', 'how the sender hands over courier shipments')
   .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')
@@ -2043,7 +2043,7 @@ ordersShipx
   .description('Create and pay the InPost label; keep the order to pack by default')
   .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
   .option('--parcel-template <size>', 'InPost parcel size for this shipment: small, medium or large (default: the largest product template)')
-  .option('--sending-method <parcel_locker|pop|dispatch_order>', 'override the workspace sending method for this new shipment')
+  .option('--sending-method <parcel_locker|pop|dispatch_order>', 'sending method for a new shipment: parcel_locker, pop or dispatch_order for lockers; pop or dispatch_order for couriers')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipxCreateOptionsSchema]), async (ctx, [orderId, options]) => {
       emit(

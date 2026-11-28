@@ -846,11 +846,13 @@ optional `parcelTemplate` (`small`, `medium` or `large`) in the body of
 value is refused with `validation` before anything is claimed or sent to ShipX.
 Without it the parcel takes the largest product size. The same request accepts
 an optional `sendingMethod` (CLI `--sending-method`), including on the shop
-management key route. An unsupported method returns `validation` before the
-request claims the shipment. Both overrides apply only to new shipments. A
-retry that finishes payment or reconciles an unconfirmed attempt returns
-`409 conflict` if it includes `sendingMethod`. Omit that field to continue
-the existing shipment. **Discard the attempt and create again** offers
+management key route. Both overrides apply only to new shipments. An
+incompatible method returns `400 validation` on a request to create a new
+shipment. If a shipment already exists or an attempt is unconfirmed, a request
+with `sendingMethod` returns `409 conflict` with
+`details.state: 'sending_method_locked'` first. Neither response claims the
+shipment. Omit that field to continue the existing shipment.
+**Discard the attempt and create again** offers
 both choices for the new shipment. The receiver is the delivery name (split into
 first and last name at the last space), the member e-mail and the delivery phone. For courier shipments the
 street line is split into street and building number; an address without a
@@ -886,11 +888,10 @@ order id (cut to 100 characters).
    transaction) is paid with the selected or the matching available offer
    (`POST /v1/shipments/<id>/buy`), at most once per request;
 4. stores the tracking number and the purchase time, then returns `{ order,
-   shipment }`. **The default changed: creating a label no longer marks the
-   order as shipped.** The order stays `to_pack`, no fulfilment event is
+   shipment }`. By default, the order stays `to_pack`, no fulfilment event is
    written and no buyer e-mail is queued. `markShipped: true` in the API body
    or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
-   restores the one-step flow: the existing **Mark as shipped** use-case runs
+   opts in to the one-step flow: the existing **Mark as shipped** use-case runs
    with `inpost` and the stored tracking number. Its conditional transaction
    writes the fulfilment event and queues the buyer e-mail. In either create
    mode, if another request dispatched the same InPost label meanwhile, the
@@ -1093,6 +1094,8 @@ paid yet.
 | the connection of the order's mode is not saved | `integration_not_configured` (HTTP 412, CLI exit 8) naming the connection |
 | order not to pack, or already shipped | `validation` or `fulfilment_conflict` |
 | delivery option not InPost, phone not a Polish number, building number missing | `validation` |
+| sending method incompatible with the service for a new shipment | `validation` (HTTP 400); nothing claimed |
+| `sendingMethod` supplied for an existing shipment or unconfirmed attempt | `conflict` (HTTP 409, CLI exit 6) with `details.state: 'sending_method_locked'` and `attempt: 'shipment'` or `'unconfirmed'`; nothing claimed |
 | another request holds the order's claim, or took it over during the request | `fulfilment_conflict` (HTTP 409, CLI exit 27) |
 | another request marked the order as shipped with a different carrier or tracking number while the shipment was bought | `fulfilment_conflict` with `details.state: 'manual_shipped'`, `trackingNumber` and `shipxShipmentId` |
 | the order left the packing list while the shipment was bought | `conflict` with `trackingNumber` and `shipxShipmentId`; cancel the label in Manager Paczek |
@@ -2422,10 +2425,12 @@ These parts of the shop are not built yet and are handled as described:
 
 - Returns (RMA): there is no return flow. Staff refund the buyer in Stripe and
   put the goods back with a stock adjustment whose reason is `returned`.
-- Carrier labels: only InPost is integrated, without dispatch orders (courier
-  pickup orders), webhooks, return labels or multi-parcel shipments; see
-  [InPost ShipX](#inpost-shipx). Other carriers stay manual: staff buy the label
-  with the carrier and type the tracking number when they mark the order as
-  shipped.
+- Carrier labels: only InPost is integrated, without webhooks, return labels
+  or multi-parcel shipments. Together sends `dispatch_order` as the sending
+  method only when it is saved for the service or chosen for a new shipment.
+  It does not call a separate dispatch-order API; whether the sending method
+  alone books courier pickup is not yet verified. See [InPost ShipX](#inpost-shipx).
+  Other carriers stay manual: staff buy the label with the carrier and type
+  the tracking number when they mark the order as shipped.
 - Parcel-locker map origins: the `connect-src` decision stays as described in
   [Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map).

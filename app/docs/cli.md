@@ -138,9 +138,9 @@ changes before the correction is saved, it exits with code 38
 ## InPost labels and dispatch
 
 `order shipx create <orderId>` creates and pays for the label, stores the
-tracking number and leaves the order **to pack**. This default changed: label
-creation no longer marks an order as shipped or e-mails the buyer.
-`order shipx create <orderId> --mark-shipped` restores the one-step flow.
+tracking number and leaves the order **to pack** without e-mailing the buyer.
+`order shipx create <orderId> --mark-shipped` buys the label and marks the
+order as shipped in one step.
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 
@@ -148,13 +148,17 @@ Every new shipment explicitly sends `custom_attributes.sending_method` to
 ShipX; it never uses the carrier account default. Workspace defaults apply to
 both the sandbox and production connections:
 
-- `--locker-sending-method <parcel_locker|pop|dispatch_order>` defaults to
-  `parcel_locker` (locker drop-off).
-- `--courier-sending-method <pop|dispatch_order>` defaults to `pop` (InPost
-  point drop-off). Courier pickup (`dispatch_order`) has to be selected.
+- `--locker-sending-method <parcel_locker|pop|dispatch_order>` sets the
+  method for locker shipments.
+- `--courier-sending-method <pop|dispatch_order>` sets the method for
+  courier shipments.
 
-Both flags need no `--slot`. Use them with `tenant shipx-set` or
-`shop integrations shipx configure` (scope `shop:integrations:write`).
+Omitting either flag leaves that stored setting unchanged. A workspace that
+has never set these methods uses `parcel_locker` (locker drop-off) for lockers
+and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
+has to be selected. Neither flag needs `--slot`. Use them with
+`tenant shipx-set` or `shop integrations shipx configure` (scope
+`shop:integrations:write`).
 For a single new shipment, pass `--sending-method` to either create
 command. The allowed values depend on the order's service, as above. A retry
 that finishes or reconciles an existing attempt rejects `--sending-method`

@@ -29,7 +29,7 @@ import {
   shipxOrderInputSchema,
   shipxPurchaseFailure,
   shipxReference,
-  shipxSendingMethodFor,
+  shipxSendingMethodsFor,
   shipxServiceFor,
   shipxShipmentBought,
   shipxStateError,
@@ -333,7 +333,7 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
     deps.shipxSettings.findSettings(tenantId),
   ]);
   const sendingMethod = service !== null && stored?.shipxShipmentId == null && stored?.createAttemptedAt == null
-    ? shipxSendingMethodFor(service, workspace)
+    ? shipxSendingMethodsFor(service, workspace).defaultMethod
     : null;
   const reason = service === null
     ? 'not_inpost'

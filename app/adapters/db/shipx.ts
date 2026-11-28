@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { DEFAULT_SHIPX_LOCKER_SENDING_METHOD, SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxLockerSendingMethodSchema, shipxCourierSendingMethodSchema, shipxShipmentSchema } from '#core/domain/index.js';
+import { DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxLockerSendingMethodSchema, shipxCourierSendingMethodSchema, shipxShipmentSchema } from '#core/domain/index.js';
 import type {
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
@@ -253,7 +253,7 @@ export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository =
     return {
       sender: sender.success ? sender.data : null,
       lockerSendingMethod: row === undefined ? DEFAULT_SHIPX_LOCKER_SENDING_METHOD : shipxLockerSendingMethodSchema.parse(row.lockerSendingMethod),
-      courierSendingMethod: shipxCourierSendingMethodSchema.nullable().parse(row?.courierSendingMethod ?? null),
+      courierSendingMethod: row === undefined ? DEFAULT_SHIPX_COURIER_SENDING_METHOD : shipxCourierSendingMethodSchema.parse(row.courierSendingMethod),
     };
   },
   saveSettings: async (tenantId, patch) => {

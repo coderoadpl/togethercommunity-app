@@ -1,4 +1,4 @@
-import { DEFAULT_SHIPX_LOCKER_SENDING_METHOD, ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxWorkspaceSettings, type ShipxShipmentRequest } from '#core/domain/index.js';
+import { DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxWorkspaceSettings, type ShipxShipmentRequest } from '#core/domain/index.js';
 
 import type {
   ShipxClient,
@@ -181,7 +181,7 @@ export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxS
       return {
         sender: row?.sender ?? null,
         lockerSendingMethod: row?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
-        courierSendingMethod: row?.courierSendingMethod ?? null,
+        courierSendingMethod: row?.courierSendingMethod ?? DEFAULT_SHIPX_COURIER_SENDING_METHOD,
       };
     },
     saveSettings: async (tenantId, patch) => {

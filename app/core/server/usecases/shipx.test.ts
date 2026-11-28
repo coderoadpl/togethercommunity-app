@@ -118,7 +118,7 @@ const harness = (options: {
   secrets?: Partial<Record<TenantSecretKey, string>>;
   sender?: ShipxSender | null;
   lockerSendingMethod?: ShipxLockerSendingMethod;
-  courierSendingMethod?: ShipxCourierSendingMethod | null;
+  courierSendingMethod?: ShipxCourierSendingMethod;
   legacyEnvironment?: ShipxEnvironment;
   ship?: OrderFulfilmentRepository['ship'];
 } = {}) => {
@@ -682,8 +682,9 @@ describe('create InPost shipment', () => {
 
   const courierOrder = { ...baseOrder, shipping: { ...lockerShipping, rateId: 'courier', pickupPoint: null } };
 
-  it.each([null, 'dispatch_order', 'pop'] as const)('builds a courier shipment with the address and %s sending method', async (sendingMethod) => {
-    const h = harness({ order: courierOrder, lockerSendingMethod: 'pop', ...(sendingMethod === null ? {} : { courierSendingMethod: sendingMethod }) });
+  it.each([{}, { courierSendingMethod: 'dispatch_order' }, { courierSendingMethod: 'pop' }] as const)('builds a courier shipment with the address and settings %o', async (settings) => {
+    const h = harness({ order: courierOrder, lockerSendingMethod: 'pop', ...settings });
+    const sendingMethod = 'courierSendingMethod' in settings ? settings.courierSendingMethod : 'pop';
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: true, value: { available: true, sendingMethod },
     });
@@ -1331,7 +1332,7 @@ describe('ShipX settings', () => {
       value: {
         sender,
         lockerSendingMethod: 'parcel_locker',
-        courierSendingMethod: null,
+        courierSendingMethod: 'pop',
         production: {
           organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' },
           token: { maskedPreview: '••••9876', updatedAt: '2026-11-08T10:00:00.000Z' },
@@ -1356,20 +1357,21 @@ describe('ShipX settings', () => {
     expect(h.settings.legacyReads).toEqual([]);
   });
 
-  it('sets and clears the courier method without replacing the locker method or other settings', async () => {
+  it('changes the courier method without replacing the locker method or other settings', async () => {
     const h = settingsHarness();
     const reader = ctx(['tenant:secret:read']);
-    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null } });
+    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' } });
     await configureShipx(owner, { sender, sandbox: { organizationId: '5678', token: 'sandbox-token' } }, h.deps);
     expect(await configureShipx(owner, { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({
       ok: true, value: { sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { configured: true } },
     });
     expect(await configureShipx(owner, { courierSendingMethod: 'parcel_locker' }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await configureShipx(owner, { courierSendingMethod: null }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' } });
-    expect(await configureShipx(owner, { courierSendingMethod: null }, h.deps)).toMatchObject({
-      ok: true, value: { sender, lockerSendingMethod: 'pop', courierSendingMethod: null, sandbox: { configured: true } },
+    expect(await configureShipx(owner, { courierSendingMethod: 'pop' }, h.deps)).toMatchObject({
+      ok: true, value: { sender, lockerSendingMethod: 'pop', courierSendingMethod: 'pop', sandbox: { configured: true } },
     });
-    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'pop', courierSendingMethod: null } });
+    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'pop', courierSendingMethod: 'pop' } });
   });
 
   it('counts a slot as configured with its organization id and token, without a sender', async () => {
@@ -1391,7 +1393,7 @@ describe('ShipX settings', () => {
       value: {
         sender: null,
         lockerSendingMethod: 'parcel_locker',
-        courierSendingMethod: null,
+        courierSendingMethod: 'pop',
         [environment]: {
           organizationId: { maskedPreview: '••••4321', updatedAt: '2026-11-01T00:00:00.000Z' },
           token: { maskedPreview: '••••oken', updatedAt: '2026-11-01T00:00:00.000Z' },
@@ -1413,7 +1415,7 @@ describe('ShipX settings', () => {
     });
     const unnamed = settingsHarness({ secrets: [previewed('shipx.organizationId', '••••4321'), previewed('shipx.token', '••••oken')] });
     expect(await getShipxSettings(ctx(['tenant:secret:read']), unnamed.deps)).toEqual({
-      ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null, sandbox: unset, production: unset },
+      ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unset, production: unset },
     });
   });
 

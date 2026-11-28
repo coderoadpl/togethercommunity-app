@@ -86,7 +86,7 @@ describe('ShipX HTTP client', () => {
     expect(requestOf(fetchImpl).body).toMatchObject({ sender: { phone: '050000000' } });
   });
 
-  it.each([null, 'dispatch_order', 'pop'] as const)('sends courier parcels with %s, dimensions, weight and receiver address', async (sendingMethod) => {
+  it.each(['dispatch_order', 'pop'] as const)('sends courier parcels with %s, dimensions, weight and receiver address', async (sendingMethod) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => json(fixture('create-locker-response.json'), 201));
     await createShipxHttpClient({ fetchImpl }).createShipment({ ...credentials, environment: 'production' }, {
       ...lockerRequest,
@@ -103,8 +103,7 @@ describe('ShipX HTTP client', () => {
       parcels: [{ dimensions: { length: '640', width: '380', height: '410', unit: 'mm' }, weight: { amount: '5', unit: 'kg' }, is_non_standard: false }],
       receiver: { address: { street: 'Cybernetyki', building_number: '10', city: 'Warszawa', post_code: '02-677', country_code: 'PL' } },
     });
-    if (sendingMethod === null) expect(sent.body).not.toHaveProperty('custom_attributes');
-    else expect(sent.body).toHaveProperty('custom_attributes', { sending_method: sendingMethod });
+    expect(sent.body).toHaveProperty('custom_attributes', { sending_method: sendingMethod });
   });
 
   it('omits the sender so InPost uses the organization data when the workspace saved no sender', async () => {

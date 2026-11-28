@@ -512,14 +512,14 @@ describe('ShipX settings repository and parcel template', () => {
   it('stores both methods and the sender per workspace without writing the stored environment', async () => {
     const repository = createShipxSettingsRepository(database.db);
     await database.db.update(tenants).set({ shipxEnvironment: 'production', shipxSender: null }).where(eq(tenants.id, 'workspace'));
-    const defaults = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null };
+    const defaults = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' };
     expect(await repository.findSettings('workspace')).toEqual(defaults);
     await repository.saveSettings('workspace', { sender });
     await repository.saveSettings('workspace', { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
     expect(await repository.findSettings('workspace')).toEqual({ sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
     expect(await repository.findSettings('other')).toEqual(defaults);
     expect(await repository.findSettings('missing')).toEqual(defaults);
-    await repository.saveSettings('workspace', { sender: null, courierSendingMethod: null });
+    await repository.saveSettings('workspace', { sender: null, courierSendingMethod: 'pop' });
     expect(await repository.findSettings('workspace')).toEqual({ ...defaults, lockerSendingMethod: 'pop' });
     expect(await repository.legacyEnvironment('workspace')).toBe('production');
     expect(await repository.legacyEnvironment('other')).toBe('sandbox');

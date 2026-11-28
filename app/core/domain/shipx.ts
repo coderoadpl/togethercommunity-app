@@ -48,8 +48,8 @@ const shipxServiceSchema = z.enum(SHIPX_SERVICES);
 
 export type ShipxService = z.infer<typeof shipxServiceSchema>;
 
-export const SHIPX_LOCKER_SENDING_METHODS = ['parcel_locker', 'dispatch_order', 'pop'] as const;
-export const SHIPX_COURIER_SENDING_METHODS = ['dispatch_order', 'pop'] as const;
+export const SHIPX_LOCKER_SENDING_METHODS = ['parcel_locker', 'pop', 'dispatch_order'] as const;
+export const SHIPX_COURIER_SENDING_METHODS = ['pop', 'dispatch_order'] as const;
 
 export const shipxLockerSendingMethodSchema = z.enum(SHIPX_LOCKER_SENDING_METHODS);
 export const shipxCourierSendingMethodSchema = z.enum(SHIPX_COURIER_SENDING_METHODS);
@@ -57,13 +57,22 @@ export const shipxCourierSendingMethodSchema = z.enum(SHIPX_COURIER_SENDING_METH
 export type ShipxLockerSendingMethod = z.infer<typeof shipxLockerSendingMethodSchema>;
 export type ShipxCourierSendingMethod = z.infer<typeof shipxCourierSendingMethodSchema>;
 
+export type ShipxSendingMethod = ShipxLockerSendingMethod;
+
 export const DEFAULT_SHIPX_LOCKER_SENDING_METHOD: ShipxLockerSendingMethod = 'parcel_locker';
 
-export const shipxSendingMethodFor = (
+export const DEFAULT_SHIPX_COURIER_SENDING_METHOD: ShipxCourierSendingMethod = 'pop';
+
+export const shipxAllowedSendingMethods = (service: ShipxService): readonly ShipxSendingMethod[] =>
+  service === 'inpost_locker_standard' ? SHIPX_LOCKER_SENDING_METHODS : SHIPX_COURIER_SENDING_METHODS;
+
+export const shipxSendingMethodsFor = (
   service: ShipxService,
   settings: Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>,
-): ShipxLockerSendingMethod | null =>
-  service === 'inpost_locker_standard' ? settings.lockerSendingMethod : settings.courierSendingMethod;
+) => ({
+  allowedMethods: shipxAllowedSendingMethods(service),
+  defaultMethod: service === 'inpost_locker_standard' ? settings.lockerSendingMethod : settings.courierSendingMethod,
+});
 
 export const shipxServiceFor = (shipping: Pick<OrderShipping, 'carrier' | 'pickupPoint'>): ShipxService | null => {
   if (shipping.carrier !== 'inpost') return null;
@@ -119,7 +128,7 @@ const shipxSlotInputSchema = z.object({
 export const configureShipxInputSchema = z.object({
   sender: shipxSenderSchema.nullable().optional(),
   lockerSendingMethod: shipxLockerSendingMethodSchema.optional(),
-  courierSendingMethod: shipxCourierSendingMethodSchema.nullable().optional(),
+  courierSendingMethod: shipxCourierSendingMethodSchema.optional(),
   sandbox: shipxSlotInputSchema.optional(),
   production: shipxSlotInputSchema.optional(),
 }).strict();
@@ -139,7 +148,7 @@ export type ShipxSlotView = z.infer<typeof shipxSlotViewSchema>;
 const shipxWorkspaceSettingsSchema = z.object({
   sender: shipxSenderSchema.nullable(),
   lockerSendingMethod: shipxLockerSendingMethodSchema,
-  courierSendingMethod: shipxCourierSendingMethodSchema.nullable(),
+  courierSendingMethod: shipxCourierSendingMethodSchema,
 });
 
 export type ShipxWorkspaceSettings = z.infer<typeof shipxWorkspaceSettingsSchema>;
@@ -286,7 +295,7 @@ interface ShipxReceiver {
 export interface ShipxShipmentRequest {
   reference: string;
   service: ShipxService;
-  sendingMethod: ShipxLockerSendingMethod | null;
+  sendingMethod: ShipxSendingMethod;
   parcelTemplate: ParcelTemplate;
   targetPoint: string | null;
   receiver: ShipxReceiver;
@@ -413,7 +422,7 @@ export const buildShipxShipmentRequest = (input: {
   return ok({
     reference: shipxReference(input.orderId),
     service,
-    sendingMethod: shipxSendingMethodFor(service, input),
+    sendingMethod: shipxSendingMethodsFor(service, input).defaultMethod,
     parcelTemplate: input.parcelTemplate,
     targetPoint,
     receiver: { ...name, email: input.memberEmail, phone, address },

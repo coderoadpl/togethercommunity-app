@@ -575,7 +575,7 @@ export const emailSendsQuery = (api: ApiClient, input: EmailSendsQueryInput) => 
 });
 export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) => defineQuery({
   queryKey: marketingScopes.send(kind, id, context),
-  ...(context === undefined ? {} : { gcTime: 0, staleTime: 0 }),
+  ...(context === undefined ? {} : { gcTime: 0, staleTime: 0, refetchOnWindowFocus: false }),
   call: ({ signal }) => api.getEmailSend(kind, id, context, signal),
 });
 export const memberEmailSendsQuery = (api: ApiClient, memberId: string) => defineQuery({

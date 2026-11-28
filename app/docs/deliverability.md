@@ -223,15 +223,18 @@ name or message type instead of the rendered subject. These entries are marked
 Studio member history is scoped to the member's current address and confirmed
 member ownership. Campaign sends use the stored member ID and buyer notices use
 the order's buyer. Sends without confirmed ownership show the campaign name or
-message type and have no send-detail link.
+message type and have no send-detail link. A send-detail request from the contact
+card or member history rechecks the current ownership rules for that person.
 
 The workspace delivery log and CSV export are delivery records by address.
-Without `contactId`, the log lists every matching send to the filtered address
-with its rendered subject and a send-detail link. The CSV export preserves those
-subjects except for redacted auth sends, whose CSV subject is empty. Erased
-buyers' sends use a campaign name or neutral message label and are found under
-the retained delivery-log address. Campaign sends to the address held at
-erasure are listed under the tombstone address.
+For a send owned by an erased member, linked to an erased contact, or addressed
+to an erasure placeholder, every send list and detail shows a campaign name or
+neutral message label instead of the rendered subject. Detail events omit
+personal fields such as headers and recipient addresses while retaining event
+types, timestamps and provider IDs. The log uses the retained delivery address,
+which can be the tombstone address. The workspace log by address keeps other
+rendered subjects and provides send-detail links. The CSV leaves redacted auth
+subjects empty.
 
 The synthetic end-to-end regression is
 `scripts/marketing-contacts.e2e.test.ts`; it runs the real HTTP app, typed client,

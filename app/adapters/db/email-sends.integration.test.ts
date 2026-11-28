@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
@@ -57,8 +57,8 @@ const list = async (query: unknown, tenant = tenantId) => directoryValue(await l
   deliveryCtx(tenant), query, { sends: createEmailSendRepository(fixture.db) },
 ));
 
-const detail = (kind: 'marketing' | 'transactional', id: string, contactId?: string) => getEmailSend(
-  deliveryCtx(), { kind, id, ...(contactId === undefined ? {} : { context: { contactId } }) }, {
+const detail = (kind: 'marketing' | 'transactional', id: string, contactId?: string, tenant = tenantId) => getEmailSend(
+  deliveryCtx(tenant), { kind, id, ...(contactId === undefined ? {} : { context: { contactId } }) }, {
     sends: createEmailSendRepository(fixture.db), events: createEmailEventRepository(fixture.db),
   },
 );
@@ -180,5 +180,73 @@ describe('contact send history', () => {
     const global = await list({ recipient: address });
     expect(global.sends).toHaveLength(5);
     expect(global.sends.at(-1)).toMatchObject({ id: 'automatic-send', subject: 'Automatic update', failureMessage: 'Recipient-specific diagnostic' });
+  });
+});
+
+describe('delivery redaction across workspaces', () => {
+  it('keeps another workspace’s sends and refund subjects independent of erasure', async () => {
+    const otherTenant = 'delivery-b';
+    const memberId = 'isolated-buyer';
+    const address = 'isolated-buyer@example.test';
+    const otherAddress = 'isolated-other-buyer@example.test';
+    await addMember(memberId, address);
+    await fixture.db.insert(members).values({ id: memberId, userId: memberId, tenantId: otherTenant, email: otherAddress, createdAt: DELIVERY_NOW });
+
+    const orderRows = [{ tenantId, id: 'isolated-order' }, { tenantId: otherTenant, id: 'other-isolated-order' }];
+    await fixture.db.insert(products).values(orderRows.map<typeof products.$inferInsert>((order) => ({
+      id: `product-${order.id}`, tenantId: order.tenantId, type: 'physical', title: 'Printed item', description: '', slug: order.id,
+      priceCents: 1000, currency: 'PLN', published: true, createdAt: DELIVERY_NOW,
+    })));
+    await fixture.db.insert(orders).values(orderRows.map<typeof orders.$inferInsert>((order) => ({
+      ...order, memberId, productId: `product-${order.id}`, kind: 'one_time', status: 'paid',
+      amountCents: 1000, currency: 'PLN', provider: 'simulated', createdAt: DELIVERY_NOW,
+    })));
+    await fixture.db.insert(orderStaffRefunds).values([
+      { id: 'isolated-refundable', tenantId, orderId: 'isolated-order', status: 'succeeded' as const },
+      { id: 'isolated-refund', tenantId, orderId: 'isolated-order', status: 'pending' as const },
+      { id: 'other-isolated-refund', tenantId: otherTenant, orderId: 'other-isolated-order', status: 'succeeded' as const },
+    ].map<typeof orderStaffRefunds.$inferInsert>((refund) => ({
+      ...refund, amountCents: 1000, currency: 'PLN', paymentIntentId: `intent-${refund.id}`,
+      kind: 'remainder', requestKey: `request-${refund.id}`, idempotencyKey: `once-${refund.id}`,
+      requestedByUserId: 'staff', requestedByEmail: 'staff@example.test', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+    })));
+
+    const refundSends = [
+      { id: 'order-refund-issued:isolated-refundable', tenantId, to: address, subject: 'Buyer refund' },
+      { id: 'order-refund-issued:isolated-refund', tenantId: otherTenant, to: otherAddress, subject: 'Separate notice' },
+      { id: 'order-refund-issued:other-isolated-refund', tenantId: otherTenant, to: otherAddress, subject: 'Other buyer refund' },
+    ];
+    await fixture.db.insert(emailOutbox).values(refundSends.map<typeof emailOutbox.$inferInsert>(({ subject, ...send }) => ({
+      ...send, kind: 'm2m-transactional', sourceApp: 'staff-refunds', payload: { kind: 'm2m-transactional', subject, text: 'Refund' },
+      status: 'sent', nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+    })));
+    await fixture.db.insert(campaignSends).values({
+      id: 'other-isolated-campaign', tenantId: otherTenant, memberId, email: otherAddress,
+      source: 'api', subject: 'Other campaign', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+    });
+
+    const tombstone = memberTombstone(memberId);
+    expect(await createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize(tenantId, {
+      memberId, deletedAt: DELIVERY_NOW, tombstoneEmail: tombstone.email,
+      severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).not.toBeNull();
+
+    const ownId = 'order-refund-issued:isolated-refundable';
+    const [ownSend] = await fixture.db.select({ payload: emailOutbox.payload }).from(emailOutbox)
+      .where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, ownId)));
+    expect(ownSend?.payload).toMatchObject({ subject: 'm2m-transactional' });
+    expect(directoryValue(await detail('transactional', ownId)).send).toMatchObject({ subjectRedacted: true });
+
+    for (const { id, subject } of refundSends.filter((send) => send.tenantId === otherTenant)) {
+      const [stored] = await fixture.db.select({ payload: emailOutbox.payload }).from(emailOutbox)
+        .where(and(eq(emailOutbox.tenantId, otherTenant), eq(emailOutbox.id, id)));
+      expect(stored?.payload).toMatchObject({ subject });
+      const send = directoryValue(await detail('transactional', id, undefined, otherTenant)).send;
+      expect(send.subject).toBe(subject);
+      expect(send).not.toHaveProperty('subjectRedacted');
+    }
+    expect((await list({ recipient: otherAddress }, otherTenant)).sends.map(({ subject, subjectRedacted }) => [subject, subjectRedacted])).toEqual([
+      ['Other buyer refund', undefined], ['Separate notice', undefined], ['Other campaign', undefined],
+    ]);
   });
 });

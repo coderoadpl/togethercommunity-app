@@ -58,7 +58,7 @@ export const ContactSendsSection = ({ contactId, email, memberId }: { contactId:
       >
         <Box sx={{ flex: '1 1 12rem', minWidth: 0 }}>
           {send.subjectRedacted
-            ? <Typography>{send.campaignName || sourceKindLabel(send.sourceKind, t)}</Typography>
+            ? <Typography>{sendSubjectLabel(send, t)}</Typography>
             : <Link to="/panel/marketing/sends/$kind/$sendId" params={{ kind: send.kind, sendId: send.id }} search={{ contactId }}>{sendSubjectLabel(send, t)}</Link>}
         </Box>
         {send.deliveryStatus === null

@@ -1,0 +1,155 @@
+import { and, eq, inArray } from 'drizzle-orm';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+
+import { DELETED_MEMBER_DISPLAY, memberTombstone, renderEmailOutboxPayload, type EmailOutboxPayload } from '#core/domain/index.js';
+import { exportEmailSends, getEmailSend, listMemberTimeline, sendMarketingMessages } from '#core/server/index.js';
+
+import { createEmailEventRepository } from './email-events.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
+import { createEmailSendRepository } from './email-sends.js';
+import { directoryValue } from './marketing-contact-test-fixture.js';
+import { createDeliveryFixture, deliveryCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createMemberEventRepository } from './member-events.js';
+import { createCourseLessonRepository, createCourseRepository, createMemberErasureRepository, createMemberRepository } from './repositories.js';
+import { campaignSends, emailEvents, emailOutbox, marketingContacts, memberEvents, members, user } from './schema.js';
+
+const tenantId = 'delivery-a';
+const at = DELIVERY_NOW;
+const deletedAt = '2026-09-09T11:00:00.000Z';
+const receipt = { kind: 'm2m-transactional', subject: 'Private receipt subject', text: 'Receipt contents' } as const;
+let fixture: Awaited<ReturnType<typeof createDeliveryFixture>>;
+
+beforeAll(async () => { fixture = await createDeliveryFixture(); }, 60000);
+afterAll(async () => { await fixture?.close(); });
+
+const addMember = async (id: string, email: string) => {
+  await fixture.db.insert(user).values({ id, email: `${id}@auth.example.test`, name: 'Member' });
+  await fixture.db.insert(members).values({ id, userId: id, tenantId, email, createdAt: at });
+};
+const erase = async (memberId: string) => {
+  const tombstone = memberTombstone(memberId);
+  expect(await createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize(tenantId, {
+    memberId, deletedAt, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+  })).not.toBeNull();
+};
+const enqueue = async (id: string, to: string, owner: string | null, payload: EmailOutboxPayload = receipt, scope = tenantId) => {
+  expect((await createEmailOutboxRepository(fixture.db).enqueue({ id, to, tenantId: scope, payload, now: at,
+    owner: owner === null ? 'by-address' : { memberId: owner, contactId: null },
+  })).ok).toBe(true);
+};
+const markSent = async (id: string) => {
+  expect(await createEmailOutboxRepository(fixture.db).markSent({ id, sentAt: deletedAt, sesMessageId: `ses-${id}`, transport: 'platform', runId: 'run' })).toMatchObject({ ok: true });
+};
+const sends = () => createEmailSendRepository(fixture.db, fixture.deps.hmac);
+const timeline = async (memberId: string) => directoryValue(await listMemberTimeline(deliveryCtx(), { memberId }, {
+  members: createMemberRepository(fixture.db), memberEvents: createMemberEventRepository(fixture.db),
+  products: { findByIds: async () => [] }, courses: createCourseRepository(fixture.db), lessons: createCourseLessonRepository(fixture.db),
+}));
+
+it('attributes an accepted buyer notice to its recorded owner after the recipient address changes hands', async () => {
+  const email = 'buyer-before@example.test';
+  const newEmail = 'buyer-after@example.test';
+  const id = 'order-refund-issued:address-reassigned';
+  await addMember('buyer-first', email);
+  await enqueue(id, email, 'buyer-first');
+  await fixture.db.update(members).set({ email: newEmail }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'buyer-first')));
+  await addMember('buyer-next', email);
+  await markSent(id);
+  expect(await timeline('buyer-first')).toMatchObject([{ type: 'email-sent', payload: { sendId: id, subject: receipt.subject } }]);
+  expect(await timeline('buyer-next')).toEqual([]);
+  expect(await sends().listForMember(tenantId, { memberId: 'buyer-first', email: newEmail })).toMatchObject([{ id, subject: receipt.subject }]);
+  expect(await sends().listForMember(tenantId, { memberId: 'buyer-next', email })).toEqual([]);
+  expect(await sends().findById(tenantId, 'transactional', id, { memberId: 'buyer-next' })).toBeNull();
+  await erase('buyer-first');
+  expect(await timeline('buyer-first')).toMatchObject([{ type: 'email-sent', payload: { subject: receipt.kind, subjectRedacted: true } }]);
+  expect(await sends().findById(tenantId, 'transactional', id, { memberId: 'buyer-first' })).toMatchObject({ subjectRedacted: true });
+});
+
+it('redacts list, detail, CSV and a contact-only send without marking a different tenant', async () => {
+  const email = 'erase-owned@example.test';
+  const id = 'owned-erasure';
+  await fixture.db.insert(marketingContacts).values({ id: 'owned-contact', tenantId, email, emailHmac: fixture.deps.hmac.compute(tenantId, email), createdAt: at, updatedAt: at });
+  await enqueue(id, email, null);
+  await addMember('erase-owned', email);
+  await fixture.db.insert(members).values({ id: 'erase-owned', userId: 'erase-owned', tenantId: 'delivery-b', email, createdAt: at });
+  await enqueue('owned-other-tenant', email, 'erase-owned', receipt, 'delivery-b');
+  await fixture.db.update(emailOutbox).set({ lastError: 'Private diagnostic' }).where(eq(emailOutbox.id, id));
+  await fixture.db.insert(emailEvents).values({ id: 'private-bounce', tenantId, refId: id, mailKind: 'transactional', type: 'failed', meta: { error: 'Private diagnostic' }, occurredAt: at, createdAt: at });
+  await erase('erase-owned');
+  expect(await fixture.db.select({ redactedAt: emailOutbox.redactedAt }).from(emailOutbox).where(eq(emailOutbox.id, 'owned-other-tenant'))).toEqual([{ redactedAt: null }]);
+  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ id, subject: receipt.kind, subjectRedacted: true, failureMessage: null }]);
+  expect(await sends().findById(tenantId, 'transactional', id, { contactId: 'owned-contact' })).toMatchObject({ subjectRedacted: true });
+  const detail = directoryValue(await getEmailSend(deliveryCtx(), { kind: 'transactional', id }, { sends: sends(), events: createEmailEventRepository(fixture.db) }));
+  expect(detail.send).toMatchObject({ subjectRedacted: true });
+  expect(JSON.stringify(detail)).not.toContain('Private diagnostic');
+  const csv = directoryValue(await exportEmailSends(deliveryCtx(), { format: 'csv', recipient: email }, { sends: sends() }));
+  expect(csv.content).toContain(receipt.kind);
+  expect(csv.content).not.toContain(receipt.subject);
+});
+
+it('keeps the existing queued payload scrub and preserves other fields and unsent subjects', async () => {
+  const email = 'erase-queued@example.test';
+  const owner = 'erase-queued';
+  await addMember(owner, email);
+  const address = { name: 'Recipient', line1: 'First line', line2: 'Second line', postalCode: '12345', city: 'Example', country: 'PL' };
+  const delivery = { method: 'ship', pickupPoint: null, address };
+  const purchase = {
+    kind: 'welcome-sign-in', language: 'en', tenantName: 'Example', actionUrl: 'https://example.test/action', productType: 'physical',
+    purchase: { orderNumber: 'queued-order', verificationUrl: 'https://example.test/order', qrImageUrl: 'https://example.test/qr', lines: ['Printed item'], delivery,
+      personalizations: [{ name: 'Dedication', text: 'Private text', condition: null }],
+    },
+  } as const;
+  const queued: EmailOutboxPayload = { ...purchase, purchase: { ...purchase.purchase, lines: [...purchase.purchase.lines], personalizations: [...purchase.purchase.personalizations] } };
+  const shipment = { kind: 'order-shipped', language: 'en', tenantName: 'Example', shipment: { orderNumber: 'queued-order', items: ['Printed item'], delivery, carrier: 'other', trackingNumber: 'tracking', trackingUrl: null } } as const;
+  const sending: EmailOutboxPayload = { ...shipment, shipment: { ...shipment.shipment, items: [...shipment.shipment.items] } };
+  await enqueue('scrub-queued', email, owner, queued);
+  await enqueue('scrub-sending', email, owner, sending);
+  await enqueue('scrub-failed', email, owner);
+  await fixture.db.update(emailOutbox).set({ status: 'sending', attempts: 1 }).where(eq(emailOutbox.id, 'scrub-sending'));
+  await fixture.db.update(emailOutbox).set({ status: 'failed', attempts: 2 }).where(eq(emailOutbox.id, 'scrub-failed'));
+  await erase(owner);
+  const rows = await fixture.db.select().from(emailOutbox).where(inArray(emailOutbox.id, ['scrub-queued', 'scrub-sending', 'scrub-failed']));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const scrubbedDelivery = { ...delivery, address: { ...address, name: DELETED_MEMBER_DISPLAY, line1: DELETED_MEMBER_DISPLAY, line2: null } };
+  expect(byId.get('scrub-queued')).toMatchObject({ status: 'queued', attempts: 0, to: email, redactedAt: expect.any(String) });
+  expect(byId.get('scrub-queued')?.payload).toEqual({ ...queued, purchase: { ...purchase.purchase, delivery: scrubbedDelivery, personalizations: [{ ...purchase.purchase.personalizations[0], text: DELETED_MEMBER_DISPLAY }] } });
+  expect(byId.get('scrub-sending')).toMatchObject({ status: 'sending', attempts: 1, to: email, redactedAt: expect.any(String) });
+  expect(byId.get('scrub-sending')?.payload).toEqual({ ...sending, shipment: { ...shipment.shipment, delivery: scrubbedDelivery } });
+  expect(byId.get('scrub-failed')).toMatchObject({ status: 'failed', attempts: 2, to: email, redactedAt: expect.any(String), payload: receipt });
+  expect(renderEmailOutboxPayload(byId.get('scrub-queued')?.payload)).toMatchObject({ success: true });
+  await markSent('scrub-failed');
+  const event = await fixture.db.query.memberEvents.findFirst({ where: and(eq(memberEvents.tenantId, tenantId), eq(memberEvents.memberId, owner)) });
+  expect(event).toMatchObject({ type: 'email-sent', payload: { sendId: 'scrub-failed', subject: receipt.kind } });
+});
+
+it('uses erased owner state without a marker and masks legacy sends and timeline events only in person views', async () => {
+  const email = 'rollback-owned@example.test';
+  await addMember('rollback-owner', email);
+  await enqueue('rollback-owned', email, 'rollback-owner');
+  await fixture.db.update(members).set({ deletedAt, email: memberTombstone('rollback-owner').email }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'rollback-owner')));
+  expect(await sends().findById(tenantId, 'transactional', 'rollback-owned')).toMatchObject({ subjectRedacted: true });
+  await markSent('rollback-owned');
+  expect(await timeline('rollback-owner')).toMatchObject([{ payload: { subject: receipt.kind, subjectRedacted: true } }]);
+  await addMember('rollback-next', email);
+  await fixture.db.insert(emailOutbox).values({ id: 'legacy-view', tenantId, to: email, kind: receipt.kind, payload: receipt, createdAt: at, nextAttemptAt: at, lastError: 'Private diagnostic' });
+  await fixture.db.insert(memberEvents).values([
+    { id: 'legacy-event', tenantId, memberId: 'rollback-next', type: 'email-sent', occurredAt: at, payload: { sendId: 'legacy-view', mailKind: 'transactional', source: receipt.kind, subject: receipt.subject, transport: 'platform' } },
+    { id: 'rollback-misattribution', tenantId, memberId: 'rollback-next', type: 'email-sent', occurredAt: at, payload: { sendId: 'rollback-owned', mailKind: 'transactional', source: receipt.kind, subject: receipt.subject, transport: 'platform' } },
+  ]);
+  expect(await sends().listForMember(tenantId, { memberId: 'rollback-next', email })).toMatchObject([{ id: 'legacy-view', subject: receipt.kind, subjectRedacted: true, failureMessage: null }]);
+  expect(await sends().findById(tenantId, 'transactional', 'legacy-view')).toMatchObject({ subject: receipt.subject });
+  expect(await timeline('rollback-next')).toMatchObject([{ payload: { sendId: 'legacy-view', subject: receipt.kind, subjectRedacted: true } }]);
+});
+
+it('marks a marketing send with an owner supplied by its consent', async () => {
+  const email = 'marketing-erasure@example.test';
+  await addMember('marketing-erase', email);
+  await fixture.consent(email, 'marketing-erase');
+  expect(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Private marketing subject', bodyHtml: '<p>Message</p>', data: {} }], fixture.deps)).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+  const row = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
+  expect(row).toMatchObject({ memberId: null, ownerMemberId: 'marketing-erase' });
+  await erase('marketing-erase');
+  const after = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
+  expect(after).toMatchObject({ redactedAt: expect.any(String) });
+  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ subject: 'marketing-campaign', subjectRedacted: true }]);
+});

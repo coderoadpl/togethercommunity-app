@@ -5,7 +5,8 @@ import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort,
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
-import { contactForAddress, contactForMember, memberForAuthUser, resolveAddressOwner } from './email-send-ownership.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { contactForAddress, contactForMember, emailSendOwnerRedacted, memberForAuthUser, resolveAddressOwner } from './email-send-ownership.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
 import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
@@ -97,6 +98,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
   settle: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        await lockEmailEventErasure(tx, input.tenantId);
         const [row] = await tx.update(emailOutbox).set(input.outcome.ok
           ? {
               status: 'sent',
@@ -110,7 +112,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
           .where(and(eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id)))
           .returning({
             tenantId: emailOutbox.tenantId,
-            recipient: emailOutbox.to,
+            ownerMemberId: emailOutbox.ownerMemberId,
             kind: emailOutbox.kind,
           });
         if (row === undefined || row.tenantId === null) return;
@@ -129,7 +131,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
         if (!input.outcome.ok) return;
         await appendEmailSentMemberEvents(tx, {
           tenantId: row.tenantId,
-          recipient: row.recipient,
+          ownerMemberId: row.ownerMemberId,
           sendId: input.id,
           mailKind: 'transactional',
           subject: row.kind,
@@ -297,6 +299,8 @@ export const createEmailOutboxRepository = (
   markSent: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        const [scope] = await tx.select({ tenantId: emailOutbox.tenantId }).from(emailOutbox).where(eq(emailOutbox.id, input.id));
+        if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const [row] = await tx.update(emailOutbox).set({
           status: 'sent',
           sentAt: input.sentAt,
@@ -305,7 +309,8 @@ export const createEmailOutboxRepository = (
           lastError: null,
         }).where(eq(emailOutbox.id, input.id)).returning({
           tenantId: emailOutbox.tenantId,
-          recipient: emailOutbox.to,
+          ownerMemberId: emailOutbox.ownerMemberId,
+          redacted: emailSendOwnerRedacted(tx, emailOutbox),
           source: emailOutbox.kind,
           payload: emailOutbox.payload,
         });
@@ -320,14 +325,15 @@ export const createEmailOutboxRepository = (
             meta: { sesMessageId: input.sesMessageId, transport: input.transport, runId: input.runId },
             createdAt: input.sentAt,
           }));
-          const rendered = renderEmailOutboxPayload(row.payload);
-          if (rendered.success) {
+          if (row.ownerMemberId === null) return;
+          const rendered = row.redacted ? null : renderEmailOutboxPayload(row.payload);
+          if (row.redacted || rendered?.success) {
             await appendEmailSentMemberEvents(tx, {
               tenantId: row.tenantId,
-              recipient: row.recipient,
+              ownerMemberId: row.ownerMemberId,
               sendId: input.id,
               mailKind: 'transactional',
-              subject: rendered.data.subject,
+              subject: rendered?.success ? rendered.data.subject : row.source,
               source: row.source,
               transport: input.transport,
               occurredAt: input.sentAt,

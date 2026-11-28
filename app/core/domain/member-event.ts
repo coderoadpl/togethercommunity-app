@@ -139,6 +139,7 @@ export const memberEventSchema = createMemberEventSchema(memberEventRegistry);
 export const memberTimelineEventSchema = createMemberEventSchema(memberTimelineEventRegistry);
 
 export type MemberTimelineEvent = z.output<typeof memberTimelineEventSchema>;
+export type MemberTimelineSourceEvent = Exclude<MemberEvent, { type: 'email-sent' }> | Extract<MemberTimelineEvent, { type: 'email-sent' }>;
 
 export const memberBanEventSchema = createMemberEventSchema({
   banned: memberEventRegistry.banned,

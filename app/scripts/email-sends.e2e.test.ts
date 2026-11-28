@@ -45,9 +45,9 @@ const addMember = async (id: string, email: string, accountEmail = email) => {
   await fixture.db.insert(members).values({ id, tenantId, userId: id, email, createdAt: DELIVERY_NOW });
 };
 
-const addOutboxSend = async (id: string, to: string, payload: EmailOutboxPayload, sourceApp: string | null = null, status: 'sent' | 'queued' = 'sent') => {
+const addOutboxSend = async (id: string, to: string, payload: EmailOutboxPayload, sourceApp: string | null = null, status: 'sent' | 'queued' = 'sent', ownerMemberId: string | null = null) => {
   await fixture.db.insert(emailOutbox).values({
-    id, to, tenantId, kind: payload.kind, payload, sourceApp, status,
+    id, to, tenantId, kind: payload.kind, payload, sourceApp, status, ownerMemberId, ownerRecordedAt: ownerMemberId === null ? null : DELIVERY_NOW,
     nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, sentAt: status === 'sent' ? DELIVERY_NOW : null,
   });
 };
@@ -70,7 +70,9 @@ const addRefundNotice = async (id: string, orderId: string, to: string, subject:
     kind: 'remainder', requestKey: `request-${id}`, idempotencyKey: `once-${id}`,
     requestedByUserId: owner.userId, requestedByEmail: owner.email, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
   });
-  await addOutboxSend(`order-refund-issued:${id}`, to, { kind: 'm2m-transactional', subject, text: 'Refund notice' }, 'staff-refunds', status);
+  const order = await fixture.db.query.orders.findFirst({ where: (row, { and, eq }) => and(eq(row.tenantId, tenantId), eq(row.id, orderId)) });
+  if (order === undefined) throw new Error('Missing fixture order');
+  await addOutboxSend(`order-refund-issued:${id}`, to, { kind: 'm2m-transactional', subject, text: 'Refund notice' }, 'staff-refunds', status, order.memberId);
 };
 
 const addDeliveryEvent = async (refId: string, mailKind: 'transactional' | 'marketing', recipient: string, subject: string) => {
@@ -100,11 +102,11 @@ describe('send subjects after member erasure', () => {
       id: 'campaign-contact', tenantId, memberId: 'campaign-current', email: nextAddress,
       emailHmac: fixture.deps.hmac.compute(tenantId, nextAddress), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
     });
-    const send = { tenantId, contactId: 'campaign-contact', source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
+    const send = { tenantId, contactId: 'campaign-contact', ownerContactId: 'campaign-contact', ownerRecordedAt: DELIVERY_NOW, source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
     await fixture.db.insert(campaignSends).values([
-      { ...send, id: 'named-send', campaignId: campaign.id, memberId: 'campaign-buyer', email: address, subject: 'Buyer update' },
-      { ...send, id: 'old-address-send', memberId: 'campaign-buyer', email: oldAddress, subject: 'Historical buyer update' },
-      { ...send, id: 'current-send', campaignId: campaign.id, memberId: 'campaign-current', email: address, subject: 'Current update' },
+      { ...send, id: 'named-send', campaignId: campaign.id, memberId: 'campaign-buyer', ownerMemberId: 'campaign-buyer', email: address, subject: 'Buyer update' },
+      { ...send, id: 'old-address-send', memberId: 'campaign-buyer', ownerMemberId: 'campaign-buyer', email: oldAddress, subject: 'Historical buyer update' },
+      { ...send, id: 'current-send', campaignId: campaign.id, memberId: 'campaign-current', ownerMemberId: 'campaign-current', email: address, subject: 'Current update' },
     ]);
 
     await fixture.db.insert(marketingOutbox).values(['old-address-send', 'current-send'].map((id) => ({
@@ -125,7 +127,6 @@ describe('send subjects after member erasure', () => {
       subject: 'marketing-campaign', recipient: oldAddress,
     });
     expect(directoryValue(await api.listEmailSends({ contactId: 'campaign-contact' })).sends).toMatchObject([
-      { id: 'named-send', subject: campaign.name, subjectRedacted: true },
       { id: 'current-send', subject: 'Current update' },
     ]);
     const rows = await fixture.db.query.campaignSends.findMany({
@@ -248,12 +249,16 @@ describe('member email history', () => {
     const memberId = 'timeline-member';
     const address = 'timeline@example.test';
     await addMember(memberId, address);
+    await addOutboxSend('timeline-transactional', address, { kind: 'm2m-transactional', subject: 'Personal shipment subject', text: 'Shipment update' }, null, 'sent', memberId);
+    await fixture.db.insert(campaignSends).values({ id: 'timeline-marketing', tenantId, email: address, source: 'broadcast', status: 'sent',
+      memberId, ownerMemberId: memberId, ownerRecordedAt: DELIVERY_NOW, subject: 'Personal campaign subject', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+    });
     await appendEmailSentMemberEvents(fixture.db, {
-      tenantId, recipient: address, sendId: 'timeline-transactional', mailKind: 'transactional', source: 'order-shipped',
+      tenantId, ownerMemberId: memberId, sendId: 'timeline-transactional', mailKind: 'transactional', source: 'order-shipped',
       subject: 'Personal shipment subject', transport: 'platform', occurredAt: DELIVERY_NOW,
     });
     await appendEmailSentMemberEvents(fixture.db, {
-      tenantId, recipient: address, sendId: 'timeline-marketing', mailKind: 'marketing', source: 'broadcast',
+      tenantId, ownerMemberId: memberId, sendId: 'timeline-marketing', mailKind: 'marketing', source: 'broadcast',
       subject: 'Personal campaign subject', transport: 'tenant-ses', occurredAt: DELIVERY_NOW,
     });
     expect(directoryValue(await api.memberTimeline(memberId)).events).toMatchObject([
@@ -279,7 +284,7 @@ describe('member email history', () => {
     })).campaign;
     const send = { tenantId, email: address, campaignId: campaign.id, source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
     await fixture.db.insert(campaignSends).values([
-      { ...send, id: 'previous-campaign', memberId: 'previous-owner', subject: 'Previous campaign' },
+      { ...send, id: 'previous-campaign', memberId: 'previous-owner', ownerMemberId: 'previous-owner', ownerRecordedAt: DELIVERY_NOW, subject: 'Previous campaign' },
       { ...send, id: 'unattributed-campaign', memberId: null, subject: 'Guest campaign' },
     ]);
     await addOutboxSend('unattributed-notice', address, { kind: 'm2m-transactional', subject: 'Guest notice', text: 'Notice' });
@@ -289,16 +294,14 @@ describe('member email history', () => {
 
     expect(await createMemberRepository(fixture.db).updateEmail(tenantId, 'previous-owner', 'previous@example.test')).not.toBeNull();
     await addMember('current-owner', address, 'current-account@example.test');
-    expect(await api.getEmailSend('marketing', 'previous-campaign', { memberId: 'previous-owner' })).toMatchObject({
-      ok: false, error: { code: 'not_found' },
-    });
+    expect(directoryValue(await api.getEmailSend('marketing', 'previous-campaign', { memberId: 'previous-owner' })).send.subject).toBe('Previous campaign');
     expect(await api.getEmailSend('marketing', 'previous-campaign', { memberId: 'current-owner' })).toMatchObject({
       ok: false, error: { code: 'not_found' },
     });
     expect(directoryValue(await api.getEmailSend('marketing', 'previous-campaign')).send.subject).toBe('Previous campaign');
     await addOrder('current-order', 'current-owner');
     await addRefundNotice('current-refund', 'current-order', address, 'Current refund');
-    await fixture.db.insert(campaignSends).values({ ...send, id: 'current-campaign', memberId: 'current-owner', subject: 'Current campaign' });
+    await fixture.db.insert(campaignSends).values({ ...send, id: 'current-campaign', memberId: 'current-owner', ownerMemberId: 'current-owner', ownerRecordedAt: DELIVERY_NOW, subject: 'Current campaign' });
 
     const { sends } = directoryValue(await api.listMemberEmailSends('current-owner'));
     expect(sends).toMatchObject([

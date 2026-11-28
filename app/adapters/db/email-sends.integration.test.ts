@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
@@ -42,6 +42,7 @@ const addContact = async (id: string, email: string, memberId: string | null) =>
 const addCampaignSend = async (contactId: string, email: string, memberId: string | null, subject = newsletterSubject) => {
   await fixture.db.insert(campaignSends).values({
     id: `send-${contactId}`, tenantId, campaignId, source: 'broadcast', memberId, contactId,
+    ...(memberId === null ? {} : { ownerMemberId: memberId, ownerContactId: contactId, ownerRecordedAt: DELIVERY_NOW }),
     email, subject, status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
   });
 };
@@ -54,12 +55,12 @@ const addOutboxSend = async (id: string, to: string, payload: EmailOutboxPayload
 };
 
 const list = async (query: unknown, tenant = tenantId) => directoryValue(await listEmailSends(
-  deliveryCtx(tenant), query, { sends: createEmailSendRepository(fixture.db) },
+  deliveryCtx(tenant), query, { sends: createEmailSendRepository(fixture.db, fixture.deps.hmac) },
 ));
 
 const detail = (kind: 'marketing' | 'transactional', id: string, contactId?: string, tenant = tenantId) => getEmailSend(
   deliveryCtx(tenant), { kind, id, ...(contactId === undefined ? {} : { context: { contactId } }) }, {
-    sends: createEmailSendRepository(fixture.db), events: createEmailEventRepository(fixture.db),
+    sends: createEmailSendRepository(fixture.db, fixture.deps.hmac), events: createEmailEventRepository(fixture.db),
   },
 );
 
@@ -78,6 +79,7 @@ describe('contact send history', () => {
     await fixture.db.update(marketingContacts).set({ memberId: 'shared-current' }).where(eq(marketingContacts.id, 'shared-contact'));
     await fixture.db.insert(campaignSends).values({
       id: 'current-send', tenantId, source: 'api', memberId: 'shared-current', contactId: 'shared-contact',
+      ownerMemberId: 'shared-current', ownerContactId: 'shared-contact', ownerRecordedAt: DELIVERY_NOW,
       email: address, subject: 'Current update', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
     });
     const page = await list({ contactId: 'shared-contact', recipient: address, limit: 1 });
@@ -100,7 +102,7 @@ describe('contact send history', () => {
     expect((await list({ recipient: address })).sends[0]).not.toHaveProperty('subjectRedacted');
   });
 
-  it('shows campaign metadata only after the send has been detached from an erased member', async () => {
+  it('hides an erased member’s send from a reassigned contact and masks the workspace entry', async () => {
     const firstAddress = 'first-buyer@example.test';
     const currentAddress = 'current-buyer@example.test';
     await addMember('first-buyer', firstAddress);
@@ -117,9 +119,8 @@ describe('contact send history', () => {
     })).not.toBeNull();
     expect((await fixture.db.select({ memberId: campaignSends.memberId }).from(campaignSends)
       .where(eq(campaignSends.id, 'send-buyer-contact')))[0]?.memberId).toBeNull();
-    const page = await list({ contactId: 'buyer-contact', recipient: currentAddress });
-    expect(page.sends.map(({ subject }) => subject)).toEqual([title]);
-    expect(page.sends).toMatchObject([{ subjectRedacted: true, recipient: '', status: 'sent', sentAt: DELIVERY_NOW }]);
+    expect((await list({ contactId: 'buyer-contact' })).sends).toEqual([]);
+    expect(directoryValue(await detail('marketing', 'send-buyer-contact')).send).toMatchObject({ subject: title, subjectRedacted: true });
   });
 
   it('attributes buyer notices to the order buyer and uses template labels for unattributed transactional sends', async () => {
@@ -164,6 +165,8 @@ describe('contact send history', () => {
     await addOutboxSend('separate-send', 'separate@example.test', { kind: 'm2m-transactional', subject: 'Separate update', html: '<p>Update</p>' });
     await fixture.db.update(emailOutbox).set({ lastError: 'Recipient-specific diagnostic' }).where(eq(emailOutbox.id, 'automatic-send'));
 
+    await fixture.db.update(emailOutbox).set({ ownerMemberId: 'order-first', ownerContactId: 'order-contact', ownerRecordedAt: DELIVERY_NOW })
+      .where(inArray(emailOutbox.id, ['sold-out-send', 'shipment-send', 'purchase-send', 'order-refund-issued:refund']));
     const page = await list({ contactId: 'order-contact', kind: 'transactional' });
     expect(page.sends.filter((send) => send.subjectRedacted === undefined).map(({ id }) => id)).toEqual([
       'sold-out-send', 'shipment-send', 'purchase-send', 'order-refund-issued:refund',

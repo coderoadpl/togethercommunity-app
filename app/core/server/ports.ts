@@ -38,6 +38,7 @@ import type {
   MemberBanEvent,
   MemberBlock,
   MemberEvent,
+  MemberTimelineSourceEvent,
   MemberGrant,
   MemberCourseProgress,
   MemberSubscription,
@@ -859,6 +860,7 @@ export interface MemberEventRepository {
     event: Omit<MemberEvent, 'tenantId'>,
   ): Promise<void>;
   listForMember(tenantId: string, memberId: string): Promise<MemberEvent[]>;
+  listForTimeline?(tenantId: string, memberId: string): Promise<MemberTimelineSourceEvent[]>;
 }
 
 export interface MemberPseudonymization {

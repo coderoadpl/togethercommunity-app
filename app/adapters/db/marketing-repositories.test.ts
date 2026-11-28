@@ -923,7 +923,7 @@ describe('marketing database repositories', () => {
       createdAt: '1998-07-22T03:00:30.000Z',
     }));
 
-    const repository = createEmailSendRepository(db);
+    const repository = createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email });
     const first = await repository.listPage(tenantId, { limit: 1 });
     expect(first.sends.map(({ kind, id }) => ({ kind, id }))).toEqual([
       { kind: 'transactional', id: 'transactional-send-view' },

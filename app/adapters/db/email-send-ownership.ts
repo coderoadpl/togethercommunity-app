@@ -1,10 +1,10 @@
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
 import type { EmailSendOwner } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
-import { emailOutbox, marketingContacts, members, orderStaffRefunds } from './schema.js';
+import { type campaignSends, emailOutbox, erasedMemberImports, marketingContacts, members, orderStaffRefunds, suppressions } from './schema.js';
 
 const refundNoticePrefix = 'order-refund-issued:';
 
@@ -56,4 +56,25 @@ export const resolveAddressOwner = async (db: Db, tenantId: string, address: str
   const memberId = candidates.length === 1 ? candidates[0]?.id ?? null
     : candidates.length === 0 ? contact?.memberId ?? null : null;
   return { memberId, contactId: contact?.id ?? null };
+};
+
+export const emailSendOwnerRedacted = (db: Db, send: typeof emailOutbox | typeof campaignSends) => {
+  const erasedMember = exists(db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, send.tenantId), eq(members.id, send.ownerMemberId), isNotNull(members.deletedAt),
+  )));
+  const erasedContact = exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
+    eq(marketingContacts.tenantId, send.tenantId), eq(marketingContacts.id, send.ownerContactId), eq(marketingContacts.source, 'erasure'),
+  )));
+  return sql<boolean>`${send.redactedAt} is not null or (${send.ownerRecordedAt} is not null and (${erasedMember} or ${erasedContact}))`;
+};
+
+export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: string[]): Promise<Set<string>> => {
+  if (hashes.length === 0) return new Set();
+  const imports = await db.select({ hmac: erasedMemberImports.emailHmac }).from(erasedMemberImports).where(and(
+    eq(erasedMemberImports.tenantId, tenantId), inArray(erasedMemberImports.emailHmac, hashes),
+  ));
+  const suppressionsForErasure = await db.select({ hmac: suppressions.emailHmac }).from(suppressions).where(and(
+    eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), inArray(suppressions.emailHmac, hashes),
+  ));
+  return new Set([...imports, ...suppressionsForErasure].map(({ hmac }) => hmac));
 };

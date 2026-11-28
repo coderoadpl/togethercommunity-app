@@ -1969,7 +1969,7 @@ describe('soft email verification', () => {
     const message = await emails.findByRecipient(normalizeEmail(email));
     expect(message?.subject).toBe('Verify your email address');
     expect(message?.text).toContain('studio.localhost:48730');
-    expect((await createEmailSendRepository(db).listPage(tenantId, { limit: 10 })).sends)
+    expect((await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 })).sends)
       .toContainEqual(expect.objectContaining({
         sourceKind: 'auth-email-verification',
         subject: 'auth-email-verification',
@@ -2433,7 +2433,7 @@ describe('createAuthPort.requestMagicLink', () => {
     const link = await magicLinks.findByEmail(normalizeEmail(email));
     await auth.flushAuthEmails();
 
-    const projection = await createEmailSendRepository(db).listPage(tenantId, { limit: 10 });
+    const projection = await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 });
     expect(projection.sends).toHaveLength(1);
     expect(projection.sends[0]).toMatchObject({
       kind: 'transactional',
@@ -2548,7 +2548,7 @@ describe('createAuthPort.requestMagicLink', () => {
     await auth.flushAuthEmails();
 
     expect(platformSendAttempts()).toBe(3);
-    const sends = await createEmailSendRepository(db).listPage(tenantId, { limit: 10 });
+    const sends = await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 });
     expect(sends.sends).toEqual([expect.objectContaining({
       sourceKind: 'auth-magic-link',
       status: 'failed',
@@ -2839,7 +2839,7 @@ describe('reset password email', () => {
     expect(parsedActionUrl.searchParams.get('callbackURL')).toBe(
       'http://studio.localhost:48730/reset-password',
     );
-    expect((await createEmailSendRepository(db).listPage(tenantId, { limit: 10 })).sends)
+    expect((await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 })).sends)
       .toContainEqual(expect.objectContaining({
         sourceKind: 'auth-password-reset',
         subject: 'auth-password-reset',

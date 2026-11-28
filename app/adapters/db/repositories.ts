@@ -1,4 +1,4 @@
-import { eraseMemberSendSubjects } from './email-send-erasure.js';
+import { eraseMemberSendSubjects, markOwnerSendsRedacted } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -3003,7 +3003,8 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email),
       }, emailHmac);
       await eraseMarketingDeliveryPayloads(tx, tenantId, { memberId: input.memberId, email: member.email, deletedAt: input.deletedAt });
-      await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const contactIds = await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      await markOwnerSendsRedacted(tx, tenantId, { memberId: input.memberId, contactIds, at: input.deletedAt });
 
       await tx.insert(erasedMemberImports).values({
         memberId: member.id,

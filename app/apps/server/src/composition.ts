@@ -1123,7 +1123,7 @@ export const createDeps = (
         : devEmail;
   const emailOutbox = createEmailOutboxRepository(db, env.EMAIL_DISPATCH_ATTEMPTS_CAP);
   const emailEvents = createEmailEventRepository(db);
-  const emailSends = createEmailSendRepository(db);
+  const emailSends = createEmailSendRepository(db, emailHmac);
   const schedulerRuns = createSchedulerRunRepository(db);
   const impersonations = createImpersonationSessionRepository(db);
   const auditEvents = createTenantAuditEventRepository(db);

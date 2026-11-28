@@ -1,6 +1,7 @@
-import { contactForAddress, contactForMember } from './email-send-ownership.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { contactForAddress, contactForMember, emailSendOwnerRedacted } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 
 import {
   automationIdempotencyKeySchema,
@@ -519,17 +520,23 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
   },
   update: async (tenantId, send, events = []) => {
     return db.transaction(async (tx) => {
-      const [row] = await tx.update(campaignSends).set(sendUpdateValues(tenantId, send)).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id))).returning();
+      await lockEmailEventErasure(tx, tenantId);
+      const [row] = await tx.update(campaignSends).set(sendUpdateValues(tenantId, send))
+        .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id)))
+        .returning({ ...getTableColumns(campaignSends), redacted: emailSendOwnerRedacted(tx, campaignSends) });
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
-      if (row?.status === 'sent' && row.sentAt !== null) {
+      if (row?.status === 'sent' && row.sentAt !== null && row.ownerMemberId !== null) {
+        const campaign = row.redacted && row.campaignId !== null
+          ? await tx.query.campaigns.findFirst({ columns: { name: true }, where: and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, row.campaignId)) })
+          : undefined;
         await appendEmailSentMemberEvents(tx, {
           tenantId,
-          recipient: row.email,
+          ownerMemberId: row.ownerMemberId,
           sendId: row.id,
           mailKind: 'marketing',
-          subject: row.subject,
+          subject: row.redacted ? campaign?.name || 'marketing-campaign' : row.subject,
           source: row.source,
           transport: 'tenant-ses',
           occurredAt: new Date(row.sentAt).toISOString(),

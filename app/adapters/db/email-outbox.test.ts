@@ -54,8 +54,8 @@ const payload = (url = 'https://example.test/sign-in') => ({
   url,
 });
 
-const enqueue = async (id: string, now = NOW, tenantId: string | null = null) => {
-  const result = await createEmailOutboxRepository(db).enqueue({ owner: { memberId: null, contactId: null }, id, tenantId, to: `${id}@example.test`, payload: payload(`https://example.test/${id}`), now });
+const enqueue = async (id: string, now = NOW, tenantId: string | null = null, memberId: string | null = null) => {
+  const result = await createEmailOutboxRepository(db).enqueue({ owner: { memberId, contactId: null }, id, tenantId, to: `${id}@example.test`, payload: payload(`https://example.test/${id}`), now });
   expect(result.ok).toBe(true);
 };
 
@@ -116,7 +116,7 @@ describe('email outbox database adapter', () => {
       email: 'email-sent@example.test',
       createdAt: NOW,
     });
-    await enqueue('email-sent', NOW, 'tenant-outbox');
+    await enqueue('email-sent', NOW, 'tenant-outbox', 'member-email-sent');
     await createEmailOutboxRepository(db).markSent({
       id: 'email-sent',
       sentAt: NOW,
@@ -155,6 +155,7 @@ describe('email outbox database adapter', () => {
       tenantId: 'tenant-outbox',
       to: 'auth-log@example.test',
       kind: 'auth-magic-link',
+      authUserId: 'user-auth-log',
       now: NOW,
     })).toEqual(ok(undefined));
     expect(await authSendLog.settle({
@@ -175,7 +176,7 @@ describe('email outbox database adapter', () => {
     expect(serializedRow).not.toContain('http');
     expect(serializedRow).not.toContain(token);
 
-    const page = await createEmailSendRepository(db).listPage('tenant-outbox', { limit: 10 });
+    const page = await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage('tenant-outbox', { limit: 10 });
     expect(page.sends).toContainEqual(expect.objectContaining({
       id: 'auth-log-send',
       source: 'auth-magic-link',
@@ -243,12 +244,12 @@ describe('email outbox database adapter', () => {
       id: memberId, tenantId, userId: 'user-reclaimed',
       email: 'reclaimed@example.test', createdAt: NOW,
     });
-    await enqueue('reclaimed', NOW, tenantId);
+    await enqueue('reclaimed', NOW, tenantId, memberId);
     const repository = createEmailOutboxRepository(db);
     const claim = { limit: 10, now: NOW, attemptsCap: 5, runId: 'run-reclaimed' };
     await repository.claimBatch(claim);
     await appendEmailSentMemberEvents(db, {
-      tenantId, recipient: 'reclaimed@example.test', sendId: 'reclaimed',
+      tenantId, ownerMemberId: memberId, sendId: 'reclaimed',
       mailKind: 'transactional', subject: 'Original subject', source: 'magic-link',
       transport: 'platform', occurredAt: NOW,
     });

@@ -1,4 +1,4 @@
-import { and, eq, exists, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import type { Db } from './client.js';
 import { buyerRefundNoticeMatch } from './email-send-ownership.js';
@@ -25,4 +25,19 @@ export const eraseMemberSendSubjects = async (
   await db.update(emailOutbox).set({
     payload: sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`,
   }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.status, 'sent'), exists(memberRefund)));
+};
+
+export const markOwnerSendsRedacted = async (
+  db: Db,
+  tenantId: string,
+  input: { memberId: string; contactIds: string[]; at: string },
+): Promise<void> => {
+  const matches = (send: typeof emailOutbox | typeof campaignSends) => and(
+    eq(send.tenantId, tenantId), isNull(send.redactedAt), or(
+      eq(send.ownerMemberId, input.memberId),
+      input.contactIds.length === 0 ? undefined : inArray(send.ownerContactId, input.contactIds),
+    ),
+  );
+  await db.update(emailOutbox).set({ redactedAt: input.at }).where(matches(emailOutbox));
+  await db.update(campaignSends).set({ redactedAt: input.at }).where(matches(campaignSends));
 };

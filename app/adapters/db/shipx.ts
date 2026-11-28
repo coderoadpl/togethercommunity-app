@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { DEFAULT_SHIPX_SENDING_METHOD, SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxSendingMethodSchema, shipxShipmentSchema } from '#core/domain/index.js';
+import { DEFAULT_SHIPX_LOCKER_SENDING_METHOD, SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxLockerSendingMethodSchema, shipxCourierSendingMethodSchema, shipxShipmentSchema } from '#core/domain/index.js';
 import type {
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
@@ -243,16 +243,25 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
 
 export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository => ({
   findSettings: async (tenantId) => {
-    const [row] = await db.select({ sender: tenants.shipxSender, sendingMethod: tenants.shipxSendingMethod })
+    const [row] = await db.select({
+      sender: tenants.shipxSender,
+      lockerSendingMethod: tenants.shipxLockerSendingMethod,
+      courierSendingMethod: tenants.shipxCourierSendingMethod,
+    })
       .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
     const sender = shipxSenderSchema.safeParse(row?.sender);
     return {
       sender: sender.success ? sender.data : null,
-      sendingMethod: row === undefined ? DEFAULT_SHIPX_SENDING_METHOD : shipxSendingMethodSchema.parse(row.sendingMethod),
+      lockerSendingMethod: row === undefined ? DEFAULT_SHIPX_LOCKER_SENDING_METHOD : shipxLockerSendingMethodSchema.parse(row.lockerSendingMethod),
+      courierSendingMethod: shipxCourierSendingMethodSchema.nullable().parse(row?.courierSendingMethod ?? null),
     };
   },
   saveSettings: async (tenantId, patch) => {
-    await db.update(tenants).set({ shipxSender: patch.sender, shipxSendingMethod: patch.sendingMethod }).where(eq(tenants.id, tenantId));
+    await db.update(tenants).set({
+      shipxSender: patch.sender,
+      shipxLockerSendingMethod: patch.lockerSendingMethod,
+      shipxCourierSendingMethod: patch.courierSendingMethod,
+    }).where(eq(tenants.id, tenantId));
   },
   legacyEnvironment: async (tenantId) => {
     const [row] = await db.select({ environment: tenants.shipxEnvironment }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);

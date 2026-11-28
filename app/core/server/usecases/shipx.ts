@@ -29,7 +29,7 @@ import {
   shipxOrderInputSchema,
   shipxPurchaseFailure,
   shipxReference,
-  shipxSendingMethodAllowed,
+  shipxSendingMethodFor,
   shipxServiceFor,
   shipxShipmentBought,
   shipxStateError,
@@ -175,13 +175,13 @@ export const configureShipx = async (
     ...(slot.organizationId === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.organizationId, slot.organizationId, deps)]),
     ...(slot.token === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.token, slot.token, deps)]),
   ]);
-  const { sender, sendingMethod } = parsed.data;
-  if (sender !== undefined || sendingMethod !== undefined) {
-    await deps.shipxSettings.saveSettings(tenant.value, {
-      ...(sender === undefined ? {} : { sender }),
-      ...(sendingMethod === undefined ? {} : { sendingMethod }),
-    });
-  }
+  const { sender, lockerSendingMethod, courierSendingMethod } = parsed.data;
+  const workspace = {
+    ...(sender === undefined ? {} : { sender }),
+    ...(lockerSendingMethod === undefined ? {} : { lockerSendingMethod }),
+    ...(courierSendingMethod === undefined ? {} : { courierSendingMethod }),
+  };
+  if (Object.keys(workspace).length > 0) await deps.shipxSettings.saveSettings(tenant.value, workspace);
   for (const slot of slots) {
     if (slot.clearCredentials === true) await clearSlot(tenant.value, slot.environment, deps);
   }
@@ -333,7 +333,7 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
     deps.shipxSettings.findSettings(tenantId),
   ]);
   const sendingMethod = service !== null && stored?.shipxShipmentId == null && stored?.createAttemptedAt == null
-    ? workspace.sendingMethod
+    ? shipxSendingMethodFor(service, workspace)
     : null;
   const reason = service === null
     ? 'not_inpost'
@@ -341,7 +341,7 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
       ? 'not_to_pack'
       : !credentials
         ? 'credentials_missing'
-        : sendingMethod !== null && !shipxSendingMethodAllowed(service, sendingMethod) ? 'sending_method_incompatible' : null;
+        : null;
   return ok({ order: order.value, view: { available: reason === null, reason, environment, service, sendingMethod, parcelTemplate }, stored, credentials });
 };
 

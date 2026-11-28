@@ -54,7 +54,7 @@ it('loads a previously stored sender with a leading zero in the phone number', a
   const legacySender = { ...sender, phone: '050000000' };
   const tenantId = 'legacy-workspace';
   await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Legacy workspace', createdAt: now, shipxSender: legacySender });
-  expect(await createShipxSettingsRepository(database.db).findSender(tenantId)).toEqual(legacySender);
+  expect((await createShipxSettingsRepository(database.db).findSettings(tenantId)).sender).toEqual(legacySender);
 });
 
 describe('ShipX shipment repository', () => {
@@ -509,17 +509,18 @@ describe('InPost shipment use-case on the database', () => {
 });
 
 describe('ShipX settings repository and parcel template', () => {
-  it('stores the shared sender per workspace and never writes the stored environment', async () => {
+  it('stores both methods and the sender per workspace without writing the stored environment', async () => {
     const repository = createShipxSettingsRepository(database.db);
     await database.db.update(tenants).set({ shipxEnvironment: 'production', shipxSender: null }).where(eq(tenants.id, 'workspace'));
-    expect(await repository.findSettings('workspace')).toEqual({ sender: null, sendingMethod: 'parcel_locker' });
+    const defaults = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null };
+    expect(await repository.findSettings('workspace')).toEqual(defaults);
     await repository.saveSettings('workspace', { sender });
-    await repository.saveSettings('workspace', { sendingMethod: 'pop' });
-    expect(await repository.findSettings('workspace')).toEqual({ sender, sendingMethod: 'pop' });
-    expect(await repository.findSettings('other')).toEqual({ sender: null, sendingMethod: 'parcel_locker' });
-    expect(await repository.findSettings('missing')).toEqual({ sender: null, sendingMethod: 'parcel_locker' });
-    await repository.saveSettings('workspace', { sender: null });
-    expect(await repository.findSettings('workspace')).toEqual({ sender: null, sendingMethod: 'pop' });
+    await repository.saveSettings('workspace', { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
+    expect(await repository.findSettings('workspace')).toEqual({ sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
+    expect(await repository.findSettings('other')).toEqual(defaults);
+    expect(await repository.findSettings('missing')).toEqual(defaults);
+    await repository.saveSettings('workspace', { sender: null, courierSendingMethod: null });
+    expect(await repository.findSettings('workspace')).toEqual({ ...defaults, lockerSendingMethod: 'pop' });
     expect(await repository.legacyEnvironment('workspace')).toBe('production');
     expect(await repository.legacyEnvironment('other')).toBe('sandbox');
     expect(await repository.legacyEnvironment('missing')).toBeNull();

@@ -115,10 +115,12 @@ export const toWireShipmentRequest = (request: ShipxShipmentRequest) => ({
     }),
   },
   parcels: parcelsFor(request),
-  custom_attributes: {
-    sending_method: request.sendingMethod,
-    ...(request.targetPoint === null ? {} : { target_point: request.targetPoint }),
-  },
+  ...(request.sendingMethod === null && request.targetPoint === null ? {} : {
+    custom_attributes: {
+      ...(request.sendingMethod === null ? {} : { sending_method: request.sendingMethod }),
+      ...(request.targetPoint === null ? {} : { target_point: request.targetPoint }),
+    },
+  }),
   service: request.service,
   additional_services: [],
   reference: request.reference,

@@ -195,9 +195,9 @@ step before Stripe and keep only what Stripe Checkout does not show:
    when nothing is shipped. It is shown only when the order continues to
    Stripe.
 2. The offer title and one summary row, `N items · total`, with the total after
-   the discount code and the delivery fee. **Details and VAT** opens the cover,
-   the description and, for a sales link, the per-line net amount, VAT rate,
-   VAT amount and gross amount.
+   the discount code and the delivery fee. **Details and VAT** opens the
+   description and any [product photos](#product-photos). For a sales link it
+   also shows the per-line net amount, VAT rate, VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
    delivery options with the parcel locker picker under the locker option, and
    the personalisation rows.
@@ -1272,15 +1272,29 @@ validation and checkout behaviour.
 
 ## Product photos
 
-A product shows its cover (`coverUrl`) and an ordered gallery of up to 12
-further photos (`images`, each `{ "url", "alt" }` with alternative text of up
-to 250 characters). Storefronts read both from the public offer and fall back
-to the cover when the gallery is empty. Gallery photos are uploaded with the
-`product-image` asset kind and attached by a product update that lists the
-whole gallery; the field rules, upload steps and rollback notes are in
-[Products: Gallery](products.md#gallery) and
-[Shop integration: Product gallery](shop-integration.md#product-gallery).
-Studio has no gallery editor yet; saving a product in Studio keeps its gallery.
+The cover remains the main image. If a product has no cover, its first gallery
+photo takes that place. Products without gallery photos keep their existing
+checkout layout and have no photo viewer.
+
+- On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
+  shows the main image with a strip of gallery thumbnails. Select either the
+  main image or a thumbnail to open the viewer at that photo.
+- On the hosted sales-link offer page (`/offer/<slug>?checkout=together`),
+  **Details and VAT** shows a thumbnail that opens the viewer on each line
+  whose product has gallery photos.
+- On hosted cart checkout (`/checkout/cart/pay`), the line's cover thumbnail
+  opens the viewer when the product has gallery photos. On both line layouts,
+  the thumbnail shows how many more photos are available when there is more
+  than one photo.
+
+In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
+closes it and returns focus to the button that opened it. An image with no alt
+text uses the product title and photo position, for example “Printed handbook,
+photo 2”.
+
+See [Products: Gallery](products.md#gallery) for editing in Studio, limits and
+rollback notes, and [Shop integration: Product gallery](shop-integration.md#product-gallery)
+for the public offer fields and upload steps.
 
 ## Personalisation
 

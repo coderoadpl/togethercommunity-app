@@ -420,7 +420,6 @@ describe('syncGrantToSubscription', () => {
   });
 });
 
-
 it.each([undefined, null, true, false])('writes only explicit invoice choices (%s)', async (invoiceRequested) => {
   const h = harness();
   const order = await appendOrder('t1', { memberId: 'mem-1', productId: 'prod-1', priceId: null,

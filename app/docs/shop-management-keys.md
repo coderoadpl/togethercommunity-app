@@ -953,13 +953,17 @@ session. Shop-key responses, including JSON exports, omit `shipping.corrections`
 | `POST /api/m2m/shop/orders/:orderId/shipx/discard` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/discard` |
 | `POST /api/m2m/shop/orders/:orderId/shipx/label` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/label` |
 
-The order list accepts the session filters (`status`, `productId`, `kind`,
-`couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`) and paging
-(`page` from 1, `pageSize` up to 100, default 20), and additionally `mode=live`
-or `mode=test`; any other mode answers `400 validation`. Without `mode` the
-list returns both live and test orders, as the session list does. The export
-and the packing list answer the session JSON envelope with `filename`,
-`mimeType` and `content`; the label answers the PDF bytes with the session
+The order list and export accept the session filters (`status`, `productId`,
+`kind`, `couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`,
+`invoice`, `billing`, and `invoiceRequested=yes|no|unknown`) and sorting
+(`sortBy`, `sortDirection`). Older servers reject `invoiceRequested` with
+`400 validation` because the shop-key queries are strict. Omit the filter
+when calling an older server. Both routes accept `mode=live` or `mode=test`;
+any other mode answers `400 validation`. Without `mode` the list returns both
+live and test orders, as the session list does. The list accepts paging (`page`
+from 1, `pageSize` up to 100, default 20). The export and the packing list
+answer the session JSON envelope with `filename`, `mimeType` and `content`;
+the label answers the PDF bytes with the session
 route's `content-type`, `content-disposition: attachment` and
 `cache-control: private, no-store` headers. The export carries the session
 export's columns, including `refunded_amount` (CSV, minor units) followed by

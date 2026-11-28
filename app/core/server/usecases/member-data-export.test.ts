@@ -198,6 +198,31 @@ describe('exportMyData', () => {
     expect(result.value.content).not.toContain('corrections');
     expect(result.value.content).not.toContain('staff@example.org');
   });
+
+  it('exports invoice choices only for live orders belonging to the signed-in member in this workspace', async () => {
+    const harness = deps();
+    const own = orderSchema.parse({
+      id: 'own-order', tenantId: member.tenantId, memberId: member.id, productId: 'book', priceId: null,
+      kind: 'one_time', status: 'paid', mode: 'live', amountCents: 1200, currency: 'PLN', provider: 'simulated',
+      providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, invoiceRequested: true,
+    });
+    const orders = [
+      own,
+      { ...own, id: 'own-other-order', invoiceRequested: false },
+      { ...own, id: 'another-member-order', memberId: 'member-2', invoiceRequested: false },
+      { ...own, id: 'another-workspace-order', tenantId: 'tenant-2' },
+      { ...own, id: 'test-order', mode: 'test' as const },
+    ];
+    harness.orders.listForMember = async (tenantId, memberId) =>
+      orders.filter((order) => order.tenantId === tenantId && order.memberId === memberId);
+
+    const result = await exportMyData(context('member'), harness);
+    if (!result.ok) throw new Error('Export failed');
+    expect(JSON.parse(result.value.content)).toMatchObject({
+      orders: [{ id: 'own-order', invoiceRequested: true }, { id: 'own-other-order', invoiceRequested: false }],
+    });
+  });
+
   it('returns the member disclosure package', async () => {
     const result = await exportMyData(context('member'), deps());
     expect(result).toMatchObject({

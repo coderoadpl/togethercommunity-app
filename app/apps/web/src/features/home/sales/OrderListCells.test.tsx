@@ -166,24 +166,31 @@ describe('SalesPanel row', () => {
   });
 });
 
-
 it.each([
   { invoiceRequested: true, kind: 'yes' },
   { invoiceRequested: false, kind: 'no' },
   { invoiceRequested: null, kind: 'unknown' },
-] as const)('renders the invoice choice with a description ($kind)', ({ invoiceRequested, kind }) => {
+].flatMap(({ invoiceRequested, kind }) => [
+  { invoiceRequested, kind, language: 'en', dictionary: en },
+  { invoiceRequested, kind, language: 'pl', dictionary: pl },
+]))('describes the $kind invoice choice in $language', ({ invoiceRequested, kind, language, dictionary }) => {
+  window.localStorage.setItem('together-language', language);
   const row = order({ invoiceRequested });
-  const value = en.sales.invoiceRequestedStates[kind];
-  expect(orderInvoiceRequestKind(row)).toBe(kind);
-  renderWithProviders(<>
+  const state = orderInvoiceRequestKind(row);
+  expect(state).toBe(kind);
+  const value = dictionary.sales.invoiceRequestedStates[state];
+  const hint = dictionary.sales.invoiceRequestedHints[state];
+  renderWithProviders(<LanguageProvider>
     <OrderInvoiceRequestState order={row} />
     <OrderInvoiceRequestState order={row} variant="caption" />
     <OrderInvoiceRequestState order={row} variant="labelled" />
-  </>);
+  </LanguageProvider>);
   const cell = screen.getByTestId('sales-invoice-request-state');
   expect(cell).toHaveTextContent(value);
-  expect(cell).toHaveAccessibleDescription(en.sales.invoiceRequestedHints[kind]);
+  expect(cell).toHaveAccessibleDescription(hint);
   for (const variant of ['caption', 'labelled']) {
-    expect(screen.getByTestId(`sales-invoice-request-${variant}`)).toHaveTextContent(en.sales.invoiceRequestedLabelled({ value }));
+    const label = screen.getByTestId(`sales-invoice-request-${variant}`);
+    expect(label).toHaveTextContent(dictionary.sales.invoiceRequestedLabelled({ value }));
+    expect(label).toHaveAccessibleDescription(hint);
   }
 });

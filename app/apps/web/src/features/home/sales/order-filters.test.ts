@@ -20,7 +20,6 @@ describe('order source filter', () => {
   });
 });
 
-
 it.each(['yes', 'no', 'unknown'])('preserves the invoice choice %s in URL and list filters', (invoiceRequested) => {
   expect(validateOrdersSearch({ invoiceRequested })).toEqual({ invoiceRequested });
   expect(orderListFilters({ invoiceRequested }, '', null)).toEqual({ invoiceRequested });

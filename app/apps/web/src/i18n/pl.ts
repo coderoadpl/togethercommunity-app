@@ -1823,9 +1823,9 @@ export const pl: Messages = {
     invoiceRequestedStates: { yes: 'Tak', no: 'Nie', unknown: 'Nie wiadomo' },
     invoiceRequestedLabelled: ({ value }) => format('Prośba o fakturę: {value}', { value }),
     invoiceRequestedHints: {
-      yes: 'Przy zakupie kupujący zaznaczył „Potrzebuję faktury".',
-      no: 'Przy zakupie kupujący mógł poprosić o fakturę i tego nie zrobił.',
-      unknown: 'Zakup nie zapisał, czy kupujący prosił o fakturę: zamówienia sprzed wprowadzenia tej informacji, odnowienia takich subskrypcji, płatności złożone bezpośrednio w Stripe, zamówienia dodane przez zespół lub integracje oraz sklepy, które nie przesyłają tego wyboru.',
+      yes: 'Prośbę o fakturę zapisano przy zakupie lub przeniesiono z wcześniejszego zamówienia w tej subskrypcji.',
+      no: 'Kupujący wybrał odpowiedź „Nie”. Zapisano ją przy zakupie lub przeniesiono z wcześniejszego zamówienia w tej subskrypcji.',
+      unknown: 'Przy zakupie nie zapisano, czy kupujący poprosił o fakturę. Może to dotyczyć starszych zamówień i odnowień takich subskrypcji, płatności dokonanych bezpośrednio w Stripe, zamówień dodanych przez zespół lub integracje oraz sklepów, które nie przesyłają ani wyboru, ani danych do faktury.',
     },
   },
   coupons: {

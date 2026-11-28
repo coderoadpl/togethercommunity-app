@@ -1777,9 +1777,9 @@ export const en: Messages = {
     invoiceRequestedStates: { yes: 'Yes', no: 'No', unknown: 'Unknown' },
     invoiceRequestedLabelled: ({ value }) => format('Invoice requested: {value}', { value }),
     invoiceRequestedHints: {
-      yes: 'At checkout the buyer chose "I need an invoice".',
-      no: 'At checkout the buyer could ask for an invoice and did not.',
-      unknown: 'The checkout did not record whether the buyer asked for an invoice: orders from before this was recorded, renewals of such subscriptions, payments made directly in Stripe, orders added by staff or integrations, and storefronts that do not send the choice.',
+      yes: 'An invoice request was recorded at checkout or carried forward from an earlier order in this subscription.',
+      no: 'The buyer declined an invoice. This was recorded at checkout or carried forward from an earlier order in this subscription.',
+      unknown: 'It was not recorded whether the buyer asked for an invoice. This can happen with older orders and their renewals, payments made directly in Stripe, orders added by staff or integrations, and storefronts that send neither the choice nor billing data.',
     },
   },
   coupons: {

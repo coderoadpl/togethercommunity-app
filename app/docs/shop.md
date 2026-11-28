@@ -472,10 +472,10 @@ JSON exports add the columns `shipping_rate`, `shipping_point`, `shipping_name`,
 (the storefront's `clientReference`, empty when the checkout had none),
 `personalization` (see [Personalisation](#personalisation)) and `cancel_reason`:
 `out_of_stock` for an order cancelled because its goods sold out before the
-payment arrived, empty otherwise. `cancel_reason` is the last column so the
-earlier column positions stay unchanged, and `status` keeps the payment status.
-The JSON export carries the same value as `cancelReason`. The staff JSON export
-also carries `shipping.corrections` (see
+payment arrived, empty otherwise. In CSV, `refunded_amount` and then
+`invoice_requested` follow `cancel_reason`. The `status` column still reports
+the payment status. The JSON export carries the cancellation reason as
+`cancelReason`. The staff JSON export also carries `shipping.corrections` (see
 [Correct delivery details](#correct-delivery-details)); shop-key exports omit it.
 
 ### Correct delivery details

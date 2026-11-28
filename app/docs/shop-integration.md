@@ -580,9 +580,11 @@ one-time price of that product; without it the product needs exactly one).
 as in the single-product request. A cart request must not contain `productId`, `priceId`,
 `salesLinkId`, `salesLinkSlug`, `variantSelections` or `personalizations`, and the cart schema is
 strict: an unknown field in the body or in a line, such as a price or an amount,
-is rejected, not ignored. A server older than this release rejects a cart
-request containing `invoiceRequested` (its cart schema is strict);
-single-product requests ignore it. The client sends product IDs and quantities only; the
+is rejected, not ignored. An older server returns `400 validation` for a cart
+checkout body containing `invoiceRequested` because its cart schema is strict.
+Older servers ignore the field on product and sales-link checkouts. An
+independently deployed storefront should send it only to a server that
+supports it. The client sends product IDs and quantities only; the
 server sets every price from the stored prices. Stripe shows one line item per
 product with its unit price and quantity, and the buyer cannot change the
 quantity there.

@@ -35,3 +35,4 @@ export type PurchaseSmokeResult = z.infer<typeof purchaseSmokeResultSchema>;
 
 export const PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT = 40;
 export const PURCHASE_SMOKE_LOCKER_CODE = 'WAW01M';
+export const PURCHASE_SMOKE_PHONE = '+48500000000';

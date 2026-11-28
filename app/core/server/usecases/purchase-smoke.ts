@@ -1,6 +1,6 @@
 import {
   appError, err, forbidden, notFound, ok, validation,
-  PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT, PURCHASE_SMOKE_LOCKER_CODE,
+  PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT, PURCHASE_SMOKE_LOCKER_CODE, PURCHASE_SMOKE_PHONE,
   SMOKE_PURCHASE_PRIVACY_URL, SMOKE_PURCHASE_PRODUCT, SMOKE_PURCHASE_SALES_LINK,
   SMOKE_PURCHASE_SHIPPING_RATES, SMOKE_PURCHASE_TERMS_URL,
   SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, SMOKE_TENANT_SLUG,
@@ -35,6 +35,7 @@ const scenarioInput = (scenario: PurchaseSmokeScenario): CheckoutSessionInput =>
   ...(scenario === 'digital-course' ? {} : {
     shipping: {
       rateId: scenario === 'parcel-courier' ? SMOKE_PURCHASE_SHIPPING_RATES[1].id : SMOKE_PURCHASE_SHIPPING_RATES[0].id,
+      phone: PURCHASE_SMOKE_PHONE,
       ...(scenario === 'parcel-courier' ? {} : { pickupPoint: { provider: 'inpost', code: PURCHASE_SMOKE_LOCKER_CODE } }),
     },
   }),

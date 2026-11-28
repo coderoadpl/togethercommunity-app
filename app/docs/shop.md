@@ -209,7 +209,7 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
    bottom of the screen, a line that names what Stripe asks for next (email,
-   delivery address, terms) and, when the button is disabled, the reason under
+   delivery address and phone, terms) and, when the button is disabled, the reason under
    it.
 
 The email and the terms acceptance move to Stripe when the workspace has both a

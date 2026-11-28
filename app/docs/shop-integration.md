@@ -832,11 +832,17 @@ The corresponding staff-session read is
 `GET /api/orders?mode=live&status=paid&page=1&pageSize=100`. Success has
 `data.orders`, `total`, `page`, `pageSize` and `sources`. `pageSize` is at most
 100. The list also accepts `productId`, `kind`, `couponId`, `fulfilmentStatus`,
-`search`, `source` and `sourceMatch` (`exact`). Omitted mode preserves the mixed
+`search`, `source`, `sourceMatch` (`exact`), `invoice` (`with`, `without`),
+`billing` (`requested`, `company`, `private`, `none`), `invoiceRequested`
+(`yes`, `no`, `unknown`), `sortBy` (`createdAt`, `amountCents`) and
+`sortDirection` (`asc`, `desc`); `GET /api/orders/export` accepts the same
+filters and sort. Omitted mode preserves the mixed
 live/test list; `mode=test` selects test rows; an unknown or empty mode is a
 validation error. Workspace authorization still applies independently of mode.
 
-The list is newest-first offset pagination: new orders can shift page
+By default the list is newest-first (`sortBy=createdAt`,
+`sortDirection=desc`); `sortBy` and `sortDirection` change that order. It is
+offset pagination: new orders can shift page
 boundaries, and older orders can change state. To follow every new order and
 every later change, read the change feed below instead of rescanning the list.
 Use `GET /api/orders/<order-id>` for protected detail (`data.order` and nullable

@@ -2038,7 +2038,7 @@ ordersShipx.command('refresh <orderId>').description('Read the live ShipX status
 ordersShipx
   .command('create <orderId>')
   .description('Create and pay the InPost label; keep the order to pack by default')
-  .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
+  .option('--mark-shipped', 'also mark the order as shipped and, except for a test-mode order, email the buyer', false)
   .option('--parcel-template <size>', 'InPost parcel size for this shipment: small, medium or large (default: the largest product template)')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipxCreateOptionsSchema]), async (ctx, [orderId, options]) => {

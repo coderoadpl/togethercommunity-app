@@ -88,7 +88,7 @@ describe('OrderShipx', () => {
     renderWithProviders(<OrderShipx {...props} order={{ ...toPack, mode: 'test' }} view={{ ...ready, environment: 'sandbox' }} />);
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = within(await screen.findByRole('dialog'));
-    const body = 'Test order: the InPost sandbox creates a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). Nothing is charged and no e-mail is sent.';
+    const body = 'Test order: the InPost sandbox creates and buys a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). No e-mail is sent.';
     expect(dialog.getByText(body)).toBeVisible();
     await userEvent.click(dialog.getByRole('checkbox', { name: 'Mark as shipped right away (no e-mail is sent)' }));
     expect(dialog.getByText(body)).toBeVisible();

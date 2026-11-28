@@ -19,3 +19,13 @@ describe('order source filter', () => {
     expect(validateOrdersSearch({ source: `${source}x` })).toEqual({});
   });
 });
+
+
+it.each(['yes', 'no', 'unknown'])('preserves the invoice choice %s in URL and list filters', (invoiceRequested) => {
+  expect(validateOrdersSearch({ invoiceRequested })).toEqual({ invoiceRequested });
+  expect(orderListFilters({ invoiceRequested }, '', null)).toEqual({ invoiceRequested });
+});
+
+it('drops an invalid invoice choice from the URL', () => {
+  expect(validateOrdersSearch({ invoiceRequested: 'maybe' })).toEqual({});
+});

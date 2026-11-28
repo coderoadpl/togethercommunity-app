@@ -41,3 +41,25 @@ export const OrderBillingState = ({ order, caption = false }: { order: Pick<Orde
     </Tooltip>
   );
 };
+
+type OrderInvoiceRequestKind = 'yes' | 'no' | 'unknown';
+
+export const orderInvoiceRequestKind = (order: Pick<OrderListItem, 'invoiceRequested'>): OrderInvoiceRequestKind =>
+  order.invoiceRequested === true ? 'yes' : order.invoiceRequested === false ? 'no' : 'unknown';
+
+export const OrderInvoiceRequestState = ({ order, variant = 'cell' }: {
+  order: Pick<OrderListItem, 'invoiceRequested'>;
+  variant?: 'cell' | 'caption' | 'labelled';
+}) => {
+  const t = useTranslations();
+  const kind = orderInvoiceRequestKind(order);
+  const value = t.sales.invoiceRequestedStates[kind];
+  const Hint = variant === 'caption' ? StudioGridCaptionHint : kind === 'unknown' ? StudioGridMutedHint : StudioGridHint;
+  return (
+    <Tooltip title={t.sales.invoiceRequestedHints[kind]} describeChild>
+      <Hint tabIndex={0} data-testid={`sales-invoice-request-${variant === 'cell' ? 'state' : variant}`}>
+        {variant === 'cell' ? value : t.sales.invoiceRequestedLabelled({ value })}
+      </Hint>
+    </Tooltip>
+  );
+};

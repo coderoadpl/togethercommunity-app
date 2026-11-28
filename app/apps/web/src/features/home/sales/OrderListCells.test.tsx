@@ -20,6 +20,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { OrderMemberIdentity } from './OrderMemberIdentity.js';
+import { OrderInvoiceRequestState, orderInvoiceRequestKind } from './OrderInvoiceCells.js';
 import { OrderProductSummary } from './OrderProductSummary.js';
 import { SalesPanel } from './SalesPanel.js';
 
@@ -163,4 +164,26 @@ describe('SalesPanel row', () => {
     expect(erasedCell).toHaveAttribute('title', en.deletedContent.member);
     expect(erased).not.toHaveTextContent(memberTombstone('m3').email);
   });
+});
+
+
+it.each([
+  { invoiceRequested: true, kind: 'yes' },
+  { invoiceRequested: false, kind: 'no' },
+  { invoiceRequested: null, kind: 'unknown' },
+] as const)('renders the invoice choice with a description ($kind)', ({ invoiceRequested, kind }) => {
+  const row = order({ invoiceRequested });
+  const value = en.sales.invoiceRequestedStates[kind];
+  expect(orderInvoiceRequestKind(row)).toBe(kind);
+  renderWithProviders(<>
+    <OrderInvoiceRequestState order={row} />
+    <OrderInvoiceRequestState order={row} variant="caption" />
+    <OrderInvoiceRequestState order={row} variant="labelled" />
+  </>);
+  const cell = screen.getByTestId('sales-invoice-request-state');
+  expect(cell).toHaveTextContent(value);
+  expect(cell).toHaveAccessibleDescription(en.sales.invoiceRequestedHints[kind]);
+  for (const variant of ['caption', 'labelled']) {
+    expect(screen.getByTestId(`sales-invoice-request-${variant}`)).toHaveTextContent(en.sales.invoiceRequestedLabelled({ value }));
+  }
 });

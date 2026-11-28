@@ -1773,6 +1773,14 @@ export const en: Messages = {
       none: 'No billing data is recorded for this order.',
     },
     withBillingData: 'With billing data',
+    invoiceRequestedColumn: 'Invoice requested',
+    invoiceRequestedStates: { yes: 'Yes', no: 'No', unknown: 'Unknown' },
+    invoiceRequestedLabelled: ({ value }) => format('Invoice requested: {value}', { value }),
+    invoiceRequestedHints: {
+      yes: 'At checkout the buyer chose "I need an invoice".',
+      no: 'At checkout the buyer could ask for an invoice and did not.',
+      unknown: 'The checkout did not record whether the buyer asked for an invoice: orders from before this was recorded, renewals of such subscriptions, payments made directly in Stripe, orders added by staff or integrations, and storefronts that do not send the choice.',
+    },
   },
   coupons: {
     title: 'Coupons',

@@ -1,6 +1,6 @@
 import { ConsumerSalesCard } from './ConsumerSalesCard.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
-import { OrderBillingState, OrderInvoiceState } from './OrderInvoiceCells.js';
+import { OrderBillingState, OrderInvoiceRequestState, OrderInvoiceState } from './OrderInvoiceCells.js';
 import { OrderMemberIdentity, orderMemberTitle } from './OrderMemberIdentity.js';
 import { OrderProductSummary } from './OrderProductSummary.js';
 import { RejectedPaymentsSection } from './RejectedPaymentsSection.js';
@@ -46,9 +46,9 @@ import { formatDate, formatDateTime, formatPrice, formatTime } from '../../../li
 import { SalesCardAmount, SalesCardControl, SalesCardOrderLink, SalesDateLink, SalesDateTime, SalesGridMember, SalesOrderCard, SalesOrderCardList, STUDIO_GRID_CONTROL_CLASS, STUDIO_GRID_WRAP_CHIPS_CLASS, StudioGridCellStack, StudioGridChipRow, StudioGridEllipsis, StudioGridNoWrap, StudioGridSkeleton, StudioGridSkeletonFooter, StudioGridSkeletonHeader, StudioGridSkeletonRow, VisuallyHidden } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
 
-const ORDER_COLUMNS = ['date', 'member', 'product', 'kind', 'amount', 'coupon', 'source', 'status', 'fulfilment', 'invoice', 'billing'] as const;
+const ORDER_COLUMNS = ['date', 'member', 'product', 'kind', 'amount', 'coupon', 'source', 'status', 'fulfilment', 'invoice', 'invoiceRequested', 'billing'] as const;
 type OrderColumn = (typeof ORDER_COLUMNS)[number];
-const NARROW_HIDDEN: readonly OrderColumn[] = ['kind', 'coupon', 'source', 'billing'];
+const NARROW_HIDDEN: readonly OrderColumn[] = ['kind', 'coupon', 'source', 'invoiceRequested', 'billing'];
 const SORT_FIELDS = { date: 'createdAt', amount: 'amountCents' } as const;
 
 const ordersLayoutSchema = (narrow: boolean): GridLayoutSchema => ({
@@ -258,6 +258,7 @@ export const SalesPanel = () => {
     source: t.sales.source,
     fulfilmentStatus: t.shipping.fulfilmentFilter,
     invoice: t.sales.invoiceColumn,
+    invoiceRequested: t.sales.invoiceRequestedColumn,
     billing: t.sales.invoiceData,
   };
   const filterOptions = (key: OrderFilterKey): { value: string; label: string }[] => {
@@ -270,6 +271,7 @@ export const SalesPanel = () => {
       case 'source': return [{ value: 'none', label: t.sales.noSource }, ...(orders.data?.sources ?? []).map((value) => ({ value: `${ORDER_SOURCE_FILTER_PREFIX}${value}`, label: value }))];
       case 'fulfilmentStatus': return [{ value: 'to_pack', label: t.shipping.fulfilmentStatuses.to_pack }, { value: 'shipped', label: t.shipping.fulfilmentStatuses.shipped }];
       case 'invoice': return [{ value: 'with', label: t.sales.invoiceWith }, { value: 'without', label: t.sales.invoiceWithout }];
+      case 'invoiceRequested': return (['yes', 'no', 'unknown'] as const).map((value) => ({ value, label: t.sales.invoiceRequestedStates[value] }));
       case 'billing': return [
         { value: 'requested', label: t.sales.withBillingData },
         { value: 'company', label: t.sales.billings.company },
@@ -304,7 +306,7 @@ export const SalesPanel = () => {
       onRemove: () => setFilter(key, ''),
     }];
   });
-  const withBillingData = filters.billing === 'requested';
+  const invoiceRequestedYes = filters.invoiceRequested === 'yes';
 
   const orderLink = (order: OrderListItem) => (
     <SalesDateLink component={Link} to={`/panel/sales/${encodeURIComponent(order.id)}`} aria-label={formatDateTime(order.createdAt, language, SALES_LINK_TIME_ZONE)} data-testid="sales-order-link">
@@ -345,10 +347,12 @@ export const SalesPanel = () => {
     </SalesCardControl>
   ) : null;
   const billingVisible = layout.columns.some((column) => column.field === 'billing' && column.visible);
-  const invoiceCell = (order: OrderListItem, billingCaption = false) => (
+  const invoiceRequestedVisible = layout.columns.some((column) => column.field === 'invoiceRequested' && column.visible);
+  const invoiceCell = (order: OrderListItem, captions?: { request: boolean; billing: boolean }) => (
     <StudioGridCellStack>
       <OrderInvoiceState order={order} />
-      {billingCaption ? <OrderBillingState order={order} caption /> : null}
+      {captions?.request === true ? <OrderInvoiceRequestState order={order} variant="caption" /> : null}
+      {captions?.billing === true ? <OrderBillingState order={order} caption /> : null}
       {order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
       {canWriteInvoice && order.invoice?.ksef?.state === 'held' ? (
         <SalesCardControl data-testid="sales-ksef-control">
@@ -372,6 +376,7 @@ export const SalesPanel = () => {
     status: t.sales.status,
     fulfilment: t.shipping.fulfilmentColumn,
     invoice: t.sales.invoiceColumn,
+    invoiceRequested: t.sales.invoiceRequestedColumn,
     billing: t.sales.invoiceData,
   };
   const column = (field: OrderColumn, definition: Omit<StudioGridColumn<OrderListItem>, 'field' | 'headerName'>): StudioGridColumn<OrderListItem> =>
@@ -393,7 +398,12 @@ export const SalesPanel = () => {
     column('source', { flex: 0.6, minWidth: 96, maxWidth: 200, filterKeys: ['source'], renderCell: ({ row }) => <StudioGridEllipsis title={orderSource(row) || undefined}>{orderSource(row) || '—'}</StudioGridEllipsis> }),
     column('status', { width: 108, cellClassName: STUDIO_GRID_WRAP_CHIPS_CLASS, filterKeys: ['status'], renderCell: ({ row }) => <StudioGridChipRow>{statusChips(row)}</StudioGridChipRow> }),
     column('fulfilment', { width: 128, filterKeys: ['fulfilmentStatus'], renderCell: ({ row }) => fulfilmentChip(row) ?? '—' }),
-    column('invoice', { width: 140, filterKeys: billingVisible ? ['invoice'] : ['invoice', 'billing'], renderCell: ({ row }) => invoiceCell(row, !billingVisible) }),
+    column('invoice', {
+      width: 140,
+      filterKeys: ['invoice', ...(invoiceRequestedVisible ? [] : ['invoiceRequested']), ...(billingVisible ? [] : ['billing'])],
+      renderCell: ({ row }) => invoiceCell(row, { request: !invoiceRequestedVisible, billing: !billingVisible }),
+    }),
+    column('invoiceRequested', { width: 120, filterKeys: ['invoiceRequested'], renderCell: ({ row }) => <OrderInvoiceRequestState order={row} /> }),
     column('billing', { width: 108, filterKeys: ['billing'], renderCell: ({ row }) => <OrderBillingState order={row} /> }),
   ];
   const leadingColumns: StudioGridLeadingColumn<OrderListItem>[] = canWriteInvoice ? [{
@@ -516,11 +526,11 @@ export const SalesPanel = () => {
           onClearAll={() => setFilters({})}
           quickActions={(
             <Chip
-              label={t.sales.withBillingData}
-              color={withBillingData ? 'primary' : 'default'}
-              variant={withBillingData ? 'filled' : 'outlined'}
-              aria-pressed={withBillingData}
-              onClick={() => setFilter('billing', withBillingData ? '' : 'requested')}
+              label={t.sales.invoiceRequestedColumn}
+              color={invoiceRequestedYes ? 'primary' : 'default'}
+              variant={invoiceRequestedYes ? 'filled' : 'outlined'}
+              aria-pressed={invoiceRequestedYes}
+              onClick={() => setFilter('invoiceRequested', invoiceRequestedYes ? '' : 'yes')}
               data-testid="sales-quick-invoice"
             />
           )}
@@ -556,6 +566,7 @@ export const SalesPanel = () => {
                   {canWriteInvoice ? selectBox(order) : null}
                   <SalesCardControl>{invoiceCell(order)}</SalesCardControl>
                   <SalesCardControl><OrderBillingState order={order} /></SalesCardControl>
+                  <SalesCardControl><OrderInvoiceRequestState order={order} variant="labelled" /></SalesCardControl>
                 </Stack>
               </SalesOrderCard>
             ))}

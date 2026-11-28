@@ -1819,6 +1819,14 @@ export const pl: Messages = {
       none: 'Dla tego zamówienia nie zapisano danych do faktury.',
     },
     withBillingData: 'Z danymi do faktury',
+    invoiceRequestedColumn: 'Prośba o fakturę',
+    invoiceRequestedStates: { yes: 'Tak', no: 'Nie', unknown: 'Nie wiadomo' },
+    invoiceRequestedLabelled: ({ value }) => format('Prośba o fakturę: {value}', { value }),
+    invoiceRequestedHints: {
+      yes: 'Przy zakupie kupujący zaznaczył „Potrzebuję faktury".',
+      no: 'Przy zakupie kupujący mógł poprosić o fakturę i tego nie zrobił.',
+      unknown: 'Zakup nie zapisał, czy kupujący prosił o fakturę: zamówienia sprzed wprowadzenia tej informacji, odnowienia takich subskrypcji, płatności złożone bezpośrednio w Stripe, zamówienia dodane przez zespół lub integracje oraz sklepy, które nie przesyłają tego wyboru.',
+    },
   },
   coupons: {
     title: 'Kupony',

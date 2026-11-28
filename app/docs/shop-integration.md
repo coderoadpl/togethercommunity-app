@@ -494,8 +494,11 @@ characters after trimming is a `validation` error (400). Together stores the num
 and still asks for a phone for one release to support rollback; for other
 carriers the order still uses Stripe's number and no `shipping.phone` is
 required. Do not send a delivery address in the session request. Optional
-`email`, `billing`, `couponCode` and `marketingConsentDefinitionIds` must follow
-`checkoutSessionRequestSchema`.
+`email`, `billing`, `invoiceRequested`, `couponCode` and
+`marketingConsentDefinitionIds` must follow `checkoutSessionRequestSchema`.
+Send `invoiceRequested: true` when the buyer asked for an invoice, `false` when
+the storefront offered and the buyer declined, and omit it when the storefront
+does not ask.
 Display the returned consent wording and never preselect marketing consent.
 
 For example, if the buyer selects an InPost locker rate, send the
@@ -572,11 +575,14 @@ window.location.assign(cartSession.url);
 Each line has `productId`, `quantity` and an optional `priceId` (an active
 one-time price of that product; without it the product needs exactly one).
 `email`, `language`, `termsAccepted`, `marketingConsentDefinitionIds`,
-`couponCode`, `billing`, `shipping`, `attribution` and `clientReference` work
+`couponCode`, `billing`, `invoiceRequested`, `shipping`, `attribution` and
+`clientReference` work
 as in the single-product request. A cart request must not contain `productId`, `priceId`,
 `salesLinkId`, `salesLinkSlug`, `variantSelections` or `personalizations`, and the cart schema is
 strict: an unknown field in the body or in a line, such as a price or an amount,
-is rejected, not ignored. The client sends product IDs and quantities only; the
+is rejected, not ignored. A server older than this release rejects a cart
+request containing `invoiceRequested` (its cart schema is strict);
+single-product requests ignore it. The client sends product IDs and quantities only; the
 server sets every price from the stored prices. Stripe shows one line item per
 product with its unit price and quantity, and the buyer cannot change the
 quantity there.

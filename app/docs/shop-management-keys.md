@@ -962,9 +962,10 @@ and the packing list answer the session JSON envelope with `filename`,
 `mimeType` and `content`; the label answers the PDF bytes with the session
 route's `content-type`, `content-disposition: attachment` and
 `cache-control: private, no-store` headers. The export carries the session
-export's columns, including the trailing `refunded_amount` (CSV, minor units)
-and `refundedCents` (JSON): the platform-recorded staff and sold-out refunds,
-or the paid amount for a `refunded` order (see
+export's columns, including `refunded_amount` (CSV, minor units) followed by
+the trailing `invoice_requested` (`yes`, `no` or `unknown`). `refunded_amount`
+and `refundedCents` (JSON) report the platform-recorded staff and sold-out
+refunds that reached the provider, not the paid amount of a `refunded` order (see
 [Staff refunds](shop.md#staff-refunds)).
 
 Each order line in the list, detail and verify responses carries `quantity`

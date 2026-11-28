@@ -28,6 +28,7 @@ const bundle = [
 const listed = (overrides: Record<string, unknown>) => ({
   ...recorded,
   provider: 'stripe', discountCents: 0, couponCode: null, couponId: null, paidAt: null, invoice: null, billing: null, fulfilmentStatus: 'to_pack', shipment: null,
+  invoiceRequested: null,
   attribution: { utmSource: 'www', utmMedium: 'cta' },
   ...overrides,
 });
@@ -73,34 +74,34 @@ const orders = [
   }),
   listed({
     id: 'order-demo-single', createdAt: '2026-11-22T21:26:00.000Z', memberName: 'Casey Kim', memberEmail: 'casey.kim@example.com', amountCents: 4900,
-    productTitle: 'Workshop recording access', fulfilmentStatus: null, attribution: null,
+    productTitle: 'Workshop recording access', fulfilmentStatus: null, attribution: null, invoiceRequested: false,
     lines: [line('Workshop recording access', 'course')],
   }),
   listed({
     id: 'order-demo-invoiced', createdAt: '2026-11-21T08:58:00.000Z', memberName: 'Alex Morgan', memberEmail: 'alex.morgan@example.com', amountCents: 8900,
-    productTitle: 'Printed workbook', billing: companyBilling, invoice: invoice('order-demo-invoiced'), fulfilmentStatus: 'shipped',
+    productTitle: 'Printed workbook', billing: companyBilling, invoiceRequested: true, invoice: invoice('order-demo-invoiced'), fulfilmentStatus: 'shipped',
     lines: [line('Printed workbook'), line('Parcel locker delivery', 'shipping')],
   }),
   listed({
     id: 'order-demo-ksef-held', createdAt: '2026-11-20T15:12:00.000Z', memberName: 'Taylor Brooks', memberEmail: 'taylor.brooks@example.com', amountCents: 8900,
-    productTitle: 'Printed workbook', billing: companyBilling, invoice: invoice('order-demo-ksef-held', { status: 'requested', provider: 'ksef', providerInvoiceId: null, invoiceNumber: null, issuedAt: null, ksef: heldKsef }),
+    productTitle: 'Printed workbook', billing: companyBilling, invoiceRequested: true, invoice: invoice('order-demo-ksef-held', { status: 'requested', provider: 'ksef', providerInvoiceId: null, invoiceNumber: null, issuedAt: null, ksef: heldKsef }),
     lines: [line('Printed workbook'), line('Parcel locker delivery', 'shipping')],
   }),
   listed({
     id: 'order-demo-company', createdAt: '2026-11-19T11:40:00.000Z', memberName: 'Jordan Hale', memberEmail: 'jordan.hale@example.com', amountCents: 4900,
-    productTitle: 'Workshop recording access', billing: companyBilling, fulfilmentStatus: null, attribution: { utmSource: 'newsletter', utmMedium: 'email' },
+    productTitle: 'Workshop recording access', billing: companyBilling, invoiceRequested: true, fulfilmentStatus: null, attribution: { utmSource: 'newsletter', utmMedium: 'email' },
     lines: [line('Workshop recording access', 'course')],
   }),
   listed({
     id: 'order-demo-private', createdAt: '2026-11-18T19:05:00.000Z', memberName: 'Sam Rivera', memberEmail: 'sam.rivera@example.com', amountCents: 4900,
-    productTitle: 'Workshop recording access', billing: privateBilling, fulfilmentStatus: null,
+    productTitle: 'Workshop recording access', billing: privateBilling, invoiceRequested: true, fulfilmentStatus: null,
     lines: [line('Workshop recording access', 'course')],
   }),
 ];
 
 const listCall = (filters: Record<string, unknown> = {}) =>
   `listOrders:[${JSON.stringify(Object.fromEntries(Object.entries({ ...filters, page: 1, pageSize: 25 }).sort(([a], [b]) => a.localeCompare(b, 'en'))))}]`;
-const requested = orders.filter((order) => order.billing !== null && order.status === 'paid');
+const invoiceRequested = orders.filter((order) => order.invoiceRequested === true && order.status === 'paid');
 
 const meta = {
   title: 'Pages/PanelSalesList',
@@ -126,7 +127,7 @@ const meta = {
         'listPaymentEventRejections:[{}]': { ok: true, value: { rejections: [] } },
         [fixtureKey('getListLayout', [{ listId: 'orders', expectedUserId: fixture.calls['me:[]'].value.userId }])]: { ok: true, value: { layout: null } },
         [listCall()]: { ok: true, value: { orders, total: orders.length, page: 1, pageSize: 25, sources: ['meta', 'newsletter', 'www'] } },
-        [listCall({ billing: 'requested', status: 'paid' })]: { ok: true, value: { orders: requested, total: requested.length, page: 1, pageSize: 25, sources: ['meta', 'newsletter', 'www'] } },
+        [listCall({ invoiceRequested: 'yes', status: 'paid' })]: { ok: true, value: { orders: invoiceRequested, total: invoiceRequested.length, page: 1, pageSize: 25, sources: ['meta', 'newsletter', 'www'] } },
       },
     },
   },
@@ -166,5 +167,5 @@ export const FilterPopoverOpen: Story = {
 };
 export const ActiveFilterChips: Story = {
   name: 'Active filter chips',
-  parameters: { locale: 'en', fixture: { ...meta.parameters.fixture, route: '/panel/sales?billing=requested&status=paid' } },
+  parameters: { locale: 'en', fixture: { ...meta.parameters.fixture, route: '/panel/sales?invoiceRequested=yes&status=paid' } },
 };

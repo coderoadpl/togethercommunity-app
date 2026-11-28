@@ -1504,6 +1504,10 @@ export interface Messages {
     billings: Record<'company' | 'private' | 'none', string>;
     billingHints: Record<'company' | 'private' | 'none', string>;
     withBillingData: string;
+    invoiceRequestedColumn: string;
+    invoiceRequestedStates: Record<'yes' | 'no' | 'unknown', string>;
+    invoiceRequestedLabelled: (params: { value: string }) => string;
+    invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
   };
   coupons: {
     title: string;

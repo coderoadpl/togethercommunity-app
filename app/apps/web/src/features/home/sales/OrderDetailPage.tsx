@@ -24,6 +24,7 @@ import { OrderDetailValue } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { OrderMemberIdentity } from './OrderMemberIdentity.js';
+import { OrderInvoiceRequestState } from './OrderInvoiceCells.js';
 import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
@@ -305,6 +306,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
             )}
             <Slot order={10}>
               <SectionCard title={t.sales.invoiceStatus}>
+                <OrderInvoiceRequestState order={order} variant="labelled" />
                 <Stack
                   direction={{ xs: 'column', sm: 'row' }}
                   useFlexGap

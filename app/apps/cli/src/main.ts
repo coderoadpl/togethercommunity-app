@@ -4222,7 +4222,7 @@ const shopManagementKeyCreateOptionsSchema = z.union([
 shopManagementKey
   .command('create <name...>')
   .description('Create a shop management key; the secret is shown once')
-  .option('--scope <scope...>', 'Shop scopes (required): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write')
+  .option('--scope <scope...>', 'Shop scopes (required unless --purpose purchase-smoke is set): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write')
   .option('--expires-at <iso>', 'ISO datetime when the key expires (required), at most 30 days ahead (7 days is the suggested lifetime)')
   .option('--mode <mode>', 'direct (default): writes change live state; propose: writes become change proposals the owner decides on')
   .option('--purpose <purpose>', 'purchase-smoke: a key for the purchase smoke of the synthetic workspace only; takes no --scope or --mode')

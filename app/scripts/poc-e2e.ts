@@ -916,9 +916,9 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   );
   const [exportHeader, ...exportRows] = csvExport.content.split('\n');
   assert(
-    exportHeader?.endsWith(',personalization,cancel_reason,refunded_amount') === true
-      && exportRows.some((row) => row.includes('"engraving@together.dev"') && row.endsWith(`,"${engravingSummary}","","0"`)),
-    `order export should end with the personalisation, cancel reason and refunded amount columns: ${csvExport.content}`,
+    exportHeader?.endsWith(',personalization,cancel_reason,refunded_amount,invoice_requested') === true
+      && exportRows.some((row) => row.includes('"engraving@together.dev"') && row.endsWith(`,"${engravingSummary}","","0","unknown"`)),
+    `order export should end with the personalisation, cancel reason, refunded amount and invoice request columns: ${csvExport.content}`,
   );
   const jsonExport = expectOk(
     await cli(['--tenant', 'alfa', 'orders', 'export', '--format', 'json'], alfaHome),

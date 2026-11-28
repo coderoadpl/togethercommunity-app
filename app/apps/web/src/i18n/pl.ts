@@ -1367,7 +1367,7 @@ export const pl: Messages = {
       lostLock: 'Inne żądanie przejęło przesyłkę InPost tego zamówienia. Odśwież zamówienie za chwilę.',
       leaseHeld: 'Inne żądanie obsługuje teraz przesyłkę InPost tego zamówienia. Odśwież zamówienie za chwilę.',
       sendingMethodLocked: {
-        unconfirmed: 'InPost nie potwierdził poprzedniej próby, więc nie możesz zmienić sposobu nadania. Ponów próbę bez wyboru sposobu nadania, aby sprawdzić jej wynik. Odrzuć poprzednią próbę dopiero po sprawdzeniu w Managerze Paczek, że InPost nie ma przesyłki dla tego zamówienia.',
+        unconfirmed: 'InPost nie potwierdził poprzedniej próby, więc nie możesz zmienić sposobu nadania. Aby sprawdzić ją bez płacenia, otwórz zamówienie w Managerze Paczek. Ponowienie bez wyboru sposobu nadania kontynuuje poprzednią próbę i może ją opłacić z pierwotnym sposobem nadania. Odrzuć poprzednią próbę dopiero po sprawdzeniu w Managerze Paczek, że InPost nie ma przesyłki dla tego zamówienia.',
         shipment: 'Przesyłka InPost już istnieje, więc nie możesz tutaj zmienić sposobu nadania. Ponów próbę bez wyboru sposobu nadania, aby dokończyć obsługę przesyłki, albo zmień sposób nadania w Managerze Paczek.',
       },
       manualShipped: ({ trackingNumber }) => `Zamówienie zostało w międzyczasie oznaczone jako wysłane, a przesyłka InPost ${trackingNumber} też istnieje. Uzgodnij ją w Managerze Paczek.`,

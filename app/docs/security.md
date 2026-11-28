@@ -1328,7 +1328,7 @@ and is classified `session` in `apps/server/src/request-origin-policy.ts`, so a
 cookie-authenticated request from a foreign origin is refused before the handler
 runs. `GET /api/orders/<orderId>/shipx` (`order:read`) is read-only: it returns
 the readiness, the stored shipment, `sendingMethod` and, for an unconfirmed
-InPost attempt, `sendingMethodAfterDiscard`. It does not call ShipX, decrypt
+InPost attempt that can be recreated, the optional `sendingMethodAfterDiscard`. It does not call ShipX, decrypt
 credentials or write anything, so a cross-site GET, which the origin guard
 does not inspect, cannot cause a carrier call or an event.
 

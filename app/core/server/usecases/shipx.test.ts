@@ -188,7 +188,7 @@ const harness = (options: {
 };
 
 const sendingMethodConflict = appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Retry without sendingMethod to continue it, or change it in Manager Paczek', { state: 'sending_method_locked', attempt: 'shipment' });
-const unconfirmedSendingMethodConflict = appError('conflict', 'The previous InPost attempt is unconfirmed; its sending method cannot be changed. Retry without sendingMethod to reconcile it. Discard the attempt only after checking in Manager Paczek that InPost has no shipment for this order', { state: 'sending_method_locked', attempt: 'unconfirmed' });
+const unconfirmedSendingMethodConflict = appError('conflict', 'The previous InPost attempt is unconfirmed; its sending method cannot be changed. Check the order in Manager Paczek without paying. Retrying without sendingMethod continues the previous attempt and may pay for it with its original sending method. Discard the attempt only after checking in Manager Paczek that InPost has no shipment for this order', { state: 'sending_method_locked', attempt: 'unconfirmed' });
 
 const write = ctx(['order:write', 'order:read']);
 const TRACKING = '520000011395200025754311';

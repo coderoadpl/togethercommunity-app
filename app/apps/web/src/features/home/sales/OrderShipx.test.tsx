@@ -91,6 +91,17 @@ describe('OrderShipx', () => {
     expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
   });
 
+  it('offers courier pickup for a new locker shipment', async () => {
+    const onCreate = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} />);
+    await userEvent.click(screen.getByRole('button', { name: en.shipx.create }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(dialog.getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
+    await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
+  });
+
   it('offers the parcel size only when the click creates a shipment', async () => {
     const onCreate = vi.fn();
     renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
@@ -170,12 +181,26 @@ describe('OrderShipx', () => {
     else expect(print).toBeNull();
   });
 
+  it('retries an unconfirmed attempt without choosing a sending method', async () => {
+    const onCreate = vi.fn();
+    renderWithProviders(<OrderShipx
+      {...props}
+      onCreate={onCreate}
+      view={{ ...ready, sendingMethod: null, sendingMethodAfterDiscard: 'parcel_locker', shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
+    />);
+    await userEvent.click(screen.getByRole('button', { name: en.shipx.create }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
+  });
+
   it('warns about an unconfirmed attempt and discards it only after a confirmation', async () => {
     const onDiscard = vi.fn();
     renderWithProviders(<OrderShipx
       {...props}
       onDiscard={onDiscard}
-      view={{ ...ready, shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
+      view={{ ...ready, service: 'inpost_courier_standard', sendingMethod: null, sendingMethodAfterDiscard: 'pop', shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
     />);
     expect(screen.getByTestId('order-shipx-unconfirmed')).toHaveTextContent(/check Manager Paczek/);
     expect(screen.queryByTestId('order-shipx-status')).toBeNull();
@@ -184,8 +209,9 @@ describe('OrderShipx', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Discard the unconfirmed attempt?')).toBeVisible();
     expect(within(dialog).getByText(/second paid shipment/)).toBeVisible();
+    expect(within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toHaveTextContent(en.shipx.sendingMethods.pop);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Discard and create again' }));
-    expect(onDiscard).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenCalledExactlyOnceWith(undefined, 'pop');
   });
 
   it('discards a claim left before any create attempt without sending staff to Manager Paczek', async () => {
@@ -243,6 +269,20 @@ describe('OrderShipx', () => {
     renderWithProviders(<OrderShipx {...props} order={{ ...toPack, mode: 'test' }} view={{ ...ready, environment: 'sandbox', available: false, reason: 'credentials_missing' }} />);
     expect(screen.getByTestId('order-shipx-hint')).toHaveTextContent('This is a test-mode order: connect the InPost sandbox in Settings → Shipping');
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
+  });
+
+  it.each([
+    ['en', 'unconfirmed', en],
+    ['en', 'shipment', en],
+    ['pl', 'unconfirmed', pl],
+    ['pl', 'shipment', pl],
+  ] as const)('shows the %s sending-method conflict for %s', (language, attempt, messages) => {
+    languagePreference.save(language);
+    const error = new ApiError({ code: 'conflict', message: 'Sending method locked', details: { state: 'sending_method_locked', attempt } });
+    renderWithProviders(<LanguageProvider><OrderShipx {...props} error={error} /></LanguageProvider>);
+    const alert = screen.getByTestId('order-shipx-error');
+    expect(alert).toHaveTextContent(messages.shipx.failures.sendingMethodLocked[attempt]);
+    expect(alert).not.toHaveTextContent('Sending method locked');
   });
 
   describe('in Polish', () => {

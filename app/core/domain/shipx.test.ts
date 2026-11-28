@@ -58,6 +58,13 @@ describe('ShipX domain', () => {
     expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', markShipped: 'true' }).success).toBe(false);
   });
 
+  it('accepts a sending method or its omission, but not null', () => {
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', sendingMethod: 'dispatch_order' })).toEqual({
+      orderId: 'order-1', markShipped: false, sendingMethod: 'dispatch_order',
+    });
+    expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', sendingMethod: null }).success).toBe(false);
+  });
+
   it('derives the service from the carrier and pickup point', () => {
     expect(shipxServiceFor(shipping())).toBe('inpost_locker_standard');
     expect(shipxServiceFor(shipping({ pickupPoint: null }))).toBe('inpost_courier_standard');

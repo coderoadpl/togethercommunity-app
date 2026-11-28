@@ -354,6 +354,13 @@ describe('shop orders CLI', () => {
     expect(calls[0]?.headers.has('authorization')).toBe(false);
   });
 
+  it.each(['branch', 'account-default', ''])('rejects %j as a sending method before making a request', async (method) => {
+    await run('shop', 'orders', 'shipx', 'create', 'order-1', '--sending-method', method);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
   it('prints label_ready in the plain order list', async () => {
     h.fetchImpl = async () => Response.json({ ok: true, data: {
       orders: [{ ...order, fulfilmentStatus: 'to_pack', shipment: null, label: { carrier: 'inpost', trackingNumber: 'LABEL1234' } }],
@@ -725,12 +732,15 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { production: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sandbox: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-sender'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sender: null }],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { courierSendingMethod: 'pop' }],
     [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop' }],
   ])('sends %j to the integration route', async (args, method, path, body) => {
     await run(...args);
     expect(soleJson()).toMatchObject({ ok: true });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ method, path, body });
+    expect(calls[0]).toMatchObject({ method, path });
+    expect(calls[0]?.body).toEqual(body);
     expect(calls[0]?.headers.has('authorization')).toBe(false);
   });
 

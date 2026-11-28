@@ -87,6 +87,7 @@ const baseOrder = orderListItemSchema.parse({
   shipping: lockerShipping, fulfilmentStatus: 'to_pack',
 });
 
+const courierOrder: OrderListItem = { ...baseOrder, shipping: { ...lockerShipping, rateId: 'courier', pickupPoint: null } };
 const testOrder: OrderListItem = { ...baseOrder, mode: 'test' };
 
 const product = (id: string, parcelTemplate: ParcelTemplate) => productSchema.parse({
@@ -687,8 +688,6 @@ describe('create InPost shipment', () => {
     });
   });
 
-  const courierOrder = { ...baseOrder, shipping: { ...lockerShipping, rateId: 'courier', pickupPoint: null } };
-
   it.each([{}, { courierSendingMethod: 'dispatch_order' }, { courierSendingMethod: 'pop' }] as const)('builds a courier shipment with the address and settings %o', async (settings) => {
     const h = harness({ order: courierOrder, lockerSendingMethod: 'pop', ...settings });
     const sendingMethod = 'courierSendingMethod' in settings ? settings.courierSendingMethod : 'pop';
@@ -720,7 +719,7 @@ describe('create InPost shipment', () => {
       ok: true, value: { available: true, sendingMethod: null },
     });
     const acquire = vi.spyOn(h.shipments.repository, 'acquire');
-    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'parcel_locker' }, h.deps)).toEqual(err(sendingMethodConflict));
     expect(acquire).not.toHaveBeenCalled();
     expect(h.real.calls).toEqual(noCalls);
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
@@ -728,19 +727,61 @@ describe('create InPost shipment', () => {
     expect(h.real.calls.get).toEqual(['1001']);
   });
 
-  it('refuses an override without taking a claim if a shipment appears during acquisition', async () => {
+  it('validates an incompatible courier override for a new shipment before claiming', async () => {
+    const h = harness({ order: courierOrder });
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'parcel_locker' }, h.deps)).toMatchObject({
+      ok: false, error: { code: 'validation' },
+    });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(h.real.calls).toEqual(noCalls);
+  });
+
+  it('rejects an incompatible courier override for an unconfirmed attempt before claiming', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({ status: 'unknown', createAttemptedAt: NOW });
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'parcel_locker' }, h.deps)).toEqual(err(unconfirmedSendingMethodConflict));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(await h.eventTypes()).toEqual([]);
+    expect(h.real.calls).toEqual(noCalls);
+  });
+
+  it('acquires a free claim row with no ShipX attempt and sends the override', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({});
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create.map((request) => request.sendingMethod)).toEqual(['dispatch_order']);
+    expect((await h.shipments.repository.listEvents('workspace', 'order-1')).at(-1)).toMatchObject({ type: 'operation_finished', details: { outcome: 'bought' } });
+  });
+
+  it('refuses an override while another request holds the claim before any ShipX attempt', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({ operationToken: 'other', operationStartedAt: NOW });
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({
+      ok: false, error: { code: 'fulfilment_conflict', details: { state: 'lease_held' } },
+    });
+    expect(h.row()).toMatchObject({ shipxShipmentId: null, createAttemptedAt: null, operationToken: 'other' });
+    expect(await h.eventTypes()).toEqual([]);
+    expect(h.real.calls).toEqual(noCalls);
+  });
+
+  it.each([
+    { patch: { shipxShipmentId: '1001', status: 'offer_selected' }, conflict: sendingMethodConflict },
+    { patch: { createAttemptedAt: NOW, status: 'unknown' }, conflict: unconfirmedSendingMethodConflict },
+  ])('refuses an override without taking a claim if $patch.status appears during acquisition', async ({ patch, conflict }) => {
     const h = harness({ order: courierOrder });
     const repository = h.shipments.repository;
     h.deps.shipxShipments = {
       ...repository,
       acquire: (tenantId, input) => {
-        h.seed({ shipxShipmentId: '1001', status: 'offer_selected' });
+        h.seed(patch);
         return repository.acquire(tenantId, input);
       },
     };
-    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(conflict));
     expect(await h.eventTypes()).toEqual([]);
-    expect(h.row()).toMatchObject({ shipxShipmentId: '1001', operationToken: null });
+    expect(h.row()).toMatchObject({ ...patch, operationToken: null });
     expect(h.real.calls).toEqual(noCalls);
   });
 
@@ -1028,6 +1069,14 @@ describe('stored single ShipX connection', () => {
 });
 
 describe('discard an unconfirmed InPost attempt', () => {
+  it('returns the courier default for a new shipment after discard', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({ status: 'unknown', createAttemptedAt: NOW });
+    expect(await getInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { service: 'inpost_courier_standard', sendingMethod: null, sendingMethodAfterDiscard: 'pop' },
+    });
+  });
+
   it('removes the unconfirmed attempt so the next click creates the shipment', async () => {
     const h = harness();
     h.seed({ status: 'unknown', createAttemptedAt: '2026-11-08T09:55:00.000Z' });

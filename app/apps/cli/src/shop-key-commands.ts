@@ -1021,7 +1021,7 @@ export const registerShopKeyCommands = (
     .action(run(z.tuple([keyOnlySchema]), (client) => client.getShipxSettings(), shipxSettingsLines));
   keyed(shipxSettings.command('configure').description('Change the ShipX sender, sending methods or credentials; omitted parts keep their value')
     .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
-    .option('--courier-sending-method <dispatch_order|pop|account-default>', 'how the sender hands over courier shipments; account-default clears the setting')
+    .option('--courier-sending-method <pop|dispatch_order>', 'how the sender hands over courier shipments')
     .option('--sender-json-file <path>', 'JSON file with the sender address, or - for stdin')
     .option('--clear-sender', 'remove the sender address; InPost then uses the organization data')
     .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')

@@ -510,7 +510,7 @@ describe('shop management client download file calls', () => {
 describe('shop management client integration calls', () => {
   it('sends every integration call to its keyed route with only the key and workspace headers', async () => {
     const masked = { maskedPreview: '••••1234', updatedAt: '2026-11-15T10:00:00.000Z' };
-    const shipxView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null, sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
+    const shipxView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
     const seen: { method: string; path: string; headers: Headers; body: unknown }[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
@@ -537,7 +537,7 @@ describe('shop management client integration calls', () => {
       await client.probeStripe({ mode: 'test' }),
       await client.configureStorage(storage),
       await client.getShipxSettings(),
-      await client.configureShipx({ lockerSendingMethod: 'pop', courierSendingMethod: null, sandbox: { organizationId: '1234', token: 'token-1234' } }),
+      await client.configureShipx({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { organizationId: '1234', token: 'token-1234' } }),
     ];
     expect(results.filter((result) => !result.ok)).toEqual([]);
     expect(seen.map((call) => `${call.method} ${call.path}`)).toEqual([
@@ -552,7 +552,7 @@ describe('shop management client integration calls', () => {
     ]);
     expect(seen.map((call) => call.body)).toEqual([
       null, { key: 'ksef.token', value: 'ksef-token-1234' }, null, { mode: 'test', restrictedKey: 'rk_test_1234' }, { mode: 'test' }, storage, null,
-      { lockerSendingMethod: 'pop', courierSendingMethod: null, sandbox: { organizationId: '1234', token: 'token-1234' } },
+      { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { organizationId: '1234', token: 'token-1234' } },
     ]);
     for (const call of seen) {
       expect(call.headers.get('x-api-key')).toBe('shop-secret');

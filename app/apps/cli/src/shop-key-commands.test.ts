@@ -700,6 +700,7 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--organization-id', '12345']],
     [['shop', 'integrations', 'shipx', 'configure', '--sending-method', 'pop']],
     [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'account-default']],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'account-default']],
     [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'parcel_locker']],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-credentials']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox']],
@@ -725,7 +726,6 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sandbox: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-sender'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sender: null }],
     [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop' }],
-    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'account-default'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { courierSendingMethod: null }],
   ])('sends %j to the integration route', async (args, method, path, body) => {
     await run(...args);
     expect(soleJson()).toMatchObject({ ok: true });

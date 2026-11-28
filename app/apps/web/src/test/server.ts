@@ -43,7 +43,7 @@ export const server = setupServer(
     HttpResponse.json({ ok: true, data: {
       sender: null,
       lockerSendingMethod: 'parcel_locker',
-      courierSendingMethod: null,
+      courierSendingMethod: 'pop',
       sandbox: { organizationId: null, token: null, configured: false },
       production: { organizationId: null, token: null, configured: false },
     } }),

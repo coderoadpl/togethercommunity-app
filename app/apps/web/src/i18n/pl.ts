@@ -1307,7 +1307,6 @@ export const pl: Messages = {
     clearCredentials: 'Usuń dane dostępowe',
     lockerSendingMethodLabel: 'Sposób nadania przesyłek do Paczkomatu',
     courierSendingMethodLabel: 'Sposób nadania przesyłek kurierskich',
-    courierAccountDefault: 'domyślny sposób z konta InPost',
     sendingMethodHint: 'Dotyczy obu połączeń.',
     sendingMethodOverrideLabel: 'Sposób nadania tej przesyłki',
     sendingMethodSummary: ({ method }) => `Sposób nadania: ${method}`,

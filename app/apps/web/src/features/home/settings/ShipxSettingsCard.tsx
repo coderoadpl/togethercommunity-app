@@ -3,6 +3,7 @@ import { Alert, Button, MenuItem, Stack, TextField, Typography } from '@mui/mate
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
   DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
   SHIPX_COURIER_SENDING_METHODS,
   SHIPX_LOCKER_SENDING_METHODS,
@@ -25,8 +26,6 @@ const SENDER_FIELDS = ['name', 'company', 'email', 'phone', 'street', 'buildingN
 
 const SLOT_ORDER = ['production', 'sandbox'] as const satisfies readonly ShipxEnvironment[];
 
-const ACCOUNT_DEFAULT = 'account-default';
-
 type SenderField = (typeof SENDER_FIELDS)[number];
 
 type SenderDraft = Record<SenderField, string>;
@@ -48,7 +47,7 @@ const emptySlot: SlotDraft = { organizationId: '', token: '' };
 const draftFrom = (view: ShipxSettingsView | undefined): ShipxDraft => ({
   slots: { sandbox: emptySlot, production: emptySlot },
   lockerSendingMethod: view?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
-  courierSendingMethod: view?.courierSendingMethod ?? null,
+  courierSendingMethod: view?.courierSendingMethod ?? DEFAULT_SHIPX_COURIER_SENDING_METHOD,
   sender: view?.sender == null ? emptySender : { ...view.sender, company: view.sender.company ?? '' },
 });
 
@@ -186,11 +185,10 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         id="shipx-courier-sending-method"
         label={t.shipx.courierSendingMethodLabel}
         helperText={t.shipx.sendingMethodHint}
-        value={value.courierSendingMethod ?? ACCOUNT_DEFAULT}
+        value={value.courierSendingMethod}
         disabled={disabled}
-        onChange={(event) => change({ courierSendingMethod: event.target.value === ACCOUNT_DEFAULT ? null : shipxCourierSendingMethodSchema.parse(event.target.value) })}
+        onChange={(event) => change({ courierSendingMethod: shipxCourierSendingMethodSchema.parse(event.target.value) })}
       >
-        <MenuItem value={ACCOUNT_DEFAULT}>{t.shipx.courierAccountDefault}</MenuItem>
         {SHIPX_COURIER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
       </TextField>
       <Typography variant="subtitle2" component="h3">{t.shipx.senderHeading}</Typography>

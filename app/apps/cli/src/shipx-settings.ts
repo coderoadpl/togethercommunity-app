@@ -1,10 +1,8 @@
-import { z } from 'zod';
-
 import {
   err,
   ok,
   SHIPX_ENVIRONMENTS,
-  SHIPX_COURIER_SENDING_METHODS,
+  shipxCourierSendingMethodSchema,
   shipxLockerSendingMethodSchema,
   validation,
   type AppError,
@@ -16,12 +14,9 @@ import {
 
 import { secretInput } from './secret-input.js';
 
-const ACCOUNT_DEFAULT = 'account-default';
-
 export const shipxSendingMethodOptions = {
   lockerSendingMethod: shipxLockerSendingMethodSchema.optional(),
-  courierSendingMethod: z.enum([...SHIPX_COURIER_SENDING_METHODS, ACCOUNT_DEFAULT])
-    .transform((method) => method === ACCOUNT_DEFAULT ? null : method).optional(),
+  courierSendingMethod: shipxCourierSendingMethodSchema.optional(),
 };
 
 type ShipxSendingMethods = Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>;
@@ -70,6 +65,6 @@ export const shipxSettingsLines = (view: ShipxSettingsView): string => [
     return `${slot}: ${connection.configured ? 'connected' : 'not connected'}, organization id ${connection.organizationId?.maskedPreview ?? '(not set)'}, token ${connection.token?.maskedPreview ?? '(not set)'}`;
   }),
   `locker sending method: ${view.lockerSendingMethod}`,
-  `courier sending method: ${view.courierSendingMethod ?? ACCOUNT_DEFAULT}`,
+  `courier sending method: ${view.courierSendingMethod}`,
   `sender: ${view.sender === null ? '(not set; InPost uses the organization data)' : `${view.sender.name}, ${view.sender.street} ${view.sender.buildingNumber}, ${view.sender.postCode} ${view.sender.city}`}`,
 ].join('\n');

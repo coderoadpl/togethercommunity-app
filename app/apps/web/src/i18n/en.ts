@@ -1261,7 +1261,6 @@ export const en: Messages = {
     clearCredentials: 'Remove credentials',
     lockerSendingMethodLabel: 'Sending method for locker shipments',
     courierSendingMethodLabel: 'Sending method for courier shipments',
-    courierAccountDefault: 'carrier account default',
     sendingMethodHint: 'Applies to both connections.',
     sendingMethodOverrideLabel: 'Sending method for this shipment',
     sendingMethodSummary: ({ method }) => `Sending method: ${method}`,

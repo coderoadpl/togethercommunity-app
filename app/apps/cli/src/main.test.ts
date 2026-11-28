@@ -483,11 +483,11 @@ beforeEach(() => {
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
   h.shipxLabel.mockReset().mockResolvedValue(ok({ filename: 'inpost-520000011395200025754311.pdf', contentType: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4') }));
   const unconnected = { organizationId: null, token: null, configured: false };
-  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: null, sandbox: unconnected, production: unconnected }));
+  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
   h.shipxConfigure.mockReset().mockResolvedValue(ok({
     sender: null,
     lockerSendingMethod: 'parcel_locker',
-    courierSendingMethod: null,
+    courierSendingMethod: 'pop',
     sandbox: unconnected,
     production: { organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' }, token: { maskedPreview: '••••5678', updatedAt: '2026-11-08T10:00:00.000Z' }, configured: true },
   }));
@@ -2804,13 +2804,13 @@ describe('InPost ShipX CLI', () => {
     expect(h.shipxConfigure).toHaveBeenCalledTimes(2);
   });
 
-  it('sets the ShipX methods without a slot, clears the courier method and shows both values', async () => {
+  it('sets the ShipX methods without a slot, restores point drop-off and shows both values', async () => {
     await run('--json', 'tenant', 'shipx-set', '--locker-sending-method', 'pop', '--courier-sending-method', 'dispatch_order');
     expect(h.shipxConfigure).toHaveBeenCalledExactlyOnceWith({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
-    await run('--json', 'tenant', 'shipx-set', '--courier-sending-method', 'account-default');
-    expect(h.shipxConfigure).toHaveBeenLastCalledWith({ courierSendingMethod: null });
+    await run('--json', 'tenant', 'shipx-set', '--courier-sending-method', 'pop');
+    expect(h.shipxConfigure).toHaveBeenLastCalledWith({ courierSendingMethod: 'pop' });
     await run('tenant', 'shipx');
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('locker sending method: parcel_locker\ncourier sending method: account-default'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('locker sending method: parcel_locker\ncourier sending method: pop'));
   });
 
   it.each([
@@ -2818,6 +2818,7 @@ describe('InPost ShipX CLI', () => {
     [['--locker-sending-method', 'unsupported']],
     [['--locker-sending-method', 'account-default']],
     [['--courier-sending-method', 'parcel_locker']],
+    [['--courier-sending-method', 'account-default']],
     [['--organization-id', '1234']],
     [['--clear-credentials']],
     [['--slot', 'production']],

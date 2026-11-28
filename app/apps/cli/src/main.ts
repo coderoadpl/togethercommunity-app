@@ -1231,7 +1231,7 @@ tenant
   .command('shipx-set')
   .description('Update the InPost ShipX sender, sending methods or credentials of one connection (owner)')
   .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
-  .option('--courier-sending-method <dispatch_order|pop|account-default>', 'how the sender hands over courier shipments; account-default clears the setting')
+  .option('--courier-sending-method <pop|dispatch_order>', 'how the sender hands over courier shipments')
   .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')
   .option('--organization-id <id>', 'ShipX organization id from Manager Paczek')
   .option('--token-env <name>', 'environment variable holding the ShipX API token from Manager Paczek; stored encrypted')

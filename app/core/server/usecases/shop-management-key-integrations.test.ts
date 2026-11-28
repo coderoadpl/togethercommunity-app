@@ -206,7 +206,7 @@ describe('shop management key integration allow-list', () => {
     expect(h.rows.map((row) => row.key).sort()).toEqual([
       's3.configuration', 'shipx.production.organizationId', 'shipx.production.token', 'shipx.sandbox.organizationId', 'shipx.sandbox.token',
     ]);
-    expect(await configureShipx(keyCtx, { courierSendingMethod: null, sandbox: { clearCredentials: true } }, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'dispatch_order', courierSendingMethod: null, sandbox: { configured: false }, production: { configured: true } } });
+    expect(await configureShipx(keyCtx, { courierSendingMethod: 'dispatch_order', sandbox: { clearCredentials: true } }, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'dispatch_order', sandbox: { configured: false }, production: { configured: true } } });
     expect(h.rows.map((row) => row.key).sort()).toEqual(['s3.configuration', 'shipx.production.organizationId', 'shipx.production.token']);
   });
 

@@ -1086,7 +1086,6 @@ export interface Messages {
     clearCredentials: string;
     lockerSendingMethodLabel: string;
     courierSendingMethodLabel: string;
-    courierAccountDefault: string;
     sendingMethodHint: string;
     sendingMethodOverrideLabel: string;
     sendingMethodSummary: (params: { method: string }) => string;

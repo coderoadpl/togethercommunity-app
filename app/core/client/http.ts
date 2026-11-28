@@ -1460,6 +1460,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (input.sourceMatch !== undefined) params.set('sourceMatch', input.sourceMatch);
     if (input.invoice !== undefined) params.set('invoice', input.invoice);
     if (input.billing !== undefined) params.set('billing', input.billing);
+    if (input.invoiceRequested !== undefined) params.set('invoiceRequested', input.invoiceRequested);
     if (input.sortBy !== undefined) params.set('sortBy', input.sortBy);
     if (input.sortDirection !== undefined) params.set('sortDirection', input.sortDirection);
     if (input.page !== undefined) params.set('page', String(input.page));
@@ -1567,6 +1568,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (input.sourceMatch !== undefined) params.set('sourceMatch', input.sourceMatch);
     if (input.invoice !== undefined) params.set('invoice', input.invoice);
     if (input.billing !== undefined) params.set('billing', input.billing);
+    if (input.invoiceRequested !== undefined) params.set('invoiceRequested', input.invoiceRequested);
     if (input.sortBy !== undefined) params.set('sortBy', input.sortBy);
     if (input.sortDirection !== undefined) params.set('sortDirection', input.sortDirection);
     return request(

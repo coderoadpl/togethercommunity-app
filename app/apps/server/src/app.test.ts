@@ -1292,10 +1292,10 @@ describe('order list payment mode', () => {
 
   it('passes the invoice, billing and sort parameters of the list and the export to the repository', async () => {
     const h = harness();
-    const search = 'invoice=without&billing=company&sortBy=amountCents&sortDirection=asc';
+    const search = 'invoice=without&billing=company&invoiceRequested=unknown&sortBy=amountCents&sortDirection=asc';
     expect((await h.app.request(`/api/orders?${search}`, { headers: { host: 'acme.localhost' } })).status).toBe(200);
     expect((await h.app.request(`/api/orders/export?format=csv&${search}`, { headers: { host: 'acme.localhost' } })).status).toBe(200);
-    const filters = { invoice: 'without', billing: 'company', sortBy: 'amountCents', sortDirection: 'asc' };
+    const filters = { invoice: 'without', billing: 'company', invoiceRequested: 'unknown', sortBy: 'amountCents', sortDirection: 'asc' };
     expect(h.list.mock.calls).toEqual([
       [acme.id, { ...filters, page: 1, pageSize: 20 }],
       [acme.id, { ...filters, mode: 'live', page: 1, pageSize: 100 }],
@@ -11407,11 +11407,11 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
 
 it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP route with coupon %s', async (couponCode) => {
   const h = simulatedBundleApp();
-  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test', ...(couponCode === undefined ? {} : { couponCode }) });
+  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', invoiceRequested: true, email: 'buyer@example.test', ...(couponCode === undefined ? {} : { couponCode }) });
   expect(await response.json()).toMatchObject({ ok: true, data: { productId: 'print', alreadyOwned: false, orderId: expect.any(String) } });
   expect(response.status).toBe(200);
   expect(h.orders).toHaveLength(1);
-  expect(h.orders[0]).toMatchObject({ salesLinkId: 'bundle-link', amountCents: couponCode === undefined ? 2130 : 1917, discountCents: couponCode === undefined ? 0 : 213, lines: [{ productId: 'print', grossCents: 1050, vatRate: 5, issuedCount: 0 }, { productId: 'digital', grossCents: 1080, vatRate: 8 }] });
+  expect(h.orders[0]).toMatchObject({ salesLinkId: 'bundle-link', invoiceRequested: true, amountCents: couponCode === undefined ? 2130 : 1917, discountCents: couponCode === undefined ? 0 : 213, lines: [{ productId: 'print', grossCents: 1050, vatRate: 5, issuedCount: 0 }, { productId: 'digital', grossCents: 1080, vatRate: 8 }] });
   expect(h.grants.map((grant) => grant.productId)).toEqual(['digital']);
   if (couponCode !== undefined) {
     expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 2130, finalCents: 1917 }]);
@@ -12811,8 +12811,28 @@ describe('workspace checkout terms collected by Stripe', () => {
     expect(h.create.mock.calls[0]?.[0]).not.toHaveProperty('customerEmail');
     expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
       id: h.create.mock.calls[0]?.[0].checkoutConsentCaptureId,
-      capture: expect.objectContaining({ termsAccepted: false, selectedDefinitionIds: ['marketing'], billing }),
+      capture: expect.objectContaining({ termsAccepted: false, selectedDefinitionIds: ['marketing'], billing, invoiceRequested: true }),
     }));
+  });
+
+  const cartProductId = '00000000-0000-4000-8000-000000000001';
+  it.each([
+    { selection: { productId: 'digital' }, invoiceRequested: false },
+    { selection: { lines: [{ productId: cartProductId, quantity: 1 }] }, invoiceRequested: true },
+  ])('captures the explicit invoice choice on product and cart checkouts ($invoiceRequested)', async ({ selection, invoiceRequested }) => {
+    const h = await directSalesLinkApp();
+    h.products.push({ ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 });
+    const capture = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    const response = await start(h, { ...selection, email: 'buyer@example.test', termsAccepted: true, invoiceRequested });
+    expect(response.status).toBe(200);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({ capture: expect.objectContaining({ invoiceRequested }) }));
+  });
+
+  it.each([{ productId: 'digital' }, { lines: [{ productId: cartProductId, quantity: 1 }] }])('rejects conflicting billing and invoice choice on %o', async (selection) => {
+    const h = await directSalesLinkApp();
+    const response = await start(h, { ...selection, invoiceRequested: false, billing });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'billing requires invoiceRequested to be true or omitted' } });
   });
 
   it('passes Stripe terms and captures legal URLs for a staff test-mode sales-link checkout', async () => {

@@ -31,6 +31,7 @@ import {
   err,
   fulfilmentStatusSchema,
   orderBillingFilterSchema,
+  orderInvoiceRequestedFilterSchema,
   orderInvoiceFilterSchema,
   orderSortDirectionSchema,
   orderSortFieldSchema,
@@ -148,6 +149,7 @@ const orderFiltersSchema = z.object({
   search: z.string().min(1).optional(),
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
 });
@@ -321,6 +323,7 @@ const orderFilters = (options: z.output<typeof orderFiltersSchema>) => ({
   ...(options.search === undefined ? {} : { search: options.search }),
   ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
   ...(options.billing === undefined ? {} : { billing: options.billing }),
+  ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
   ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
   ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
 });
@@ -726,6 +729,7 @@ export const registerShopKeyCommands = (
     .option('--search <text>', 'search by member e-mail or name')
     .option('--invoice <state>', 'with or without an invoice record')
     .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+    .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
     .option('--sort-by <field>', 'createdAt (default) or amountCents')
     .option('--sort-direction <direction>', 'desc (default) or asc');
   keyed(withOrderFilters(orders.command('list').description('List orders with filters and paging; use --mode live for fulfilment automation'))

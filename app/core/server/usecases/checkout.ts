@@ -18,6 +18,9 @@ import {
   productLines,
   resolveCheckoutBranding,
   stripeKeyModeConflicts,
+  hasInvoiceRequestConflict,
+  INVOICE_REQUEST_CONFLICT_MESSAGE,
+  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type CheckoutCartInput,
@@ -226,6 +229,7 @@ export const startCheckoutSession = async (
   checkoutSnapshotId?: string;
   free: boolean;
 }, AppError>> => {
+  if (hasInvoiceRequestConflict(input)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
   const { product, price } = selection;
   const fields = attributionSchema.parse(input.attribution);
   if (fields !== undefined && deps.clock === undefined) return err(validation('Checkout clock is not configured'));
@@ -237,6 +241,7 @@ export const startCheckoutSession = async (
   const shippingCents = captured.value.shippingCents ?? 0;
   const shipping = selection.shipping;
   const mode = testSession?.mode ?? 'live';
+  const invoiceRequested = invoiceRequestedFromCheckout(input);
   if (mode === 'test') {
     const rejected = testCheckoutRejection(input, selection);
     if (rejected !== null) return err(rejected);
@@ -389,6 +394,7 @@ export const startCheckoutSession = async (
         amountCents: totalCents + shippingCents, currency,
         provider: 'stripe', providerObjectIds: { checkoutSession: created.value.sessionId },
         couponId: null, discountCents: 0, billing: null, lines, salesLinkId: selection.salesLinkId ?? null, createdAt: deps.clock.nowIso(),
+        ...(invoiceRequested === null ? {} : { invoiceRequested }),
       });
     } catch (cause) {
       await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode: 'test' });

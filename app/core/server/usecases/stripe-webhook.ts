@@ -17,6 +17,7 @@ import {
   productLines,
   resolveEmailLanguage,
   stockQuantitiesFromLines,
+  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type ProcessedPaymentEvent,
@@ -356,17 +357,16 @@ const stripeTermsEvidence = (
     ? { termsUrl: checkout.metadata.termsUrl, privacyUrl: checkout.metadata.privacyUrl }
     : null;
 
-const billingForCheckout = async (
+const checkoutInvoiceChoice = async (
   tenantId: string,
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
-) => {
-  if (event.checkoutSession?.metadata.directCheckout === true) return event.checkoutSession.billing ?? null;
+): Promise<{ billing: NonNullable<Order['billing']> | null; invoiceRequested: boolean | null }> => {
+  if (event.checkoutSession?.metadata.directCheckout === true) return { billing: event.checkoutSession.billing ?? null, invoiceRequested: null };
   const captureId = event.checkoutSession?.metadata.checkoutConsentCaptureId;
-  if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) {
-    return null;
-  }
-  return (await deps.checkoutConsentCaptures.findById(tenantId, captureId))?.billing ?? null;
+  if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) return { billing: null, invoiceRequested: null };
+  const capture = await deps.checkoutConsentCaptures.findById(tenantId, captureId);
+  return { billing: capture?.billing ?? null, invoiceRequested: capture === null ? null : invoiceRequestedFromCheckout(capture) };
 };
 
 const claimDiscountedOrder = async (
@@ -376,6 +376,7 @@ const claimDiscountedOrder = async (
   memberId: string,
   context: CouponPaymentContext,
   billing: Order['billing'],
+  invoiceRequested: boolean | null,
   snapshot: CheckoutSnapshot | null,
   fulfilment: CheckoutOrderFulfilment,
   deps: StripeWebhookDeps,
@@ -411,6 +412,7 @@ const claimDiscountedOrder = async (
     couponId: context.coupon.id,
     discountCents,
     billing: billing ?? null,
+    ...(invoiceRequested === null ? {} : { invoiceRequested }),
     attribution: snapshot?.attribution ?? event.checkoutSession?.metadata.attribution ?? null,
     ...(snapshot === null ? {} : { lines: snapshot.lines, salesLinkId: snapshot.salesLinkId }),
     ...snapshotClientReference(snapshot),
@@ -607,7 +609,9 @@ const applyCheckoutCompleted = async (
       ? nextPeriodEnd(deps.clock.nowIso(), price.interval ?? 'month')
       : null;
   const couponContext = event.mode === 'test' ? null : await couponPaymentContext(tenant, event, deps);
-  const billing = await billingForCheckout(tenant.id, event, deps);
+  const choice = await checkoutInvoiceChoice(tenant.id, event, deps);
+  const { billing } = choice;
+  const invoiceRequestedField = choice.invoiceRequested === null ? {} : { invoiceRequested: choice.invoiceRequested };
   const couponCoversFullPrice =
     couponContext !== null && (event.checkoutSession.amountTotalCents ?? 0) === delivery.value.shippingCents;
 
@@ -618,7 +622,7 @@ const applyCheckoutCompleted = async (
   if (pending !== null && pending.status !== 'pending') return ok({ processed: false, consumed: true });
   const completedTestOrder = pending === null ? null : await deps.orders.completeTestCheckout(tenant.id, {
     ...pending, attribution: snapshot?.attribution ?? metadata.attribution ?? pending.attribution ?? null, paidAt: deps.clock.nowIso(), providerObjectIds: providerObjectIdsForCheckout(event),
-    ...(metadata.salesLinkId != null ? { billing } : {}),
+    ...(metadata.salesLinkId != null ? { billing, ...invoiceRequestedField } : {}),
     ...shippingFields(shipping),
   });
   if (event.mode === 'test' && completedTestOrder === null) return ignorePaymentMode(tenant, event, deps, 'no pending test checkout');
@@ -671,6 +675,7 @@ const applyCheckoutCompleted = async (
           memberId,
           couponContext,
           billing,
+          choice.invoiceRequested,
           snapshot,
           fulfilment,
           deps,
@@ -712,6 +717,7 @@ const applyCheckoutCompleted = async (
           couponContext?.session.discountCents ??
           0,
         billing,
+        ...invoiceRequestedField,
         attribution: snapshot?.attribution ?? metadata.attribution ?? null,
         ...(snapshot === null ? {} : { lines: snapshot.lines, salesLinkId: snapshot.salesLinkId }),
         ...snapshotClientReference(snapshot),
@@ -828,6 +834,7 @@ const applyInvoiceEvent = async (
         ...cycle,
         ...(existingOrder === null ? {} : { paidOrder: existingOrder }),
         billing: previousOrder?.billing ?? null,
+        invoiceRequested: previousOrder?.invoiceRequested ?? null,
         ...(event.invoice?.periodEnd == null ? {} : { periodEnd: event.invoice.periodEnd }),
       },
       deps,
@@ -870,7 +877,8 @@ const applyInvoiceEvent = async (
     }
   } else {
     if (subscription.status === 'canceled') return ok({ processed: true });
-    await failSubscriptionPayment(tenant.id, cycle, deps);
+    const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId);
+    await failSubscriptionPayment(tenant.id, { ...cycle, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
     const notified = await enqueueSubscriptionNotice(
       tenant,
       subscription,

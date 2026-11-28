@@ -321,7 +321,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     language,
     ...(marketingConsentDefinitionIds.length === 0 ? {} : { marketingConsentDefinitionIds }),
     ...consent,
-    ...invoice.billing,
+    ...invoice.request,
     ...shipping,
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });

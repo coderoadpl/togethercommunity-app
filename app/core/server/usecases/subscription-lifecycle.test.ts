@@ -4,6 +4,7 @@ import type { MemberSubscription, Order, ProductGrant, ProductPrice } from '#cor
 
 import type { SubscriptionLifecycleDeps } from './subscription-lifecycle.js';
 import {
+  appendOrder,
   failSubscriptionPayment,
   renewSubscriptionPeriod,
   startSubscription,
@@ -417,4 +418,15 @@ describe('syncGrantToSubscription', () => {
     );
     expect(grantExpiry(h)).toBe('1998-07-01T10:00:00.000Z');
   });
+});
+
+
+it.each([undefined, null, true, false])('writes only explicit invoice choices (%s)', async (invoiceRequested) => {
+  const h = harness();
+  const order = await appendOrder('t1', { memberId: 'mem-1', productId: 'prod-1', priceId: null,
+    kind: 'one_time', status: 'paid', amountCents: 100, currency: 'PLN', provider: 'simulated', providerObjectIds: {},
+    ...(invoiceRequested === undefined ? {} : { invoiceRequested }),
+  }, h.deps);
+  if (invoiceRequested == null) expect(order).not.toHaveProperty('invoiceRequested');
+  else expect(order).toHaveProperty('invoiceRequested', invoiceRequested);
 });

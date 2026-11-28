@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   COUPON_CODE_MAX_LENGTH,
+  INVOICE_REQUEST_CONFLICT_MESSAGE,
   err,
   integrationUnavailable,
   ok,
@@ -513,7 +514,7 @@ it('records the sandbox session as a pending test order before returning its URL
   const create = vi.fn(base.payment.createCheckoutSession);
   const { startCheckoutSession } = await import('./checkout.js');
   const result = await startCheckoutSession(tenant, 'https://alpha.example.com',
-    { productId: product.id, email: 'staff@example.test', attribution: { utmSource: 'meta', fbclid: 'X' } }, { product, price: null }, {
+    { productId: product.id, invoiceRequested: false, email: 'staff@example.test', attribution: { utmSource: 'meta', fbclid: 'X' } }, { product, price: null }, {
       ...base, payment: { ...base.payment, createCheckoutSession: create },
       ids: { nextId: () => 'order-test' }, clock: { nowIso: () => '2026-09-12T12:00:00.000Z' },
       orders: { create: async (_tenantId, order) => { recorded.push(order); }, completeTestCheckout: async () => null,
@@ -522,7 +523,15 @@ it('records the sandbox session as a pending test order before returning its URL
   expect(result).toMatchObject({ ok: true });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test', customerEmail: 'staff@example.test',
     successUrl: expect.stringContaining('test_purchase=1') }));
-  expect(recorded).toMatchObject([{ attribution: { utmSource: 'meta', fbclid: 'X', capturedAt: '2026-09-12T12:00:00.000Z' }, mode: 'test', status: 'pending', memberId: 'staff-member', providerObjectIds: { checkoutSession: 'default' } }]);
+  expect(recorded).toMatchObject([{ invoiceRequested: false, attribution: { utmSource: 'meta', fbclid: 'X', capturedAt: '2026-09-12T12:00:00.000Z' }, mode: 'test', status: 'pending', memberId: 'staff-member', providerObjectIds: { checkoutSession: 'default' } }]);
+});
+
+it('rejects billing data when the invoice choice is explicitly no', async () => {
+  const { startCheckoutSession } = await import('./checkout.js');
+  const result = await startCheckoutSession(tenant, 'https://alpha.example.com', { productId: product.id, invoiceRequested: false,
+    billing: { nip: null, companyName: 'Jane Example', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+  }, { product, price: null }, checkoutDeps());
+  expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: INVOICE_REQUEST_CONFLICT_MESSAGE } });
 });
 
 const bundleCheckout = () => {

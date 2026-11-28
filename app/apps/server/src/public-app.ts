@@ -56,6 +56,9 @@ import {
   tenantNotFound,
   unauthorized,
   unavailable,
+  hasInvoiceRequestConflict,
+  INVOICE_REQUEST_CONFLICT_MESSAGE,
+  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type EmailBranding,
@@ -63,7 +66,7 @@ import {
   type Language,
   type Member,
   type Result,
-  type TenantSettings
+  type TenantSettings,
 } from '#core/domain/index.js';
 import {
   getPublicSurvey,
@@ -710,11 +713,13 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!isCheckoutCartRequest(body)) {
       const parsed = checkoutSessionRequestSchema.safeParse(body);
       if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
+      if (hasInvoiceRequestConflict(parsed.data)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
       const selection = await validateCheckoutSelection(tenantId, parsed.data, deps);
       return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
     }
     const parsed = checkoutCartSessionRequestSchema.safeParse(body);
     if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
+    if (hasInvoiceRequestConflict(parsed.data)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
     const selection = await validateCartSelection(tenantId, parsed.data, deps);
     return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
   };
@@ -819,6 +824,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const baseUrl = await authLinkBaseUrl(tenant.value, deps);
     const checkoutConsentCaptureId = deps.ids.nextId();
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
+    const invoiceRequested = invoiceRequestedFromCheckout(input);
     if (captureConsent) {
       const legal = testMode ? await deps.tenants.findSettings(tenant.value.tenant.id) : null;
       const checkoutConsent = {
@@ -830,6 +836,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         collectedAt: deps.clock.nowIso(),
         confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
         ...(input.billing === undefined ? {} : { billing: input.billing }),
+        ...(invoiceRequested === null ? {} : { invoiceRequested }),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
       };
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {

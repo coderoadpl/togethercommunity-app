@@ -1044,7 +1044,12 @@ describe('fulfillStripeWebhook', () => {
     expect(h.events).toEqual(paymentEvents);
   });
 
-  it('copies captured billing data onto the paid order', async () => {
+  it.each([
+    { choice: {}, expected: undefined, withBilling: false },
+    { choice: {}, expected: true, withBilling: true },
+    { choice: { invoiceRequested: false }, expected: false, withBilling: false },
+    { choice: { invoiceRequested: true }, expected: true, withBilling: true },
+  ])('records the invoice choice from hosted checkout ($choice, billing $withBilling)', async ({ choice, expected, withBilling }) => {
     const h = harness();
     const billing = {
       nip: '5555555555',
@@ -1064,7 +1069,8 @@ describe('fulfillStripeWebhook', () => {
               attachedDefinitionIds: [],
               collectedAt: now,
               confirmationBaseUrl: 'https://alpha.example.com/marketing/confirm',
-              billing,
+              ...choice,
+              ...(withBilling ? { billing } : {}),
             }
           : null,
     };
@@ -1076,7 +1082,9 @@ describe('fulfillStripeWebhook', () => {
         h.deps,
       ),
     ).toMatchObject({ ok: true, value: { processed: true } });
-    expect(h.orders[0]?.billing).toEqual(billing);
+    expect(h.orders[0]?.billing).toEqual(withBilling ? billing : null);
+    if (expected === undefined) expect(h.orders[0]).not.toHaveProperty('invoiceRequested');
+    else expect(h.orders[0]).toHaveProperty('invoiceRequested', expected);
   });
 
   it('waits for the async payment before granting access on an unpaid session', async () => {
@@ -1200,7 +1208,13 @@ describe('fulfillStripeWebhook', () => {
       },
     };
     h.setNow('1998-07-16T10:00:00.000Z');
+    h.deps.checkoutConsentCaptures = {
+      create: async () => undefined,
+      findById: async () => ({ invoiceRequested: true, termsAccepted: true, selectedDefinitionIds: [], attachedDefinitionIds: [],
+        collectedAt: now, confirmationBaseUrl: 'https://alpha.example.com/marketing/confirm' }),
+    };
     const event = completedEvent({
+      checkoutConsentCaptureId: 'coupon-capture',
       id: 'event-coupon',
       objectId: 'cs-coupon',
       couponCheckoutSessionId: 'coupon-session-1',
@@ -1215,7 +1229,7 @@ describe('fulfillStripeWebhook', () => {
       value: { processed: false },
     });
     expect(h.orders).toMatchObject([
-      { amountCents: 2450, discountCents: 2450, couponId: coupon.id },
+      { amountCents: 2450, discountCents: 2450, couponId: coupon.id, invoiceRequested: true },
     ]);
     expect(redemptions).toHaveLength(1);
   });
@@ -1865,7 +1879,7 @@ describe('fulfillStripeWebhook', () => {
     };
     const initialOrder = h.orders[0];
     if (initialOrder === undefined) throw new Error('checkout did not create an order');
-    h.orders[0] = { ...initialOrder, billing };
+    h.orders[0] = { ...initialOrder, billing, invoiceRequested: true };
     const paidAt = '1998-08-14T10:01:00.000Z';
     h.setNow(paidAt);
 
@@ -1896,7 +1910,16 @@ describe('fulfillStripeWebhook', () => {
       amountCents: 2900,
       providerObjectIds: { invoice: 'in-1', subscription: 'sub-1' },
       billing,
+      invoiceRequested: true,
     });
+  });
+
+  it('leaves a renewal unknown if its initial order has no invoice choice', async () => {
+    const h = await subscribedHarness();
+    const result = await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-renew', type: 'invoice.paid', invoiceId: 'in-renew', subscriptionId: 'sub-1' }), h.deps);
+    expect(result.ok).toBe(true);
+    expect(h.orders).toHaveLength(2);
+    expect(h.orders[1]).not.toHaveProperty('invoiceRequested');
   });
 
   it('does not append the first subscription order again when invoice.paid follows checkout', async () => {
@@ -1951,6 +1974,9 @@ describe('fulfillStripeWebhook', () => {
 
   it('marks past_due on invoice.payment_failed and keeps access until the period end', async () => {
     const h = await subscribedHarness();
+    const [initial] = h.orders;
+    if (initial === undefined) throw new Error('Missing initial subscription order');
+    h.orders[0] = { ...initial, invoiceRequested: true };
     const grantBefore = Array.from(h.grants.values())[0];
 
     const failure = await fulfillStripeWebhook(
@@ -1963,7 +1989,7 @@ describe('fulfillStripeWebhook', () => {
     expect(h.subscriptions.get(h.subscription.id)?.status).toBe('past_due');
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(grantBefore?.expiresAt);
     expect(h.orders).toHaveLength(2);
-    expect(h.orders[1]).toMatchObject({ kind: 'recurring', status: 'failed', amountCents: 2900 });
+    expect(h.orders[1]).toMatchObject({ kind: 'recurring', status: 'failed', amountCents: 2900, invoiceRequested: true });
     expect(h.queued).toEqual([
       {
         to: 'buyer@example.com',
@@ -3423,6 +3449,7 @@ it.each([
   h.event.checkoutSession.billing = billing;
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
   expect(h.orders[0]?.billing).toEqual(billing);
+  expect(h.orders[0]).not.toHaveProperty('invoiceRequested');
   expect(h.enrollmentEmails).toHaveLength(1);
 });
 
@@ -3582,7 +3609,7 @@ const stripeTermsTestPayment = async (salesLink = true) => {
   h.orders.push({ id: 'staff-test-order', tenantId: tenantA.id, mode: 'test', memberId: member.id,
     productId: 'product-1', priceId: null, kind: 'one_time', status: 'pending', amountCents: 4900,
     currency: 'PLN', provider: 'stripe', providerObjectIds: { checkoutSession: 'cs-1' },
-    couponId: null, discountCents: 0, billing: null, lines,
+    couponId: null, discountCents: 0, billing: null, invoiceRequested: false, lines,
     salesLinkId: salesLink ? 'link-1' : null, createdAt: now, verificationToken: 'b'.repeat(64) });
   return h;
 };
@@ -3602,7 +3629,7 @@ it('fulfills a staff test-mode checkout with Stripe terms but no sales link with
   const h = await stripeTermsTestPayment(false);
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
   expect(h.orders).toHaveLength(1);
-  expect(h.orders[0]).toMatchObject({ id: 'staff-test-order', mode: 'test', status: 'paid', salesLinkId: null });
+  expect(h.orders[0]).toMatchObject({ id: 'staff-test-order', mode: 'test', status: 'paid', salesLinkId: null, invoiceRequested: false });
   expect(h.consents).toHaveLength(0);
 });
 

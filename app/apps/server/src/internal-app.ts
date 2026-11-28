@@ -190,6 +190,9 @@ import {
   SMOKE_TENANT_MEMBER_EMAIL,
   tenantNotFound,
   unauthorized,
+  hasInvoiceRequestConflict,
+  INVOICE_REQUEST_CONFLICT_MESSAGE,
+  invoiceRequestedFromCheckout,
   validation,
   type EmailBranding,
   type Identity,
@@ -203,7 +206,7 @@ import {
   type MemberCourseProgress,
   type ProgressView,
   type Result,
-  type AppError
+  type AppError,
 } from '#core/domain/index.js';
 import {
   markLessonEdition, unmarkLessonEdition,
@@ -1042,6 +1045,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       const body: unknown = await readJson(c.req.raw);
       const parsed = simulatePurchaseInputSchema.safeParse(body);
       if (!parsed.success) return respond(err(validation('Invalid purchase payload', parsed.error.flatten())));
+      if (hasInvoiceRequestConflict(parsed.data)) return respond(err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE)));
+      const invoiceRequested = invoiceRequestedFromCheckout(parsed.data);
 
       const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
       if (!selection.ok) return respond(selection);
@@ -1068,6 +1073,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             email: parsed.data.email,
             productId: parsed.data.productId,
             ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
+            ...(invoiceRequested === null ? {} : { invoiceRequested }),
           },
           selection.value,
           deps,
@@ -1121,6 +1127,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
                 confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
                 ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
                 ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
+                ...(invoiceRequested === null ? {} : { invoiceRequested }),
               },
               createdAt: deps.clock.nowIso(),
             });
@@ -2965,6 +2972,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
       ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
       ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
       ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
       ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
       ...(c.req.query('page') === undefined ? {} : { page: c.req.query('page') }),
@@ -3014,6 +3022,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
       ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
       ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
       ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
       ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
     };

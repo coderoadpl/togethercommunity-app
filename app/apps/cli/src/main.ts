@@ -1,4 +1,4 @@
-import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
+import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -340,6 +340,7 @@ const priceAddOptionsSchema = z.object({
 const ordersListOptionsSchema = z.object({
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
   mode: stripeModeSchema.optional(),
@@ -365,6 +366,7 @@ const ordersListOptionsSchema = z.object({
 const ordersExportOptionsSchema = z.object({
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
   sourceExact: z.boolean().optional(),
@@ -2101,6 +2103,7 @@ ordersCommand
   .option('--search <text>', 'search by member e-mail or name')
   .option('--invoice <state>', 'with or without an invoice record')
   .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+  .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
   .option('--sort-by <field>', 'createdAt (default) or amountCents')
   .option('--sort-direction <direction>', 'desc (default) or asc')
   .option('--page <n>')
@@ -2120,6 +2123,7 @@ ordersCommand
           ...(options.search === undefined ? {} : { search: options.search }),
           ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
           ...(options.billing === undefined ? {} : { billing: options.billing }),
+          ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
           ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
           ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
           ...(options.page === undefined ? {} : { page: options.page }),
@@ -2154,6 +2158,7 @@ ordersCommand
   .option('--search <text>', 'search by member e-mail or name')
   .option('--invoice <state>', 'with or without an invoice record')
   .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+  .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
   .option('--sort-by <field>', 'createdAt (default) or amountCents')
   .option('--sort-direction <direction>', 'desc (default) or asc')
   .option('--out <file>', 'write the export to a file instead of stdout')
@@ -2171,6 +2176,7 @@ ordersCommand
         ...(options.search === undefined ? {} : { search: options.search }),
         ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
         ...(options.billing === undefined ? {} : { billing: options.billing }),
+        ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
         ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
         ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
       });

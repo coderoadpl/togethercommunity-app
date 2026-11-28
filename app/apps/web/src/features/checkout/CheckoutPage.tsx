@@ -332,7 +332,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ...(marketingConsentDefinitionIds.length === 0 ? {} : { marketingConsentDefinitionIds }),
     ...consent,
     ...(termsOnPageFallback && termsOnPage ? { termsOnPage: true as const } : {}),
-    ...invoice.billing,
+    ...invoice.request,
     ...shipping,
     ...personalization.request,
     ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),

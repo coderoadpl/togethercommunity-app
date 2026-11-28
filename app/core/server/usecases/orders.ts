@@ -72,6 +72,7 @@ const orderListFilters = (
   ...(query.sourceMatch === undefined ? {} : { sourceMatch: query.sourceMatch }),
   ...(query.invoice === undefined ? {} : { invoice: query.invoice }),
   ...(query.billing === undefined ? {} : { billing: query.billing }),
+  ...(query.invoiceRequested === undefined ? {} : { invoiceRequested: query.invoiceRequested }),
   ...(query.sortBy === undefined ? {} : { sortBy: query.sortBy }),
   ...(query.sortDirection === undefined ? {} : { sortDirection: query.sortDirection }),
 });
@@ -202,6 +203,7 @@ const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string,
       'personalization',
       'cancel_reason',
       'refunded_amount',
+      'invoice_requested',
     ].join(','),
     ...orders.map((order) =>
       [
@@ -227,6 +229,7 @@ const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string,
         orderPersonalizationSummary(order.lines ?? []),
         order.cancelReason ?? '',
         String(refundedCentsOf(order, refundedCents)),
+        order.invoiceRequested === true ? 'yes' : order.invoiceRequested === false ? 'no' : 'unknown',
       ]
         .map((value) => quoteCsv(neutralizeFormula(value)))
         .join(','),
@@ -271,7 +274,7 @@ export const exportOrders = async (
   return ok(
     parsed.data.format === 'csv'
       ? { filename, mimeType: 'text/csv; charset=utf-8', content: ordersToCsv(orders, refundedCents) }
-      : { filename, mimeType: 'application/json; charset=utf-8', content: JSON.stringify(orders.map((order) => ({ ...order, ...attributionColumns(order), ...shippingColumns(order), personalization: orderPersonalizationSummary(order.lines ?? []), refundedCents: refundedCentsOf(order, refundedCents) }))) },
+      : { filename, mimeType: 'application/json; charset=utf-8', content: JSON.stringify(orders.map((order) => ({ ...order, invoiceRequested: order.invoiceRequested ?? null, ...attributionColumns(order), ...shippingColumns(order), personalization: orderPersonalizationSummary(order.lines ?? []), refundedCents: refundedCentsOf(order, refundedCents) }))) },
   );
 };
 

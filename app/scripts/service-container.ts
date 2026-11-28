@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,7 @@ export interface ServiceDeps {
   now: () => number;
   random: () => number;
   log: (line: string) => void;
+  archiveTimeoutMs?: number;
 }
 
 interface ImageCache {
@@ -235,12 +236,30 @@ const unusableCache = (deps: ServiceDeps, name: string, check: string, reason: s
 const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
   deps.docker(['image', 'inspect', '--format', '{{.Id}}', image]);
 
+type ArchivePath = { kind: 'missing' | 'file' } | { kind: 'unusable'; problem: string };
+
 type ArchiveRead = { ok: true; output: string } | { ok: false; problem: string };
+
+const archivePathStatus = (file: string): ArchivePath => {
+  try {
+    const stats = lstatSync(file, { throwIfNoEntry: false });
+    if (stats === undefined) return { kind: 'missing' };
+    if (stats.isFile()) return { kind: 'file' };
+    const kind = stats.isDirectory() ? 'a directory'
+      : stats.isSymbolicLink() ? 'a symbolic link'
+      : stats.isFIFO() ? 'a FIFO'
+      : stats.isSocket() ? 'a socket' : 'not a regular file';
+    return { kind: 'unusable', problem: `image.tar is ${kind}` };
+  } catch (cause) {
+    return { kind: 'unusable', problem: `could not check image.tar: ${errorMessage(cause)}` };
+  }
+};
 
 const readArchive = (file: string, deps: ServiceDeps, member?: 'manifest.json' | 'index.json'): Promise<ArchiveRead> =>
   new Promise((resolve) => {
     const args = member === undefined ? ['-tf', file] : ['-xOf', file, member];
-    execFile('tar', args, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const timeout = deps.archiveTimeoutMs ?? 30_000;
+    execFile('tar', args, { maxBuffer: 8 * 1024 * 1024, timeout, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
       if (error === null) {
         resolve({ ok: true, output: stdout });
         return;
@@ -249,9 +268,11 @@ const readArchive = (file: string, deps: ServiceDeps, member?: 'manifest.json' |
         code: typeof error.code === 'number' ? error.code : 1,
         output: stderr || error.message,
       });
-      const reason = stderr.split('\n').map((line) => line.trim()).find((line) =>
-        line !== '' && line !== 'tar: Exiting with failure status due to previous errors',
-      ) ?? error.message.split('\n')[0] ?? 'unknown error';
+      const reason = error.killed && error.signal === 'SIGKILL'
+        ? `read timed out after ${String(timeout / 1000)} seconds`
+        : stderr.split('\n').map((line) => line.trim()).find((line) =>
+          line !== '' && line !== 'tar: Exiting with failure status due to previous errors',
+        ) ?? error.message.split('\n')[0] ?? 'unknown error';
       const operation = member === undefined ? 'list archive members' : `read ${member}`;
       resolve({ ok: false, problem: `tar could not ${operation}: ${reason}` });
     });
@@ -326,7 +347,12 @@ const loadCachedImage = async (
   acceptedIds: ReadonlySet<string>,
   deps: ServiceDeps,
 ): Promise<string | undefined> => {
-  if (!existsSync(cache.file)) {
+  const pathStatus = archivePathStatus(cache.file);
+  if (pathStatus.kind === 'unusable') {
+    unusableCache(deps, name, 'archive', pathStatus.problem);
+    return undefined;
+  }
+  if (pathStatus.kind === 'missing') {
     if (cache.hit) unusableCache(deps, name, 'archive', 'image.tar is missing');
     return undefined;
   }
@@ -356,6 +382,7 @@ const loadCachedImage = async (
 };
 
 const saveCachedImage = async (name: string, cache: ImageCache, id: string, deps: ServiceDeps): Promise<void> => {
+  if (archivePathStatus(cache.file).kind === 'unusable') return;
   try {
     mkdirSync(dirname(cache.file), { recursive: true });
     const result = await deps.docker(['save', '--output', cache.file, id]);

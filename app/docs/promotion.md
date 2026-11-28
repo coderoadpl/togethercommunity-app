@@ -138,13 +138,13 @@ declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
 `localhost` port and waits for its health check. The Actions cache is keyed by
 its generation, runner platform, Docker storage driver and pinned reference.
-The script reuses an
-accepted ID already in Docker. Otherwise it lists archive members before loading:
-paths must be valid, one `manifest.json` must describe one untagged image, and
-an optional `index.json` must contain no image names. After loading, Docker must
-find an accepted ID: the pinned digest or an ID listed for the reference and
-runner architecture in `app/ci/service-images.json`. When changing a reference
-digest, add its platform manifest and image config digests there.
+The script reuses an accepted ID already in Docker. Otherwise, the restored
+archive must be a regular file, and each tar read has a 30-second deadline.
+Member paths must be valid, one `manifest.json` must describe one untagged
+image, and an optional `index.json` must contain no image names. After loading,
+Docker must find an accepted ID: the pinned digest or an ID listed for the
+reference and runner architecture in `app/ci/service-images.json`. When changing
+a reference digest, add its platform manifest and image config digests there.
 
 An unusable entry, including an exact hit with no archive, warns and falls back
 to a pinned pull. The pull path logs the reported ID when metadata is usable.

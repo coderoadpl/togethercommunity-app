@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -363,7 +363,7 @@ describe('service container entry point', () => {
     '',
   ].join('\n');
 
-  const runEntry = (extra: Record<string, string>, cache?: 'empty' | 'restored', imageIds?: string | null) => {
+  const runEntry = (extra: Record<string, string>, cache?: 'empty' | 'restored' | 'directory' | 'symbolic link', imageIds?: string | null) => {
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
     try {
       writeFileSync(join(directory, 'docker'), dockerStub, { mode: 0o755 });
@@ -390,6 +390,13 @@ describe('service container entry point', () => {
       if (cache === 'restored') {
         mkdirSync(cacheDir);
         writeFileSync(imageFile, 'restored image');
+      } else if (cache === 'directory') {
+        mkdirSync(imageFile, { recursive: true });
+      } else if (cache === 'symbolic link') {
+        const target = join(directory, 'target');
+        mkdirSync(cacheDir);
+        writeFileSync(target, 'restored image');
+        symlinkSync(target, imageFile);
       }
       const result = spawnSync(process.execPath, [entry], {
         encoding: 'utf8',
@@ -415,7 +422,7 @@ describe('service container entry point', () => {
         calls: readFileSync(log, 'utf8').split('\n').filter(Boolean),
         output: readFileSync(output, 'utf8'),
         imageFile,
-        image: existsSync(imageFile) ? readFileSync(imageFile, 'utf8') : undefined,
+        image: lstatSync(imageFile, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(imageFile, 'utf8') : undefined,
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -674,6 +681,52 @@ describe('service container entry point', () => {
       'inspect --format {{json .State}} postgres',
     ]);
     expect(result.stdout).not.toContain(warning);
+  });
+
+  it.each([
+    ['directory', 'true'],
+    ['symbolic link', ''],
+  ] as const)('warns and pulls without reading or overwriting an archive path that is a %s', (kind, hit) => {
+    const { result, calls, output } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: hit }, kind);
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`image.tar is a ${kind}`);
+    expect(output).toBe('');
+  });
+
+  it('warns and pulls without loading when the tar read times out', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
+    try {
+      const file = join(directory, 'image.tar');
+      writeFileSync(file, 'restored image');
+      writeFileSync(join(directory, 'tar'), '#!/bin/sh\ntrap "" TERM\nexec sleep 5\n', { mode: 0o755 });
+      vi.stubEnv('PATH', `${directory}:${process.env['PATH'] ?? ''}`);
+      const { deps, calls, commands } = harness({
+        image: [...acceptedIds.map(() => failed('no such image')), ok(imageId)],
+        inspect: [ok(healthy)],
+      });
+
+      const result = await startServiceContainer(spec, { ...deps, archiveTimeoutMs: 50 }, {
+        file, hit: true, outputFile: undefined,
+      });
+
+      expect(result).toEqual({ ok: true, pullAttempts: 1 });
+      expect(commands()).not.toContain('load');
+      expect(calls).toContainEqual(['pull', spec.image]);
+      expect(deps.log).toHaveBeenCalledWith(expect.stringContaining(`${warning}The cached image for postgres was unusable (archive): tar could not list archive members: read timed out after 0.05 seconds`));
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('warns and pulls without saving when an exact cache hit has no archive', () => {

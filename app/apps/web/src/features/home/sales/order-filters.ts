@@ -4,6 +4,7 @@ import {
   fulfilmentStatusSchema,
   orderBillingFilterSchema,
   orderInvoiceFilterSchema,
+  orderInvoiceRequestedFilterSchema,
   ORDER_SEARCH_MAX_LENGTH,
   ORDER_SOURCE_FILTER_PREFIX,
   ORDER_SOURCE_MAX_LENGTH,
@@ -29,6 +30,7 @@ const ORDER_FILTER_SCHEMAS = {
   fulfilmentStatus: fulfilmentStatusSchema,
   invoice: orderInvoiceFilterSchema,
   billing: orderBillingFilterSchema,
+  invoiceRequested: orderInvoiceRequestedFilterSchema,
 } as const;
 
 export type OrderFilterKey = keyof typeof ORDER_FILTER_SCHEMAS;
@@ -75,6 +77,7 @@ export const orderListFilters = (filters: OrderFilters, search: string, sort: Or
   const fulfilmentStatus = ORDER_FILTER_SCHEMAS.fulfilmentStatus.safeParse(filters.fulfilmentStatus).data;
   const invoice = ORDER_FILTER_SCHEMAS.invoice.safeParse(filters.invoice).data;
   const billing = ORDER_FILTER_SCHEMAS.billing.safeParse(filters.billing).data;
+  const invoiceRequested = ORDER_FILTER_SCHEMAS.invoiceRequested.safeParse(filters.invoiceRequested).data;
   return {
     ...(mode === undefined ? {} : { mode }),
     ...(status === undefined ? {} : { status }),
@@ -85,6 +88,7 @@ export const orderListFilters = (filters: OrderFilters, search: string, sort: Or
     ...(fulfilmentStatus === undefined ? {} : { fulfilmentStatus }),
     ...(invoice === undefined ? {} : { invoice }),
     ...(billing === undefined ? {} : { billing }),
+    ...(invoiceRequested === undefined ? {} : { invoiceRequested }),
     ...(search.length === 0 ? {} : { search }),
     ...(sort === null ? {} : { sortBy: sort.field, sortDirection: sort.direction }),
   };

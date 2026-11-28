@@ -866,12 +866,12 @@ it('sends the invoice, billing and sort parameters to the order list and the exp
       ? jsonResponse({ ok: true, data: { filename: 'orders.csv', mimeType: 'text/csv', content: '' } })
       : jsonResponse({ ok: true, data: { orders: [], total: 0, page: 1, pageSize: 20, sources: [] } });
   } });
-  const filters = { invoice: 'without', billing: 'company', sortBy: 'amountCents', sortDirection: 'asc' } as const;
+  const filters = { invoice: 'without', billing: 'company', invoiceRequested: 'unknown', sortBy: 'amountCents', sortDirection: 'asc' } as const;
   await client.listOrders(filters);
   await client.exportOrders({ ...filters, format: 'csv' });
   expect(urls).toEqual([
-    'https://api.example.test/api/orders?invoice=without&billing=company&sortBy=amountCents&sortDirection=asc',
-    'https://api.example.test/api/orders/export?format=csv&invoice=without&billing=company&sortBy=amountCents&sortDirection=asc',
+    'https://api.example.test/api/orders?invoice=without&billing=company&invoiceRequested=unknown&sortBy=amountCents&sortDirection=asc',
+    'https://api.example.test/api/orders/export?format=csv&invoice=without&billing=company&invoiceRequested=unknown&sortBy=amountCents&sortDirection=asc',
   ]);
 });
 

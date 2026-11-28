@@ -481,7 +481,7 @@ describe('staff refunds against a real database', () => {
     const exportDeps = { orders: createOrderRepository(database.db), staffRefunds: h.deps.staffRefunds };
     expect(await h.deps.staffRefunds.refundedCentsByOrder('tenant-a', ['order-1'])).toStrictEqual(new Map());
     const [, line = ''] = unwrap(await exportOrders(staff('tenant-a'), { format: 'csv' }, exportDeps)).content.split('\n');
-    expect(line.split(',').at(-1)).toBe('"0"');
+    expect(line.split(',').at(-2)).toBe('"0"');
     expect(JSON.parse(unwrap(await exportOrders(staff('tenant-a'), { format: 'json' }, exportDeps)).content)).toMatchObject([{ id: 'order-1', refundedCents: 0 }]);
   });
 
@@ -1301,8 +1301,8 @@ describe('staff refunds against a real database', () => {
     const exportDeps = { orders: createOrderRepository(database.db), staffRefunds: h.deps.staffRefunds };
 
     const [header = '', ...lines] = unwrap(await exportOrders(staff('tenant-a'), { format: 'csv' }, exportDeps)).content.split('\n');
-    expect(header.split(',').at(-1)).toBe('refunded_amount');
-    expect(lines.map((line) => line.split(',').at(-1))).toStrictEqual(['"1000"', '"0"', '"0"']);
+    expect(header.split(',').at(-2)).toBe('refunded_amount');
+    expect(lines.map((line) => line.split(',').at(-2))).toStrictEqual(['"1000"', '"0"', '"0"']);
     const json: unknown = JSON.parse(unwrap(await exportOrders(staff('tenant-a'), { format: 'json' }, exportDeps)).content);
     expect(json).toMatchObject([{ id: 'order-1', refundedCents: 1000 }, { id: 'order-2', refundedCents: 0 }, { id: 'order-3', refundedCents: 0 }]);
   });

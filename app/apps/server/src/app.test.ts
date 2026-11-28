@@ -11366,7 +11366,7 @@ describe('public surveys', () => {
 });
 
 
-const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
+const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all', couponPercent = 10) => {
   const products: Product[] = [
     { ...product({ id: 'print', tenantId: acme.id, title: 'Printed item', published: true }), type: 'physical', priceCents: 1050, vatRate: 5 },
     { ...product({ id: 'digital', tenantId: acme.id, title: 'Digital item', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 },
@@ -11379,7 +11379,7 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
   const couponSessions = new Map<string, CouponCheckoutSession>();
   const now = base.clock.nowIso();
   const link = salesLinkSchema.parse({ id: 'bundle-link', tenantId: acme.id, slug: 'bundle', title: 'Complete bundle', heading: 'Complete bundle', productIds: products.map((item) => item.id), active: true, revision: 1, createdAt: now, updatedAt: now });
-  const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'BUNDLE', kind: 'percent', value: 10, scope: couponScope === 'all' ? { kind: 'all' } : { kind: 'products', productIds: ['print'] }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
+  const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'BUNDLE', kind: 'percent', value: couponPercent, scope: couponScope === 'all' ? { kind: 'all' } : { kind: 'products', productIds: ['print'] }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
   base.devEndpoints = { simulatedPayments: true, exposeMagicLinks: false };
   base.salesLinks = { list: async () => [link], findById: async (tenantId, id) => tenantId === acme.id && id === link.id ? link : null, findBySlug: async () => link, save: async (_, next) => ok(next), delete: async () => ok(undefined) };
   base.prices.listActiveByProducts = async () => products.map((item) => ({ id: `price-${item.id}`, productId: item.id, tenantId: acme.id, amountCents: item.priceCents, currency: 'PLN', kind: 'one_time', interval: null, active: true, createdAt: now }));
@@ -11417,6 +11417,51 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
     expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 2130, finalCents: 1917 }]);
     expect([...h.snapshots.values()]).toMatchObject([{ salesLinkId: 'bundle-link', lines: [{ productId: 'print' }, { productId: 'digital' }] }]);
   }
+});
+
+const simulatedShippedBundle = (couponPercent: number, amountCents: number) => {
+  const h = simulatedBundleApp('all', couponPercent);
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Expected the printed item');
+  print.deliveryMethod = 'shipping';
+  h.base.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: acme.name, billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+    { id: 'courier', label: 'Courier', amountCents, freeFromCents: 2130, carrier: 'other', pickupPoint: 'none', active: true },
+  ] });
+  const stock = createStockRepositoryFake();
+  stock.track(acme.id, 'print', 1);
+  h.base.stock = stock.repository;
+  return { ...h, stock, buy: () => purchase(h.app, { host: 'acme.localhost' }, {
+    productId: 'print', salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'BUNDLE', shipping: { rateId: 'courier' },
+  }) };
+};
+
+it.each([
+  { couponPercent: 100, shippingCents: 1499, payableCents: 0, discountCents: 2130 },
+  { couponPercent: 10, shippingCents: 0, payableCents: 1917, discountCents: 213 },
+])('records the correct threshold delivery after a $couponPercent% coupon in a simulated purchase', async ({ couponPercent, shippingCents, payableCents, discountCents }) => {
+  const h = simulatedShippedBundle(couponPercent, 1499);
+  const response = await h.buy();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ ok: true, data: { orderId: expect.any(String) } });
+  expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 2130, discountCents, finalCents: payableCents }]);
+  const [snapshot] = h.snapshots.values();
+  expect(snapshot?.shipping).toMatchObject({ rateId: 'courier', amountCents: shippingCents });
+  expect(snapshot?.lines.at(-1)).toMatchObject({ productType: 'shipping', grossCents: shippingCents });
+  expect(h.orders).toMatchObject([{
+    provider: 'simulated', amountCents: payableCents + shippingCents, discountCents, shipping: { amountCents: shippingCents },
+  }]);
+  expect(h.stock.events.map((event) => event.type)).toEqual(['reserved', 'committed']);
+});
+
+it('refuses a full coupon with a zero base delivery fee before recording a simulated purchase', async () => {
+  const h = simulatedShippedBundle(100, 0);
+  const response = await h.buy();
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: 'Delivery is not available for free orders' } });
+  expect(h.snapshots.size).toBe(0);
+  expect(h.couponSessions.size).toBe(0);
+  expect(h.orders).toHaveLength(0);
+  expect(h.stock.events).toEqual([]);
 });
 
 it('asks the carrier once for the parcel locker of a simulated purchase through the HTTP route', async () => {

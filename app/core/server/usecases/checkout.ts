@@ -191,7 +191,7 @@ export const validateCheckoutSelection = async (
   return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps);
 };
 
-const priceShippedCheckout = async (
+export const priceShippedCheckout = async (
   tenantId: string,
   input: Pick<CheckoutSessionInput, 'couponCode' | 'email'>,
   selection: CheckoutSelection,

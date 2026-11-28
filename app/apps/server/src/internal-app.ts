@@ -190,9 +190,6 @@ import {
   SMOKE_TENANT_MEMBER_EMAIL,
   tenantNotFound,
   unauthorized,
-  hasInvoiceRequestConflict,
-  INVOICE_REQUEST_CONFLICT_MESSAGE,
-  invoiceRequestedFromCheckout,
   validation,
   type EmailBranding,
   type Identity,
@@ -482,6 +479,8 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   ORDER_REFUND_CRON_TICK_MAX_JOBS,
   ORDER_REFUND_JOB_WORST_CASE_MS,
   ORDER_REFUND_TICK_BUDGET_MS,
@@ -1045,8 +1044,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       const body: unknown = await readJson(c.req.raw);
       const parsed = simulatePurchaseInputSchema.safeParse(body);
       if (!parsed.success) return respond(err(validation('Invalid purchase payload', parsed.error.flatten())));
-      if (hasInvoiceRequestConflict(parsed.data)) return respond(err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE)));
-      const invoiceRequested = invoiceRequestedFromCheckout(parsed.data);
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return respond(invoiceRequest);
+      const invoiceRequested = invoiceRequest.value;
 
       const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
       if (!selection.ok) return respond(selection);
@@ -1119,16 +1119,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             const captureId = deps.ids.nextId();
             await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
               id: captureId,
-              capture: {
-                termsAccepted: parsed.data.termsAccepted === true,
-                selectedDefinitionIds: parsed.data.marketingConsentDefinitionIds,
+              capture: buildCheckoutConsentCapture(parsed.data, {
                 attachedDefinitionIds,
                 collectedAt: deps.clock.nowIso(),
                 confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
                 ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-                ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
-                ...(invoiceRequested === null ? {} : { invoiceRequested }),
-              },
+              }),
               createdAt: deps.clock.nowIso(),
             });
             await deps.couponCheckoutSessions.create(tenant.value.tenant.id, {

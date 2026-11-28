@@ -56,9 +56,6 @@ import {
   tenantNotFound,
   unauthorized,
   unavailable,
-  hasInvoiceRequestConflict,
-  INVOICE_REQUEST_CONFLICT_MESSAGE,
-  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type EmailBranding,
@@ -104,6 +101,8 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   type PaymentWebhookEvent,
   type ResolvedTenant
 } from '#core/server/index.js';
@@ -713,13 +712,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!isCheckoutCartRequest(body)) {
       const parsed = checkoutSessionRequestSchema.safeParse(body);
       if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
-      if (hasInvoiceRequestConflict(parsed.data)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return invoiceRequest;
       const selection = await validateCheckoutSelection(tenantId, parsed.data, deps);
       return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
     }
     const parsed = checkoutCartSessionRequestSchema.safeParse(body);
     if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
-    if (hasInvoiceRequestConflict(parsed.data)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
+    const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+    if (!invoiceRequest.ok) return invoiceRequest;
     const selection = await validateCartSelection(tenantId, parsed.data, deps);
     return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
   };
@@ -824,21 +825,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const baseUrl = await authLinkBaseUrl(tenant.value, deps);
     const checkoutConsentCaptureId = deps.ids.nextId();
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
-    const invoiceRequested = invoiceRequestedFromCheckout(input);
     if (captureConsent) {
       const legal = testMode ? await deps.tenants.findSettings(tenant.value.tenant.id) : null;
-      const checkoutConsent = {
-        termsAccepted: input.termsAccepted === true,
+      const checkoutConsent = buildCheckoutConsentCapture(input, {
         ...(legal?.termsUrl == null ? {} : { termsUrl: legal.termsUrl }),
         ...(legal?.privacyUrl == null ? {} : { privacyUrl: legal.privacyUrl }),
-        selectedDefinitionIds: input.marketingConsentDefinitionIds,
         attachedDefinitionIds: [...new Set((selection.products ?? [selection.product]).flatMap((product) => product.checkoutConsentDefinitionIds ?? []))],
         collectedAt: deps.clock.nowIso(),
         confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
-        ...(input.billing === undefined ? {} : { billing: input.billing }),
-        ...(invoiceRequested === null ? {} : { invoiceRequested }),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-      };
+      });
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
         id: checkoutConsentCaptureId,
         capture: checkoutConsent,

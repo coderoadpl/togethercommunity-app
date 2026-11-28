@@ -3897,7 +3897,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3905,6 +3905,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         and(
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+          ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))

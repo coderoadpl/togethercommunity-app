@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { exportOrdersQuerySchema, hasInvoiceRequestConflict, invoiceRequestedFromCheckout, listOrdersQuerySchema, orderListItemSchema, orderSchema } from './commerce.js';
+import { exportOrdersQuerySchema, listOrdersQuerySchema, orderListItemSchema, orderSchema } from './commerce.js';
 import { checkoutCartInputSchema } from './payment.js';
 
 // Freeze 0241773ec so rollback coverage never follows the live schemas.
@@ -983,19 +983,6 @@ describe('invoice requested at checkout', () => {
   it('rejects an unrecognized filter and keeps the value in export queries', () => {
     expect(listOrdersQuerySchema.safeParse({ invoiceRequested: 'maybe' }).success).toBe(false);
     expect(exportOrdersQuerySchema.parse({ format: 'csv', invoiceRequested: 'unknown' })).toEqual({ format: 'csv', invoiceRequested: 'unknown' });
-  });
-
-  it.each([
-    { input: {}, value: null, conflict: false },
-    { input: { invoiceRequested: true }, value: true, conflict: false },
-    { input: { invoiceRequested: false }, value: false, conflict: false },
-    { input: { billing }, value: true, conflict: false },
-    { input: { invoiceRequested: true, billing }, value: true, conflict: false },
-    { input: { invoiceRequested: false, billing }, value: false, conflict: true },
-    { input: { billing: null }, value: null, conflict: false },
-  ])('resolves $input to $value (conflict: $conflict)', ({ input, value, conflict }) => {
-    expect(invoiceRequestedFromCheckout(input)).toBe(value);
-    expect(hasInvoiceRequestConflict(input)).toBe(conflict);
   });
 
   it('accepts an invoice choice on the current strict cart checkout', () => {

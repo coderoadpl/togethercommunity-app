@@ -18,9 +18,6 @@ import {
   productLines,
   resolveCheckoutBranding,
   stripeKeyModeConflicts,
-  hasInvoiceRequestConflict,
-  INVOICE_REQUEST_CONFLICT_MESSAGE,
-  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type CheckoutCartInput,
@@ -51,6 +48,7 @@ import type {
 } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
+import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
 import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
@@ -229,7 +227,8 @@ export const startCheckoutSession = async (
   checkoutSnapshotId?: string;
   free: boolean;
 }, AppError>> => {
-  if (hasInvoiceRequestConflict(input)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
+  const invoiceRequest = resolveCheckoutInvoiceRequest(input);
+  if (!invoiceRequest.ok) return invoiceRequest;
   const { product, price } = selection;
   const fields = attributionSchema.parse(input.attribution);
   if (fields !== undefined && deps.clock === undefined) return err(validation('Checkout clock is not configured'));
@@ -241,7 +240,7 @@ export const startCheckoutSession = async (
   const shippingCents = captured.value.shippingCents ?? 0;
   const shipping = selection.shipping;
   const mode = testSession?.mode ?? 'live';
-  const invoiceRequested = invoiceRequestedFromCheckout(input);
+  const invoiceRequested = invoiceRequest.value;
   if (mode === 'test') {
     const rejected = testCheckoutRejection(input, selection);
     if (rejected !== null) return err(rejected);

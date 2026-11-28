@@ -17,7 +17,6 @@ import {
   productLines,
   resolveEmailLanguage,
   stockQuantitiesFromLines,
-  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type ProcessedPaymentEvent,
@@ -53,6 +52,7 @@ import type {
 } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
+import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain } from '../log-safety.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
@@ -366,7 +366,7 @@ const checkoutInvoiceChoice = async (
   const captureId = event.checkoutSession?.metadata.checkoutConsentCaptureId;
   if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) return { billing: null, invoiceRequested: null };
   const capture = await deps.checkoutConsentCaptures.findById(tenantId, captureId);
-  return { billing: capture?.billing ?? null, invoiceRequested: capture === null ? null : invoiceRequestedFromCheckout(capture) };
+  return { billing: capture?.billing ?? null, invoiceRequested: capture === null ? null : readCheckoutInvoiceRequest(capture) };
 };
 
 const claimDiscountedOrder = async (
@@ -877,7 +877,7 @@ const applyInvoiceEvent = async (
     }
   } else {
     if (subscription.status === 'canceled') return ok({ processed: true });
-    const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId);
+    const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, subscription.mode);
     await failSubscriptionPayment(tenant.id, { ...cycle, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
     const notified = await enqueueSubscriptionNotice(
       tenant,

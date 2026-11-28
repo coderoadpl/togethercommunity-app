@@ -7,9 +7,6 @@ import {
   SIMULATED_SHIPPING_DETAILS,
   stockQuantitiesFromLines,
   tenantNotFound,
-  hasInvoiceRequestConflict,
-  INVOICE_REQUEST_CONFLICT_MESSAGE,
-  invoiceRequestedFromCheckout,
   validation,
   type AppError,
   type Result,
@@ -21,6 +18,7 @@ import {
 
 import type { AuthPort, EmailOutboxRepository, MemberRepository, ProductRepository, PurchaseRepository, SalesLinkRepository, TenantRepository } from '../ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
+import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { validateCheckoutSelection } from './checkout.js';
@@ -81,8 +79,9 @@ export const simulateValidatedPurchase = async (
   selection: CheckoutSelection,
   deps: SimulatePurchaseDeps,
 ): Promise<Result<SimulatePurchaseResult, AppError>> => {
-  if (hasInvoiceRequestConflict(input)) return err(validation(INVOICE_REQUEST_CONFLICT_MESSAGE));
-  const invoiceRequested = invoiceRequestedFromCheckout(input);
+  const invoiceRequest = resolveCheckoutInvoiceRequest(input);
+  if (!invoiceRequest.ok) return invoiceRequest;
+  const invoiceRequested = invoiceRequest.value;
   await deps.authPort.initialize();
   const { product, price } = selection;
   const built = await buildCheckoutLines(tenantId, selection, deps);

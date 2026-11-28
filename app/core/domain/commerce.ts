@@ -118,14 +118,6 @@ export const orderBillingDataSchema = billingDataSchema.extend({
   city: z.string().trim().max(120),
 });
 
-export const INVOICE_REQUEST_CONFLICT_MESSAGE = 'billing requires invoiceRequested to be true or omitted';
-
-export const invoiceRequestedFromCheckout = (input: { invoiceRequested?: boolean | undefined; billing?: unknown }): boolean | null =>
-  input.invoiceRequested ?? (input.billing == null ? null : true);
-
-export const hasInvoiceRequestConflict = (input: { invoiceRequested?: boolean | undefined; billing?: unknown }): boolean =>
-  input.invoiceRequested === false && input.billing != null;
-
 export const SHIPPING_LINE_TYPE = 'shipping';
 
 const orderLineTypeSchema = z.enum([...PRODUCT_TYPES, SHIPPING_LINE_TYPE]);

@@ -1926,7 +1926,7 @@ export interface PaymentRefundRepository {
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,

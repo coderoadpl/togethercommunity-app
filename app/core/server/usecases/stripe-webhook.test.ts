@@ -314,13 +314,14 @@ const harness = (
               ([key, value]) => order.providerObjectIds[key] === value,
             ),
         ) ?? null,
-      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId) =>
+      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) =>
         [...orders]
           .reverse()
           .find(
             (order) =>
               order.tenantId === tenantId &&
-              order.providerObjectIds['subscription'] === providerSubscriptionId,
+              order.providerObjectIds['subscription'] === providerSubscriptionId &&
+              (mode === undefined || order.mode === mode),
           ) ?? null,
       listAccessRetainingOrdersForMemberProduct: async (tenantId, memberId, productId) =>
         orders.filter(
@@ -2001,6 +2002,24 @@ describe('fulfillStripeWebhook', () => {
         }),
       },
     ]);
+  });
+
+  it('does not inherit an invoice request from a subscription order in another mode', async () => {
+    const h = await subscribedHarness();
+    const [initial] = h.orders;
+    if (initial === undefined) throw new Error('Missing initial subscription order');
+    h.orders[0] = { ...initial, mode: 'test', invoiceRequested: true };
+
+    const failure = await fulfillStripeWebhook(
+      tenantA,
+      invoiceEvent({ id: 'evt-3', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }),
+      h.deps,
+    );
+
+    expect(failure).toEqual({ ok: true, value: { processed: true } });
+    expect(h.orders).toHaveLength(2);
+    expect(h.orders[1]).toMatchObject({ mode: 'live', status: 'failed' });
+    expect(h.orders[1]).not.toHaveProperty('invoiceRequested');
   });
 
   it('points the payment-failed notice at the account support form when the workspace has a support address', async () => {

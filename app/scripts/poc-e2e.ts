@@ -36,6 +36,7 @@ import {
   publicOfferOutputSchema,
   salesLinkContracts,
   simulatePurchaseOutputSchema,
+  stripeWebhookOutputSchema,
   spaceOutputSchema,
   supportMessageOutputSchema,
   tenantCreateOutputSchema,
@@ -55,6 +56,8 @@ import {
 } from './server-harness.js';
 import { passwordFixture } from './password-fixture.js';
 import { pullImages } from './docker-pull.js';
+import { runStaffRefundScenario } from './staff-refund-e2e.js';
+import { verifySoldOutRefund } from './poc-sold-out-refund.js';
 
 type Run = RunResult;
 
@@ -148,7 +151,7 @@ const expectOk = <S extends z.ZodTypeAny>(result: Run, label: string, schema: S)
   return data.data;
 };
 
-const expectError = (result: Run, label: string, exitCode: number, errorCode: string): void => {
+const expectError = (result: Run, label: string, exitCode: number, errorCode: string) => {
   assert(
     result.code === exitCode,
     `${label}: expected exit ${exitCode}, got ${result.code}.\nstdout: ${result.stdout}\nstderr: ${result.stderr}`,
@@ -159,6 +162,7 @@ const expectError = (result: Run, label: string, exitCode: number, errorCode: st
     parsed.error.code === errorCode,
     `${label}: expected error code "${errorCode}", got "${parsed.error.code}".`,
   );
+  return parsed.error;
 };
 
 const authSchema = z.object({ token: z.string().min(1).nullable() });
@@ -198,6 +202,7 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   assert(health.status === 'ok' && health.database === 'up', 'health should report ok/up');
   steps += 1;
 
+  const alfaEmail = 'alfa@together.dev';
   const alfaRegister = expectOk(
     await cli(
       [
@@ -205,7 +210,7 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
         '--name',
         'Alfa Creator',
         '--email',
-        'alfa@together.dev',
+        alfaEmail,
         '--password',
         passwordFixture('Demo1234!'),
       ],
@@ -246,14 +251,14 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
     productsCreateOutputSchema,
   ).product;
   assert(alphaCourse.title === 'Alpha Course' && alphaCourse.priceCents === 19900 && !alphaCourse.published, 'Alpha Course create mismatch');
-  expectOk(
+  const alphaPrice = expectOk(
     await cli(
       ['--tenant', 'alfa', 'price', 'add', '--product', alphaCourse.id, '--kind', 'one_time', '--price-cents', '19900'],
       alfaHome,
     ),
     'alpha price add',
     productPriceCreateOutputSchema,
-  );
+  ).price;
   const publishedAlfa = expectOk(
     await cli(['--tenant', 'alfa', 'product', 'publish', alphaCourse.id], alfaHome),
     'alpha publish',
@@ -616,6 +621,27 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
     ),
     'member erasure request should be completed',
   );
+  steps += 1;
+
+  const refundStartedAt = Date.now();
+  const refundBuyerHome = mkdtempSync(join(tmpdir(), 'poc-e2e-refund-buyer-'));
+  homes.push(refundBuyerHome);
+  const alfaCli = (args: string[], home: string) => cli(['--tenant', alfaTenant.tenant.slug, ...args], home);
+  const verifiedStaff = expectOk(await alfaCli(['login-magic', '--email', alfaEmail], alfaHome), 'refund staff verifies email and signs in', authSchema);
+  assert(verifiedStaff.token !== null, 'refund staff should receive a verified session token');
+  await runStaffRefundScenario({
+    url,
+    databaseUrl: verifyDatabaseUrl,
+    tenant: alfaTenant.tenant,
+    productId: alphaCourse.id,
+    price: alphaPrice,
+    staff: { email: alfaEmail, token: verifiedStaff.token, cli: (args) => alfaCli(args, alfaHome) },
+    buyer: (args) => alfaCli(args, refundBuyerHome),
+    anonymous: (args) => alfaCli(args, anonHome),
+    expectOk,
+    expectError,
+  });
+  console.log(`poc-e2e: staff refund scenario passed (${((Date.now() - refundStartedAt) / 1000).toFixed(1)}s)`);
   steps += 1;
 
   const shippingRates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }];
@@ -1017,6 +1043,21 @@ const driveCli = async (port: number, homes: string[]): Promise<number> => {
   );
   steps += 1;
 
+  const soldOutStartedAt = Date.now();
+  await verifySoldOutRefund({
+    baseUrl: url,
+    databaseUrl: verifyDatabaseUrl,
+    tenant: alfaTenant.tenant,
+    staffToken: verifiedStaff.token,
+    courseId: alfaCourse.id,
+    deliverSignedWebhook: async (secret, event) => expectOk(await cli([
+      'stripe', 'deliver-webhook', '--tenant-id', alfaTenant.tenant.id,
+      '--webhook-secret', secret, '--event', event,
+    ], anonHome), 'deliver signed stock checkout webhook', stripeWebhookOutputSchema),
+  });
+  console.log(`poc-e2e: sold-out refund PASS (${((Date.now() - soldOutStartedAt) / 1000).toFixed(1)}s)`);
+  steps += 1;
+
   return steps;
 };
 
@@ -1045,7 +1086,11 @@ try {
       APP_BASE_DOMAIN: 'localhost',
       WEB_DIST_DIR: webDistDir,
       SIMULATED_PAYMENTS: 'true',
+      PAYMENT_PROVIDER: 'fake',
+      SECURE_COOKIES: 'false',
+      EMAIL_PROVIDER: 'dev',
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
+      NODE_ENV: 'development',
     },
   });
   console.log('poc-e2e: driving full CLI scenario...');

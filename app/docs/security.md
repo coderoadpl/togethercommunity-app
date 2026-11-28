@@ -41,7 +41,7 @@ A remembered sign-in clears any stale session-only marker. The authentication
 library's revocation routes expire the browser's session cookie when revoking
 the current session or all sessions, using the same scope and security attributes
 as when it was issued. The web account pages use the application's own
-session-management routes (`apps/server/src/internal-app.ts:1987-2004`). Those
+session-management routes (`apps/server/src/internal-app.ts:1986-2010`). Those
 routes revoke the stored sessions through `adapters/auth/create-auth.ts:1103-1110`
 and do not send an expiry cookie; that behaviour is unchanged.
 

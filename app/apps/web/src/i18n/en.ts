@@ -1263,7 +1263,11 @@ export const en: Messages = {
     courierSendingMethodLabel: 'Sending method for courier shipments',
     sendingMethodHint: 'Applies to both connections.',
     sendingMethodOverrideLabel: 'Sending method for this shipment',
-    sendingMethodSummary: ({ method }) => `Sending method: ${method}`,
+    sendingMethodSummary: {
+      parcel_locker: 'Sending method: drop-off at a parcel locker',
+      dispatch_order: 'Sending method: courier pickup',
+      pop: 'Sending method: drop-off at an InPost point',
+    },
     sendingMethods: { parcel_locker: 'Drop off at a parcel locker', dispatch_order: 'Courier pickup', pop: 'Drop off at an InPost point' },
     senderHeading: 'Sender (optional)',
     senderHint: "Leave the sender empty and InPost uses your organization's data. A filled sender needs every field except the company.",

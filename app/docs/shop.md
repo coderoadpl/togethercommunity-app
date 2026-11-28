@@ -694,9 +694,12 @@ refused with `validation`. A shop management key with
 `shop:integrations:write` can also update both sending methods through its
 ShipX configuration route.
 
-Rollback of the sending-method change: the previous release does not know or
-select the two new columns. Its writes keep working because both columns have
-database defaults, including for existing workspaces.
+On rollback to the previous release, new shipments are again created without
+`sending_method` until this release is restored. The InPost account default
+applies in the meantime and may be courier pickup. The workspace settings stay
+in the database and apply again after rolling forward. The new CLI and typed
+shop-management client need a server of this release for the ShipX settings
+and order shipment views: both responses gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no
@@ -1120,6 +1123,10 @@ connection and a test-mode order:
 - the receiver phone as 9 digits without `+48` is accepted;
 - courier shipments are priced with the template dimensions and the fixed
   weight of 5 kg;
+- check `parcel_locker`, `pop` and `dispatch_order` for locker shipments, and
+  `pop` and `dispatch_order` for courier shipments. For each service, check
+  whether `dispatch_order` books courier pickup itself or requires placing a
+  separate dispatch order in Manager Paczek;
 - the organization shipments list accepts `sort_by=created_at&sort_order=desc`
   with `per_page=50`, returns the newest shipments first and carries
   `reference` and `created_at` on each item, which the reconciliation of an

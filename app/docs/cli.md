@@ -153,16 +153,20 @@ both the sandbox and production connections:
 - `--courier-sending-method <pop|dispatch_order>` defaults to `pop` (InPost
   point drop-off). Courier pickup (`dispatch_order`) has to be selected.
 
-Use these flags with `tenant shipx-set` or with
-`shop integrations shipx configure` (scope `shop:integrations:write`), without
-`--slot`. For a single new shipment, pass `--sending-method` to either create
+Both flags need no `--slot`. Use them with `tenant shipx-set` or
+`shop integrations shipx configure` (scope `shop:integrations:write`).
+For a single new shipment, pass `--sending-method` to either create
 command. The allowed values depend on the order's service, as above. A retry
 that finishes or reconciles an existing attempt rejects `--sending-method`
 with `409 conflict`. Omit the flag to continue the existing shipment, or
 choose a method for a new shipment after a successful discard.
 
-On rollback, the previous release does not select the two settings columns;
-its writes keep working because both columns have database defaults. See
+On rollback to the previous release, new shipments are again created without
+`sending_method` until this release is restored. The InPost account default
+applies in the meantime and may be courier pickup. Stored settings stay in the
+database and apply again after rolling forward. The new CLI and typed
+shop-management client need a server of this release for the ShipX settings
+and order shipment views because those responses gained required fields. See
 [InPost ShipX setup](shop.md#inpost-shipx) for the API settings.
 
 In plain mode both create commands print one line on success, based on the

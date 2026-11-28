@@ -65,7 +65,7 @@ describe('OrderShipx', () => {
   it('creates the shipment after a confirmation with the one-step checkbox off by default', async () => {
     const onCreate = vi.fn();
     renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, sendingMethod: 'pop' }} />);
-    expect(screen.getByText('Sending method: Drop off at an InPost point')).toBeVisible();
+    expect(screen.getByText('Sending method: drop-off at an InPost point')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toHaveTextContent(en.shipx.sendingMethods.pop);
@@ -79,7 +79,7 @@ describe('OrderShipx', () => {
   it('preselects the courier default and only offers point drop-off and courier pickup', async () => {
     const onCreate = vi.fn();
     renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, service: 'inpost_courier_standard', sendingMethod: 'pop' }} />);
-    expect(screen.getByText('Sending method: Drop off at an InPost point')).toBeVisible();
+    expect(screen.getByText('Sending method: drop-off at an InPost point')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = within(await screen.findByRole('dialog'));
     const method = dialog.getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel });
@@ -246,6 +246,18 @@ describe('OrderShipx', () => {
   });
 
   describe('in Polish', () => {
+    it('shows distinct sending-method copy in the summary and in the picker', async () => {
+      languagePreference.save('pl');
+      renderWithProviders(<LanguageProvider><OrderShipx {...props} /></LanguageProvider>);
+      const summary = pl.shipx.sendingMethodSummary.parcel_locker;
+      const option = pl.shipx.sendingMethods.parcel_locker;
+      expect(screen.getByText(summary)).toBeVisible();
+      expect(summary.toLocaleLowerCase('pl')).not.toContain(option.toLocaleLowerCase('pl'));
+      await userEvent.click(screen.getByTestId('order-shipx-create'));
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(dialog.getByRole('combobox', { name: pl.shipx.sendingMethodOverrideLabel })).toHaveTextContent(option);
+    });
+
     const failed = (code: ErrorCode, message: string, details?: unknown) => new ApiError({ code, message, ...(details === undefined ? {} : { details }) });
 
     const renderPolish = (error: ApiError) => {

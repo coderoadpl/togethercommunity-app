@@ -73,7 +73,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
   const reason = canCreate ? hintReason(view.reason) : null;
   const hint = reason === null ? null : t.shipx.unavailableReasons[reason][view.environment];
   const defaultMethod = createsShipment ? view.sendingMethod : null;
-  const sendingMethodSummary = defaultMethod === null ? null : t.shipx.sendingMethodSummary({ method: t.shipx.sendingMethods[defaultMethod] });
+  const sendingMethodSummary = defaultMethod === null ? null : t.shipx.sendingMethodSummary[defaultMethod];
   const allowedMethods = shipxAllowedSendingMethods(view.service);
   const availableOverride = sendingMethodOverride !== undefined && allowedMethods.includes(sendingMethodOverride) ? sendingMethodOverride : undefined;
   const createMethod = defaultMethod === null ? undefined : availableOverride ?? defaultMethod;

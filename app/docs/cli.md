@@ -250,11 +250,12 @@ or `api-keys shop-management create <name> --purpose purchase-smoke --expires-at
 creates a [shop management key](shop-management-keys.md). `--scope` is required
 unless `--purpose purchase-smoke` is set; that purpose takes neither `--scope`
 nor `--mode`. `--expires-at` is always required and must be at most 30 days
-ahead. `--mode propose` creates a key whose writes become
-[change proposals](change-proposals.md) instead of live changes;
-each write scope of such a key needs its read scope (`shop:catalog:write` with
-`shop:catalog:read`, `shop:settings:write` with `shop:settings:read`); `direct`
-is the default. `api-keys shop-management list` (the mode is its last column) and
+ahead. A `--mode propose` key submits supported shop changes as
+[change proposals](change-proposals.md) instead of applying them directly.
+It can stage a private download file without a proposal; attaching the file to
+a product creates one. Each write scope needs its read scope
+(`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
+`shop:settings:read`); `direct` is the default. `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
 `api-keys shop-management purge --yes` deletes every shop management key of the

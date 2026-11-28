@@ -505,9 +505,12 @@ it.each([
   expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Invalid API key' } });
 });
 
-it('refuses to read a result with a key from another workspace', async () => {
+it('refuses to read a result with a key from another workspace', async ({ onTestFinished }) => {
   const { reference } = await checkout();
   await database.db.insert(tenants).values({ id: 'tenant-studio', slug: 'studio', name: 'Studio', createdAt: NOW });
+  onTestFinished(async () => {
+    await database.db.execute("delete from tenants where id = 'tenant-studio'");
+  });
   const response = await requestResult(reference, SECRET, 'studio.localhost:48730');
   expect(response.status).toBe(401);
   expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized', message: 'Invalid API key' } });
@@ -521,18 +524,17 @@ it('validates the result reference with a valid purchase-smoke key', async () =>
 
 it('refuses mixed credentials and wrong workspace without creating a checkout', async () => {
   const app = buildApp(deps);
-  for (const headers of [
-    { host: 'acme.localhost:48730', cookie: 'unexpected=session' },
-    { host: 'acme.localhost:48730', authorization: 'Bearer unexpected' },
-    { host: 'acme.localhost:48730', 'x-tenant': 'studio' },
-    { host: 'studio.localhost:48730' },
+  for (const { headers, status } of [
+    { headers: { host: 'acme.localhost:48730', cookie: 'unexpected=session' }, status: 401 },
+    { headers: { host: 'acme.localhost:48730', authorization: 'Bearer unexpected' }, status: 401 },
+    { headers: { host: 'acme.localhost:48730', 'x-tenant': 'studio' }, status: 403 },
+    { headers: { host: 'studio.localhost:48730' }, status: 404 },
   ]) {
     const response = await app.request(`${baseUrl}${PURCHASE_SMOKE_ROUTES.start.path}`, {
       method: 'POST', headers: { ...headers, 'x-api-key': SECRET, 'content-type': 'application/json' },
       body: JSON.stringify({ runId: 'wrong-context', scenario: 'digital-course' }),
     });
-    expect(response.status, JSON.stringify(headers)).toBeGreaterThanOrEqual(400);
-    expect(response.status).toBeLessThan(500);
+    expect(response.status, JSON.stringify(headers)).toBe(status);
   }
   expect(paymentCreate).not.toHaveBeenCalled();
 });

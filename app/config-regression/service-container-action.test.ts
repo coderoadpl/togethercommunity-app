@@ -113,7 +113,7 @@ describe('service-container composite action', () => {
     const [restore, start, save] = action.runs.steps;
     const cache = {
       path: cachePath,
-      key: 'service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}',
+      key: expect.stringMatching(/^service-image-v[1-9][0-9]*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.image \}\}$/),
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
@@ -123,9 +123,16 @@ describe('service-container composite action', () => {
     expect(start?.run).toBeDefined();
     expect(save?.uses).toBe(`actions/cache/save@${restorePin ?? ''}`);
     expect(save?.with).toEqual(cache);
+    expect(save?.with?.['key']).toBe(restore?.with?.['key']);
     expect(restore?.id).toBeTruthy();
     expect(start?.id).toBeTruthy();
     expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
+  });
+
+  it('gives up on a stalled cache download after two minutes per segment', () => {
+    const [restore] = action.runs.steps;
+
+    expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBe('2');
   });
 
   it('passes every input to the script through the environment, never through shell text', () => {

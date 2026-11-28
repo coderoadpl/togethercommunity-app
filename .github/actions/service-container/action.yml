@@ -36,9 +36,11 @@ runs:
   steps:
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
     - id: start
       shell: bash
       env:
@@ -56,4 +58,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}

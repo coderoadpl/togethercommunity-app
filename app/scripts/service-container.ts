@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +67,8 @@ const matching = (value: string, key: string, pattern: RegExp): string => {
 };
 
 const duration = /^[1-9][0-9]*(ms|s|m)$/;
+const pinnedReference = /^[^@\s]+@sha256:([0-9a-fA-F]{64})$/;
+const imageIdsPath = 'app/ci/service-images.json';
 
 export const parseServiceSpec = (env: Env): ServiceSpec => {
   const pairs = (env['SERVICE_CONTAINER_ENV'] ?? '')
@@ -118,6 +120,37 @@ const logFailedCommand = (deps: ServiceDeps, args: string[], result: CommandResu
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const readAcceptedImageIds = (reference: string, digest: string, arch: NodeJS.Architecture): ReadonlySet<string> | undefined => {
+  const url = new URL('../ci/service-images.json', import.meta.url);
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(readFileSync(url, 'utf8'));
+  } catch (cause) {
+    throw new Error(`service-container: cannot read ${imageIdsPath}`, { cause });
+  }
+  if (!isRecord(manifest)) throw new Error(`service-container: invalid ${imageIdsPath}: expected an object`);
+
+  const platform = arch === 'x64' ? 'amd64' : arch === 'arm64' ? 'arm64' : undefined;
+  const ids = new Set([digest]);
+  for (const [image, platforms] of Object.entries(manifest)) {
+    if (!pinnedReference.test(image) || !isRecord(platforms)) {
+      throw new Error(`service-container: invalid image entry ${image} in ${imageIdsPath}`);
+    }
+    for (const [key, values] of Object.entries(platforms)) {
+      if ((key !== 'amd64' && key !== 'arm64') || !Array.isArray(values)) {
+        throw new Error(`service-container: invalid platform ${key} for ${image} in ${imageIdsPath}`);
+      }
+      for (const id of values) {
+        if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id)) {
+          throw new Error(`service-container: invalid image id for ${image} (${key}) in ${imageIdsPath}`);
+        }
+        if (image === reference && key === platform) ids.add(id);
+      }
+    }
+  }
+  return Object.hasOwn(manifest, reference) ? ids : undefined;
+};
 
 interface ContainerState {
   status: string;
@@ -187,17 +220,43 @@ const waitHealthy = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartR
   };
 };
 
-const loadCachedImage = async (name: string, file: string, tag: string, deps: ServiceDeps): Promise<boolean> => {
-  if (!existsSync(file)) return false;
-  for (const args of [['load', '--input', file], ['image', 'inspect', tag]]) {
-    const result = await deps.docker(args);
-    if (result.code === 0) continue;
-    logFailedCommand(deps, args, result);
-    const command = args[0] === 'load' ? 'load' : 'image inspect';
-    deps.log(`service-container: ${name} cached image was unusable (docker ${command}): ${lastMessage(result.output)}`);
-    return false;
+const cacheWarning = (deps: ServiceDeps, message: string): void => {
+  deps.log(`::warning title=Service container cache::${annotation(message)}`);
+};
+
+const unusableCache = (deps: ServiceDeps, name: string, command: string, reason: string): void => {
+  cacheWarning(deps, `The cached image for ${name} was unusable (docker ${command}): ${reason}. Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.`);
+};
+
+const inspectImage = async (image: string, deps: ServiceDeps): Promise<CommandResult> => {
+  const args = ['image', 'inspect', '--format', '{{.Id}}', image];
+  const result = await deps.docker(args);
+  if (result.code !== 0) logFailedCommand(deps, args, result);
+  return result;
+};
+
+const loadCachedImage = async (
+  name: string,
+  file: string,
+  tag: string,
+  acceptedIds: ReadonlySet<string>,
+  deps: ServiceDeps,
+): Promise<string | undefined> => {
+  if (!existsSync(file)) return undefined;
+  const args = ['load', '--input', file];
+  const loaded = await deps.docker(args);
+  if (loaded.code !== 0) {
+    logFailedCommand(deps, args, loaded);
+    unusableCache(deps, name, 'load', lastMessage(loaded.output));
+    return undefined;
   }
-  return true;
+
+  const inspected = await inspectImage(tag, deps);
+  const id = inspected.output.trim();
+  if (inspected.code === 0 && acceptedIds.has(id)) return id;
+  const reason = inspected.code === 0 ? `image id ${id || '(no output)'} is not accepted` : lastMessage(inspected.output);
+  unusableCache(deps, name, 'image inspect', reason);
+  return undefined;
 };
 
 const saveCachedImage = async (name: string, cache: ImageCache, tag: string, deps: ServiceDeps): Promise<boolean> => {
@@ -217,19 +276,36 @@ const saveCachedImage = async (name: string, cache: ImageCache, tag: string, dep
   }
 };
 
-const tagAndCacheImage = async (spec: ServiceSpec, tag: string, deps: ServiceDeps, cache?: ImageCache): Promise<string> => {
+const tagAndCacheImage = async (spec: ServiceSpec, tag: string, deps: ServiceDeps, cache?: ImageCache): Promise<boolean> => {
   const args = ['tag', spec.image, tag];
   const result = await deps.docker(args);
   if (result.code !== 0) {
     logFailedCommand(deps, args, result);
-    return spec.image;
+    return false;
   }
-  if (cache !== undefined && !await saveCachedImage(spec.name, cache, tag, deps)) return spec.image;
-  return tag;
+  return cache === undefined || await saveCachedImage(spec.name, cache, tag, deps);
 };
 
-export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps, cache?: ImageCache): Promise<StartResult> => {
-  const digest = /^[^@\s]+@sha256:([0-9a-fA-F]{64})$/.exec(spec.image)?.[1];
+const verifyPulledImage = async (spec: ServiceSpec, acceptedIds: ReadonlySet<string> | undefined, deps: ServiceDeps): Promise<string | undefined> => {
+  const inspected = await inspectImage(spec.image, deps);
+  const id = inspected.output.trim();
+  const reported = inspected.code === 0 ? id || '(no output)' : `(${lastMessage(inspected.output)})`;
+  deps.log(`service-container: ${spec.name} image id ${annotation(reported)}`);
+  if (inspected.code === 0 && acceptedIds?.has(id) === true) return id;
+
+  const reason = acceptedIds === undefined ? 'reference not listed'
+    : inspected.code !== 0 ? 'docker image inspect failed' : 'id not accepted on this runner';
+  cacheWarning(deps, `${spec.image} reported image id ${reported} (${reason}). Update ${imageIdsPath} with the expected ids for this reference.`);
+  return undefined;
+};
+
+export const startServiceContainer = async (
+  spec: ServiceSpec,
+  deps: ServiceDeps,
+  cache?: ImageCache,
+  arch = process.arch,
+): Promise<StartResult> => {
+  const digest = pinnedReference.exec(spec.image)?.[1];
   if (digest === undefined) {
     return {
       ok: false,
@@ -238,17 +314,22 @@ export const startServiceContainer = async (spec: ServiceSpec, deps: ServiceDeps
       lastMessage: 'expected an @sha256: digest with 64 hexadecimal characters',
     };
   }
+  const acceptedIds = readAcceptedImageIds(spec.image, `sha256:${digest.toLowerCase()}`, arch);
   const localTag = `service-container/${spec.name}:${digest.slice(0, 16)}`;
-  let image = localTag;
+  const loadedId = cache !== undefined && acceptedIds !== undefined
+    ? await loadCachedImage(spec.name, cache.file, localTag, acceptedIds, deps)
+    : undefined;
+  let image = loadedId ?? spec.image;
   let pullAttempts = 0;
-  if (cache !== undefined && await loadCachedImage(spec.name, cache.file, localTag, deps)) {
+  if (loadedId !== undefined) {
     deps.log(`service-container: ${spec.name} from cache`);
   } else {
     const pulled = await pullImage(spec, deps);
     if (!pulled.ok) return pulled;
     pullAttempts = pulled.pullAttempts;
     deps.log(`service-container: ${spec.name} pulled (attempt ${String(pullAttempts)})`);
-    image = await tagAndCacheImage(spec, localTag, deps, cache);
+    const pulledId = await verifyPulledImage(spec, acceptedIds, deps);
+    if (pulledId !== undefined && await tagAndCacheImage(spec, localTag, deps, cache)) image = pulledId;
   }
   const args = runArguments({ ...spec, image });
   const started = await deps.docker(args);

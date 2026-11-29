@@ -561,7 +561,8 @@ describe('restoring a content version', () => {
   });
 
   it('answers a valid version of a course that no longer exists with not found and no audit event or bump', async () => {
-    const harness = restoreHarness([record({ tenantId: 't-acme', id: 'v9', entityId: 'gone' })]);
+    const harness = restoreHarness([record({ tenantId: 't-acme', id: 'v9' })]);
+    harness.courses.splice(0);
     let bumps = 0;
     const deps: ContentRestoreDeps = {
       ...harness.deps,
@@ -570,7 +571,7 @@ describe('restoring a content version', () => {
 
     const result = await restoreContentVersion({ identity: identity('t-acme', 'owner') }, { versionId: 'v9' }, deps);
 
-    expect(result).toMatchObject({ ok: false, error: { code: 'not_found', message: 'No course "gone" in this tenant' } });
+    expect(result).toMatchObject({ ok: false, error: { code: 'not_found', message: 'No course "c1" in this tenant' } });
     expect(harness.auditTrail).toEqual([]);
     expect(harness.writtenVersions).toEqual([]);
     expect(bumps).toBe(0);

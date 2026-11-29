@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
+import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, shopManagementKeyEvents, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
 import type { Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
 import { createShopManagementKey, type Ctx } from '#core/server/index.js';
@@ -80,14 +80,19 @@ const routeFor = (route: Route) => route.path.endsWith(':id')
 
 const ALL_ROUTES = READ_ROUTES;
 
-const posted = (key: string, path: string, body: unknown, extra: Record<string, string> = {}) => {
+const postedWith = (path: string, body: unknown, headers: Record<string, string>) => {
   minute += 1;
   return app.request(`${baseUrl}${path}`, {
     method: 'POST',
-    headers: { host: 'acme.localhost:48730', 'x-api-key': secrets[key] ?? key, 'content-type': 'application/json', ...extra },
+    headers: { host: 'acme.localhost:48730', 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
 };
+
+const posted = (key: string, path: string, body: unknown, extra: Record<string, string> = {}) =>
+  postedWith(path, body, { 'x-api-key': secrets[key] ?? key, ...extra });
+
+const WRITE_ROUTES = [SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse] as const;
 
 const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
 
@@ -464,12 +469,48 @@ describe('course write routes for a shop management key', () => {
   });
 
   it('take the course of a rename from the path, an archived course included, and record it in the key history', async () => {
+    const history = (await database.db.select().from(shopManagementKeyEvents)).length;
     const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameCourse), { name: 'Renamed private course' });
     expect(response.status).toBe(202);
     const { proposal } = proposedSchema.parse(await response.json()).data;
     expect(proposal).toMatchObject({ operation: 'course.update', target: { kind: 'course', id: 'course-private' }, input: { id: 'course-private', name: 'Renamed private course' } });
     const stored = (await database.db.select().from(changeProposals)).find((row) => row.id === proposal.id);
     expect(stored?.effect).toEqual({ name: { before: 'Private course', after: 'Renamed private course' } });
+    const recorded = (await database.db.select().from(shopManagementKeyEvents)).slice(history);
+    expect(recorded.map(({ kind, method, route, resourceId }) => ({ kind, method, route, resourceId })))
+      .toEqual([{ kind: 'request', method: 'POST', route: SHOP_COURSE_ROUTES.renameCourse.path, resourceId: 'course-private' }]);
+  });
+
+  it('record no resource id for a new course, also when a refused body names an id', async () => {
+    const events = async () => (await database.db.select().from(shopManagementKeyEvents)).filter((row) => row.route === SHOP_COURSE_ROUTES.createCourse.path);
+    const before = (await events()).length;
+    const response = await posted('course-writer', SHOP_COURSE_ROUTES.createCourse.path, { id: 'course-paid', name: 'Proposed' });
+    expect(response.status).toBe(400);
+    const recorded = (await events()).slice(before);
+    expect(recorded.map(({ method, resourceId }) => ({ method, resourceId }))).toEqual([{ method: 'POST', resourceId: null }]);
+  });
+
+  it('publish the same strict name rule for the rename body as for a new course', () => {
+    for (const name of ['Renamed\ncourse', 'Renamed\u0007', ' ', 'Renamed\u202e']) {
+      expect(shopCourseContracts.renameCourse.input.safeParse({ name }).success, JSON.stringify(name)).toBe(false);
+      expect(shopCourseContracts.createCourse.input.safeParse({ name }).success, JSON.stringify(name)).toBe(false);
+    }
+    expect(shopCourseContracts.renameCourse.input.safeParse({ name: '  Renamed  ' })).toEqual({ success: true, data: { name: 'Renamed' } });
+  });
+
+  it('refuse an owner session, a session cookie and an API key of another kind on both write routes', async () => {
+    for (const route of WRITE_ROUTES) {
+      for (const headers of [
+        { authorization: 'Bearer owner-session-token' },
+        { cookie: 'better-auth.session_token=owner-session' },
+        { 'x-api-key': 'legacy-key-secret' },
+      ]) {
+        const count = (await database.db.select().from(changeProposals)).length;
+        const response = await postedWith(routeFor(route), { name: 'Proposed' }, headers);
+        expect(response.status, `${route.path} ${Object.keys(headers).join(',')}`).toBe(401);
+        expect((await database.db.select().from(changeProposals)).length).toBe(count);
+      }
+    }
   });
 
   it('answer a course of another workspace and a missing course with the read route\'s 404', async () => {
@@ -485,6 +526,10 @@ describe('course write routes for a shop management key', () => {
     ['an id in the rename body', pathOf(SHOP_COURSE_ROUTES.renameCourse), { id: 'course-paid', name: 'Proposed' }],
     ['a name on two lines', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Proposed\ncourse' }],
     ['an unchanged name', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'course-paid'), { name: 'Paid course' }],
+    ['a rename on two lines', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'course-paid'), { name: 'Paid\ncourse' }],
+    ['a rename with a control character', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'course-paid'), { name: 'Paid\u0007course' }],
+    ['a course id holding NUL', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'course\u0000paid'), { name: 'Proposed' }],
+    ['a course id over the length bound', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'c'.repeat(201)), { name: 'Proposed' }],
   ])('answer 400 to %s and store nothing', async (_label, path, body) => {
     const count = (await database.db.select().from(changeProposals)).length;
     const response = await posted('course-writer', path, body);

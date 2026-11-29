@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ChangeProposalEffect } from './change-proposal.js';
 import { changeProposalCreatedProductAccess } from './change-proposal-inputs.js';
-import { changeProposalCourseSummary } from './course-proposal.js';
+import { changeProposalCourseSummary, courseUpdateProposalInputSchema } from './course-proposal.js';
 
 const created: ChangeProposalEffect = {
   exists: { before: false, after: true },
@@ -74,5 +74,16 @@ describe('changeProposalCreatedProductAccess', () => {
     expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: { accessItems: { before: null, after: [{ level: 'chapter' }] } } })).toBeNull();
     expect(changeProposalCreatedProductAccess({ operation: 'product.set-access', effect: { accessItems: { before: null, after: grants } } })).toBeNull();
     expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: {} })).toBeNull();
+  });
+});
+
+describe('courseUpdateProposalInputSchema', () => {
+  it('takes the id rule of the course read routes, a group reference included', () => {
+    for (const id of ['course-1', '$proposal:item-course', 'c'.repeat(200)]) {
+      expect(courseUpdateProposalInputSchema.safeParse({ id, name: 'Basics' }).success, id).toBe(true);
+    }
+    for (const id of ['', 'c'.repeat(201), 'course\u00001', 'course-\ud800']) {
+      expect(courseUpdateProposalInputSchema.safeParse({ id, name: 'Basics' }).success, JSON.stringify(id)).toBe(false);
+    }
   });
 });

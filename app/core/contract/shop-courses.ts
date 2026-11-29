@@ -37,5 +37,5 @@ export const shopCourseContracts = {
   listLessons: { input: shopCourseCatalogListQuerySchema, output: shopLessonsPageSchema },
   getLesson: { input: idInputSchema, output: shopLessonAnswerSchema },
   createCourse: { input: courseCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
-  renameCourse: { input: z.object({ name: z.string() }).strict(), output: changeProposalProposedOutputSchema },
+  renameCourse: { input: courseCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
 } as const;

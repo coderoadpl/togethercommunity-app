@@ -47,6 +47,7 @@ export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
   },
   {
     ...SHOP_COURSE_ROUTES.createCourse,
+    recordsResourceId: false,
     proposeMode: { kind: 'proposal', operation: 'course.create', toInput: courseCreateInput, directMode: 'refuse' },
     handler: refusedForDirectMode,
   },

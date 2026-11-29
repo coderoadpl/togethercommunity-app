@@ -1674,6 +1674,39 @@ describe('shop course proposal CLI', () => {
     expect(printed).toContain('target: course (new)');
     expect(printed).toContain('refer to what this item creates as $proposal:proposal-1');
   });
+
+  it.each([
+    ['create', ['shop', 'courses', 'create', '--name', 'Field\ncourse']],
+    ['create', ['shop', 'courses', 'create', '--name', '   ']],
+    ['rename', ['shop', 'courses', 'rename', 'course-1', '--name', 'Field\u0007course']],
+    ['rename', ['shop', 'courses', 'rename', 'course\u00001', '--name', 'Field course']],
+  ])('refuses a %s with a name or id the server would refuse, before any request', async (_command, args) => {
+    await run(...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('prints the receipt of a grouped rename with its escaped target and group position and no hint to name it, and keeps the JSON as sent', async () => {
+    const proposal = {
+      ...receipt, operation: 'course.update', target: { kind: 'course', id: 'course-\u001b[31m' }, input: { id: 'course-\u001b[31m', name: 'Renamed' }, groupId: 'group-1',
+    };
+    const answer = { outcome: 'proposed', proposal, group: groupReceipt([{ ...proposal, id: 'proposal-0', operation: 'course.create' }, proposal]) };
+    h.fetchImpl = async (input, init) => {
+      await groupFetch(input, init);
+      return Response.json({ ok: true, data: answer }, { status: 202 });
+    };
+    await runPlain('shop', 'courses', 'rename', 'course-1', '--name', 'Renamed', '--group', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain('proposal proposal-1: course.update [pending]');
+    expect(printed).toContain('target: course course-\\u001b[31m');
+    expect(printed).toContain('group: Spring launch (group-1), item 2');
+    expect(printed.some((line) => line.includes('refer to what this item creates'))).toBe(false);
+    expect(printed.join('\n')).not.toContain('\u001b');
+    logSpy.mockClear();
+    await run('shop', 'courses', 'rename', 'course-1', '--name', 'Renamed', '--group', 'group-1');
+    expect(soleJson()).toEqual({ ok: true, data: answer });
+  });
 });
 
 describe('shop course structure CLI', () => {

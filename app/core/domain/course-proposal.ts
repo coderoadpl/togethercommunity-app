@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
-import { changeProposalIdentifierSchema, type ChangeProposalEffect, type ChangeProposalOwnerView } from './change-proposal.js';
+import type { ChangeProposalEffect, ChangeProposalOwnerView } from './change-proposal.js';
 import { isChangeProposalReference } from './change-proposal-group.js';
+import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { singleLine } from './shipx-sender-proposal.js';
 import { strictInput } from './strict-input.js';
 
@@ -10,7 +11,7 @@ const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 export const courseCreateProposalInputSchema = strictInput(z.object({ name: proposedCourseNameSchema }).strict());
 
 export const courseUpdateProposalInputSchema = strictInput(z.object({
-  id: changeProposalIdentifierSchema,
+  id: shopCourseCatalogIdSchema,
   name: proposedCourseNameSchema,
 }).strict());
 

@@ -1083,8 +1083,9 @@ scopes on every shop key.
   tells a key's change apart from the owner's own. A request row names the
   resource from the path, else the body's `id` or `productId`, and for the
   generic secret routes the secret's name only when it is one of the
-  allow-listed names below; the InPost sender route records no resource id,
-  whatever its body holds; it never copies a credential, a credential
+  allow-listed names below; the Stripe configuration and probe, the storage
+  configuration, the ShipX configuration and the InPost sender route record no
+  resource id, whatever their body holds; a row never copies a credential, a credential
   identifier such as the storage access key id or the ShipX organization id,
   or a signed storage URL.
 - **Hash secrecy on failure.** A database driver error carries the query's
@@ -1093,8 +1094,8 @@ scopes on every shop key.
   a parameter-free `API key lookup failed` or `API key write failed` in the
   repository, before it can reach the error handler, telemetry, a log or a
   response. The legacy key repository is unchanged.
-- **Integration scope.** `shop:integrations:write` grants `tenant:secret:write`
-  and nothing else, and a key ctx holds that capability only for an operation
+- **Integration scope.** On a direct-mode key `shop:integrations:write` grants
+  `tenant:secret:write` and nothing else, and a key ctx holds that capability only for an operation
   on the allow-list in `core/domain/shop-management-key.ts`, checked in
   `core/server/authorize.ts` below every route: the Stripe configure and
   permission probe use-cases (the payment account, including the live slot;
@@ -1139,9 +1140,10 @@ scopes on every shop key.
   before approving. A direct-mode key with this scope keeps its owner-granted
   behaviour on the configuration routes, credentials included
   ([Integration data](change-proposals.md#integration-data)).
-  These routes reuse the owner session's use-cases and validation, refuse
-  unknown body fields, and `shop:integrations:read` returns masked previews
-  only. Each accepted call writes its key history row before the use-case
+  The routes with a session counterpart reuse the owner session's use-cases
+  and validation; the two sender routes have use-cases of their own and the
+  stricter sender body. Every body they take refuses unknown fields, and
+  `shop:integrations:read` returns masked previews only. Each accepted call writes its key history row before the use-case
   runs, so a configure or secret call whose row cannot be written answers
   `503` and stores nothing. A stolen key with this scope can therefore
   redirect the workspace's live payments and storage until it expires, is

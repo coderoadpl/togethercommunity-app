@@ -77,16 +77,19 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials and sender, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 
-Write scopes do not include the matching read scope. A key with
+Write scopes do not include the matching read scope. A direct-mode key with
 `shop:integrations:write` carries financial and configuration power: keep it
-short-lived and separate from catalog or warehouse keys. A key with
+short-lived and separate from catalog or warehouse keys. On a propose-mode key
+the scope grants only the sender proposal and its narrow read
+([Propose mode](#propose-mode)). A key with
 `shop:fulfilment:write` can create carrier shipments, a paid action at the
 carrier: the scope grants `order:write`, which the InPost ShipX shipment
 creation requires.
 
-`shop:integrations:write` reaches only an allow-list kept in
+On a direct-mode key, `shop:integrations:write` reaches only an allow-list kept in
 `core/domain/shop-management-key.ts` and checked in the use-cases, below every
-route: Stripe configure and permission probe, ShipX configure, storage
+route: Stripe configure and permission probe, ShipX configure (which the
+sender-only route also uses), storage
 configure (the object storage connection) and the iFirma and KSeF credentials
 (`ifirma.invoiceApiKey`, `ifirma.username`, `ksef.token`, `ksef.contextNip`,
 `ksef.test.token`, `ksef.test.contextNip`). A key never writes a webhook
@@ -94,9 +97,10 @@ signing secret or endpoint id directly, the Meta Conversions API token,
 video-hosting, marketing, mail or telemetry credentials or any other secret,
 and never runs a connection test; those stay with the owner's session. The
 [integration routes](#integration-routes) below are the only way a key
-reaches those use-cases.
+reaches those use-cases. On a propose-mode key the scope reaches none of them:
+it grants only `proposal:submit:integrations` and `integration:settings:read`.
 
-> **Warning: a `shop:integrations:write` key can configure the live payment
+> **Warning: a direct-mode `shop:integrations:write` key can configure the live payment
 > slot.** It may replace the restricted key of the **live** Stripe slot, the
 > one anonymous buyers pay through, not only the test slot. Real payments then
 > go to whichever Stripe account the new restricted key belongs to. This is
@@ -167,7 +171,9 @@ A key is created in one of two modes, fixed for its lifetime:
   approved proposal. The InPost sender route stores a proposal as well
   ([Integration data](change-proposals.md#integration-data)). Every other write
   route (order fulfilment, the other integration routes) answers `403`. Reads
-  behave as on a direct key.
+  behave as on a direct key, except the narrow sender read
+  (`GET /api/m2m/shop/integrations/shipx/sender`), which only a propose-mode
+  key with `shop:integrations:write` gets.
 
 ```bash
 pnpm --silent run cli api-key shop-management create Catalogue agent \
@@ -316,9 +322,11 @@ route's handler. It records the method, the route template (for example
 `POST /api/m2m/shop/integrations/secrets` the body's `key`, the name of the
 secret and never its value, and only when it is an allow-listed name; none when
 the request names no existing resource, such as a product or sales-link
-creation, a settings change or a payment, storage or carrier configure call;
-never for `POST /api/m2m/shop/integrations/shipx/sender`, whose body holds no
-resource id, so not even a top-level `id` of it is copied).
+creation or a settings change; never for the Stripe configuration and probe,
+the storage configuration, the ShipX configuration and
+`POST /api/m2m/shop/integrations/shipx/sender`, whose bodies hold no resource
+id, so not even a top-level `id` of them is copied, also when a propose-mode key
+is then refused).
 It records no status or outcome: what the handler then did, a change, a
 validation error or a failure, is in request telemetry only. The resource id is
 kept only when it looks like an identifier: at most 200 characters, starting
@@ -1193,7 +1201,7 @@ The typed client exposes `getSettings`, `updateSettings` and
 
 ## Integration routes
 
-> **An integrations key carries financial power.** A key with
+> **An integrations key carries financial power.** A direct-mode key with
 > `shop:integrations:write` can replace the workspace's Stripe account in the
 > **live** slot as well as the test slot, so real payments go to whoever
 > controls the new restricted key, and it can point file
@@ -1276,7 +1284,7 @@ storing their KSeF credentials.
   `{ "sender": { … } }` or `{ "sender": null }` and changes nothing else; its
   input is stricter than the configuration body (single-line values, the phone
   stored as nine digits). A direct-mode key saves the sender live with it, under
-  the same grant as `configure`, and gets `{ "sender": … }`; a propose-mode key
+  the same grant as `configure`, and gets `{ "sender": … }` as `data`; a propose-mode key
   gets a proposal receipt. `GET` on the same path answers a propose-mode key the
   sender and a configured flag per connection
   ([Integration data](change-proposals.md#integration-data)). A direct-mode key
@@ -1321,18 +1329,34 @@ pnpm --silent run cli --tenant acme shop integrations shipx configure --slot san
   --sender-json-file sender.json --organization-id 12345 --token-env SHIPX_TOKEN
 pnpm --silent run cli --tenant acme shop integrations shipx configure --slot production \
   --organization-id 67890 --token-env SHIPX_PRODUCTION_TOKEN
-pnpm --silent run cli --tenant acme shop integrations shipx sender show
 pnpm --silent run cli --tenant acme shop integrations shipx sender set --json-file sender.json
-pnpm --silent run cli --tenant acme shop integrations shipx sender set --clear
 ```
 
 `--slot` names the connection that `--organization-id`, `--token-env`,
 `--token-stdin` and `--clear-credentials` change, and is required with them;
-`--sender-json-file` and `--clear-sender` need no slot. `shipx sender show`
-reads the narrow sender view (a propose-mode key); `shipx sender set` replaces
-the whole sender from `--json-file` (or `-` for stdin) or removes it with
-`--clear`, live for a direct-mode key and as a proposal for a propose-mode key,
-which may add `--group <id>`. The typed client exposes `listIntegrationSecrets`,
+`--sender-json-file` and `--clear-sender` need no slot. The last line runs with
+the direct-mode provisioning key of this block, so it is a live write: it
+replaces the whole sender at once. With that key `shipx sender show` is refused
+(`403`), because the narrow sender read answers only a propose-mode key.
+
+A propose-mode key with `shop:integrations:write` reads the sender and proposes
+a change instead; nothing is written until the owner approves:
+
+```bash
+export TOGETHER_SHOP_KEY="$SENDER_PROPOSER_KEY"
+pnpm --silent run cli --tenant acme shop integrations shipx sender show
+pnpm --silent run cli --tenant acme shop integrations shipx sender set --json-file sender.json
+pnpm --silent run cli --tenant acme shop integrations shipx sender set --clear --group "$GROUP_ID"
+```
+
+`shipx sender show` prints whether each connection is configured and the
+sender, or `(no sender to show)` when the narrow read has none to show (none is
+stored, or the stored value does not parse); control, bidirectional formatting
+and line separator characters in a value are printed as visible escapes.
+`shipx sender set` replaces the whole sender from `--json-file` (or `-` for
+stdin) or removes it with `--clear`, as a proposal that may join a group with
+`--group <id>`; a file that is not valid JSON answers "The sender file is not
+valid JSON" without quoting it. The typed client exposes `listIntegrationSecrets`,
 `setIntegrationSecret`, `deleteIntegrationSecret`, `configureStripe`,
 `probeStripe`, `configureStorage`, `getShipxSettings`, `configureShipx`,
 `getShipxSender` and `setShipxSender`.
@@ -1973,13 +1997,15 @@ release's source, not tested.
 A retreat from migration `0175_propose_integration_scope` needs no data step
 and no purge. The migration replaces one check on `shop_management_keys` so
 that a propose-mode row may hold `shop:integrations:write`, and it stays after
-an application rollback. The release on production when the sender proposal
-was added, `883a763a`, parses such a row and gives that scope no capability on
-a propose-mode key, so the key reads and proposes nothing of the integrations
-there; its creation still refuses new such keys. It treats a pending
-`shipx.set-sender` proposal as an unknown operation, as
-[Rolling back](change-proposals.md#rolling-back) under The credential describes and
-`scripts/change-proposal-sender-rollback-883a763a.test.ts` proves. Reverting
+an application rollback. For the release on production when the sender
+proposal was added, `883a763a`, copies of its key schema and propose-mode
+mapping in `scripts/change-proposal-sender-rollback-883a763a.test.ts` parse
+such a row and give that scope no capability on a propose-mode key, so the key
+reads and proposes nothing of the integrations there; the copy of its creation
+schema refuses new such keys. That release treats a pending `shipx.set-sender`
+proposal as an unknown operation; [Rolling back](change-proposals.md#rolling-back)
+under The credential lists what the test checks on copies of that release and
+what follows from reading its code. Reverting
 the scope rule itself needs a reviewed migration that first rewrites the
 scopes of the incompatible rows, revoked keys included.
 

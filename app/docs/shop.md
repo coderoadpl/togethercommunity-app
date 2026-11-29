@@ -694,9 +694,13 @@ alone, without any credential, on `POST /api/m2m/shop/integrations/shipx/sender`
 a direct-mode key with `shop:integrations:write` saves it live, and a
 propose-mode key with that scope proposes it as `shipx.set-sender`, which only
 the owner's approval stores. That route's input is stricter (single-line
-values, the phone stored as its nine digits). An approved or saved sender is
-used for shipments created afterwards; a label already being created keeps the
-sender it read when it started
+values, the phone stored as its nine digits). Label creation reads the sender
+after it has loaded the order and the credentials, so an approved or saved
+sender is used by every label creation that reads the sender afterwards, and a
+request that has already read the sender keeps it. An unconfirmed attempt that
+is adopted later and a shipment already created at the carrier are not
+rewritten. If the carrier refuses the sender, label creation fails until the
+sender is corrected
 ([Integration data](change-proposals.md#integration-data)).
 
 ### Parcel size

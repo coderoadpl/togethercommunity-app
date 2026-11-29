@@ -210,30 +210,48 @@ replacement in the migration transaction; every row the earlier check allowed
 passes the new one. Migrations are not rolled back, so after an application
 rollback the relaxed check stays. Reverting the scope later needs a reviewed
 migration that first rewrites the scopes of the incompatible rows, revoked keys
-included, because revocation keeps a key's scopes. Rolling back to the release
-before this one (`883a763a`), which
-`scripts/change-proposal-sender-rollback-883a763a.test.ts` proves with literal
-copies of that release's schemas:
+included, because revocation keeps a key's scopes.
 
-- a propose-mode key holding `shop:integrations:write` still authenticates
-  there, and that release's propose-mode mapping gives the scope no
-  capability; its creation schema refuses a new such key;
-- a stored `shipx.set-sender` proposal is listed, shown as an
-  [unknown operation](#approval) that the panel cannot approve, and counted by
-  the summary like any pending row. Its approval ends `stale` with the
-  unknown-operation note before any target lock, writing nothing, and it can be
-  rejected;
-- a group that holds a sender item runs that release's image and file checks
-  first, then its items in order: the items before the sender item run inside
-  the savepoint, the sender item ends `stale` as an unknown operation, the
-  savepoint rolls back and every item of the group ends `stale`, so nothing of
-  the group is applied;
-- every other proposal beside it stays readable and decidable.
+Rolling back to `883a763a`, the release before this one:
+`scripts/change-proposal-sender-rollback-883a763a.test.ts` holds copies of that
+release's key schemas and propose-mode capability mapping, its stored proposal
+and owner detail schemas, its registry lookup and the first statements of its
+approval step (up to the unknown-operation check, before any target lock),
+taken from that release as it shipped. Its assertions on those copies show:
 
-Before such a rollback, count the pending proposals that release cannot apply:
+- the copied key schema parses a stored propose-mode key row holding
+  `shop:integrations:write`, and the copied propose-mode mapping gives that
+  scope no capability; the copied creation schema refuses a new such key;
+- the copied stored proposal schema parses a stored `shipx.set-sender` row
+  and the copied owner detail schema parses the owner view this release builds
+  for it; the copied registry lookup finds no operation for it, so the panel,
+  which offers an approval only for a registered operation, shows it as an
+  [unknown operation](#approval) that cannot be approved;
+- the copied approval step ends it `stale` with the unknown-operation note
+  before any target lock;
+- run over a group's stored items in order (a settings change, the sender item
+  and a product change), the copied approval step stops at the sender item with
+  that note, and neither the settings nor the product of the group changes;
+- a catalogue proposal beside the group passes the copied step, and this
+  release approves it.
+
+The rest follows from reading that release's code, not from the test. Listing,
+reading and rejecting a proposal and the summary do not depend on its
+operation, so a pending sender proposal is listed, can be rejected and is
+counted like any other pending row; the test runs the summary and the
+rejection of this release, not of that one. A `stale` decision writes the
+proposal's status and an event, never a target. Group approval runs its image
+and file checks first, then its items in order inside a savepoint: an earlier
+check or item can end the group before the sender item is reached, and
+otherwise the sender item ends `stale`; in every case the savepoint is rolled
+back and no live effect of the group is committed.
+
+Before such a rollback, count the pending, unexpired proposals that release
+cannot apply (the summary counts a pending row only until it expires):
 
 ```sql
-select count(*) from change_proposals where status = 'pending' and operation = 'shipx.set-sender';
+select count(*) from change_proposals where status = 'pending' and operation = 'shipx.set-sender'
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
 ## Route classes
@@ -700,25 +718,34 @@ a group holds at most one sender item.
 
 The confirmation names the changed fields ("The InPost sender will change:
 Phone."), the whole new sender when none was stored ("The InPost sender will be
-set to …" with the name, the street and building number, the post code and the
-city), the replacement of a stored sender that could not be read, or the removal,
-after which InPost uses the organization's own data. "Nothing else changes."
-follows under the rule above, since the sentence accounts for every sender field
-of the effect. A further sentence says that the change applies to carrier
-shipments created after approval and that a label already being created, an
-unconfirmed attempt adopted later and a shipment already created at the carrier
-keep the previous sender; unless the sender is removed, it adds that if the
-carrier refuses the new sender, no new label can be created until the sender is
-corrected. A group's confirmation adds the sender sentence, without "Nothing else
-changes.", and the further sentence once.
+set to …" with the name, the company when it is set, the e-mail, the phone, the
+street and building number, the post code and the city, each value in its own
+`<bdi>` element), the whole new sender in the same way when it replaces a
+stored sender that could not be read, or the removal, after which InPost uses
+the organization's own data. An effect without a changed sender field, which the
+server refuses to store, would read "This proposal changes none of the InPost
+sender values." instead of an empty list. "Nothing else changes." follows under
+the rule above, since the sentence accounts for every sender field of the
+effect. Further sentences say that the change applies to every label creation
+that reads the sender after approval, that a request that has already read the
+sender keeps it, and that an unconfirmed attempt adopted later and a shipment
+already created at the carrier are not rewritten; unless the sender is removed,
+they add that if the carrier refuses the new sender, label creation fails until
+the sender is corrected. A group's confirmation adds the sender sentence,
+without "Nothing else changes.", and the further sentences once.
 
 `proposals show` and `proposals group show` in the owner CLI print the same
 review as text: a line `InPost sender (now -> after approval):`, then one line
-per field with the value now and after approval as JSON strings (`(empty)`,
+per field with the value now and after approval in double quotes (`(empty)`,
 `(no company)` or `(could not be read)` for a missing value) and the state in
-parentheses, and the line that the stored sender could not be read when it
-could not. The digest and the state of the stored value are not printed; any
-other field of the effect follows as a generic effect line.
+parentheses. A control character, a bidirectional formatting character, either
+Unicode line separator and a backslash in a value are printed as visible
+escapes (`\u{1b}`, `\u{202e}`, `\u{2028}`, `\\`), never raw, because a stored
+sender saved through the owner's configuration need not pass the proposal's
+rules. When the stored sender could not be read, a line says so, and while the
+proposal is pending it adds that approving replaces it. The digest and the
+state of the stored value are not printed; any other field of the effect
+follows as a generic effect line. `--json` prints the stored values unchanged.
 
 ## Approval
 
@@ -1163,10 +1190,12 @@ refused on the owner routes.
 
 At most 50 items per group and 20 open groups per key; over a limit the
 answer is `409` with `changeProposalCap` set to `group_items` or
-`key_open_groups`. A group holds at most one `shipx.set-sender` item; a second
-one answers `409` with the first in `changeProposalGroupItem`, checked before
-the dry run, inside it and again under the group's lock when the item is
-stored ([Integration data](#integration-data)). Every item counts against the proposal limits above. The
+`key_open_groups`. A group holds at most one `shipx.set-sender` item. A second
+one that the submission already sees in the group answers `409` with the
+existing item's id in `changeProposalGroupItem`; a second one appended
+concurrently can instead answer the general `409` that the group changed, and
+a full group answers the `group_items` cap first
+([Integration data](#integration-data)). Every item counts against the proposal limits above. The
 cost of the group dry runs grows with the group; the item cap, the key's rate
 limit, the one-dry-run-per-group rule and the statement time bounds of
 [Lock waits](#lock-waits) bound it.
@@ -1198,16 +1227,20 @@ without it, the key's scope check answers `403`. Both routes answer
 `500 internal` "InPost ShipX is unavailable" when the deployment has no ShipX
 integration.
 
-**Narrow read.** `GET /api/m2m/shop/integrations/shipx/sender` answers exactly:
+**Narrow read.** `GET /api/m2m/shop/integrations/shipx/sender` answers exactly
+this, under `data` in the success envelope:
 
 ```json
-{ "sender": { "name": "Acme Studio", "company": null, "email": "parcels@acme.example.test", "phone": "600000000",
-              "street": "Main", "buildingNumber": "1", "city": "Warsaw", "postCode": "00-001" },
-  "connections": { "sandbox": { "configured": true }, "production": { "configured": false } } }
+{ "ok": true,
+  "data": { "sender": { "name": "Acme Studio", "company": null, "email": "parcels@acme.example.test", "phone": "600000000",
+                        "street": "Main", "buildingNumber": "1", "city": "Warsaw", "postCode": "00-001" },
+            "connections": { "sandbox": { "configured": true }, "production": { "configured": false } } } }
 ```
 
-`configured` says whether both credential rows of that connection exist; the
-rows are not decrypted, and the answer holds no masked preview, update time,
+`configured` is the same flag as in the ShipX settings view: both the
+organization id and the token are present for that connection, the earlier
+single pair included when it belongs to that connection. Nothing is decrypted,
+and the answer holds no masked preview, update time,
 organization id, secret name or Stripe setting. `sender` is `null` both when
 no sender is stored and when the stored value does not parse strictly (an
 unknown field counts as not parsing); the stored JSON is never returned. The
@@ -1223,10 +1256,13 @@ propose-mode key: target `{ "kind": "settings", "id": null }`, family
 `integration:settings:read`. The input is stricter than the owner's form:
 
 - `sender` is required, and an unknown property is refused at every depth;
-- every value is trimmed, on one line, without control characters and without
-  bidirectional formatting characters; the lengths are those of the owner's
-  form (name, company, street and city 100 characters, building number 20,
-  e-mail 200, post code `00-000`);
+- every value is one line: no control character (a tab or line break
+  included), no bidirectional formatting character and neither Unicode line
+  separator (U+2028, U+2029). This is checked on the value as sent, so a tab or
+  line break at either end is refused rather than trimmed away; the value is
+  then trimmed of spaces. The lengths are those of the owner's form (name,
+  company, street and city 100 characters, building number 20, e-mail 200), the
+  e-mail must be an address and the post code must look like `00-000`;
 - the phone is at most 20 characters as sent, must hold a Polish 9-digit
   number (`+48` and `0048` accepted), and is stored, shown and sent as its
   nine digits.
@@ -1240,7 +1276,11 @@ The snapshot behind the effect is one row per field (`senderName`,
 `senderCompany`, `senderEmail`, `senderPhone`, `senderStreet`,
 `senderBuildingNumber`, `senderCity`, `senderPostCode`), the state of the
 stored value (`senderState`: `absent`, `readable` or `unreadable`) and a digest
-of the exact stored value (`senderDigest`, `null` when absent). A receipt never
+of the stored value's text as the database prints it (`shipx_sender::text`;
+`senderDigest`, `null` when the column is SQL `NULL`). The digest is taken over
+that text, not over the decoded value: a stored JSON `null` is `unreadable`
+with its own digest, and two stored values that decode alike, such as two
+numbers beyond the exact integer range, have different digests. A receipt never
 contains the effect, so the key sees neither the before values nor the
 digest. The owner view carries the whole proposed sender in `input` and every
 changed field with its before value, the state of the stored value included,
@@ -1249,13 +1289,16 @@ in `effect`; `shipxSenderReview` in `core/domain`, exported through
 or `removed`, and says when the stored sender was unreadable, from the stored
 proposal alone.
 
-- A proposal equal to the stored sender is refused: "Invalid InPost sender: it
-  would change nothing the owner can see". A removal is refused with the same
+- A proposal whose eight values equal those of a readable stored sender is
+  refused, whatever the stored form (a stored sender without a `company` key
+  reads as `company: null`): "Invalid InPost sender: it would change nothing
+  the owner can see". A removal is refused with the same
   answer both when no sender is stored and when the stored value is
   unreadable, so the key cannot tell the two apart.
 - A proposal that sets a sender over an unreadable stored value is accepted;
-  its rows show empty before values and its effect records the unreadable
-  state, and approving replaces the stored value.
+  its effect rows hold empty before values and record the unreadable state,
+  the review shows those values as could not be read, and approving replaces
+  the stored value.
 - Approval locks the workspace row, as a settings change does, and ends
   `stale` when the digest moved, also from one unreadable value to another, or
   when any field moved; the run then writes the sender alone through the
@@ -1271,16 +1314,19 @@ proposal alone.
 - The key history records the route with no resource id: the body of this
   route holds none, so no value of it is ever copied into the history.
 
-**When it takes effect.** An approved sender is used for carrier shipments
-created after the approval. A label that is already being created, an
-unconfirmed attempt that is adopted later, and a shipment already created at
-the carrier keep the previous sender. No lock is held across a carrier
-request: label creation reads the sender once when it starts.
+**When it takes effect.** Label creation reads the sender once, after it has
+loaded the order and the credentials, and holds no lock across the carrier
+request. An approved sender is therefore used by every label creation that
+reads the sender after the approval; a request that has already read the
+sender keeps it. An unconfirmed attempt that is adopted later and a shipment
+already created at the carrier are not rewritten. If the carrier refuses the
+sender, that label creation fails, and so does every later one until the
+sender is corrected.
 
 **Direct-mode keys.** For a direct-mode key with `shop:integrations:write` the
 same `POST` route saves the sender alone, live, under the same input rules,
 authorized like the ShipX configuration (`tenant:secret:write` with the
-`shipx:configure` grant), and answers `{ "sender": … }`. Such a key keeps its
+`shipx:configure` grant), and answers `{ "sender": … }` under `data`. Such a key keeps its
 existing owner-granted behaviour on the configuration routes, credentials
 included; the guarantee that secrets are typed by the owner and never proposed
 is about propose-mode keys and the proposal engine.
@@ -2720,8 +2766,12 @@ and the modules and products whose exclusions close again, with the query in
   connection and the invoicing secrets stay with the owner's session and with
   direct-mode keys.
 - **Retention.** Terminal proposals and their events are kept; a retention
-  purge is a follow-up. A sender proposal keeps the sender's name, e-mail,
-  phone and address in its input and effect until then.
+  purge is a follow-up. Until then a sender proposal that sets a sender keeps
+  the whole proposed sender in its `input` and, in its `effect`, only the
+  sender fields that differ from the stored sender (with the digest and state
+  of the stored value where they changed); one that removes the sender keeps
+  `sender: null` in its `input` and the previous values of the fields it
+  clears in its `effect`.
 
 ## Residual lost update
 

@@ -164,6 +164,8 @@ the timeline, so the whole case is in one place.
 - [ ] Removed together with the conversation's content on erasure and at the end of retention.
 - [ ] Verified in the running app.
 
+**Open question:** Can the workspace storage configuration owner confirm that the object storage bucket blocks public access? The application does not verify this today; the attachments slice starts only after that confirmation.
+
 #### US-017: Retention and erasure
 **Description:** As the shop, I want buyer correspondence kept only as long as
 needed and erased with the member.

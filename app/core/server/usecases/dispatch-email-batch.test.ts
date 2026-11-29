@@ -86,6 +86,26 @@ const transportSetup = (configured: 'ses' | 'smtp' | 'resend' | null, smokeTenan
 };
 
 describe('auth outbox transport isolation', () => {
+  it('continues after a preparation error and does not count a lost claim as skipped', async () => {
+    const deps = await setup();
+    for (const id of ['lost-claim', 'send-next']) {
+      await deps.emailOutbox.enqueue({ id, tenantId: 'tenant-1', to: `${id}@example.test`, payload: defaultPayload, now: NOW });
+    }
+    const prepare = vi.spyOn(deps.emailOutbox, 'prepareSend')
+      .mockResolvedValueOnce(err(internal('prepare failed')))
+      .mockResolvedValueOnce(ok('lost'));
+    const error = vi.fn();
+    const sending = transportSetup(null);
+    expect(await dispatchEmailBatch({ ...deps, batchSize: 3, logger: { error }, email: sending.email }))
+      .toEqual(err(internal('prepare failed')));
+    expect(prepare).toHaveBeenCalledTimes(3);
+    expect(error).toHaveBeenCalledOnce();
+    expect(sending.platformSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: 'send-next@example.test' }));
+    const { runs: [run] } = await deps.runs.listPage({ limit: 1 });
+    expect(run?.totals).toMatchObject({ sendsAttempted: 1, sent: 1, skipped: 0 });
+    expect(await deps.runs.getWithTenants(run?.id ?? '')).toMatchObject({ tenants: [{ batchSize: 3, budgetUsed: 1, skipped: 0 }] });
+  });
+
   it('marks an empty dispatch run as idle', async () => {
     const deps = await setup();
     deps.emailOutbox.items.length = 0;

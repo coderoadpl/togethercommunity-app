@@ -1,12 +1,15 @@
-import { and, eq, isNull, lt, ne, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
-import { emailEventSchema, isTransactionalSuppressionReason, type Suppression } from '#core/domain/index.js';
+import { emailEventSchema, isTransactionalSuppressionReason, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { emailEvents, emailOutbox, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
 const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
+export const DEFAULT_OUTBOX_ATTEMPTS_CAP = 5;
+export const platformAuthOutboxKinds = [...REDACTED_AUTH_EMAIL_KINDS];
+export const dispatchableOutboxKinds = notInArray(emailOutbox.kind, platformAuthOutboxKinds);
 export const belowTerminalOutboxAttempts = lt(emailOutbox.attempts, TERMINAL_OUTBOX_ATTEMPTS);
 
 export const findTransactionalSuppression = async (db: Db, tenantId: string, emailHmac: string) => {
@@ -26,7 +29,7 @@ export const skipSuppressedOutboxRows = async (
   const skipped = await db.update(emailOutbox).set({
     status: 'failed', attempts: TERMINAL_OUTBOX_ATTEMPTS, lastError: 'suppressed', lastErrorCode: 'suppressed',
   }).where(and(
-    eq(emailOutbox.tenantId, tenantId), ne(emailOutbox.status, 'sent'), belowTerminalOutboxAttempts, match,
+    eq(emailOutbox.tenantId, tenantId), match,
   )).returning({ id: emailOutbox.id });
   const batchSize = 1000;
   for (let offset = 0; offset < skipped.length; offset += batchSize) {
@@ -36,3 +39,12 @@ export const skipSuppressedOutboxRows = async (
     })));
   }
 };
+
+export const skipErasedOutboxRows = (
+  db: Db, tenantId: string, match: SQL, attemptsCap: number, now: string,
+): Promise<void> => skipSuppressedOutboxRows(db, tenantId, and(
+  dispatchableOutboxKinds,
+  belowTerminalOutboxAttempts,
+  or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, attemptsCap))),
+  match,
+) ?? sql`false`, 'erasure', now);

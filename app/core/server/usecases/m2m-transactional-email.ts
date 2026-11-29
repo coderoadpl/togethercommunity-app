@@ -198,5 +198,8 @@ export const getM2mTransactionalMessage = async (
   const send = await deps.sends.findById(tenantId.value, 'transactional', input.id);
   if (send === null || send.sourceApp !== apiKey.name) return err(notFound('Transactional message was not found'));
   const events = await deps.events.listByRef(tenantId.value, 'transactional', input.id);
-  return ok({ send, events });
+  const message = send.status === 'skipped' && send.skipReason === 'suppressed'
+    ? { ...send, status: 'failed' as const, skipReason: null, failureCode: 'suppressed' as const }
+    : send;
+  return ok({ send: message, events });
 };

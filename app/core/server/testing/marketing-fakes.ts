@@ -51,6 +51,7 @@ import type {
   MarketingAudienceMember,
   MarketingAudienceRepository,
   EmailOutboxItem,
+  EmailOutboxPreparation,
   SchedulerPort,
   SchedulerRunRepository,
   SesMarketingSender,
@@ -906,8 +907,7 @@ export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxReposit
     const claimed = this.items
       .filter(
         (row) =>
-          row.status === 'queued' ||
-          (row.status === 'failed' && row.attempts < input.attemptsCap),
+          (row.status === 'queued' || row.status === 'failed') && row.attempts < input.attemptsCap,
       )
       .slice(0, input.limit);
     for (const row of claimed) {
@@ -927,7 +927,7 @@ export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxReposit
           }));
         }
         await this.events.append(row.tenantId, emailEventSchema.parse({
-          id: `${row.id}:claimed:${String(row.attempts)}`,
+          id: `${row.id}:claimed:${String(row.attempts)}:${input.runId}`,
           tenantId: row.tenantId,
           mailKind: 'transactional',
           refId: row.id,
@@ -941,12 +941,12 @@ export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxReposit
     return ok(claimed.map((row) => structuredClone(row)));
   }
 
-  async prepareSend(tenantId: string, input: { id: string; attempts: number }): Promise<Result<boolean, AppError>> {
-    return ok(this.items.some((item) => item.tenantId === tenantId && item.id === input.id && item.status === 'sending' && item.attempts === input.attempts));
+  async prepareSend(tenantId: string, input: { id: string; attempts: number }): Promise<Result<EmailOutboxPreparation, AppError>> {
+    return ok(this.items.some((item) => item.tenantId === tenantId && item.id === input.id && item.status === 'sending' && item.attempts === input.attempts) ? 'send' : 'lost');
   }
 
-  async markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>> {
-    const found = this.items.find((row) => row.id === input.id);
+  async markSent(input: { id: string; attempts: number; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<boolean, AppError>> {
+    const found = this.items.find((row) => row.id === input.id && row.status === 'sending' && row.attempts === input.attempts);
     if (found !== undefined) {
       found.status = 'sent';
       found.sesMessageId = input.sesMessageId;
@@ -964,11 +964,11 @@ export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxReposit
         }));
       }
     }
-    return ok(undefined);
+    return ok(found !== undefined);
   }
 
-  async markFailed(input: { id: string; attempts: number; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>> {
-    const found = this.items.find((row) => row.id === input.id);
+  async markFailed(input: { id: string; attempts: number; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<boolean, AppError>> {
+    const found = this.items.find((row) => row.id === input.id && row.status === 'sending' && row.attempts === input.attempts - 1);
     if (found !== undefined) {
       found.status = 'failed';
       found.attempts = input.attempts;
@@ -992,7 +992,7 @@ export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxReposit
         }));
       }
     }
-    return ok(undefined);
+    return ok(found !== undefined);
   }
 
   async correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null> {

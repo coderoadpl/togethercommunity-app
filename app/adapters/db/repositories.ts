@@ -1,6 +1,6 @@
 import { eraseMemberSendSubjects } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
-import { skipSuppressedOutboxRows } from './email-outbox-suppression.js';
+import { DEFAULT_OUTBOX_ATTEMPTS_CAP, skipErasedOutboxRows } from './email-outbox-suppression.js';
 import { preserveErasureSuppressions } from './email-suppression-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -2870,7 +2870,7 @@ const erasedDmSnapshot = (display: string, senderIsReporter: boolean): SQL =>
     from jsonb_array_elements(${dmReports.snapshot}) with ordinality as tail(entry, idx)
   )`;
 
-export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): MemberErasurePort => ({
+export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac, outboxAttemptsCap = DEFAULT_OUTBOX_ATTEMPTS_CAP): MemberErasurePort => ({
   pseudonymize: async (tenantId, input) =>
     db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
@@ -3122,7 +3122,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         .where(and(eq(members.tenantId, tenantId), eq(members.id, input.memberId)));
 
       await preserveErasureSuppressions(tx, tenantId, { ...input, emailHmacs: erasedAddresses.emailHmacs });
-      await skipSuppressedOutboxRows(tx, tenantId, inArray(sql`lower(btrim(${emailOutbox.to}))`, erasedAddresses.emails), 'erasure', input.deletedAt);
+      await skipErasedOutboxRows(tx, tenantId, inArray(sql`lower(btrim(${emailOutbox.to}))`, erasedAddresses.emails), outboxAttemptsCap, input.deletedAt);
       await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
       await tx
         .update(couponRedemptions)

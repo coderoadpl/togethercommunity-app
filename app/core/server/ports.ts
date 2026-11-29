@@ -2101,8 +2101,8 @@ export interface EmailOutboxEnqueueInput {
 export interface EmailOutboxRepository {
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
-  markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
-  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>>;
+  markSent(input: { id: string; attempts: number; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<boolean, AppError>>;
+  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<boolean, AppError>>;
   correlateBySesMessageId?(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null>;
   markDelivery?(input: {
     tenantId: string;
@@ -2114,8 +2114,10 @@ export interface EmailOutboxRepository {
   hasPendingForTenant?(tenantId: string): Promise<boolean>;
 }
 
+export type EmailOutboxPreparation = 'send' | 'skipped' | 'lost' | 'deferred';
+
 export interface DispatchEmailOutboxRepository extends EmailOutboxRepository {
-  prepareSend(tenantId: string, input: { id: string; attempts: number; recipientSuppressionHmac: string; now: string }): Promise<Result<boolean, AppError>>;
+  prepareSend(tenantId: string, input: { id: string; attempts: number; recipientSuppressionHmac: string; now: string }): Promise<Result<EmailOutboxPreparation, AppError>>;
 }
 
 export interface PlatformAuthSendLog {

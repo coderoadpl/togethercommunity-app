@@ -1642,7 +1642,7 @@ export const createDeps = (
     avatarImages,
     members,
     memberEvents,
-    memberErasure: createMemberErasureRepository(db, emailHmac),
+    memberErasure: createMemberErasureRepository(db, emailHmac, env.EMAIL_DISPATCH_ATTEMPTS_CAP),
     erasureRequests: createMemberErasureRequestRepository(db),
     emailHmac,
     posts: createPostRepository(db),

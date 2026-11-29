@@ -1,13 +1,14 @@
-import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
-import { appError, emailEventSchema, emailOutboxPayloadSchema, err, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, emailOutboxPayloadSchema, err, internal, ok, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { DispatchEmailOutboxRepository, EmailOutboxItem, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
-import { belowTerminalOutboxAttempts, findTransactionalSuppression, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
+import { belowTerminalOutboxAttempts, DEFAULT_OUTBOX_ATTEMPTS_CAP, dispatchableOutboxKinds, findTransactionalSuppression, platformAuthOutboxKinds, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
+import { lockNotAvailable } from './pg-errors.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
 import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
 
@@ -57,8 +58,12 @@ export const createPlatformTransactionalPool = (db: Db): PlatformTransactionalPo
   },
 });
 
-/** Redacted rows keep no renderable body, so the worker could only resend an empty message. */
-const dispatchableKinds = notInArray(emailOutbox.kind, [...REDACTED_AUTH_EMAIL_KINDS]);
+const outboxClaim = (id: string, attempts: number) => and(
+  eq(emailOutbox.id, id), eq(emailOutbox.status, 'sending'), eq(emailOutbox.attempts, attempts),
+  belowTerminalOutboxAttempts,
+);
+const limitPrepareLockWait = (tx: Db) => tx.execute(sql`set local lock_timeout = '1500ms'`);
+const PREPARE_DEFERRAL_MS = 10_000;
 
 export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
   queue: async (input) => {
@@ -100,12 +105,14 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
               status: 'sent',
               sentAt: input.at,
               sesMessageId: input.outcome.value.messageId,
+              lastError: null,
+              lastErrorCode: null,
             }
           : {
               status: 'failed',
               lastErrorCode: input.outcome.error.code,
             })
-          .where(and(eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id), belowTerminalOutboxAttempts))
+          .where(and(eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id), inArray(emailOutbox.kind, platformAuthOutboxKinds)))
           .returning({
             tenantId: emailOutbox.tenantId,
             recipient: emailOutbox.to,
@@ -145,7 +152,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
 
 export const createEmailOutboxRepository = (
   db: Db,
-  attemptsCap = 5,
+  attemptsCap = DEFAULT_OUTBOX_ATTEMPTS_CAP,
 ): DispatchEmailOutboxRepository => ({
   enqueue: async (input) => {
     try {
@@ -163,7 +170,7 @@ export const createEmailOutboxRepository = (
             await tx.insert(emailEvents).values(emailEventSchema.parse({
               id: `${id}:skipped`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
               occurredAt: now, meta: { reason: `suppressed:${reason}` }, createdAt: now,
-            }));
+            })).onConflictDoNothing({ target: emailEvents.id });
             return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason }));
           }
         }
@@ -244,7 +251,7 @@ export const createEmailOutboxRepository = (
               or(eq(emailOutbox.status, 'queued'), eq(emailOutbox.status, 'failed')),
               lt(emailOutbox.attempts, input.attemptsCap),
               lte(emailOutbox.nextAttemptAt, input.now),
-              dispatchableKinds,
+              dispatchableOutboxKinds,
             ),
           )
           .orderBy(emailOutbox.nextAttemptAt, emailOutbox.createdAt)
@@ -270,7 +277,7 @@ export const createEmailOutboxRepository = (
                   createdAt: input.now,
                 })] : []),
                 emailEventSchema.parse({
-                  id: `${row.id}:claimed:${String(row.attempts)}`,
+                  id: `${row.id}:claimed:${String(row.attempts)}:${input.runId}`,
                   tenantId: row.tenantId,
                   mailKind: 'transactional',
                   refId: row.id,
@@ -296,40 +303,51 @@ export const createEmailOutboxRepository = (
     }
   },
   prepareSend: async (tenantId, input) => {
+    const claim = and(eq(emailOutbox.tenantId, tenantId), outboxClaim(input.id, input.attempts));
     try {
-      return await db.transaction(async (tx) => {
-        await lockEmailSuppression(tx, tenantId, input.recipientSuppressionHmac);
-        const claim = and(
-          eq(emailOutbox.id, input.id), eq(emailOutbox.status, 'sending'), eq(emailOutbox.attempts, input.attempts),
-        );
-        const [row] = await tx.select({ id: emailOutbox.id }).from(emailOutbox)
-          .where(and(eq(emailOutbox.tenantId, tenantId), claim)).for('update');
-        if (row === undefined) return ok(false);
-        const reason = await findTransactionalSuppression(tx, tenantId, input.recipientSuppressionHmac);
-        if (reason === null) return ok(true);
-        await skipSuppressedOutboxRows(tx, tenantId, eq(emailOutbox.id, row.id), reason, input.now);
-        return ok(false);
-      });
+      try {
+        return await db.transaction(async (tx) => {
+          await limitPrepareLockWait(tx);
+          await lockEmailSuppression(tx, tenantId, input.recipientSuppressionHmac);
+          const [row] = await tx.select({ id: emailOutbox.id }).from(emailOutbox).where(claim).for('update');
+          if (row === undefined) return ok('lost');
+          const reason = await findTransactionalSuppression(tx, tenantId, input.recipientSuppressionHmac);
+          if (reason === null) return ok('send');
+          await skipSuppressedOutboxRows(tx, tenantId, eq(emailOutbox.id, row.id), reason, input.now);
+          return ok('skipped');
+        });
+      } catch (cause) {
+        if (!lockNotAvailable(cause)) throw cause;
+        return await db.transaction(async (tx) => {
+          await limitPrepareLockWait(tx);
+          const [row] = await tx.update(emailOutbox).set({
+            status: 'queued', nextAttemptAt: new Date(Date.parse(input.now) + PREPARE_DEFERRAL_MS).toISOString(),
+          }).where(claim).returning({ id: emailOutbox.id });
+          return ok(row === undefined ? 'lost' : 'deferred');
+        });
+      }
     } catch (cause) {
       return err(internal(`Could not prepare outbox send: ${safeErrorMessage(cause)}`));
     }
   },
   markSent: async (input) => {
     try {
-      await db.transaction(async (tx) => {
+      return await db.transaction(async (tx) => {
         const [row] = await tx.update(emailOutbox).set({
           status: 'sent',
           sentAt: input.sentAt,
           sesMessageId: input.sesMessageId,
           transport: input.transport,
           lastError: null,
-        }).where(and(eq(emailOutbox.id, input.id), belowTerminalOutboxAttempts)).returning({
+          lastErrorCode: null,
+        }).where(outboxClaim(input.id, input.attempts)).returning({
           tenantId: emailOutbox.tenantId,
           recipient: emailOutbox.to,
           source: emailOutbox.kind,
           payload: emailOutbox.payload,
         });
-        if (row?.tenantId !== null && row?.tenantId !== undefined) {
+        if (row === undefined) return ok(false);
+        if (row.tenantId !== null) {
           await tx.insert(emailEvents).values(emailEventSchema.parse({
             id: `${input.id}:accepted`,
             tenantId: row.tenantId,
@@ -354,15 +372,15 @@ export const createEmailOutboxRepository = (
             });
           }
         }
+        return ok(true);
       });
-      return ok(undefined);
     } catch (cause) {
       return { ok: false, error: internal(`Could not mark email sent: ${safeErrorMessage(cause)}`) };
     }
   },
   markFailed: async (input) => {
     try {
-      await db.transaction(async (tx) => {
+      return await db.transaction(async (tx) => {
         const [row] = await tx.update(emailOutbox).set({
           status: 'failed',
           attempts: input.attempts,
@@ -370,8 +388,9 @@ export const createEmailOutboxRepository = (
           lastError: input.error,
           lastErrorCode: input.errorCode,
           ...(input.transport === null ? {} : { transport: input.transport }),
-        }).where(and(eq(emailOutbox.id, input.id), belowTerminalOutboxAttempts)).returning({ tenantId: emailOutbox.tenantId });
-        if (row?.tenantId !== null && row?.tenantId !== undefined) {
+        }).where(outboxClaim(input.id, input.attempts - 1)).returning({ tenantId: emailOutbox.tenantId });
+        if (row === undefined) return ok(false);
+        if (row.tenantId !== null) {
           await tx.insert(emailEvents).values(emailEventSchema.parse({
             id: `${input.id}:failed:${String(input.attempts)}`,
             tenantId: row.tenantId,
@@ -389,8 +408,8 @@ export const createEmailOutboxRepository = (
             createdAt: input.failedAt,
           }));
         }
+        return ok(true);
       });
-      return ok(undefined);
     } catch (cause) {
       return { ok: false, error: internal(`Could not mark email failed: ${safeErrorMessage(cause)}`) };
     }
@@ -444,7 +463,7 @@ export const createEmailOutboxRepository = (
           eq(emailOutbox.status, 'sending'),
           and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, attemptsCap)),
         ),
-        dispatchableKinds,
+        dispatchableOutboxKinds,
       ))
       .limit(1);
     return rows.length > 0;

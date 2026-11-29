@@ -1,5 +1,7 @@
 import { emailEventSchema, isAuthBearingEmailPayload, err, internal, normalizeEmail, ok, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 
+import { safeErrorMessage } from '../log-safety.js';
+
 import type {
   Clock,
   DispatchEmailOutboxRepository,
@@ -73,6 +75,7 @@ export const dispatchEmailBatch = async (
   });
   const tenantMetrics = new Map<string, {
     batchSize: number;
+    attempted: number;
     sent: number;
     failed: number;
     skipped: number;
@@ -96,11 +99,29 @@ export const dispatchEmailBatch = async (
     } else {
       for (const item of claimed.value) {
         if (item.tenantId === null) continue;
-        const current = tenantMetrics.get(item.tenantId) ?? { batchSize: 0, sent: 0, failed: 0, skipped: 0, errors: [] };
+        const current = tenantMetrics.get(item.tenantId) ?? { batchSize: 0, attempted: 0, sent: 0, failed: 0, skipped: 0, errors: [] };
         current.batchSize += 1;
         tenantMetrics.set(item.tenantId, current);
       }
       for (const item of claimed.value) {
+        if (item.tenantId !== null) {
+          const prepared = await deps.emailOutbox.prepareSend(item.tenantId, {
+            id: item.id, attempts: item.attempts, now: deps.clock.nowIso(),
+            recipientSuppressionHmac: deps.hmac.compute(item.tenantId, normalizeEmail(item.to)),
+          }).catch((cause: unknown) => err(internal(`Could not prepare outbox send: ${safeErrorMessage(cause)}`)));
+          if (!prepared.ok) {
+            deps.logger.error(`[email-outbox] prepare failed id=${item.id} error=${prepared.error.message}`);
+            result ??= prepared;
+            continue;
+          }
+          if (prepared.value === 'lost' || prepared.value === 'deferred') continue;
+          if (prepared.value === 'skipped') {
+            skippedCount += 1;
+            const metrics = tenantMetrics.get(item.tenantId);
+            if (metrics !== undefined) metrics.skipped += 1;
+            continue;
+          }
+        }
         const rendered = renderEmailOutboxPayload(item.payload);
         if (rendered.success && item.tenantId !== null) {
           const now = deps.clock.nowIso();
@@ -115,23 +136,9 @@ export const dispatchEmailBatch = async (
             createdAt: now,
           }));
         }
-        if (item.tenantId !== null) {
-          const prepared = await deps.emailOutbox.prepareSend(item.tenantId, {
-            id: item.id, attempts: item.attempts, now: deps.clock.nowIso(),
-            recipientSuppressionHmac: deps.hmac.compute(item.tenantId, normalizeEmail(item.to)),
-          });
-          if (!prepared.ok) {
-            result = prepared;
-            break;
-          }
-          if (!prepared.value) {
-            skippedCount += 1;
-            const metrics = tenantMetrics.get(item.tenantId);
-            if (metrics !== undefined) metrics.skipped += 1;
-            continue;
-          }
-        }
         attemptsMade += 1;
+        const metrics = item.tenantId === null ? undefined : tenantMetrics.get(item.tenantId);
+        if (metrics !== undefined) metrics.attempted += 1;
         const sent = rendered.success
           ? await deps.email.send({
               tenantId: item.tenantId,
@@ -144,6 +151,7 @@ export const dispatchEmailBatch = async (
         if (sent.ok) {
           const marked = await deps.emailOutbox.markSent({
             id: item.id,
+            attempts: item.attempts,
             sentAt: deps.clock.nowIso(),
             sesMessageId: sent.value.messageId,
             transport: sent.value.transport,
@@ -153,11 +161,9 @@ export const dispatchEmailBatch = async (
             result = marked;
             break;
           }
+          if (!marked.value) continue;
           sentCount += 1;
-          if (item.tenantId !== null) {
-            const metrics = tenantMetrics.get(item.tenantId);
-            if (metrics !== undefined) metrics.sent += 1;
-          }
+          if (metrics !== undefined) metrics.sent += 1;
           continue;
         }
         const attempts = item.attempts + 1;
@@ -175,13 +181,11 @@ export const dispatchEmailBatch = async (
           result = marked;
           break;
         }
+        if (!marked.value) continue;
         failedCount += 1;
-        if (item.tenantId !== null) {
-          const metrics = tenantMetrics.get(item.tenantId);
-          if (metrics !== undefined) {
-            metrics.failed += 1;
-            metrics.errors.push(sent.error.message);
-          }
+        if (metrics !== undefined) {
+          metrics.failed += 1;
+          metrics.errors.push(sent.error.message);
         }
         if (attempts >= deps.attemptsCap) {
           deps.logger.error(`[email-outbox] terminal failure id=${item.id} to=${item.to} attempts=${String(attempts)} error=${sent.error.message}`);
@@ -220,7 +224,7 @@ export const dispatchEmailBatch = async (
         failed: metrics.failed,
         skipped: metrics.skipped,
         budgetComputed: metrics.batchSize,
-        budgetUsed: metrics.batchSize - metrics.skipped,
+        budgetUsed: metrics.attempted,
         errors: metrics.errors,
         createdAt: finishedAt,
       })),

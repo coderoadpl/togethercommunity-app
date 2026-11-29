@@ -40,8 +40,7 @@ const beforeCursor = (
   and(eq(createdAt, cursor.createdAt), sql`(${kind + ':'} || ${id}) < ${cursor.key}`),
 ) ?? sql`false`;
 
-const transactionalStatus = (status: EmailSendListQuery['status']): status is 'queued' | 'sending' | 'sent' | 'failed' =>
-  status === 'queued' || status === 'sending' || status === 'sent' || status === 'failed';
+const suppressionSkip = sql`${emailOutbox.status} = 'failed' and ${emailOutbox.lastErrorCode} = 'suppressed'`;
 
 const marketingStatus = (status: EmailSendListQuery['status']): status is 'pending' | 'sending' | 'sent' | 'failed' | 'skipped' =>
   status === 'pending' || status === 'sending' || status === 'sent' || status === 'failed' || status === 'skipped';
@@ -65,6 +64,7 @@ const transactionalProjection = (
 ): EmailSendProjection | null => {
   const content = transactionalSubject(row.payload, subjectRedacted);
   if (content === null) return null;
+  const skipped = row.status === 'failed' && row.lastErrorCode === 'suppressed';
   return emailSendProjectionSchema.parse({
     id: row.id,
     tenantId,
@@ -74,10 +74,10 @@ const transactionalProjection = (
     ...(subjectRedacted ? { subjectRedacted } : {}),
     source: row.kind,
     sourceApp: row.sourceApp,
-    status: row.status,
-    skipReason: null,
-    failureCode: row.lastErrorCode,
-    failureMessage: subjectRedacted ? null : row.lastError,
+    status: skipped ? 'skipped' : row.status,
+    skipReason: skipped ? 'suppressed' : null,
+    failureCode: skipped ? null : row.lastErrorCode,
+    failureMessage: skipped || subjectRedacted ? null : row.lastError,
     deliveryStatus: row.deliveryStatus,
     deliveryOccurredAt: row.deliveryOccurredAt === null ? null : new Date(row.deliveryOccurredAt).toISOString(),
     campaignId: null,
@@ -139,10 +139,12 @@ const transactionalRows = async (
   query: SendFilters,
   { cursor, sendId, memberId }: SendSelection,
 ): Promise<EmailSendProjection[]> => {
-  if (query.kind === 'marketing' || (query.status !== undefined && !transactionalStatus(query.status)) || query.campaignId !== undefined) return [];
+  if (query.kind === 'marketing' || query.status === 'pending' || query.campaignId !== undefined) return [];
   const filters: SQL[] = [eq(emailOutbox.tenantId, tenantId)];
   if (sendId !== undefined) filters.push(eq(emailOutbox.id, sendId));
-  if (query.status !== undefined) filters.push(eq(emailOutbox.status, query.status));
+  if (query.status === 'skipped') filters.push(suppressionSkip);
+  else if (query.status !== undefined) filters.push(eq(emailOutbox.status, query.status));
+  if (query.status === 'failed') filters.push(sql`${emailOutbox.lastErrorCode} is distinct from 'suppressed'`);
   if (query.deliveryStatus !== undefined) filters.push(eq(emailOutbox.deliveryStatus, query.deliveryStatus));
   if (query.transport !== undefined) filters.push(eq(emailOutbox.transport, query.transport));
   if (query.sourceApp !== undefined) filters.push(eq(emailOutbox.sourceApp, query.sourceApp));

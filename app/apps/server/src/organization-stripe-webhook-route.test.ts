@@ -27,6 +27,11 @@ const checkout = (metadata: Record<string, string> = { tenantId: legacyTenant.id
   data: { object: { id: 'cs_paid', object: 'checkout.session', metadata, customer: 'cus_buyer', customer_email: 'buyer@example.test',
     payment_status: 'paid', payment_intent: 'pi_paid', amount_total: 4900, currency: 'pln' } },
 });
+const invoice = () => ({
+  id: 'evt_invoice_paid', type: 'invoice.paid', livemode: true,
+  data: { object: { id: 'in_paid', object: 'invoice', subscription: 'sub_existing', payment_intent: 'pi_paid',
+    charge: 'ch_paid', amount_paid: 4900, currency: 'pln' } },
+});
 const setup = () => {
   const h = createLegacyCheckoutHarness();
   h.setNow(at);
@@ -127,6 +132,14 @@ describe('organization Stripe webhook route', () => {
     t.untouched();
   });
 
+  it('acknowledges a resolved workspace that no longer exists without writing', async () => {
+    const t = setup();
+    const findById = vi.spyOn(t.deps.tenants, 'findById').mockResolvedValue(null);
+    expect(await t.deliver()).toEqual(ignored);
+    expect(findById).toHaveBeenCalledExactlyOnceWith(legacyTenant.id);
+    t.untouched();
+  });
+
   it('ignores conflicting signed metadata rather than falling back to a stored owner', async () => {
     const t = setup();
     t.findOwners.mockResolvedValue([legacyTenant.id]);
@@ -172,6 +185,36 @@ describe('organization Stripe webhook route', () => {
     expect(t.findOwners).toHaveBeenCalledWith('org-1', 'live', { subscription: 'sub_existing', customer: 'cus_buyer' });
     expect(t.isInheriting).toHaveBeenCalledWith(legacyTenant.id, 'org-1', 'live');
     expect(update).toHaveBeenCalledWith(legacyTenant.id, expect.objectContaining({ id: 'local-subscription', status: 'canceled' }));
+  });
+
+  it.each([
+    { owners: [], tenantId: null },
+    { owners: [legacyTenant.id], tenantId: legacyTenant.id },
+    { owners: [legacyTenant.id, 'other'], tenantId: null },
+  ])('looks up all invoice references and verifies again only for one eligible owner: $owners', async ({ owners, tenantId }) => {
+    const t = setup();
+    t.findOwners.mockResolvedValue(owners);
+    const verify = vi.spyOn(t.provider, 'verifyWebhookEvent');
+    expect(await t.deliver(invoice())).toEqual(ignored);
+    expect(t.findOwners).toHaveBeenCalledExactlyOnceWith('org-1', 'live', {
+      invoice: 'in_paid', subscription: 'sub_existing', paymentIntent: 'pi_paid', charge: 'ch_paid',
+    });
+    expect(verify.mock.calls.map(([input]) => input.tenantId)).toEqual(tenantId === null ? [null] : [null, tenantId]);
+  });
+
+  it('returns unavailable when tenant-bound verification of a signed invoice throws', async () => {
+    const t = setup();
+    t.findOwners.mockResolvedValue([legacyTenant.id]);
+    const findBySubscription = vi.spyOn(t.deps.subscriptions, 'findByProviderSubscriptionId')
+      .mockRejectedValueOnce(new Error('Invoice ownership lookup failed'));
+    expect(await t.deliver(invoice())).toEqual({
+      status: 503, body: { ok: false, error: {
+        code: 'integration_unavailable', message: 'Organization webhook verification unavailable',
+      } },
+    });
+    expect(findBySubscription).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, 'sub_existing');
+    expect(t.seamFailures).toEqual([]);
+    t.untouched();
   });
 
   it('returns the same public failure for every unauthenticated slot and signature failure', async () => {
@@ -226,6 +269,15 @@ describe('organization Stripe webhook route', () => {
     expect(await t.deliver(checkout(), previous)).toMatchObject({ status: 200, body: { data: { processed: true } } });
   });
 
+  it('accepts an unexpired previous secret when the current secret cannot decrypt', async () => {
+    const t = setup();
+    if (t.state.endpoint === null) throw new Error('Missing endpoint');
+    t.state.endpoint.ciphertext = 'unreadable';
+    expect(await t.deliver(checkout(), previous)).toEqual({
+      status: 200, body: { ok: true, data: { received: true, processed: true } },
+    });
+  });
+
   it.each(['2026-11-26T12:00:00.000Z', '2026-11-27T12:00:00.000Z'])('refuses the previous secret at or after expiry: %s', async (now) => {
     const t = setup();
     t.h.setNow(now);
@@ -273,6 +325,19 @@ describe('organization Stripe webhook route', () => {
     expect(t.rejections).toHaveLength(1);
     expect(t.rejections[0]).toMatchObject({ tenantId: legacyTenant.id, eventId: 'evt_paid' });
     for (const value of [current, previous, restrictedKey, endpointId]) expect(JSON.stringify(t.rejections)).not.toContain(value);
+  });
+
+  it('records an internal refusal and returns 500 when fulfillment cannot claim a paid checkout', async () => {
+    const t = setup();
+    t.claim.mockRejectedValueOnce(new Error('Payment event claim failed'));
+    expect(await t.deliver()).toEqual({ status: 500, body: { ok: false, error: { code: 'internal', message: 'Internal error' } } });
+    expect(t.claim).toHaveBeenCalledOnce();
+    expect(t.rejections).toMatchObject([{
+      tenantId: legacyTenant.id, eventId: 'evt_paid', checkoutSessionId: 'cs_paid',
+      reasonCode: 'internal', reasonMessage: 'Payment processing failed unexpectedly',
+    }]);
+    expect(t.seamFailures).toEqual([new Error('Organization webhook processing failed')]);
+    expect(t.h.orders).toEqual([]);
   });
 
   it('rechecks inheritance before any workspace write', async () => {

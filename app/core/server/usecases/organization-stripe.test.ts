@@ -195,6 +195,17 @@ describe('organization Stripe configuration', () => {
     if (inherited) expect(result).toMatchObject({ error: { details: { reason: 'provider_account_mismatch' } } });
   });
 
+  it('refuses configuration of an inherited mode without a stored endpoint before requesting account proof', async () => {
+    const h = harness();
+    h.states.set('org-1:live', { ...h.state('org-1', 'live'), inherited: true });
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toEqual({
+      ok: false, error: { code: 'conflict', message: 'The Stripe account could not be confirmed', details: { reason: 'provider_account_mismatch' } },
+    });
+    expect(h.check).not.toHaveBeenCalled();
+    expect(h.repository.configure).not.toHaveBeenCalled();
+    expect(h.register).not.toHaveBeenCalled();
+  });
+
   it('reports an unavailable account proof without mistaking it for an account mismatch', async () => {
     const h = harness();
     await configureOrganizationStripe(owner, input, h.deps);

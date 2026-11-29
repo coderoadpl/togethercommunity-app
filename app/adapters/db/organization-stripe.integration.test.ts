@@ -154,6 +154,36 @@ describe('organization Stripe repository', () => {
     expect(a.removed).toEqual([live.endpoint?.endpointId]);
   });
 
+  it('retains only the immediately previous signing secret after two proven rotations', async () => {
+    const h = await harness();
+    const readEndpoint = async () => {
+      const { endpoint } = await h.repository.readMode(h.org, 'live');
+      if (endpoint === null) throw new Error('Missing endpoint');
+      return endpoint;
+    };
+    expect(await h.configure()).toMatchObject({ ok: true });
+    const first = await readEndpoint();
+    await h.inherit();
+    h.advanceMinutes(5);
+    expect(await h.configure()).toMatchObject({ ok: true });
+    const second = await readEndpoint();
+    expect(second.previousCiphertext).toBe(first.ciphertext);
+    h.advanceMinutes(5);
+    expect(await h.configure()).toMatchObject({ ok: true });
+    const third = await readEndpoint();
+    const signingSecrets = [first, second, third].map((endpoint) => {
+      const secret = crypto.decrypt(endpoint);
+      if (!secret.ok) throw new Error('Unreadable signing secret');
+      return secret.value;
+    });
+    expect(new Set(signingSecrets).size).toBe(3);
+    const { previousCiphertext, previousIv, previousAuthTag } = third;
+    if (previousCiphertext === null || previousIv === null || previousAuthTag === null) throw new Error('Missing previous envelope');
+    const previous = crypto.decrypt({ ciphertext: previousCiphertext, iv: previousIv, authTag: previousAuthTag });
+    expect(previousCiphertext).not.toBe(first.ciphertext);
+    expect(previous).toEqual(crypto.decrypt(second));
+  });
+
   it('persists no plaintext key or signing secret in any row the configuration and rotations write', async () => {
     const h = await harness();
     const plaintexts = ['rk_live_private_1234', 'rk_test_private_1234', 'whsec_'];
@@ -178,17 +208,20 @@ describe('organization Stripe repository', () => {
     for (const plaintext of plaintexts) expect(rows).not.toContain(plaintext);
   });
 
-  it.each(['live', 'test'] as const)('requires dedicated removal for a configured %s slot but preserves key-only deletion', async (mode) => {
+  it.each(['live', 'test'] as const)('requires dedicated removal for a configured %s slot but allows generic deletion in the other mode', async (mode) => {
     const h = await harness();
     const deps = { ...h.deps, organizationSecrets: createOrganizationSecretRepository(database.db) };
-    const key = mode === 'live' ? 'stripe.restrictedKey' as const : 'stripe.testRestrictedKey' as const;
-    const input = { organizationId: h.org, key };
-    await database.db.insert(organizationSecrets).values({ id: `${h.org}-legacy-key`, ...input, ...crypto.encrypt(`rk_${mode}_private_1234`), maskedPreview: '••••1234', updatedAt: at });
-    expect(await deleteOrganizationSecret(h.ctx, input, deps)).toEqual({ ok: true, value: { key } });
-    await h.configure(mode);
+    const configuredKey = mode === 'live' ? 'stripe.restrictedKey' : 'stripe.testRestrictedKey';
+    const keyOnlyMode = mode === 'live' ? 'test' : 'live';
+    const key = keyOnlyMode === 'live' ? 'stripe.restrictedKey' : 'stripe.testRestrictedKey';
+    const input = { organizationId: h.org, key } as const;
+    expect(await h.configure(mode)).toMatchObject({ ok: true });
     const before = await h.repository.readMode(h.org, mode);
+    await database.db.insert(organizationSecrets).values({ id: `${h.org}-legacy-key`, ...input, ...crypto.encrypt(`rk_${keyOnlyMode}_private_1234`), maskedPreview: '••••1234', updatedAt: at });
+    expect(await deleteOrganizationSecret(h.ctx, input, deps)).toEqual({ ok: true, value: { key } });
+    expect(await h.repository.readMode(h.org, keyOnlyMode)).toEqual({ key: null, endpoint: null, inherited: false });
     const auditBefore = await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org));
-    expect(await deleteOrganizationSecret(h.ctx, input, deps)).toEqual({ ok: false, error: { code: 'conflict', message: 'Use the dedicated organization Stripe mode removal before deleting this key' } });
+    expect(await deleteOrganizationSecret(h.ctx, { ...input, key: configuredKey }, deps)).toEqual({ ok: false, error: { code: 'conflict', message: 'Use the dedicated organization Stripe mode removal before deleting this key' } });
     expect(await h.repository.readMode(h.org, mode)).toEqual(before);
     expect(await database.db.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, h.org))).toEqual(auditBefore);
     expect(h.removed).toEqual([]);
@@ -539,6 +572,39 @@ describe('organization Stripe repository', () => {
     expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toMatchObject({ ok: false });
     expect(await h.repository.readMode(h.org, 'live')).toEqual(before);
     expect(await database.db.select().from(organizationAuditEvents).where(and(eq(organizationAuditEvents.organizationId, h.org), eq(organizationAuditEvents.kind, 'secret.deleted')))).toEqual([]);
+  });
+
+  it.each(['unreadable', 'wrong-mode'] as const)('keeps the endpoint and audit unchanged when its stored key is %s', async (failure) => {
+    const h = await harness();
+    expect(await h.configure()).toMatchObject({ ok: true });
+    const invalidKey = failure === 'unreadable' ? { ciphertext: 'unreadable' } : crypto.encrypt('rk_test_wrong_slot');
+    await database.db.update(organizationSecrets).set(invalidKey)
+      .where(and(eq(organizationSecrets.organizationId, h.org), eq(organizationSecrets.key, 'stripe.restrictedKey')));
+    const before = await h.repository.readMode(h.org, 'live');
+    const auditScope = eq(organizationAuditEvents.organizationId, h.org);
+    const auditBefore = await database.db.select().from(organizationAuditEvents).where(auditScope);
+    const list = vi.fn(async () => ok([]));
+    h.deps.payment.listOrganizationWebhookEndpoints = list;
+    expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toEqual({
+      ok: false, error: { code: 'integration_unavailable', message: 'Organization Stripe operation failed' },
+    });
+    expect(await h.repository.readMode(h.org, 'live')).toEqual(before);
+    expect(await database.db.select().from(organizationAuditEvents).where(auditScope)).toEqual(auditBefore);
+    expect(h.removed).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('removes a never-configured mode without an audit event or provider calls', async () => {
+    const h = await harness();
+    const list = vi.fn(async () => ok([]));
+    h.deps.payment.listOrganizationWebhookEndpoints = list;
+    expect(await removeOrganizationStripeMode(h.ctx, { organizationId: h.org, mode: 'live' }, h.deps)).toEqual({
+      ok: true, value: { removed: true },
+    });
+    expect(await database.db.select().from(organizationAuditEvents)
+      .where(and(eq(organizationAuditEvents.organizationId, h.org), eq(organizationAuditEvents.kind, 'secret.deleted')))).toEqual([]);
+    expect(h.removed).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
   });
 
   it('sweeps aged orphans against the committed row after configuration and after removal', async () => {

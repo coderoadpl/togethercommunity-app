@@ -16,7 +16,7 @@ import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { createAutomationIdempotencyRepository, createSuppressionRepository } from './marketing-repositories.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { createDirectoryFixture, directoryCtx, directoryWorkerCtx, directoryValue, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
-import { emailEvents, emailOutbox, marketingContacts, members, user } from './schema.js';
+import { emailEvents, emailOutbox, erasedContactAddresses, marketingContacts, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
@@ -478,6 +478,30 @@ describe('member erasure and transactional recipient suppression', () => {
     expect(await fixture.deps.imports.rows(tenantId, preview.import.id)).toMatchObject([{ stagedPayload: null, normalizedPayload: null }]);
     expect(await lift(active?.id ?? '')).toMatchObject({ ok: false });
     expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'complaint' } } });
+  });
+
+  it('scrubs complaint imports for a traced alias after the contact HMAC changes', async () => {
+    fixture.setNow(DIRECTORY_NOW);
+    const email = 'traced-complaint-alias@example.test';
+    const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+    await eraseAddress(email);
+    const [trace] = await fixture.db.select().from(erasedContactAddresses).where(and(eq(erasedContactAddresses.tenantId, tenantId), eq(erasedContactAddresses.emailHmac, emailHmac)));
+    if (trace === undefined) throw new Error('Missing erased address trace');
+    await fixture.db.update(marketingContacts).set({ emailHmac: fixture.deps.hmac.compute(tenantId, 'replacement@example.test') })
+      .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, trace.contactId)));
+    expect(await activeSuppression(email)).toBeNull();
+
+    const preview = directoryValue(await uploadMarketingContactImport(directoryCtx(), {
+      csv: `email,reason,at\n${email},complaint,${DIRECTORY_NOW}\n`,
+      metadata: { datasetVersion: 'together-marketing-contacts/v1', kind: 'suppressions', fileName: 'complaint.csv', idempotencyKey: 'traced-erasure-complaint' },
+    }, fixture.deps));
+    if ('progress' in preview) throw new Error('Expected synchronous preview');
+    await commit(preview.import.id, preview.validationHash);
+    expect(await processBatch(preview.import.id)).toMatchObject({ import: { status: 'completed' } });
+
+    expect(await activeSuppression(email)).toMatchObject({ reason: 'complaint', emailHmac, email: null, meta: null, sourceRef: null });
+    expect(await fixture.deps.imports.readCsv(tenantId, preview.import.id)).toBeNull();
+    expect(await fixture.deps.imports.rows(tenantId, preview.import.id)).toMatchObject([{ stagedPayload: null, normalizedPayload: null }]);
   });
 
   it('keeps a complaint permanent after member erasure', async () => {

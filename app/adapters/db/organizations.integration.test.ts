@@ -23,6 +23,7 @@ import {
   tenants,
   user,
 } from './schema.js';
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -802,7 +803,7 @@ describe('organization repositories', () => {
       expect(await linkOf('held-in')).toBeNull();
     });
 
-    it('refuses a workspace-side unlink whose workspace moved to another organization while it waited for the organization lock', async () => {
+    it('refuses a workspace-side unlink whose workspace moved to another organization while it waited for the organization lock', async ({ signal }) => {
       await insertOrganization(organization('org-move-a', 'move-a'));
       await insertOrganization(organization('org-move-b', 'move-b'));
       await database.db.insert(tenants).values({ id: 'move-ws', slug: 'move-ws', name: 'Move', createdAt: at, organizationId: 'org-move-a' });
@@ -818,25 +819,20 @@ describe('organization repositories', () => {
       const auditOf = async (organizationId: string) => (await database.db.select().from(organizationAuditEvents)
         .where(eq(organizationAuditEvents.organizationId, organizationId))).map((row) => [row.id, row.kind]);
 
-      let waited = false;
       const started: Array<ReturnType<typeof workspaces.unlinkAsWorkspaceOwner>> = [];
       await database.db.transaction(async (tx) => {
         await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, 'org-move-a')).for('no key update');
         const pending = workspaces.unlinkAsWorkspaceOwner('move-ws', workspaceSide('move-ws-side'));
         pending.catch(() => undefined);
         started.push(pending);
-        for (let attempt = 0; attempt < 200 && !waited; attempt += 1) {
-          waited = hasRows(await database.db.execute(sql`SELECT pid FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`));
-          if (!waited) await new Promise((resolve) => { setTimeout(resolve, 10); });
-        }
+        await waitForTestCondition(signal, async () => hasRows(await database.db.execute(sql`SELECT pid FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)));
         const moving = createOrganizationWorkspaceRepository(tx);
         expect(await moving.unlink('move-ws', workspaceChange('org-move-a', 'move-ws', 'move-a-owner', 'move-unlink-a', false)))
           .toMatchObject({ status: 'unlinked' });
         expect(await moving.link('move-ws', workspaceChange('org-move-b', 'move-ws', 'move-ws-owner', 'move-link-b', true)))
           .toMatchObject({ status: 'linked' });
       });
-      expect(waited).toBe(true);
       const [raced] = started;
       if (raced === undefined) throw new Error('workspace-side unlink did not start');
 

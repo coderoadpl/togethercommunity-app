@@ -1,0 +1,508 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+export interface CommandResult {
+  code: number;
+  output: string;
+}
+
+export interface ServiceSpec {
+  name: string;
+  image: string;
+  port: string;
+  env: string[];
+  healthCmd: string;
+  healthInterval: string;
+  healthTimeout: string;
+  healthRetries: string;
+}
+
+export interface ServiceDeps {
+  docker: (args: string[]) => Promise<CommandResult>;
+  sleep: (milliseconds: number) => Promise<void>;
+  now: () => number;
+  random: () => number;
+  log: (line: string) => void;
+}
+
+interface ImageCache {
+  file: string;
+  hit: boolean;
+  outputFile: string | undefined;
+}
+
+export interface StartFailure {
+  infrastructure: boolean;
+  problem: string;
+  lastMessage: string;
+}
+
+export type StartResult =
+  | { ok: true; pullAttempts: number }
+  | ({ ok: false } & StartFailure);
+
+export const MAX_PULL_ATTEMPTS = 6;
+export const HEALTH_WAIT_MS = 180_000;
+export const HEALTH_POLL_MS = 2_000;
+
+export const isTransientPullFailure = (output: string): boolean =>
+  /toomanyrequests|Rate exceeded|TLS handshake timeout|unexpected EOF|connection reset/i.test(output);
+
+export const backoffDelayMs = (attempt: number, random: () => number): number =>
+  Math.min(2000 * 2 ** (attempt - 1), 30_000) + Math.floor(random() * 1000);
+
+const required = (env: Env, key: string): string => {
+  const value = env[key]?.trim() ?? '';
+  if (value === '') throw new Error(`service-container: ${key} is not set`);
+  return value;
+};
+
+const matching = (value: string, key: string, pattern: RegExp): string => {
+  if (!pattern.test(value)) throw new Error(`service-container: ${key} "${value}" must match ${String(pattern)}`);
+  return value;
+};
+
+const duration = /^[1-9][0-9]*(ms|s|m)$/;
+const pinnedReference = /^[^@\s]+@sha256:([0-9a-fA-F]{64})$/;
+const imageIdsPath = 'app/ci/service-images.json';
+
+export const parseServiceSpec = (env: Env): ServiceSpec => {
+  const pairs = (env['SERVICE_CONTAINER_ENV'] ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  for (const pair of pairs) matching(pair, 'SERVICE_CONTAINER_ENV entry', /^[A-Za-z_][A-Za-z0-9_]*=/);
+  return {
+    name: matching(required(env, 'SERVICE_CONTAINER_NAME'), 'SERVICE_CONTAINER_NAME', /^[a-z0-9][a-z0-9_.-]*$/),
+    image: required(env, 'SERVICE_CONTAINER_IMAGE'),
+    port: matching(required(env, 'SERVICE_CONTAINER_PORT'), 'SERVICE_CONTAINER_PORT', /^[0-9]{1,5}:[0-9]{1,5}$/),
+    env: pairs,
+    healthCmd: required(env, 'SERVICE_CONTAINER_HEALTH_CMD'),
+    healthInterval: matching(required(env, 'SERVICE_CONTAINER_HEALTH_INTERVAL'), 'SERVICE_CONTAINER_HEALTH_INTERVAL', duration),
+    healthTimeout: matching(required(env, 'SERVICE_CONTAINER_HEALTH_TIMEOUT'), 'SERVICE_CONTAINER_HEALTH_TIMEOUT', duration),
+    healthRetries: matching(required(env, 'SERVICE_CONTAINER_HEALTH_RETRIES'), 'SERVICE_CONTAINER_HEALTH_RETRIES', /^[1-9][0-9]*$/),
+  };
+};
+
+export const runArguments = (spec: ServiceSpec): string[] => [
+  'run',
+  '--detach',
+  '--pull',
+  'never',
+  '--name',
+  spec.name,
+  '--publish',
+  spec.port,
+  ...spec.env.flatMap((pair) => ['--env', pair]),
+  '--health-cmd',
+  spec.healthCmd,
+  '--health-interval',
+  spec.healthInterval,
+  '--health-timeout',
+  spec.healthTimeout,
+  '--health-retries',
+  spec.healthRetries,
+  spec.image,
+];
+
+export const lastMessage = (output: string): string => {
+  const lines = output.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  return lines.filter((line) => !line.includes('--help')).at(-1) ?? lines.at(-1) ?? '(no output)';
+};
+
+const logCommandOutput = (deps: ServiceDeps, output: string): void => {
+  const token = randomBytes(16).toString('hex');
+  deps.log(`::stop-commands::${token}\n${output}${output.endsWith('\n') ? '' : '\n'}::${token}::`);
+};
+
+const logFailedCommand = (deps: ServiceDeps, command: string, result: CommandResult): void => {
+  logCommandOutput(deps, `${command} exited with ${String(result.code)}:\n${result.output}`);
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const errorMessage = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+const readAcceptedImageIds = (reference: string, digest: string, arch: NodeJS.Architecture): ReadonlySet<string> | undefined => {
+  const url = new URL('../ci/service-images.json', import.meta.url);
+  const manifest: unknown = JSON.parse(readFileSync(url, 'utf8'));
+  if (!isRecord(manifest)) throw new Error('expected an object');
+  if (!Object.hasOwn(manifest, reference)) return undefined;
+
+  const platforms = manifest[reference];
+  if (!isRecord(platforms) || !Object.hasOwn(platforms, 'amd64')) {
+    throw new Error(`invalid image entry for ${reference}: expected an amd64 list`);
+  }
+  const platform = arch === 'x64' ? 'amd64' : arch === 'arm64' ? 'arm64' : undefined;
+  const ids = new Set<string>();
+  for (const [key, values] of Object.entries(platforms)) {
+    if ((key !== 'amd64' && key !== 'arm64') || !Array.isArray(values) || (key === 'amd64' && values.length === 0)) {
+      throw new Error(`invalid platform ${key} for ${reference}`);
+    }
+    for (const id of values) {
+      if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id)) {
+        throw new Error(`invalid image id for ${reference} (${key})`);
+      }
+      if (key === platform) ids.add(id);
+    }
+  }
+  return ids.add(digest);
+};
+
+interface ContainerState {
+  status: string;
+  health: string | null;
+  lastProbe: string | null;
+}
+
+export const parseContainerState = (output: string): ContainerState | null => {
+  let value: unknown;
+  try {
+    value = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value) || typeof value['Status'] !== 'string') return null;
+  const health = value['Health'];
+  if (!isRecord(health)) return { status: value['Status'], health: null, lastProbe: null };
+  const probes = Array.isArray(health['Log']) ? health['Log'] : [];
+  const last: unknown = probes.at(-1);
+  return {
+    status: value['Status'],
+    health: typeof health['Status'] === 'string' ? health['Status'] : null,
+    lastProbe: isRecord(last) && typeof last['Output'] === 'string' ? lastMessage(last['Output']) : null,
+  };
+};
+
+const pullImage = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartResult> => {
+  for (let attempt = 1; ; attempt += 1) {
+    const args = ['pull', spec.image];
+    const result = await deps.docker(args);
+    if (result.code === 0) return { ok: true, pullAttempts: attempt };
+    const transient = isTransientPullFailure(result.output);
+    if (!transient || attempt === MAX_PULL_ATTEMPTS) {
+      logFailedCommand(deps, 'docker pull', result);
+      return {
+        ok: false,
+        infrastructure: transient,
+        problem: `could not pull ${spec.image} after ${String(attempt)} attempt(s)${transient ? ' (registry throttling or a network error)' : ''}`,
+        lastMessage: lastMessage(result.output),
+      };
+    }
+    const wait = backoffDelayMs(attempt, deps.random);
+    logCommandOutput(deps, `docker pull failed with a transient error (attempt ${String(attempt)}/${String(MAX_PULL_ATTEMPTS)}): ${lastMessage(result.output)}; retrying in ${String(Math.round(wait / 1000))} s`);
+    await deps.sleep(wait);
+  }
+};
+
+const waitHealthy = async (spec: ServiceSpec, deps: ServiceDeps): Promise<StartResult | null> => {
+  const deadline = deps.now() + HEALTH_WAIT_MS;
+  let state: ContainerState | null = null;
+  for (;;) {
+    const inspected = await deps.docker(['inspect', '--format', '{{json .State}}', spec.name]);
+    state = inspected.code === 0 ? parseContainerState(inspected.output) : null;
+    if (state?.health === 'healthy') return null;
+    if (state !== null && (state.health === 'unhealthy' || state.status === 'exited' || state.status === 'dead')) break;
+    if (deps.now() >= deadline) break;
+    await deps.sleep(HEALTH_POLL_MS);
+  }
+  const logs = await deps.docker(['logs', '--tail', '50', spec.name]);
+  logCommandOutput(deps, logs.output);
+  const observed = state === null ? 'unknown' : `${state.status}, health ${state.health ?? 'none'}`;
+  return {
+    ok: false,
+    infrastructure: false,
+    problem: `container ${spec.name} did not become healthy within ${String(HEALTH_WAIT_MS / 1000)} s (state: ${observed})`,
+    lastMessage: state?.lastProbe ?? lastMessage(logs.output),
+  };
+};
+
+const cacheWarning = (deps: ServiceDeps, message: string): void => {
+  deps.log(`::warning title=Service container cache::${annotation(message)}`);
+};
+
+const unusableCache = (deps: ServiceDeps, name: string, check: string, reason: string): void => {
+  cacheWarning(deps, `The cached image for ${name} was unusable (${check}): ${reason}. Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.`);
+};
+
+const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
+  deps.docker(['image', 'inspect', '--format', '{{.Id}}', image]);
+
+type ArchiveRead = { ok: true; output: string } | { ok: false; problem: string };
+
+const readArchive = (file: string, deps: ServiceDeps, member?: 'manifest.json' | 'index.json'): Promise<ArchiveRead> =>
+  new Promise((resolve) => {
+    const args = member === undefined ? ['-tf', file] : ['-xOf', file, member];
+    execFile('tar', args, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error === null) {
+        resolve({ ok: true, output: stdout });
+        return;
+      }
+      logFailedCommand(deps, 'tar', {
+        code: typeof error.code === 'number' ? error.code : 1,
+        output: stderr || error.message,
+      });
+      const reason = stderr.split('\n').map((line) => line.trim()).find((line) =>
+        line !== '' && line !== 'tar: Exiting with failure status due to previous errors',
+      ) ?? error.message.split('\n')[0] ?? 'unknown error';
+      const operation = member === undefined ? 'list archive members' : `read ${member}`;
+      resolve({ ok: false, problem: `tar could not ${operation}: ${reason}` });
+    });
+  });
+
+const archiveManifestProblem = (output: string): string | undefined => {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(output);
+  } catch (cause) {
+    return `invalid manifest.json: ${errorMessage(cause)}`;
+  }
+  if (!Array.isArray(manifest) || manifest.length !== 1 || !isRecord(manifest[0])) {
+    return 'manifest.json must describe exactly one image';
+  }
+  const tags = manifest[0]['RepoTags'];
+  if (tags === undefined || tags === null || (Array.isArray(tags) && tags.length === 0)) return undefined;
+  return 'manifest.json must not include repository tags';
+};
+
+const archiveIndexProblem = (output: string): string | undefined => {
+  let index: unknown;
+  try {
+    index = JSON.parse(output);
+  } catch (cause) {
+    return `invalid index.json: ${errorMessage(cause)}`;
+  }
+  if (!isRecord(index) || !Array.isArray(index['manifests'])) return 'index.json must contain a manifests array';
+  const named = index['manifests'].some((entry: unknown) => {
+    const annotations = isRecord(entry) ? entry['annotations'] : undefined;
+    return isRecord(annotations) && (Object.hasOwn(annotations, 'io.containerd.image.name')
+      || Object.hasOwn(annotations, 'org.opencontainers.image.ref.name'));
+  });
+  return named ? 'index.json must not include image names' : undefined;
+};
+
+const checkArchive = async (file: string, deps: ServiceDeps): Promise<string | undefined> => {
+  const listing = await readArchive(file, deps);
+  if (!listing.ok) return listing.problem;
+  const members = listing.output.replace(/\n$/, '').split('\n');
+  const invalid = members.find((name) => name === '' || name.startsWith('/') || name.startsWith('./') || name.split('/').includes('..'));
+  if (invalid !== undefined) return `invalid archive member name ${JSON.stringify(invalid)}`;
+  if (members.filter((name) => name === 'manifest.json').length !== 1) return 'archive must contain exactly one manifest.json';
+  const indexCount = members.filter((name) => name === 'index.json').length;
+  if (indexCount > 1) return 'archive must not contain more than one index.json';
+
+  const manifest = await readArchive(file, deps, 'manifest.json');
+  if (!manifest.ok) return manifest.problem;
+  const problem = archiveManifestProblem(manifest.output);
+  if (problem !== undefined || indexCount === 0) return problem;
+
+  const index = await readArchive(file, deps, 'index.json');
+  return index.ok ? archiveIndexProblem(index.output) : index.problem;
+};
+
+const findAcceptedImage = async (
+  acceptedIds: ReadonlySet<string>,
+  deps: ServiceDeps,
+): Promise<{ id: string } | { id?: undefined; failures: CommandResult[] }> => {
+  const failures: CommandResult[] = [];
+  for (const id of acceptedIds) {
+    const inspected = await inspectImage(id, deps);
+    if (inspected.code === 0 && inspected.output.trim() === id) return { id };
+    failures.push(inspected);
+  }
+  return { failures };
+};
+
+const loadCachedImage = async (
+  name: string,
+  cache: ImageCache,
+  acceptedIds: ReadonlySet<string>,
+  deps: ServiceDeps,
+): Promise<string | undefined> => {
+  if (!existsSync(cache.file)) {
+    if (cache.hit) unusableCache(deps, name, 'archive', 'image.tar is missing');
+    return undefined;
+  }
+  const problem = await checkArchive(cache.file, deps);
+  if (problem !== undefined) {
+    unusableCache(deps, name, 'archive', problem);
+    return undefined;
+  }
+  const loaded = await deps.docker(['load', '--input', cache.file]);
+  if (loaded.code !== 0) {
+    logFailedCommand(deps, 'docker load', loaded);
+    unusableCache(deps, name, 'docker load', lastMessage(loaded.output));
+    return undefined;
+  }
+
+  const accepted = await findAcceptedImage(acceptedIds, deps);
+  if (accepted.id !== undefined) return accepted.id;
+  const reasons = new Set<string>();
+  for (const inspected of accepted.failures) {
+    if (inspected.code !== 0) logFailedCommand(deps, 'docker image inspect', inspected);
+    reasons.add(inspected.code === 0
+      ? `image id ${inspected.output.trim() || '(no output)'} is not accepted`
+      : lastMessage(inspected.output));
+  }
+  unusableCache(deps, name, 'docker image inspect', `no accepted image id was found (${[...reasons].join('; ')})`);
+  return undefined;
+};
+
+const saveCachedImage = async (name: string, cache: ImageCache, id: string, deps: ServiceDeps): Promise<void> => {
+  try {
+    mkdirSync(dirname(cache.file), { recursive: true });
+    const result = await deps.docker(['save', '--output', cache.file, id]);
+    if (result.code !== 0) {
+      logFailedCommand(deps, 'docker save', result);
+      cacheWarning(deps, `${name} could not write image cache: ${lastMessage(result.output)}`);
+      return;
+    }
+    const problem = await checkArchive(cache.file, deps);
+    if (problem !== undefined) {
+      cacheWarning(deps, `The saved archive failed its check for ${name}: ${problem}; not cached.`);
+      return;
+    }
+    if (cache.outputFile !== undefined && cache.outputFile !== '') appendFileSync(cache.outputFile, 'saved=true\n');
+  } catch (cause) {
+    cacheWarning(deps, `${name} could not write image cache: ${errorMessage(cause)}`);
+  }
+};
+
+const verifyPulledImage = async (spec: ServiceSpec, acceptedIds: ReadonlySet<string> | undefined, deps: ServiceDeps): Promise<string | undefined> => {
+  const inspected = await inspectImage(spec.image, deps);
+  if (inspected.code !== 0) logFailedCommand(deps, 'docker image inspect', inspected);
+  const id = inspected.output.trim();
+  const reported = inspected.code === 0 ? id || '(no output)' : `(${lastMessage(inspected.output)})`;
+  logCommandOutput(deps, `service-container: ${spec.name} image id ${annotation(reported)}`);
+  if (inspected.code === 0 && acceptedIds?.has(id) === true) return id;
+
+  const reason = acceptedIds === undefined ? 'reference not listed'
+    : inspected.code !== 0 ? 'docker image inspect failed' : 'id not accepted on this runner';
+  cacheWarning(deps, `${spec.image} reported image id ${reported} (${reason}). Update ${imageIdsPath} with the expected ids for this reference.`);
+  return undefined;
+};
+
+export const startServiceContainer = async (
+  spec: ServiceSpec,
+  deps: ServiceDeps,
+  cache?: ImageCache,
+  arch = process.arch,
+): Promise<StartResult> => {
+  const digest = pinnedReference.exec(spec.image)?.[1];
+  if (digest === undefined) {
+    return {
+      ok: false,
+      infrastructure: false,
+      problem: 'invalid SERVICE_CONTAINER_IMAGE',
+      lastMessage: 'expected an @sha256: digest with 64 hexadecimal characters',
+    };
+  }
+  let acceptedIds: ReadonlySet<string> | undefined | null;
+  try {
+    acceptedIds = readAcceptedImageIds(spec.image, `sha256:${digest.toLowerCase()}`, arch);
+  } catch (cause) {
+    cacheWarning(deps, `Cannot use ${imageIdsPath}: ${errorMessage(cause)}. Pulling without the cache.`);
+    acceptedIds = null;
+  }
+  const presentId = cache !== undefined && acceptedIds != null
+    ? (await findAcceptedImage(acceptedIds, deps)).id
+    : undefined;
+  const loadedId = presentId === undefined && cache !== undefined && acceptedIds != null
+    ? await loadCachedImage(spec.name, cache, acceptedIds, deps)
+    : undefined;
+  let image = presentId ?? loadedId ?? spec.image;
+  let pullAttempts = 0;
+  if (presentId !== undefined) {
+    deps.log(`service-container: ${spec.name} already present`);
+  } else if (loadedId !== undefined) {
+    deps.log(`service-container: ${spec.name} from cache`);
+  } else {
+    const pulled = await pullImage(spec, deps);
+    if (!pulled.ok) return pulled;
+    pullAttempts = pulled.pullAttempts;
+    deps.log(`service-container: ${spec.name} pulled (attempt ${String(pullAttempts)})`);
+    if (acceptedIds !== null) {
+      const pulledId = await verifyPulledImage(spec, acceptedIds, deps);
+      if (pulledId !== undefined) {
+        image = pulledId;
+        if (cache !== undefined && !cache.hit) await saveCachedImage(spec.name, cache, pulledId, deps);
+      }
+    }
+  }
+  const args = runArguments({ ...spec, image });
+  const started = await deps.docker(args);
+  if (started.code !== 0) {
+    logFailedCommand(deps, 'docker run', started);
+    return {
+      ok: false,
+      infrastructure: false,
+      problem: `could not start container ${spec.name}`,
+      lastMessage: lastMessage(started.output),
+    };
+  }
+  return await waitHealthy(spec, deps) ?? { ok: true, pullAttempts };
+};
+
+const annotation = (value: string): string =>
+  value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+
+export const failureAnnotation = (failure: StartFailure): string =>
+  failure.infrastructure
+    ? `::error title=CI infrastructure::${annotation(
+      `CI infrastructure failure (image pull), not a test failure: ${failure.problem}. Last message: ${failure.lastMessage}`,
+    )}`
+    : `::error title=Service container::${annotation(
+      `Service container failure: ${failure.problem}. Last message: ${failure.lastMessage}. If this pull request changed the image reference, the container environment or the health command, check them.`,
+    )}`;
+
+const runDocker = (args: string[]): Promise<CommandResult> =>
+  new Promise((resolve) => {
+    const child = spawn('docker', args);
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += String(chunk); });
+    child.stderr.on('data', (chunk) => { output += String(chunk); });
+    child.once('error', (error) => resolve({ code: 1, output: `${output}${String(error)}` }));
+    child.once('close', (code) => resolve({ code: code ?? 1, output }));
+  });
+
+const main = async (env: Env): Promise<number> => {
+  const spec = parseServiceSpec(env);
+  const directory = env['SERVICE_CONTAINER_CACHE_DIR'];
+  const cache = directory === undefined || directory === '' ? undefined : {
+    file: join(directory, 'image.tar'),
+    hit: env['SERVICE_CONTAINER_CACHE_HIT'] === 'true',
+    outputFile: env['GITHUB_OUTPUT'],
+  };
+  const result = await startServiceContainer(spec, {
+    docker: runDocker,
+    sleep: async (milliseconds) => { await delay(milliseconds); },
+    now: Date.now,
+    random: Math.random,
+    log: (line) => { process.stdout.write(`${line}\n`); },
+  }, cache);
+  if (!result.ok) {
+    process.stdout.write(`${failureAnnotation(result)}\n`);
+    return 1;
+  }
+  process.stdout.write(`${spec.name} is healthy, published on localhost as ${spec.port} (${spec.image})\n`);
+  return 0;
+};
+
+const invokedDirectly =
+  process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+
+if (invokedDirectly) {
+  main(process.env).then((code) => {
+    process.exitCode = code;
+  }, (cause: unknown) => {
+    process.stdout.write(`::error title=service-container::${annotation(errorMessage(cause))}\n`);
+    process.exitCode = 1;
+  });
+}

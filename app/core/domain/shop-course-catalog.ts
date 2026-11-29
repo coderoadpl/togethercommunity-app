@@ -8,9 +8,9 @@ export const SHOP_COURSE_CATALOG_LIMITS = {
   idMaxLength: 200,
 } as const;
 
-export const SHOP_LESSON_BLOCK_TYPES = ['video', 'embed', 'pdf', 'link', 'html'] as const;
+const SHOP_LESSON_BLOCK_TYPES = ['video', 'embed', 'pdf', 'link', 'html'] as const;
 
-export const shopLessonBlockTypeSchema = z.enum(SHOP_LESSON_BLOCK_TYPES);
+const shopLessonBlockTypeSchema = z.enum(SHOP_LESSON_BLOCK_TYPES);
 
 export const shopCourseSchema = z.object({
   id: z.string().min(1),
@@ -24,7 +24,7 @@ export const shopCourseSchema = z.object({
 
 export type ShopCourse = z.output<typeof shopCourseSchema>;
 
-export const shopModuleChapterSchema = z.object({
+const shopModuleChapterSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   lessonIds: z.array(z.string().min(1)),
@@ -54,7 +54,7 @@ export const shopLessonSchema = z.object({
 
 export type ShopLesson = z.output<typeof shopLessonSchema>;
 
-export const SHOP_COURSE_CATALOG_LISTS = ['courses', 'modules', 'lessons'] as const;
+const SHOP_COURSE_CATALOG_LISTS = ['courses', 'modules', 'lessons'] as const;
 
 export type ShopCourseCatalogList = (typeof SHOP_COURSE_CATALOG_LISTS)[number];
 

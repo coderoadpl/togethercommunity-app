@@ -22,7 +22,7 @@ export interface ShopCourseCatalogCourseRow {
   modules: ShopCourseCatalogModuleRef[];
 }
 
-export interface ShopCourseCatalogChapterRow {
+interface ShopCourseCatalogChapterRow {
   id: string;
   name: string;
   lessonIds: string[];

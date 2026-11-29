@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Identity, ShopManagementKey, ShopManagementScope } from '#core/domain/index.js';
@@ -70,7 +68,7 @@ const readerOf = (
 
 const depsOf = (reader: ShopCourseCatalogReader): ShopCourseReadDeps => ({
   shopCourseCatalog: reader,
-  contentHash: { sha256: (value) => createHash('sha256').update(value).digest('hex') },
+  contentHash: { sha256: (value) => [...value].reverse().join('') },
 });
 
 const errorCode = (result: { ok: boolean; error?: { code: string } }): string | undefined => result.ok ? undefined : result.error?.code;

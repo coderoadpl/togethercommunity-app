@@ -87,10 +87,11 @@ The owner adds `promotion-guard` to the `main` ruleset as a required check.
 
 ## Required checks
 
-The `staging` and `main` rulesets require one CI check, `dispatch-ci`, plus
-three checks that report from their own workflows. What CI runs and what blocks
-a merge is decided in the repository by `app/ci/dispatch-ci.manifest.json`, so
-adding, removing or relaxing a CI job never needs a ruleset edit.
+After the [transition from per-job checks](#transition-from-per-job-checks),
+the `staging` and `main` rulesets will require one CI check, `dispatch-ci`, plus
+their separate workflow checks. What CI runs and what blocks a merge is decided
+in the repository by `app/ci/dispatch-ci.manifest.json`, so adding, removing or
+relaxing a CI job never needs a ruleset edit.
 
 ### Manifest, plan and gate
 
@@ -144,11 +145,14 @@ read has a 30-second deadline, and `docker load` and `docker save` each have
 their own two-minute limit. Member paths must be valid, one `manifest.json` must
 describe one untagged image, and an optional `index.json` must contain no image
 names. The script compares Docker's image list before and after loading.
-If either listing fails or the load registers names, the entry is unusable. The
-script tries to remove new names and restore moved tags. A clean load must yield
-an accepted ID: the pinned digest or an ID listed for the reference and runner
-architecture in `app/ci/service-images.json`. When changing a reference digest,
-add its platform manifest and image config digests there.
+A failed or malformed listing before loading prevents the load; the same
+problem afterward prevents checking or removing new names. Either makes the
+entry unusable, as does a load that registers new names. The script tries to
+remove only addressable names (`repository:tag` or `repository@digest`) and
+restore moved tags to their original images. A clean load must yield an accepted
+ID: the pinned digest or an ID listed for the reference and runner architecture
+in `app/ci/service-images.json`. When changing a reference digest, add its
+platform manifest and image config digests there.
 
 An unusable entry, including an exact hit with no archive, warns and falls back
 to a pinned pull. The pull path logs the reported ID when metadata is usable.
@@ -159,10 +163,11 @@ cache keys in `.github/actions/service-container/action.yml` to retire an entry.
 Non-zero cache restore or save exits do not fail the job. The cache downloader
 has its own socket timeout and retries. Restore, image start and save share the
 calling step's six-minute limit; a stalled restore hits that limit and fails the
-job. Pulls use the error patterns and bounded backoff of
-`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most).
-A pull request can read its base branch's cache, and `main` writes its own entry
-on a successful save.
+job. The script copies the pull error patterns and bounded backoff from
+`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most);
+a test keeps the policies in sync. A successful save on a miss writes to the
+run's own cache scope, so `staging` and `main` each have their own entries. A
+pull request looks in its own scope before its base branch's.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the

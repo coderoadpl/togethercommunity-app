@@ -2,6 +2,7 @@ import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
   emailEventSchema,
+  marketingMessageDto,
   normalizeEmail,
   ok,
   type AppError,
@@ -10,6 +11,7 @@ import {
   type CampaignEngagementStats,
   type CampaignResults,
   type CampaignSend,
+  type MarketingMessageDto,
   type ConsentConfirmationToken,
   type ConsentDefinition,
   type ConsentDefinitionVersion,
@@ -702,6 +704,11 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     return found === undefined ? null : structuredClone(found);
   }
 
+  async findForApi(tenantId: string, sendId: string): Promise<MarketingMessageDto | null> {
+    const send = await this.findById(tenantId, sendId);
+    return send === null ? null : marketingMessageDto(send);
+  }
+
   async recordPreparation(tenantId: string, sendId: string, preparation: { unsubscribeTokenId: string; subject?: string }, events: EmailEvent[] = []): Promise<void> {
     const row = this.rows.find((item) => sameTenant(tenantId, item) && item.id === sendId);
     if (row === undefined) return;
@@ -771,7 +778,7 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     status?: CampaignSend['status'];
     cursor?: string;
     limit: number;
-  }): Promise<{ sends: CampaignSend[]; nextCursor: string | null }> {
+  }): Promise<{ sends: MarketingMessageDto[]; nextCursor: string | null }> {
     const rows = this.rows.filter((row) => row.tenantId === tenantId
       && (query.campaignId === undefined || row.campaignId === query.campaignId)
       && (query.email === undefined || row.email === normalizeEmail(query.email))
@@ -779,7 +786,7 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
       && (query.cursor === undefined || row.id > query.cursor))
       .sort((left, right) => left.id.localeCompare(right.id));
     return {
-      sends: rows.slice(0, query.limit).map((row) => structuredClone(row)),
+      sends: rows.slice(0, query.limit).map((row) => marketingMessageDto(row)),
       nextCursor: rows.length > query.limit ? rows[query.limit - 1]?.id ?? null : null,
     };
   }

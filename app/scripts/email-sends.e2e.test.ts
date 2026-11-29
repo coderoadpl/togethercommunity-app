@@ -1,16 +1,17 @@
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
-import { DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
+import { deliveryCtx, DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
 import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
-import { dispatchEmailBatch } from '#core/server/index.js';
+import { dispatchEmailBatch, sendMarketingMessages } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -20,6 +21,7 @@ const tenantId = 'delivery-a';
 const owner = { userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null };
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
 let api: ReturnType<typeof createApiClient>;
+let requestM2m: (path: string, init?: RequestInit) => Promise<Response>;
 
 beforeAll(async () => {
   fixture = await createContactCampaignFixture();
@@ -27,10 +29,23 @@ beforeAll(async () => {
   await fixture.db.insert(tenantAdmins).values({ id: 'owner-grant', tenantId, userId: owner.userId, role: 'owner' });
   const env = envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: fixture.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_DOMAIN: 'example.org', APP_BASE_URL: 'https://platform.example.org', SECRETS_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') });
   const configured = createDeps(env, { db: fixture.db, clock: fixture.deps.clock });
+  const key = configured.apiKeyCrypto.generateSecret();
+  await configured.tenantApiKeys.create(tenantId, { id: 'mail-key', tenantId, keyHash: configured.apiKeyCrypto.hash(key), name: 'orders-app', scopes: ['marketing', 'transactional'], createdAt: DELIVERY_NOW, expiresAt: null, revokedAt: null });
   const app = buildApp({ ...configured,
+    dispatchEmail: () => undefined,
+    emailTransports: { resolve: async () => ({
+      send: async () => ok({ messageId: 'provider' }), healthcheck: async () => ok({ healthy: true }),
+      test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
+    }) },
     authPort: { ...configured.authPort, getAuthenticatedUser: async () => ({ sessionId: 'session', ...owner }) },
   });
   const host = `${tenantId}.example.org`;
+  requestM2m = async (path, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('host', host);
+    headers.set('x-api-key', key);
+    return app.request(new Request(`https://${host}${path}`, { ...init, headers }));
+  };
   api = createApiClient({ baseUrl: `https://${host}`, fetchImpl: async (url, init) => {
     const headers = new Headers(init?.headers);
     headers.set('host', host);
@@ -321,5 +336,77 @@ describe('member email history', () => {
     const { content } = directoryValue(await api.exportEmailSends({ recipient: address, format: 'csv' }));
     expect(content).toContain('"Previous refund"');
     expect(content).toContain('"Previous campaign"');
+  });
+});
+
+
+describe('machine email read models', () => {
+  const address = 'm2m-former@example.test';
+  const memberId = 'm2m-send-owner';
+  const privateSubject = 'Private update';
+  const hiddenColumns = /ownerMemberId|ownerContactId|ownerRecordedAt|redactedAt|owner_member_id|owner_contact_id|owner_recorded_at|redacted_at/;
+
+  it('redacts machine marketing list and detail for the consent-proved owner', async () => {
+    await addMember(memberId, address);
+    await fixture.db.insert(marketingContacts).values({ id: 'm2m-contact', tenantId, memberId, email: address,
+      emailHmac: fixture.deps.hmac.compute(tenantId, address), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+    await fixture.consent(address, memberId);
+    const campaign = directoryValue(await api.createMarketingCampaign({ name: 'API: account-updates', subject: 'Update', bodyHtml: '<p>Update</p>', consentDefinitionId: 'consent' })).campaign;
+    const [marketingSend] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {} }], fixture.deps));
+    if (marketingSend?.sendId == null) throw new Error('Missing marketing send');
+    const marketingPath = `/api/m2m/marketing/messages/${marketingSend.sendId}`;
+    const listPath = '/api/m2m/marketing/messages?campaignKey=account-updates';
+    expect(await fixture.db.query.campaignSends.findFirst({ where: (row, { eq }) => eq(row.id, marketingSend.sendId ?? '') })).toMatchObject({ ownerMemberId: memberId, ownerContactId: 'm2m-contact' });
+
+    const live = await requestM2m(marketingPath);
+    expect(live.status).toBe(200);
+    const liveBody = await live.json();
+    expect(liveBody).toMatchObject({ ok: true, data: { subject: privateSubject, email: address } });
+
+    await createMemberRepository(fixture.db).updateEmail(tenantId, memberId, 'm2m-current@example.test');
+    directoryValue(await api.removeMember({ memberId }));
+    await addDeliveryEvent(marketingSend.sendId, 'marketing', address, privateSubject);
+
+    const list = await requestM2m(listPath);
+    expect(list.status).toBe(200);
+    const listBody = await list.json();
+    const marketingProjection = { id: marketingSend.sendId, subject: campaign.name, subjectRedacted: true };
+    expect(listBody).toMatchObject({ ok: true, data: { sends: [marketingProjection] } });
+    const detail = await requestM2m(marketingPath);
+    expect(detail.status).toBe(200);
+    const detailBody = await detail.json();
+    expect(detailBody).toMatchObject({ ok: true, data: { ...marketingProjection, events: expect.arrayContaining([expect.objectContaining({ type: 'delivered', meta: { rawProviderPayload: { mail: { messageId: 'provider-delivery' } } } })]) } });
+    const marketingBody = JSON.stringify([listBody, detailBody]);
+    expect(marketingBody).not.toContain(address);
+    expect(marketingBody).not.toContain(privateSubject);
+    expect(marketingBody).not.toMatch(hiddenColumns);
+    expect(JSON.stringify(liveBody)).not.toMatch(hiddenColumns);
+
+  });
+
+  it('masks provider details for a machine transactional send to an erased owner’s previous address', async () => {
+    const address = 'm2m-former-order@example.test';
+    const memberId = 'm2m-order-owner';
+    await addMember(memberId, address);
+    await fixture.db.insert(marketingContacts).values({ id: 'm2m-order-contact', tenantId, memberId, email: address,
+      emailHmac: fixture.deps.hmac.compute(tenantId, address), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+    const queued = await requestM2m('/api/m2m/transactional/messages', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ to: address, subject: privateSubject, text: 'Receipt', idempotencyKey: 'm2m-receipt' }),
+    });
+    expect(queued.status).toBe(202);
+    const { data: { statusUrl, messageId } } = z.object({ data: z.object({ statusUrl: z.string(), messageId: z.string() }) }).parse(await queued.json());
+    expect(await fixture.db.query.emailOutbox.findFirst({ where: (row, { eq }) => eq(row.id, messageId) })).toMatchObject({ ownerMemberId: memberId, ownerContactId: 'm2m-order-contact', ownerRecordedAt: expect.any(String) });
+    await createMemberRepository(fixture.db).updateEmail(tenantId, memberId, 'm2m-current-order@example.test');
+    directoryValue(await api.removeMember({ memberId }));
+    await addDeliveryEvent(messageId, 'transactional', address, privateSubject);
+    await fixture.db.insert(emailEvents).values({ id: 'm2m-diagnostic', tenantId, refId: messageId, mailKind: 'transactional', type: 'failed', occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, meta: { error: 'Recipient-specific diagnostic' } });
+    const transactional = await requestM2m(statusUrl);
+    expect(transactional.status).toBe(200);
+    const { data } = z.object({ data: z.object({ send: z.unknown(), events: z.array(z.unknown()) }) }).parse(await transactional.json());
+    expect(data.send).toMatchObject({ subjectRedacted: true, subject: 'm2m-transactional' });
+    expectNeutralDeliveryEvent(data.events);
+    expect(JSON.stringify(data.events)).not.toContain('Recipient-specific diagnostic');
+    expect(JSON.stringify(data.events)).not.toContain(address);
   });
 });

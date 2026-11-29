@@ -503,6 +503,14 @@ export const campaignSendSchema = z.object({
 
 export type CampaignSend = z.output<typeof campaignSendSchema>;
 
+const marketingMessageDtoSchema = campaignSendSchema.omit({ ownerMemberId: true, ownerContactId: true });
+export type MarketingMessageDto = z.output<typeof marketingMessageDtoSchema> & { subjectRedacted?: true };
+
+export const marketingMessageDto = (send: CampaignSend, redacted = false, campaignName?: string | null): MarketingMessageDto => {
+  const message = marketingMessageDtoSchema.parse(send);
+  return redacted ? { ...message, email: 'redacted@anonymized.invalid', subject: campaignName || 'marketing-campaign', subjectRedacted: true } : message;
+};
+
 export const campaignResultsSchema = z.object({
   candidates: z.number().int().nonnegative(),
   waiting: z.number().int().nonnegative(),

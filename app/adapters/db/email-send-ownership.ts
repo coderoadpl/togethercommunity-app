@@ -1,10 +1,10 @@
-import { and, eq, exists, inArray, isNotNull, isNull, ne, notExists, sql } from 'drizzle-orm';
+import { and, eq, exists, type SQLWrapper, inArray, isNotNull, isNull, ne, notExists, sql } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
-import type { EmailSendOwner } from '#core/server/ports.js';
+import type { EmailHmac, EmailSendOwner } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
-import { type campaignSends, emailOutbox, erasedMemberImports, marketingContacts, members, orderStaffRefunds, suppressions } from './schema.js';
+import { campaignSends, emailOutbox, erasedMemberImports, marketingContacts, members, orderStaffRefunds, suppressions } from './schema.js';
 
 const refundNoticePrefix = 'order-refund-issued:';
 
@@ -92,4 +92,26 @@ export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: s
     eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), inArray(suppressions.emailHmac, hashes),
   ));
   return new Set([...imports, ...suppressionsForErasure].map(({ hmac }) => hmac));
+};
+
+export const erasurePlaceholder = (recipient: SQLWrapper) =>
+  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
+
+export const legacyMarketingSendErasure = sql<boolean>`
+  ${members.deletedAt} is not null
+  or ${marketingContacts.source} is not distinct from 'erasure'
+  or ${erasurePlaceholder(marketingContacts.email)}
+  or ${erasurePlaceholder(campaignSends.email)}
+`;
+
+export const legacySendRedactionFor = async <T>(
+  db: Db, hmac: EmailHmac, tenantId: string,
+  rows: { send: T & { ownerRecordedAt: string | null }; subjectRedacted: boolean }[], recipient: (send: T) => string,
+) => {
+  const hashes = new Map<T, string>();
+  for (const { send, subjectRedacted } of rows) {
+    if (send.ownerRecordedAt === null && !subjectRedacted) hashes.set(send, hmac.compute(tenantId, recipient(send)));
+  }
+  const erased = await findErasedAddressHmacs(db, tenantId, [...new Set(hashes.values())]);
+  return (send: T) => erased.has(hashes.get(send) ?? '');
 };

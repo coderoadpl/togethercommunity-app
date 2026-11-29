@@ -716,7 +716,7 @@ describe('marketing database repositories', () => {
         createdAt: NOW,
       }));
     }
-    const firstPage = await sends.listPage(tenantId, { campaignId: `campaign-${tenantId}`, limit: 1 });
+    const firstPage = await sends.listPage(tenantId, { campaignId: `campaign-${tenantId}`, limit: 1 }, { compute: (_, email) => email });
     expect(firstPage.nextCursor).not.toBeNull();
     expect(await sends.engagementStats(tenantId, [`campaign-${tenantId}`])).toEqual(new Map([[
       `campaign-${tenantId}`,

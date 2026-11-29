@@ -11,7 +11,7 @@ import {
 import type { EmailHmac, EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { buyerNoticeOrderId, buyerRefundNoticeMatch, emailSendOwnerRedacted, findErasedAddressHmacs } from './email-send-ownership.js';
+import { buyerNoticeOrderId, buyerRefundNoticeMatch, emailSendOwnerRedacted, erasurePlaceholder, legacyMarketingSendErasure, legacySendRedactionFor } from './email-send-ownership.js';
 import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders, orderStaffRefunds } from './schema.js';
 
 interface Cursor {
@@ -45,9 +45,6 @@ const transactionalStatus = (status: EmailSendListQuery['status']): status is 'q
 
 const marketingStatus = (status: EmailSendListQuery['status']): status is 'pending' | 'sending' | 'sent' | 'failed' | 'skipped' =>
   status === 'pending' || status === 'sending' || status === 'sent' || status === 'failed' || status === 'skipped';
-
-const erasurePlaceholder = (recipient: SQLWrapper) =>
-  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
 
 const transactionalSubject = (payload: unknown, subjectRedacted: boolean) => {
   if (subjectRedacted) {
@@ -151,18 +148,6 @@ const subjectRedaction = (db: Db, send: SendTable, person: PersonScope | undefin
     then ${person !== undefined} or ${legacyProof} else coalesce(${contactMismatch}, false) end`;
 };
 
-const legacyRedactionFor = async <T>(
-  db: Db, hmac: EmailHmac, tenantId: string,
-  rows: { send: T & { ownerRecordedAt: string | null }; subjectRedacted: boolean }[], recipient: (send: T) => string,
-) => {
-  const hashes = new Map<T, string>();
-  for (const { send, subjectRedacted } of rows) {
-    if (send.ownerRecordedAt === null && !subjectRedacted) hashes.set(send, hmac.compute(tenantId, recipient(send)));
-  }
-  const erased = await findErasedAddressHmacs(db, tenantId, [...new Set(hashes.values())]);
-  return (send: T) => erased.has(hashes.get(send) ?? '');
-};
-
 const transactionalRows = async (
   db: Db,
   hmac: EmailHmac,
@@ -199,7 +184,7 @@ const transactionalRows = async (
     .where(and(...filters, personSendFilter(emailOutbox, recipient, orders.memberId, person)))
     .orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
-  const legacyErased = await legacyRedactionFor(db, hmac, tenantId, rows, (send) => send.to);
+  const legacyErased = await legacySendRedactionFor(db, hmac, tenantId, rows, (send) => send.to);
   return rows.flatMap(({ send, subjectRedacted }) => {
     const projection = transactionalProjection(tenantId, send, subjectRedacted || legacyErased(send));
     return projection === null ? [] : [maskContactRecipient(projection, person)];
@@ -226,16 +211,10 @@ const marketingRows = async (
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(recipient, `%${normalizeEmail(query.search)}%`));
   if (cursor !== undefined) filters.push(beforeCursor(campaignSends.createdAt, campaignSends.id, 'marketing', cursor));
-  const legacyProof = sql<boolean>`
-    ${members.deletedAt} is not null
-    or ${marketingContacts.source} is not distinct from 'erasure'
-    or ${erasurePlaceholder(marketingContacts.email)}
-    or ${erasurePlaceholder(campaignSends.email)}
-  `;
   const sorted = db.select({
     send: campaignSends,
     campaignName: campaigns.name,
-    subjectRedacted: subjectRedaction(db, campaignSends, person, legacyProof),
+    subjectRedacted: subjectRedaction(db, campaignSends, person, legacyMarketingSendErasure),
   }).from(campaignSends)
     .leftJoin(campaigns, and(
       eq(campaigns.tenantId, tenantId),
@@ -249,7 +228,7 @@ const marketingRows = async (
     .where(and(...filters, personSendFilter(campaignSends, campaignSends.email, campaignSends.memberId, person)))
     .orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
-  const legacyErased = await legacyRedactionFor(db, hmac, tenantId, rows, (send) => send.email);
+  const legacyErased = await legacySendRedactionFor(db, hmac, tenantId, rows, (send) => send.email);
   return rows.map(({ send, campaignName, subjectRedacted }) => maskContactRecipient(
     marketingProjection(tenantId, send, campaignName, subjectRedacted || legacyErased(send)), person,
   ));

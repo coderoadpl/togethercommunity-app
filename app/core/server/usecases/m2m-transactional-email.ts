@@ -7,6 +7,7 @@ import {
   normalizeEmail,
   notFound,
   ok,
+  scrubErasedEmailEvent,
   validation,
   type AppError,
   type M2mTransactionalMessageInput,
@@ -201,5 +202,5 @@ export const getM2mTransactionalMessage = async (
   const send = await deps.sends.findById(tenantId.value, 'transactional', input.id);
   if (send === null || send.sourceApp !== apiKey.name) return err(notFound('Transactional message was not found'));
   const events = await deps.events.listByRef(tenantId.value, 'transactional', input.id);
-  return ok({ send, events });
+  return ok({ send, events: send.subjectRedacted ? events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })) : events });
 };

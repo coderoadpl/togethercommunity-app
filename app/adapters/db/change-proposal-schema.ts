@@ -10,7 +10,6 @@ import type {
   KeyDownloadRecordEventKind,
   KeyDownloadRecordState,
   ProposalImageExtension,
-  ProposalImageKind,
 } from '#core/domain/index.js';
 
 import { tenants } from './app-schema.js';
@@ -116,7 +115,7 @@ export const changeProposalEvents = pgTable('change_proposal_events', {
 export const changeProposalImages = pgTable('change_proposal_images', {
   tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
   apiKeyId: text('api_key_id').notNull(),
-  kind: text('kind').$type<ProposalImageKind>().notNull(),
+  kind: text('kind').notNull(),
   digest: text('digest').notNull(),
   extension: text('extension').$type<ProposalImageExtension>().notNull(),
   sizeBytes: integer('size_bytes').notNull(),
@@ -162,7 +161,7 @@ export const changeProposalImageUploads = pgTable('change_proposal_image_uploads
 export const changeProposalImagePublications = pgTable('change_proposal_image_publications', {
   tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
   attemptId: text('attempt_id').notNull(),
-  kind: text('kind').$type<ProposalImageKind>().notNull(),
+  kind: text('kind').notNull(),
   digest: text('digest').notNull(),
   extension: text('extension').$type<ProposalImageExtension>().notNull(),
   startedAt: text('started_at').notNull(),

@@ -81,7 +81,7 @@ const knownPublications = (rows: ReadonlyArray<typeof changeProposalImagePublica
   return publication === null ? [] : [publication];
 });
 
-// Rows of an image kind a later release added are left exactly as they are: never selected for a release, a sweep or a publication.
+// A later release may store an image kind this one does not know; its rows and objects stay as that release left them.
 const knownImageKind = inArray(changeProposalImages.kind, [...PROPOSAL_IMAGE_KINDS]);
 
 const knownPublicationKind = inArray(changeProposalImagePublications.kind, [...PROPOSAL_IMAGE_KINDS]);
@@ -95,7 +95,7 @@ const parseUpload = (row: typeof changeProposalImageUploads.$inferSelect): Quara
 const completedUpload = (row: typeof changeProposalImageUploads.$inferSelect): QuarantinedImageUploadResult | null =>
   row.completedDigest === null || row.completedExtension === null ? null : { digest: row.completedDigest, extension: row.completedExtension };
 
-const sameImage = (image: ProposalImageReference): SQL | undefined => and(
+const sameImage = (image: Omit<ProposalImageReference, 'kind'> & { kind: string }): SQL | undefined => and(
   eq(changeProposalImages.kind, image.kind),
   eq(changeProposalImages.digest, image.digest),
   eq(changeProposalImages.extension, image.extension),
@@ -207,6 +207,7 @@ export const createQuarantinedImageLocks = (executor: Db): QuarantinedImageLocks
     await executor.delete(changeProposalImagePublications).where(and(
       eq(changeProposalImagePublications.tenantId, tenantId),
       eq(changeProposalImagePublications.attemptId, attemptId),
+      knownPublicationKind,
     ));
   },
   deletePublication: async (tenantId, attemptId, image) => {

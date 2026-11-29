@@ -6,17 +6,20 @@ import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { QUARANTINED_IMAGE_LIMITS, type Identity, type ProposalImageReference, type ShopManagementKey } from '#core/domain/index.js';
 import {
+  getChangeProposalImage,
   getPublicImageAssetUrl,
   purgeShopManagementKeys,
   rejectChangeProposal,
   revokeShopManagementKey,
+  shopManagementKeyCapabilities,
   sweepQuarantinedImages,
+  withdrawOwnChangeProposal,
   type Ctx,
 } from '#core/server/index.js';
 import { createObjectStorageFake } from '#core/server/testing/object-storage-fake.js';
 
 import { createChangeProposalGroupRepository } from './change-proposal-groups.js';
-import { createQuarantinedImageRepository } from './change-proposal-images.js';
+import { createQuarantinedImageLocks, createQuarantinedImageRepository } from './change-proposal-images.js';
 import { createChangeProposalPeopleReader } from './change-proposal-people.js';
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { createChangeProposalRepository, createChangeProposalTargetLabelReader } from './change-proposals.js';
@@ -61,6 +64,12 @@ const ownerOf = (tenantId: string): Ctx => {
   return { identity };
 };
 
+const keyCtxOf = (created: ShopManagementKey): Ctx => ({
+  identity: { ...ownerOf(created.tenantId).identity, userId: ISSUER, email: 'issuer@example.test' },
+  capabilities: shopManagementKeyCapabilities(created),
+  machineActor: { kind: 'shop_management_key', apiKeyId: created.id, mode: 'propose' },
+});
+
 const digestOf = (index: number): string => index.toString(16).padStart(64, '0');
 
 const quarantineKey = (tenantId: string, apiKeyId: string, kind: string, index: number): string =>
@@ -98,9 +107,9 @@ const harness = () => {
       and ${changeProposalImages.kind} = 'product-cover' and ${changeProposalImages.digest} = ${digestOf(index)}`);
     objects.objects.set(quarantineKey(tenantId, apiKeyId, kind, index), { bytes: new Uint8Array([index]), contentType: 'image/png' });
   };
-  const seedPublication = async (tenantId: string, kind: string, index: number): Promise<void> => {
+  const seedPublication = async (tenantId: string, kind: string, index: number, startedAt = OLD, attemptId = `attempt-${String(index)}`): Promise<void> => {
     await database.db.insert(changeProposalImagePublications).values({
-      tenantId, attemptId: `attempt-${String(index)}`, kind: 'product-cover', digest: digestOf(index), extension: 'png', startedAt: OLD,
+      tenantId, attemptId, kind: 'product-cover', digest: digestOf(index), extension: 'png', startedAt,
     });
     await database.db.execute(sql`update ${changeProposalImagePublications} set kind = ${kind}
       where ${changeProposalImagePublications.tenantId} = ${tenantId} and ${changeProposalImagePublications.kind} = 'product-cover'
@@ -249,6 +258,80 @@ describe('quarantined images of a kind this release does not know', () => {
       .toEqual({ kind: 'cap_exceeded', cap: 'key_quarantined_images' });
     expect(await repository.insert(STUDIO, { tenantId: STUDIO, apiKeyId: 'key-studio', ...reference(2), sizeBytes: 10, createdAt: NOW }, stored))
       .toMatchObject({ kind: 'stored' });
+  });
+
+  it('never take a slot of a bounded selection: an older unknown publication or an unknown-only workspace leaves it to known work', async () => {
+    const h = harness();
+    await h.seedImage(STUDIO, 'key-studio', UNKNOWN_KIND, 1, '2026-01-01T00:00:00.000Z');
+    await h.seedImage(ACME, 'key-acme', 'product-cover', 2);
+    await h.seedPublication(STUDIO, UNKNOWN_KIND, 3, '2026-01-01T00:00:00.000Z');
+    await h.seedPublication(ACME, UNKNOWN_KIND, 4, '2026-01-02T00:00:00.000Z');
+    await h.seedPublication(ACME, 'product-cover', 5);
+    const images = createQuarantinedImageRepository(database.db);
+
+    expect(await images.listTenantIdsToSweep('2026-02-22T10:00:00.000Z', NOW, 1)).toEqual([ACME]);
+    expect(await images.listTenantIdsWithPublicationsBefore(NOW, 1)).toEqual([ACME]);
+    expect(await images.listPublicationsBefore(ACME, NOW, 1)).toEqual([
+      { attemptId: 'attempt-5', image: { kind: 'product-cover', digest: digestOf(5), extension: 'png' }, startedAt: OLD },
+    ]);
+    expect(await images.listPublicationsBefore(STUDIO, NOW, 1)).toEqual([]);
+  });
+
+  it('are left in place when the publications of an attempt that shares their workspace and attempt id settle', async () => {
+    const h = harness();
+    await h.seedPublication(ACME, 'product-cover', 1, NOW, 'attempt-shared');
+    await h.seedPublication(ACME, UNKNOWN_KIND, 2, NOW, 'attempt-shared');
+    const before = await unknownRows();
+    expect(before.publications).toHaveLength(1);
+
+    await createQuarantinedImageLocks(database.db).settlePublications(ACME, 'attempt-shared');
+
+    expect(await unknownRows()).toEqual(before);
+    expect(await database.db.select().from(changeProposalImagePublications).where(eq(changeProposalImagePublications.kind, 'product-cover'))).toEqual([]);
+  });
+
+  it('still count toward the byte limit of their key', async () => {
+    const h = harness();
+    const rows = Math.ceil(QUARANTINED_IMAGE_LIMITS.bytesPerKey / QUARANTINED_IMAGE_LIMITS.imageMaxBytes);
+    const sizeBytes = Math.ceil(QUARANTINED_IMAGE_LIMITS.bytesPerKey / rows);
+    expect(rows).toBeLessThan(QUARANTINED_IMAGE_LIMITS.assetsPerKey);
+    await database.db.insert(changeProposalImages).values(Array.from({ length: rows }, (_unused, index) => ({
+      tenantId: ACME, apiKeyId: 'key-acme', kind: 'product-cover' as const, digest: digestOf(6000 + index), extension: 'png' as const, sizeBytes, createdAt: NOW,
+    })));
+    await database.db.execute(sql`update ${changeProposalImages} set kind = ${UNKNOWN_KIND} where ${changeProposalImages.tenantId} = ${ACME}`);
+    const store = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const object = { present: async () => ({ ok: true as const, value: true }), store };
+
+    expect(await h.deps.quarantinedImages.insert(ACME, { tenantId: ACME, apiKeyId: 'key-acme', kind: 'product-cover', digest: digestOf(1), extension: 'png', sizeBytes: 10, createdAt: NOW }, object))
+      .toEqual({ kind: 'cap_exceeded', cap: 'key_quarantined_bytes' });
+    expect(store).not.toHaveBeenCalled();
+    expect(await knownImages(ACME)).toEqual([]);
+  });
+
+  it('referenced by a pending proposal: the owner preview answers not found and reads nothing; rejection and withdrawal leave them untouched', async () => {
+    const h = harness();
+    await h.seedImage(ACME, 'key-acme', UNKNOWN_KIND, 1, NOW);
+    await h.seedImage(ACME, 'key-acme', UNKNOWN_KIND, 2, NOW);
+    const address = (index: number) => `/api/public/assets/${UNKNOWN_KIND}/${digestOf(index)}.png`;
+    for (const [id, index] of [['p-rejected', 1], ['p-withdrawn', 2]] as const) {
+      await database.db.insert(changeProposals).values({
+        id, tenantId: ACME, operation: 'product.update', input: { id: 'mug', coverUrl: address(index) },
+        effect: { coverUrl: { before: null, after: address(index) } }, targetKind: 'product', targetId: 'mug', status: 'pending',
+        proposedByKeyId: 'key-acme', proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: '2026-03-31T10:00:00.000Z',
+      });
+    }
+    const before = await unknownRows();
+    const callsBefore = h.objects.calls.length;
+
+    expect(await getChangeProposalImage(ownerOf(ACME), { id: 'p-rejected', digest: digestOf(1) }, h.deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(h.objects.calls.slice(callsBefore)).toEqual([]);
+
+    expect(await rejectChangeProposal(ownerOf(ACME), { id: 'p-rejected' }, h.deps)).toMatchObject({ ok: true, value: { status: 'rejected' } });
+    expect(await withdrawOwnChangeProposal(keyCtxOf(key('key-acme', ACME)), { id: 'p-withdrawn' }, h.deps)).toMatchObject({ ok: true, value: { status: 'withdrawn' } });
+
+    expect(await unknownRows()).toEqual(before);
+    expect(h.objects.objects.has(quarantineKey(ACME, 'key-acme', UNKNOWN_KIND, 1))).toBe(true);
+    expect(h.objects.objects.has(quarantineKey(ACME, 'key-acme', UNKNOWN_KIND, 2))).toBe(true);
   });
 
   it('are never signed by the public asset route, also under a kind the live image routes know', async () => {

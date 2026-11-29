@@ -82,7 +82,7 @@ export const quarantinedImageAssetSchema = z.object({
 
 export type QuarantinedImageAsset = z.output<typeof quarantinedImageAssetSchema>;
 
-// A later release may store an image kind this one does not know; such a row reads, and this release never publishes, signs or serves it.
+// A later release may store an image kind this one does not know, so a stored row must still read.
 const storedProposalImageKindSchema = z.string().min(1);
 
 const storedQuarantinedImageAssetSchema = quarantinedImageAssetSchema.extend({ kind: storedProposalImageKindSchema });
@@ -138,7 +138,11 @@ export const proposalImageExtensionsFor = (kind: ProposalImageKind): ProposalIma
 export const proposalImagePublicPath = (reference: ProposalImageReference): string =>
   `/api/public/assets/${reference.kind}/${reference.digest}.${reference.extension}`;
 
-export const proposalImageQuarantineKey = (tenantId: string, apiKeyId: string, reference: ProposalImageReference): string =>
+export const proposalImageQuarantineKey = (
+  tenantId: string,
+  apiKeyId: string,
+  reference: Omit<ProposalImageReference, 'kind'> & { kind: string },
+): string =>
   `${PROPOSAL_IMAGE_QUARANTINE_PREFIX}/${tenantId}/${apiKeyId}/${reference.kind}/${reference.digest}.${reference.extension}`;
 
 export const proposalImagePublishedKey = (tenantId: string, reference: ProposalImageReference): string =>

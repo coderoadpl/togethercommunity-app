@@ -1,8 +1,10 @@
 import { and, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
 
+import { normalizeEmail } from '#core/domain/index.js';
+
 import type { Db } from './client.js';
-import { buyerRefundNoticeMatch } from './email-send-ownership.js';
-import { campaigns, campaignSends, emailOutbox, orders, orderStaffRefunds } from './schema.js';
+import { buyerRefundNoticeMatch, isOwnerlessSend } from './email-send-ownership.js';
+import { campaigns, campaignSends, emailOutbox, marketingConsents, orders, orderStaffRefunds } from './schema.js';
 
 export const eraseMemberSendSubjects = async (
   db: Db,
@@ -40,4 +42,24 @@ export const markOwnerSendsRedacted = async (
   );
   await db.update(emailOutbox).set({ redactedAt: input.at }).where(matches(emailOutbox));
   await db.update(campaignSends).set({ redactedAt: input.at }).where(matches(campaignSends));
+};
+
+export const markOwnerlessSendsRedacted = async (
+  db: Db,
+  tenantId: string,
+  input: { memberId: string; email: string; at: string },
+): Promise<void> => {
+  const address = normalizeEmail(input.email);
+  const ownerless = (send: typeof emailOutbox | typeof campaignSends) => and(
+    eq(send.tenantId, tenantId), isNull(send.redactedAt), isOwnerlessSend(send),
+  );
+  const memberConsents = db.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+    eq(marketingConsents.tenantId, tenantId), eq(marketingConsents.memberId, input.memberId),
+  ));
+  await db.update(emailOutbox).set({ redactedAt: input.at }).where(and(
+    ownerless(emailOutbox), sql`lower(btrim(${emailOutbox.to})) = ${address}`,
+  ));
+  await db.update(campaignSends).set({ redactedAt: input.at }).where(and(
+    ownerless(campaignSends), or(sql`lower(btrim(${campaignSends.email})) = ${address}`, inArray(campaignSends.consentRowId, memberConsents)),
+  ));
 };

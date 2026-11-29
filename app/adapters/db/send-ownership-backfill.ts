@@ -1,11 +1,11 @@
-import { and, asc, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { buyerNoticeOrderId, buyerRefundNoticeMatch, findErasedAddressHmacs } from './email-send-ownership.js';
+import { buyerNoticeOrderId, buyerRefundNoticeMatch, erasedSendConsent, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
 import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders, orderStaffRefunds } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
@@ -34,6 +34,8 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
   memberId: sql<string | null>`coalesce(${orders.memberId}, ${noticeMember.id})`,
   contactId: sql<null>`null`,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${noticeMember.deletedAt} is not null`,
+  ownerRecordedAt: emailOutbox.ownerRecordedAt,
+  consentErased: sql<boolean>`false`,
   redactedAt: emailOutbox.redactedAt,
 }).from(emailOutbox)
   .leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
@@ -58,11 +60,16 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   memberId: members.id,
   contactId: marketingContacts.id,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${marketingContacts.source} is not distinct from 'erasure'`,
+  ownerRecordedAt: campaignSends.ownerRecordedAt,
+  consentErased: sql<boolean>`${erasedSendConsent(db)}`,
   redactedAt: campaignSends.redactedAt,
 }).from(campaignSends)
   .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
   .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
-  .where(legacyBatch(campaignSends, tenantId, cursor)).orderBy(asc(campaignSends.id)).limit(limit);
+  .where(or(legacyBatch(campaignSends, tenantId, cursor), and(
+    eq(campaignSends.tenantId, tenantId), isNotNull(campaignSends.ownerRecordedAt), isOwnerlessSend(campaignSends),
+    isNull(campaignSends.redactedAt), erasedSendConsent(db), cursor === undefined ? undefined : gt(campaignSends.id, cursor),
+  ))).orderBy(asc(campaignSends.id)).limit(limit);
 
 const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: EmailHmac, options: BackfillOptions): Promise<Changes> => {
   const counts = { linked: 0, redacted: 0 };
@@ -75,15 +82,15 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
       const hashed = rows.map((row) => ({ ...row, hash: hmac.compute(tenantId, row.address) }));
       const erased = await findErasedAddressHmacs(tx, tenantId, [...new Set(hashed.filter((row) => row.redactedAt === null).map(({ hash }) => hash))]);
       for (const row of hashed) {
-        const link = row.memberId !== null || row.contactId !== null;
-        const redact = row.redactedAt === null && (row.ownerErased || erased.has(row.hash));
+        const link = row.ownerRecordedAt === null && (row.memberId !== null || row.contactId !== null);
+        const redact = row.redactedAt === null && (row.ownerErased || row.consentErased || erased.has(row.hash));
         if (link) counts.linked += 1;
         if (redact) counts.redacted += 1;
         if (!options.apply || (!link && !redact)) continue;
         await tx.update(table).set({
           ...(link ? { ownerMemberId: row.memberId, ownerContactId: row.contactId, ownerRecordedAt: options.at } : {}),
           ...(redact ? { redactedAt: options.at } : {}),
-        }).where(and(eq(table.tenantId, tenantId), eq(table.id, row.id), isNull(table.ownerRecordedAt)));
+        }).where(and(eq(table.tenantId, tenantId), eq(table.id, row.id), row.ownerRecordedAt === null ? isNull(table.ownerRecordedAt) : isOwnerlessSend(table)));
       }
       return rows.at(-1)?.id;
     });

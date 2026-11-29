@@ -2054,6 +2054,7 @@ describe('legacy email verification links', () => {
     if (delivery === 'from the outbox') {
       const queued = await emailOutbox.enqueue({
         id: crypto.randomUUID(), tenantId: null, to: email, now: new Date().toISOString(),
+        owner: { memberId: null, contactId: null },
         payload: { kind: 'verify-email', language: 'en', actionUrl },
       });
       expect(queued.ok).toBe(true);

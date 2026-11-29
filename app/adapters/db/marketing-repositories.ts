@@ -1,5 +1,5 @@
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { contactForConsentingMember, contactForMember, emailSendOwnerRedacted, erasedAddressHmacProofs, legacyMarketingSendErasure, sendAddressRedactionFor } from './email-send-ownership.js';
+import { contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql } from 'drizzle-orm';
 
@@ -452,26 +452,16 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
   },
 });
 
-const marketingMessageRedacted = (db: Db) => sql<boolean>`(${emailSendOwnerRedacted(db, campaignSends)} or
-  (${campaignSends.ownerRecordedAt} is null and (${legacyMarketingSendErasure})))`;
-
-const marketingAddressProofApplies = sql<boolean>`(${campaignSends.ownerRecordedAt} is null or
-  (${campaignSends.ownerMemberId} is null and ${campaignSends.ownerContactId} is null))`;
-
-const marketingMessageRows = (db: Db, tenantId: string) => db.select({
+const marketingMessageRows = (db: Db, tenantId: string, redaction = sendRedaction(db, campaignSends)) => db.select({
   send: campaignSends,
   campaignName: campaigns.name,
-  subjectRedacted: marketingMessageRedacted(db),
-  checkAddressProof: marketingAddressProofApplies,
+  ...redaction,
 }).from(campaignSends)
-  .leftJoin(campaigns, and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId)))
-  .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
-  .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)));
+  .leftJoin(campaigns, and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId)));
 
 const projectMarketingMessages = async (db: Db, tenantId: string, hmac: EmailHmac, rows: Awaited<ReturnType<typeof marketingMessageRows>>): Promise<MarketingMessageDto[]> => {
-  const candidates = rows.filter(({ subjectRedacted, checkAddressProof }) => !subjectRedacted && checkAddressProof).map(({ send }) => send);
-  const addressErased = await sendAddressRedactionFor(db, hmac, tenantId, candidates, (send) => send.email);
-  return rows.map(({ send, subjectRedacted, campaignName }) => marketingMessageDto(parseSend(send), subjectRedacted || addressErased(send), campaignName));
+  const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.email);
+  return rows.map(({ send, redacted, campaignName }) => marketingMessageDto(parseSend(send), redacted || addressErased(send), campaignName));
 };
 
 const sendDeliverySchema = campaignSendSchema.pick({ status: true, skipReason: true, sesMessageId: true,
@@ -553,7 +543,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       await lockEmailEventErasure(tx, tenantId);
       const [row] = await tx.update(campaignSends).set({ unsubscribeTokenId: preparation.unsubscribeTokenId, subject: preparation.subject })
         .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId),
-          sql`not ${emailSendOwnerRedacted(tx, campaignSends)}`)).returning({ id: campaignSends.id });
+          not(sendRedaction(tx, campaignSends).redacted))).returning({ id: campaignSends.id });
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
@@ -564,7 +554,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       await lockEmailEventErasure(tx, tenantId);
       const [row] = await tx.update(campaignSends).set(sendDeliverySchema.parse(send))
         .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id)))
-        .returning({ ...getTableColumns(campaignSends), redacted: emailSendOwnerRedacted(tx, campaignSends) });
+        .returning({ ...getTableColumns(campaignSends), redacted: sendRedaction(tx, campaignSends).redacted });
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
@@ -621,16 +611,14 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
   listPage: async (tenantId, query, hmac) => {
     const filters = [eq(campaignSends.tenantId, tenantId)];
     if (query.campaignId !== undefined) filters.push(eq(campaignSends.campaignId, query.campaignId));
-    if (query.email !== undefined) {
-      const email = normalizeEmail(query.email);
-      const erasedAddress = exists(erasedAddressHmacProofs(db, tenantId, [hmac.compute(tenantId, email)]));
-      filters.push(eq(campaignSends.email, email), not(marketingMessageRedacted(db)), sql`not (${marketingAddressProofApplies} and ${erasedAddress})`);
-    }
+    const email = query.email === undefined ? undefined : normalizeEmail(query.email);
+    const redaction = sendRedaction(db, campaignSends, email === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, email) });
+    if (email !== undefined) filters.push(eq(campaignSends.email, email), not(redaction.redacted));
     if (query.status !== undefined) filters.push(eq(campaignSends.status, query.status));
     if (query.cursor !== undefined) filters.push(gt(campaignSends.id, query.cursor));
-    const rows = await marketingMessageRows(db, tenantId).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
+    const rows = await marketingMessageRows(db, tenantId, redaction).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
     const page = rows.slice(0, query.limit);
-    const sends = query.email === undefined ? await projectMarketingMessages(db, tenantId, hmac, page)
+    const sends = email === undefined ? await projectMarketingMessages(db, tenantId, hmac, page)
       : page.map(({ send }) => marketingMessageDto(parseSend(send)));
     return { sends, nextCursor: rows.length > query.limit ? sends.at(-1)?.id ?? null : null };
   },

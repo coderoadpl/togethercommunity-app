@@ -11,7 +11,7 @@ import {
 import type { MemberEventRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { emailSendOwnerRedacted } from './email-send-ownership.js';
+import { sendRedaction } from './email-send-ownership.js';
 import { campaignSends, emailOutbox, marketingContacts, memberEvents } from './schema.js';
 
 export const appendMemberEvent = async (
@@ -89,7 +89,7 @@ const timelineSend = (db: Db, send: typeof emailOutbox | typeof campaignSends) =
   id: send.id,
   ownerMemberId: send.ownerMemberId,
   ownerRecordedAt: send.ownerRecordedAt,
-  redacted: emailSendOwnerRedacted(db, send),
+  redacted: sendRedaction(db, send).redacted,
 });
 
 const memberTimeline = async (db: Db, tenantId: string, memberId: string): Promise<MemberTimelineSourceEvent[]> => {

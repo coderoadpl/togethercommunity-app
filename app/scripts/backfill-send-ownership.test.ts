@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { createEmailSendRepository } from '#adapters/db/email-sends.js';
-import { campaignSends, emailOutbox, erasedMemberImports, marketingContacts, members, notifications, orders, orderStaffRefunds, products, suppressions, tenants } from '#adapters/db/schema.js';
+import { campaignSends, consentDefinitions, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, members, notifications, orders, orderStaffRefunds, products, suppressions, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 
 const execute = promisify(execFile);
@@ -67,11 +67,19 @@ beforeAll(async () => {
     { ...outbox, id: 'order-refund-issued:refund', kind: privatePayload.kind, payload: privatePayload, sourceApp: 'staff-refunds' },
     { ...outbox, id: 'other-workspace', tenantId: anotherTenant, kind: receipt.kind, payload: { ...receipt, purchase: { orderNumber: 'different-order' } } },
   ]);
+  const documentRef = { mode: 'url', url: 'https://example.test/consent' } as const;
+  await db.insert(consentDefinitions).values({ id: 'consent', tenantId, key: 'consent', kind: 'optional_marketing',
+    channel: 'email', documentRef, createdAt: at, updatedAt: at });
+  await db.insert(marketingConsents).values({ id: 'consent-evidence', tenantId, memberId: 'erased', email: formerAddress, definitionId: 'consent',
+    definitionVersion: 1, wordingSnapshot: 'Product updates', documentRefSnapshot: documentRef, status: 'granted',
+    source: 'api', evidence: { collectedAt: at }, occurredAt: at });
   const campaign = { tenantId, source: 'api', status: 'sent', email: formerAddress, subject: 'Campaign subject', createdAt: at, sentAt: at } as const;
   await db.insert(campaignSends).values([
     { ...campaign, id: 'campaign-member', memberId: 'buyer' },
     { ...campaign, id: 'campaign-contact', contactId: 'erased-contact' },
     { ...campaign, id: 'campaign-hmac', email: erasedAddress },
+    { ...campaign, id: 'campaign-consent', consentRowId: 'consent-evidence', ownerRecordedAt: at },
+    { ...campaign, id: 'campaign-legacy-consent', consentRowId: 'consent-evidence' },
     { ...campaign, id: 'campaign-unlinked' },
   ]);
 }, 60000);
@@ -89,10 +97,10 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   const { db } = database;
   const sends = createEmailSendRepository(db, hmac);
   expect(await sends.findById(tenantId, 'transactional', '05-hmac')).toMatchObject({ subject: privatePayload.kind, subjectRedacted: true });
-  expect(await sends.findById(tenantId, 'transactional', '07-recorded-address')).toMatchObject({ subject: privatePayload.subject });
+  expect(await sends.findById(tenantId, 'transactional', '07-recorded-address')).toMatchObject({ subject: privatePayload.kind, subjectRedacted: true });
   const originalOutbox = await db.query.emailOutbox.findMany();
   const originalCampaigns = await db.query.campaignSends.findMany();
-  const expected = { tenantId, transactional: { linked: 5, redacted: 3 }, marketing: { linked: 2, redacted: 2 } };
+  const expected = { tenantId, transactional: { linked: 5, redacted: 3 }, marketing: { linked: 2, redacted: 4 } };
   expect(await run(false)).toEqual({ ...expected, mode: 'dry-run' });
   expect(await db.query.emailOutbox.findMany()).toEqual(originalOutbox);
   expect(await db.query.campaignSends.findMany()).toEqual(originalCampaigns);
@@ -114,6 +122,8 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
     expect.objectContaining({ id: 'campaign-member', ownerMemberId: 'buyer', ownerRecordedAt: expect.any(String), redactedAt: null }),
     expect.objectContaining({ id: 'campaign-contact', ownerContactId: 'erased-contact', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) }),
     expect.objectContaining({ id: 'campaign-hmac', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String) }),
+    expect.objectContaining({ id: 'campaign-consent', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) }),
+    expect.objectContaining({ id: 'campaign-legacy-consent', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String) }),
     expect.objectContaining({ id: 'campaign-unlinked', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: null }),
   ]));
   expect(await run(true)).toEqual({ tenantId, mode: 'apply', transactional: { linked: 0, redacted: 0 }, marketing: { linked: 0, redacted: 0 } });

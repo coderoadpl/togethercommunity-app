@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, isNotNull, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNotNull, isNull, lt, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import {
   emailOutboxPayloadSchema,
@@ -11,8 +11,8 @@ import {
 import type { EmailHmac, EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { buyerNoticeOrderId, buyerRefundNoticeMatch, emailSendOwnerRedacted, erasurePlaceholder, legacyMarketingSendErasure, legacySendRedactionFor } from './email-send-ownership.js';
-import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders, orderStaffRefunds } from './schema.js';
+import { finishSendRedaction, sendBuyerOrders, sendRedaction } from './email-send-ownership.js';
+import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders } from './schema.js';
 
 interface Cursor {
   createdAt: string;
@@ -125,7 +125,7 @@ type SendSelection = { cursor?: Cursor | undefined; sendId?: string; person?: Pe
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
 const personSendFilter = (
-  send: SendTable, recipient: SQLWrapper, provenMember: typeof orders.memberId | typeof campaignSends.memberId, person?: PersonScope,
+  send: SendTable, recipient: SQLWrapper, person: PersonScope | undefined, legacyOwner: SQL | undefined,
 ) => {
   if (person === undefined) return undefined;
   const memberMatches = person.memberId === null ? undefined : eq(send.ownerMemberId, person.memberId);
@@ -133,19 +133,18 @@ const personSendFilter = (
     eq(send.ownerContactId, person.id),
     memberMatches === undefined ? undefined : and(memberMatches, isNull(send.ownerContactId)),
   );
-  const legacyOwner = or(isNull(provenMember), person.memberId === null ? undefined : eq(provenMember, person.memberId));
   return or(
     and(isNotNull(send.ownerRecordedAt), recordedOwner),
     and(isNull(send.ownerRecordedAt), eq(recipient, person.email), legacyOwner),
   );
 };
 
-const subjectRedaction = (db: Db, send: SendTable, person: PersonScope | undefined, legacyProof: SQL<boolean>) => {
-  const contactMismatch = person?.kind === 'contact'
+const subjectRedaction = (send: SendTable, person: PersonScope | undefined, redacted: SQL<boolean>) => {
+  if (person === undefined) return redacted;
+  const contactMismatch = person.kind === 'contact'
     ? sql<boolean>`${send.ownerContactId} = ${person.id} and ${send.ownerMemberId} is distinct from ${person.memberId}::text`
     : sql<boolean>`false`;
-  return sql<boolean>`(${emailSendOwnerRedacted(db, send)}) or case when ${send.ownerRecordedAt} is null
-    then ${person !== undefined} or ${legacyProof} else coalesce(${contactMismatch}, false) end`;
+  return sql<boolean>`(${redacted} or ${send.ownerRecordedAt} is null or coalesce(${contactMismatch}, false))`;
 };
 
 const transactionalRows = async (
@@ -173,20 +172,21 @@ const transactionalRows = async (
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(emailOutbox.to, `%${query.search}%`));
   if (cursor !== undefined) filters.push(beforeCursor(emailOutbox.createdAt, emailOutbox.id, 'transactional', cursor));
-  const legacyProof = sql<boolean>`${members.deletedAt} is not null or ${erasurePlaceholder(emailOutbox.to)}`;
+  const { redacted, addressProofPending } = sendRedaction(db, emailOutbox,
+    query.recipient === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, query.recipient) });
+  const legacyOwner = person === undefined ? undefined : notExists(sendBuyerOrders(db,
+    sql`${orders.memberId} is not null and ${orders.memberId} is distinct from ${person.memberId}::text`));
   const sorted = db.select({
     send: emailOutbox,
-    subjectRedacted: subjectRedaction(db, emailOutbox, person, legacyProof),
+    subjectRedacted: subjectRedaction(emailOutbox, person, redacted),
+    addressProofPending,
   }).from(emailOutbox)
-    .leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
-    .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
-    .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, orders.memberId)))
-    .where(and(...filters, personSendFilter(emailOutbox, recipient, orders.memberId, person)))
+    .where(and(...filters, personSendFilter(emailOutbox, recipient, person, legacyOwner)))
     .orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
-  const legacyErased = await legacySendRedactionFor(db, hmac, tenantId, rows, (send) => send.to);
+  const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.to);
   return rows.flatMap(({ send, subjectRedacted }) => {
-    const projection = transactionalProjection(tenantId, send, subjectRedacted || legacyErased(send));
+    const projection = transactionalProjection(tenantId, send, subjectRedacted || addressErased(send));
     return projection === null ? [] : [maskContactRecipient(projection, person)];
   });
 };
@@ -211,26 +211,25 @@ const marketingRows = async (
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(recipient, `%${normalizeEmail(query.search)}%`));
   if (cursor !== undefined) filters.push(beforeCursor(campaignSends.createdAt, campaignSends.id, 'marketing', cursor));
+  const { redacted, addressProofPending } = sendRedaction(db, campaignSends,
+    query.recipient === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, query.recipient) });
+  const legacyOwner = or(isNull(campaignSends.memberId), person?.memberId == null ? undefined : eq(campaignSends.memberId, person.memberId));
   const sorted = db.select({
     send: campaignSends,
     campaignName: campaigns.name,
-    subjectRedacted: subjectRedaction(db, campaignSends, person, legacyMarketingSendErasure),
+    subjectRedacted: subjectRedaction(campaignSends, person, redacted),
+    addressProofPending,
   }).from(campaignSends)
     .leftJoin(campaigns, and(
       eq(campaigns.tenantId, tenantId),
       eq(campaigns.id, campaignSends.campaignId),
     ))
-    .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
-    .leftJoin(marketingContacts, and(
-      eq(marketingContacts.tenantId, tenantId),
-      eq(marketingContacts.id, campaignSends.contactId),
-    ))
-    .where(and(...filters, personSendFilter(campaignSends, campaignSends.email, campaignSends.memberId, person)))
+    .where(and(...filters, personSendFilter(campaignSends, campaignSends.email, person, legacyOwner)))
     .orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
-  const legacyErased = await legacySendRedactionFor(db, hmac, tenantId, rows, (send) => send.email);
+  const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.email);
   return rows.map(({ send, campaignName, subjectRedacted }) => maskContactRecipient(
-    marketingProjection(tenantId, send, campaignName, subjectRedacted || legacyErased(send)), person,
+    marketingProjection(tenantId, send, campaignName, subjectRedacted || addressErased(send)), person,
   ));
 };
 

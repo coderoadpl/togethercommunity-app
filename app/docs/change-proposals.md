@@ -38,8 +38,9 @@ A proposal stores two things:
   approval will run, never a re-read of the original request. The list of
   operations lives in the domain (`core/domain/change-proposal.ts`); the
   database checks only the shape of the name (a lowercase family, a dot, a
-  lowercase action, hyphens allowed, at most 64 characters), so a later
-  operation needs no migration.
+  lowercase action, hyphens allowed, at most 64 characters), so the name of a
+  later operation needs no migration; an operation on a new target kind still
+  needs one, for the check on `change_proposals.target_kind`.
 - **The effect**: what the command would change. It is computed by a dry run:
   the live use-case runs inside one database transaction, on the target row
   locked against concurrent writes (`FOR NO KEY UPDATE`, so a live stock
@@ -183,9 +184,66 @@ where operation not in ('product.create', 'product.update', 'product.publish',
   'stock.enable', 'stock.adjust', 'stock.set-threshold');
 ```
 
-When it is `0`, the rollback is safe; otherwise roll forward again to read
-them. This release itself reads a row of an operation it does not know and
-treats it as described under [Unknown operation](#approval).
+When it is `0`, every stored operation is one that release reads; otherwise
+roll forward again to read them. That release also parses key scopes and
+target kinds with closed lists, so a count of `0` alone does not make the
+rollback safe once a release that writes a scope or a target kind it does not
+know has run: check that no key and no proposal holds one (see Values this
+release does not know, below). This release itself reads a row of
+an operation it does not know and treats it as described under
+[Unknown operation](#approval).
+
+**Values this release does not know.** This release also reads rows that hold
+a value it does not know, as they would be found after rolling back from a
+release that writes such a value. It writes none of them itself: key creation
+accepts only the scopes it knows, it stores only the operations of its
+registry with their own target kinds, and the database checks on
+`shop_management_keys.scopes`, `change_proposals.target_kind` and the `kind`
+of `change_proposal_images` and `change_proposal_image_publications` still
+allow only the values it knows. What it does with such a row:
+
+- a key scope: the key stays listed and revocable and the scope grants nothing
+  ([Unknown scopes](shop-management-keys.md#unknown-scopes));
+- a target kind, or a known operation stored with a target kind other than the
+  one that operation changes: the proposal is treated like a proposal of an
+  unknown operation ([Unknown operation](#approval));
+- an image kind of a quarantined image or a publication record: the row is
+  never selected by the sweep, a release, the publication sweep or the
+  settlement of an approval's publication records, so it and its object stay
+  as they are, and the image is never published, signed or served
+  ([Images](#images), Cleanup).
+
+The server of the release before this one checks the rows it reads more
+strictly than its clients do: a read fails when it parses a row that holds one
+of these values, whatever the status of that row:
+
+- a key with a scope it does not know;
+- a proposal with a target kind it does not know, or with an operation it knows
+  stored with a target kind other than the one that operation changes, even a
+  kind it knows: its proposal row parser applies the same check as its writer;
+- a quarantined image of a kind it does not know: it fails the quarantine
+  release of its workspace (the sweep, and the release after a decision or on
+  key revocation, that selects it);
+- a publication record of a kind it does not know: its publication sweep reads
+  publication records and fails only on a due record of such a kind.
+
+Before retreating from this release to the one before it, check that no key,
+proposal, quarantined image or publication record holds any of these values.
+
+A CLI or a typed client built from a release before this one parses key scopes
+and target kinds with closed lists, but has no check that ties an operation to
+its target kind. A key with a scope it does not know makes
+it fail to parse the key list that holds that key and the answer that revokes
+it; a proposal with a target kind it does not know makes it fail to parse
+every proposal list page, proposal, group and key receipt that holds that
+proposal, and a panel tab loaded from such a release fails the same way on the
+proposal answers it reads. An image kind it does not know is no such cause:
+in these answers an image appears only as an address string. Nor is an
+operation it does not know, on a target kind it knows, nor an operation it
+knows stored with another target kind it knows: that release already reads
+both by their shape. Update the CLI and the typed client, and reload open
+panel tabs, before deploying a release that writes a scope or a target kind
+this release does not know.
 
 ## Route classes
 
@@ -485,10 +543,23 @@ note. The image a pending proposal proposes under its digest is the exception:
 it is loaded only through the owner preview, and an SVG is offered as a
 download instead (see [Images](#images)). Inside a group, a `$proposal:` reference is shown as "the product from
 step 1" with that step's title. A field the page does not know is shown with
-its raw name and its value as text, and a proposal of an operation the page
-does not know is shown with the notice "This version of the app cannot apply
-this kind of change, so it can only be rejected here." and cannot be approved
-from the page. Every operation the server can store and apply has its own
+its raw name and its value as text. A proposal the page cannot apply (an
+operation it does not know, or a target kind it does not know or that is not
+the one its operation changes) has the title "Change of an unknown kind", shows
+its operation and its target kind as stored ("Technical name: …", "Technical
+item kind: …") and cannot be approved from the page. A pending single proposal
+of that kind carries the notice "This version of the app cannot apply this kind
+of change, so it can only be rejected here."; a step of an open group carries
+"…, so this group can only be rejected as a whole.", and the group's approve
+button stays disabled while **Reject group** stays available. A target kind
+the page does not know takes the place of the target's name as "Unknown kind
+of item: …". In **History** such a proposal has the same title, and its
+expanded details show the two technical lines without the notice. A
+content-addressed image address (`/api/public/assets/<kind>/<sha256>.<ext>`)
+that this version does not read as a proposal image (a kind it does not know,
+or an extension its kind does not accept) is shown as text with the note "This
+image is not available in this version of the app." and never loaded. Every
+operation the server can store and apply has its own
 title and is approved from the page, the three download file operations
 included ("New download file", "New version of a download file", "Remove a
 download file"); their file rows, download and confirmation are described under
@@ -580,7 +651,17 @@ status "Not applied: image no longer available" instead of "the shop changed",
 and its timeline entry "Not applied: the proposed image was no longer
 available" without repeating the line or showing the note code; the other
 items of its group keep the generic label; a proposal that attaches a file is
-labelled the same way for `file_unavailable` ([Download files](#download-files)); an empty
+labelled the same way for `file_unavailable` ([Download files](#download-files)). A
+`stale` proposal the page cannot apply reads its events as well: when its
+`stale` event carries the note this release records for that proposal, its
+status reads "Not applied: not supported by this version", its explanation
+"This version of the app cannot apply this kind of change, so nothing was
+applied." and its timeline entry "Not applied: this version of the app cannot
+apply it"; until its events are read, when they cannot be, or when the note is
+another one, and for every other `stale` item of a group that holds such a
+proposal on the same page, the status and the timeline entry read "Not
+applied" and the explanation "Nothing was applied.", so none of these rows
+says that the shop changed. An empty
 page shows the empty state, and "Show details" sits on the title row. Nothing
 on the page updates live data optimistically: every change on screen comes
 from a server answer. Headings inside cards follow the page outline without
@@ -615,20 +696,27 @@ stories have no committed golden.
 
 ## Approval
 
-The owner approves one proposal at a time. The approval runs in one database
+The owner approves one proposal at a time. A proposal this release cannot
+apply is one of an operation it does not know, or one stored with a target kind
+other than the one its operation changes. The approval checks that first,
+before the file checks and the image publication records that run before the
+transaction: such a proposal has none of them (see [Images](#images) and
+[Download files](#download-files)). The approval then runs in one database
 transaction:
 
 1. lock the proposal row while it is `pending` and unexpired, then read the
    clock again: a proposal that expired while the approval waited for the lock
    is not applied; its expiry is recorded and the answer is `409` with status
-   `expired`. Each image the proposal attaches is then taken and verified (see
+   `expired`. Unless this release cannot apply the proposal, checked again
+   here, each image the proposal attaches is then taken and verified (see
    [Images](#images)), and so is each staged file it attaches (see
    [Download files](#download-files)): one that is no longer available makes
    the proposal `stale` without running anything;
-2. validate the stored command again, strictly: an operation this release does
-   not know, or an input with a key the current validator does not know at any
+2. validate the stored command again, strictly: a proposal this release cannot
+   apply, or an input with a key the current validator does not know at any
    depth (a field retired since the proposal, a settings field outside the
-   key's allow-list), makes the proposal `stale` without running anything;
+   key's allow-list), makes the proposal `stale` without running anything and
+   before any course or target lock;
 3. lock the target row (for a draft deletion: the product, its prices,
    downloads and stock, exclusively; for a product access change: first the
    courses its new list names, then the product, see
@@ -672,6 +760,9 @@ The decision time recorded on the proposal and its event is the time read
 after the target lock, not the time the request arrived. An approval that ends
 `stale` because an attached image or file is no longer available is decided
 before any target lock: its decision time is the time read when that was found.
+One that ends `stale` at step 2 is decided at the time read after the proposal
+lock, and a group that holds an item this release cannot apply at the time read
+after the group lock.
 
 The status change and its event (`applied`, `stale` or `apply_failed`) commit
 in the same transaction as the live change, so the owner sees exactly one of
@@ -686,7 +777,7 @@ approve after a reject or a withdrawal, finds no pending row and answers
 | Outcome | Live state | What the proposer should do |
 |---|---|---|
 | `applied` | changed exactly as the effect showed | nothing; `appliedResourceId` on the receipt names the created or changed resource, to use in a follow-up proposal |
-| `stale` | unchanged | read the current state and propose the change again, uploading again an attached image or file that is no longer available; the old proposal stays settled |
+| `stale` | unchanged | read the current state and propose the change again, uploading again an attached image or file that is no longer available; when the note says this release cannot apply the proposal, proposing it again unchanged ends the same way, so propose a change this release applies; the old proposal stays settled |
 | `failed` | unchanged | read `failureCode` on the receipt, fix the cause (for example a stock level that would go below zero), then propose again |
 
 **Stale** means the live state moved after the proposal was made: another
@@ -696,7 +787,10 @@ effect than the one the owner approved. It also means an image or a staged file
 the proposal attaches is no longer available (see [Images](#images) and
 [Download files](#download-files)), even when the live state is unchanged; the
 key then has to upload the image or stage the file again before it proposes
-again. Approval never applies a change the
+again. It also means this release cannot apply the proposal (an operation it
+does not know, or a stored target kind other than the one the operation
+changes), which no change of the live state causes and no retry of the same
+proposal cures; its `stale` note says so. Approval never applies a change the
 owner did not see; the proposer has to propose again from the current state.
 
 **Stock delta rule.** A stock adjustment is approved as a delta. Its approval
@@ -707,10 +801,29 @@ and fails when the delta would take the balance below zero.
 
 **Unknown operation.** A proposal row whose operation this release does not
 know (written by a later release, read after rolling back) is still listed and
-shown to the owner and to its key, with its operation name, input and effect.
-It cannot be approved: approval marks it `stale` with the note "This release
-does not know the operation …" on its `stale` event, and changes nothing. The
-owner may also reject it, and its key may withdraw it.
+shown to the owner with its operation name, input and effect, and to its key
+with its operation name, target and input, as every receipt. It cannot be
+approved: approval marks it `stale` with the note "This release does not know
+the operation …" on its `stale` event, and changes nothing. The owner may also
+reject it, and its key may withdraw it, under the ordinary conditions: while it
+is pending and unexpired, and an item of a group only with its whole group.
+
+A row whose target kind this release does not know, or whose known operation
+is stored with a target kind other than the one that operation changes, is
+treated the same way: it is listed and counted like any other, shown with its
+operation and target kind as stored, and may be rejected and withdrawn under
+the same conditions. Its approval marks it `stale` with the note "This release
+does not know the operation …" when the operation is one this release does not
+know, whatever its target kind, and otherwise with the note "This release
+applies the operation … only to a … target, not to a "…" target, so the
+proposal cannot be applied; nothing was changed", which quotes a stored kind
+longer than 64 Unicode code points as its first 64 followed by `...`, so the
+note always fits its 500 characters; the proposal keeps the whole kind. Such an approval, like the
+approval of an unknown operation, takes no image and no staged file and locks
+no course and no target. A group that holds such an item takes no new item
+([Group dry run](#group-dry-run)), and its approval, unless the group has
+expired, ends before any item runs: that item is `stale` with its note, every
+other item `stale` with the note naming it, and nothing is applied.
 
 Only the owner decides (`proposal:decide` is owner-only): the approval runs
 the command with the approving owner's session, never with the proposing
@@ -725,7 +838,7 @@ key's scopes, and no key can approve anything.
 | `withdrawn` | the key withdrew it, or its key was revoked (note `key_revoked`) or purged (note `key_purged`) |
 | `expired` | derived: still `pending` 30 days after creation; it can no longer be decided |
 | `applied` | the owner approved it and the change was applied as shown |
-| `stale` | the owner approved it, the live state had changed or an attached image or file was no longer available, nothing was applied |
+| `stale` | the owner approved it, the live state had changed, an attached image or file was no longer available, or this release cannot apply it; nothing was applied |
 | `failed` | the owner approved it, the live use-case refused it, nothing was applied |
 
 Every transition appends an event (`proposed`, `applied`, `stale`,
@@ -912,10 +1025,21 @@ it and creates the sales link in one transaction, and each item's
 
 ### Group dry run
 
+A group that holds an item this release cannot apply (see
+[Approval](#approval)) takes no new item. The submit still validates the
+request, the key's capability, the prepared input and that the group belongs
+to the key and is open; then it answers the `409` with
+`changeProposalGroupItem` below, before the checks of an incoming file, before
+any course or target lock and before any item runs.
 Adding an item runs one transaction that always rolls back. It first reads the
-group again: when the group was decided, withdrawn or expired, or another item
-joined, while the submit waited for its locks, the answer is `409` with
-`changeProposalGroupStatus` and nothing runs. Then the earlier items
+group again: when the group was decided, withdrawn or expired while the submit
+waited for its locks, the answer is `409` with `changeProposalGroupStatus` and
+nothing runs; when the group it reads holds an item this release cannot apply,
+also one that joined meanwhile, the answer is the `409` with
+`changeProposalGroupItem`; and when another item joined, the answer is `409`
+with `changeProposalGroupStatus`. Each of these answers comes before any
+course lock and before any item runs.
+Then the earlier items
 of the group are applied in order, exactly as an approval would apply them
 (strict re-validation, references resolved to the ids created in this same
 transaction, the stale pre-check, the effect comparison), then the new item
@@ -926,10 +1050,12 @@ produced. A refusal of the new item is returned to the key unchanged and
 nothing is stored.
 
 A `409` at submit with `changeProposalGroupItem` in `error.details` means an
-**earlier** item no longer applies to the live state: someone changed a field
-it changes since it was proposed, so the group can no longer be applied as
-recorded and nothing is stored. The key withdraws the group and proposes it
-again from the current state. An earlier item whose replay meets an error that
+**earlier** item cannot be applied as recorded, so neither can the group, and
+nothing is stored: either it no longer applies to the live state (someone
+changed a field it changes since it was proposed), or this release cannot
+apply it, and the message then says so. The key withdraws the group and
+proposes it again from the current state, with operations this release
+applies. An earlier item whose replay meets an error that
 is not a refusal of that item answers that error instead, and the key may
 retry. A `409` with `changeProposalGroupStatus` means
 the group is no longer open (decided, withdrawn or expired), and one with
@@ -977,16 +1103,38 @@ of the SHA-256 of the ordered item ids joined by new lines
 `proposals group show <id>` prints the items, `items digest: <digest>` and the
 exact command `together proposals group approve <id> --items-digest <digest>`
 (with `--json`, the fields `itemsDigest` and `approveCommand` beside `group`).
-`proposals group approve <id> --items-digest <digest>` requires the digest,
-reads the group, and when the current items give another digest prints them
-with their new digest and exits `6`, the conflict exit code, without sending
-anything; when it matches, it sends exactly those item ids, so the server's
-check above protects the owner as well.
-Otherwise one transaction locks the group row and its items, then applies
-each item in order as the approving owner, with every step of a single
-approval: strict re-validation, references resolved from the ids created
-earlier in the transaction, target lock, stale pre-check, the live use-case,
-the effect comparison.
+For a group that holds an item this release cannot apply it prints, instead of
+that command, that this version cannot approve the group because of that item,
+and, while the group is open, the command `together proposals group reject <id>`
+(with `--json`, `notApplicableItem` and, for an open group, `rejectCommand` in
+place of `approveCommand`); for a group no longer open it prints the group's
+status and no command.
+`proposals group approve <id> --items-digest <digest>` requires the digest and
+reads the group. For a group that holds such an item it sends nothing and
+exits `6`, the conflict exit code: in text output it prints the group as
+`proposals group show` does, and with `--json` it answers a `conflict` error
+whose details name the item (`changeProposalGroupItem`) and, for an open group,
+the reject command (`rejectCommand`), or otherwise the group's status
+(`changeProposalGroupStatus`). When the current
+items give another digest it prints them with their new digest and exits `6`
+without sending anything; when it matches, it sends exactly those item ids, so
+the server's check above protects the owner as well.
+Otherwise one transaction locks the group row and its items and reads the
+clock. An item no longer pending, or a list that differs, answers `409` as
+above. A group that expired while the approval waited for that lock has its
+expiry recorded on every item, at the time read after the lock, and answers
+`409` with status `expired`, before any course lock and before any item runs.
+A group that holds an item this
+release cannot apply then ends `stale` without locking a course or running an
+item ([Approval](#approval)). Otherwise the approval locks the courses its
+items need ([Product access](#product-access)) and reads the clock again: a
+group that expired while the approval waited for those locks has its expiry
+recorded the same way, at that time, before any image or file is prepared and
+before any item runs. Otherwise it applies each item in order
+as the approving owner, with every step of a single approval: strict
+re-validation, references resolved from the ids created earlier in the
+transaction, target lock, stale pre-check, the live use-case, the effect
+comparison.
 
 | Outcome | Group status | Items | Live state |
 |---|---|---|---|
@@ -1242,8 +1390,11 @@ uploads into the quarantine and proposes the `product.update`;
 `shop settings set` command that proposes it, or proposes it itself with
 `--attach`. Both accept `--group <id>` ([CLI](cli.md)).
 
-**Publication on approval.** Approval, single or of a group, publishes only the
-images the stored effect sets, the effect the owner reviewed: an image field
+**Publication on approval.** The approval of a proposal this release cannot
+apply, or of a group that holds an item it cannot apply, reads, records,
+checks and publishes no image, before or inside the transaction
+([Approval](#approval)). Otherwise approval, single or of a group, publishes
+only the images the stored effect sets, the effect the owner reviewed: an image field
 left unchanged is not in the effect, so an address the input repeats unchanged
 is never read, recorded or written, even when the key holds a quarantined copy
 of it. It takes each such image's unreleased row with a share lock inside the approval
@@ -1392,8 +1543,9 @@ the image again. Once the withdrawal of an attempt without such a
 write succeeds, the attempt has left neither a record nor a public copy behind.
 A record it cannot remove (the lock wait runs out, the storage
 configuration cannot be read, the delete fails, or the process died first)
-stays, and the minute sweep retries it: it removes every record whose start,
-or whose last delete without a definite answer, is more than 15 minutes ago,
+stays, and the minute sweep retries it: it removes every record of an image
+kind this release knows whose start, or whose last delete without a definite
+answer, is more than 15 minutes ago,
 under the same lock, where it checks again that the record is still due: a
 record another sweep marked after this one listed it is left as it is, with no
 storage request and no change to the record. It always deletes its object with the same
@@ -1409,7 +1561,8 @@ current bucket, the record is removed and the copy in the earlier bucket
 stays until someone deletes it there.
 
 **Cleanup.** After a decision commits, the quarantined images of the decided
-proposals are released: under the workspace's proposal lock, their rows are
+proposals, of the image kinds this release knows, are released: under the
+workspace's proposal lock, their rows are
 marked released when no pending, unexpired proposal of the same key still
 attaches them. Then, for each image, a short transaction under the key's lock
 that completion takes marks the row with the time of the coming delete in
@@ -1443,7 +1596,7 @@ leaves the storage less than 10 minutes after its delete.
 The workspace's approval lock is never held across these storage requests. This
 follows an applied, stale or failed
 approval, a reject, a withdrawal, a recorded expiry, the revocation of a key
-(every image of that key) and a purge. An image held by an approval in progress
+(every image of that key of a kind this release knows) and a purge. An image held by an approval in progress
 is released only after that approval ends. The sweep
 (`sweepQuarantinedImages`) finishes every released image, releases every row
 left pending for 10 minutes by a completion that did not finish (also when a
@@ -1454,7 +1607,16 @@ attaches, and every image of a revoked or deleted key, 50 workspaces and 200
 images per workspace at a time. Images a pending proposal attaches are left
 out in the database query itself, so they never fill a batch and an image
 behind them is never starved; the query reads the image fields of each
-operation from the stored input exactly as the application does. The same
+operation from the stored input exactly as the application does. Every "every"
+of this section covers only the image kinds this release knows: rows and
+publication records of another kind are left out the same way in every
+selection that releases, removes or withdraws (the sweep and its choice of
+workspaces, a release after a decision, on revocation and on purge, the
+publication sweep, the settlement of an approval's publication records),
+before any limit and any update, so they stay exactly as they are and never
+fill a batch. A quarantined image row of such a kind still counts toward its
+key's image count and byte limits; a publication record counts toward no
+limit. The same
 sweep removes expired upload candidates (see Upload) and unfinished publication
 records (see above). Workspaces, images, upload candidates and publication
 records are each taken longest waiting first, by the time of their last failed
@@ -1730,7 +1892,10 @@ so an existing `--out` is never truncated or removed. `proposals show <id>` and
 `proposals group show <id>` list the files a proposal or each item attaches and
 the command that downloads each one while it is pending ([CLI](cli.md)).
 
-**Approval.** Before the approval transaction opens, the approval reads each
+**Approval.** The approval of a proposal this release cannot apply, or of a
+group that holds an item it cannot apply, reads and checks no staged file,
+before or inside the transaction ([Approval](#approval)). Otherwise, before
+the approval transaction opens, the approval reads each
 staged file the proposal (or every item of the group) attaches and, when the
 proposal still holds it, asks the storage whether its object exists and has the
 recorded size. These file checks run at most 4 at a time
@@ -2293,7 +2458,10 @@ creates the product. In a [group](#groups), the dry run and the approval
 first lock, in one statement and in id order, the courses that the
 `product.set-access` items name and the `product.create` items grant, before
 any item locks a product row; each of those items requests its courses again
-when it runs, which takes nothing new. The owner's editor and the content import also lock the courses
+when it runs, which takes nothing new. The dry run and the approval of a group
+that holds an item this release cannot apply lock no course, and neither does
+the approval of a group found expired under its lock
+([Approval as one unit](#approval-as-one-unit)). The owner's editor and the content import also lock the courses
 before they write the product. When Postgres aborts the editor's write as a
 deadlock victim, or a lock or statement wait runs out, the editor answers
 `503 unavailable` ("The product is busy; nothing was changed, retry the

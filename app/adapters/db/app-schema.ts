@@ -50,7 +50,6 @@ import type {
   StorageCorsProbeResult,
   TenantDomainEventKind,
   TenantApiKeyScope,
-  ShopManagementScope,
 } from '#core/domain/index.js';
 
 export const tenants = pgTable(
@@ -1107,7 +1106,7 @@ export const shopManagementKeys = pgTable(
       .references(() => tenants.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     keyHash: text('key_hash').notNull(),
-    scopes: jsonb('scopes').$type<ShopManagementScope[]>().notNull(),
+    scopes: jsonb('scopes').$type<string[]>().notNull(),
     mode: text('mode', { enum: ['direct', 'propose'] }).notNull().default('direct'),
     issuedByUserId: text('issued_by_user_id').notNull(),
     createdAt: text('created_at').notNull(),

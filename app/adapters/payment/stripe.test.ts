@@ -854,6 +854,32 @@ describe('verifyWebhookEvent', () => {
       expect(api.requests[0]?.headers.get('authorization')).toBe('Bearer rk_test_unused');
     });
 
+    it('returns the workspace credential refusal without contacting Stripe', async () => {
+      const workspaceError = validation('Workspace Stripe credentials are unavailable');
+      const resolveWorkspace = vi.fn(async () => err(workspaceError));
+      const resolveEffective = vi.fn(async () => ok('rk_live_unused'));
+      const transport = vi.fn(async () => stripeJson({ id: 'in_renewal', payments: { data: [] } }));
+      const clientFactory = vi.fn((key: string) => new Stripe(key, {
+        httpClient: Stripe.createFetchHttpClient(transport), maxNetworkRetries: 0,
+      }));
+      const payment = createStripePaymentProvider({
+        resolver: { resolve: resolveEffective },
+        workspaceResolver: { scope: 'workspace', resolve: resolveWorkspace },
+        clientFactory,
+      });
+      const payloadRaw = invoiceWebhook(type);
+      const result = await payment.verifyWebhookEvent({
+        tenantId: 'tenant-a', mode: 'live', payloadRaw, webhookSecret,
+        signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
+      });
+
+      expect(result).toStrictEqual(err(workspaceError));
+      expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith('tenant-a', 'stripe.restrictedKey');
+      expect(resolveEffective).not.toHaveBeenCalled();
+      expect(clientFactory).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    });
+
     it('does not fetch payments already included in the verified event', async () => {
       const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
       expect(await api.verify(invoiceWebhook(type, { data: [{

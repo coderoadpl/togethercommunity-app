@@ -491,6 +491,13 @@ describe('service container entry point', () => {
   type JobCommand = { command: 'job-images-plan' | 'job-images-load'; manifest: string | null; missingDocker?: boolean; fixture?: JobCacheFixture };
   type ClockAdvance = { afterCalls: number; elapsedMs: number };
 
+  const skipBackoff = `data:text/javascript,${encodeURIComponent(`
+    import { syncBuiltinESMExports } from 'node:module';
+    import timers from 'node:timers/promises';
+    timers.setTimeout = async () => {};
+    syncBuiltinESMExports();
+  `)}`;
+
   const fakeClock = ({ afterCalls, elapsedMs }: ClockAdvance): string => `data:text/javascript,${encodeURIComponent(String.raw`
     import { readFileSync } from 'node:fs';
     Object.defineProperty(performance, 'now', { value: () => {
@@ -504,7 +511,7 @@ describe('service container entry point', () => {
     cache?: 'empty' | 'restored' | 'directory' | 'symbolic link' | 'blocked parent',
     imageIds?: string | null,
     dockerCacheTimeoutMs?: number,
-    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean; job?: JobCommand; clock?: ClockAdvance } = {},
+    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean; job?: JobCommand; clock?: ClockAdvance; skipBackoff?: boolean } = {},
   ) => {
     const { job } = options;
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
@@ -568,8 +575,9 @@ describe('service container entry point', () => {
         `data:text/javascript,Object.defineProperty(process,'arch',{value:${JSON.stringify(options.arch)}})`,
       ];
       const clock = options.clock === undefined ? [] : ['--import', fakeClock(options.clock)];
+      const backoff = options.skipBackoff === true ? ['--import', skipBackoff] : [];
       const command = job === undefined ? [] : [job.command];
-      const result = spawnSync(process.execPath, [...architecture, ...clock, ...args, ...command], {
+      const result = spawnSync(process.execPath, [...architecture, ...clock, ...backoff, ...args, ...command], {
         encoding: 'utf8',
         timeout: dockerCacheTimeoutMs === undefined ? 20_000 : 5_000,
         env: {
@@ -612,6 +620,78 @@ describe('service container entry point', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('::error title=service-container::service-container: SERVICE_CONTAINER_NAME is not set\n');
     expect(calls).toEqual([]);
+  });
+
+  it('refuses a start without a port before calling Docker', () => {
+    const { result, calls } = runEntry({ SERVICE_CONTAINER_MODE: 'start', SERVICE_CONTAINER_PORT: '' });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('::error title=service-container::service-container: SERVICE_CONTAINER_PORT is not set\n');
+    expect(calls).toEqual([]);
+  });
+
+  describe('service cache warm-up', () => {
+    const warm = {
+      SERVICE_CONTAINER_MODE: 'warm',
+      SERVICE_CONTAINER_PORT: undefined,
+      SERVICE_CONTAINER_ENV: undefined,
+      SERVICE_CONTAINER_HEALTH_CMD: undefined,
+      SERVICE_CONTAINER_HEALTH_INTERVAL: undefined,
+      SERVICE_CONTAINER_HEALTH_TIMEOUT: undefined,
+      SERVICE_CONTAINER_HEALTH_RETRIES: undefined,
+    };
+    const warnings = (stdout: string) => stdout.split('\n').filter((line) => line.startsWith('::warning'));
+    const fallback = 'The jobs will pull the image themselves.';
+    const pullAndVerify = [`pull ${spec.image}`, inspectImage(spec.image)];
+
+    it('logs an exact hit without calling Docker or reading an archive', () => {
+      const { result, calls, output } = runEntry({ ...warm, SERVICE_CONTAINER_CACHE_HIT: 'true' }, 'empty');
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('service-container: postgres cache entry present\n');
+      expect(calls).toEqual([]);
+      expect(output).toBe('');
+    });
+
+    it('pulls, verifies, and checks the saved archive on a miss without starting a container', () => {
+      const { result, calls, output, imageFile, image, cacheEntries } = runEntry(warm, 'restored');
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...pullAndVerify, `save --output ${imageFile} ${imageId}`, ...archiveCheck(imageFile)]);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('saved=true\n');
+      expect(image).toBe('fresh image');
+      expect(cacheEntries).toEqual(['image.tar']);
+    });
+
+    it('warns once and exits successfully when all bounded retries fail', () => {
+      const { result, calls, output } = runEntry({ ...warm, STUB_PULL_ERROR: 'toomanyrequests: Rate exceeded' },
+        'empty', undefined, undefined, { skipBackoff: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual(Array.from({ length: MAX_PULL_ATTEMPTS }, () => `pull ${spec.image}`));
+      expect(warnings(result.stdout)).toEqual([
+        expect.stringMatching(new RegExp(`^${warning}.*after ${String(MAX_PULL_ATTEMPTS)} attempt`)),
+      ]);
+      expect(result.stdout).toContain(fallback);
+      expect(output).toBe('');
+    });
+
+    it.each([
+      ['rejects the pulled id', { STUB_PULLED_ID: unlistedId }, 'id not accepted', []],
+      ['cannot save', { STUB_SAVE_ERROR: 'write failed' }, 'write failed', ['save']],
+      ['rejects the saved archive', { STUB_SAVED_ARCHIVE_MANIFEST: '[]' }, 'saved archive failed its check', ['save', 'tar', 'tar']],
+    ] as const)('warns once and does not mark the cache saved when it %s', (_case, extra, reason, laterCalls) => {
+      const { result, calls, output } = runEntry({ ...warm, ...extra }, 'empty');
+
+      expect(result.status).toBe(0);
+      expect(calls.slice(0, 2)).toEqual(pullAndVerify);
+      expect(calls.slice(2).map((line) => line.split(' ')[0])).toEqual(laterCalls);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${warning}`)]);
+      expect(warnings(result.stdout)[0]).toContain(reason);
+      expect(warnings(result.stdout)[0]).toContain(fallback);
+      expect(output).toBe('');
+    });
   });
 
   it('pulls, starts and reports a healthy container without saving when no cache directory is set', () => {
@@ -1564,6 +1644,28 @@ describe('service container entry point', () => {
       expect(count.calls).toEqual([]);
     });
 
+    it('plans the same image list and key with the check override as with GITHUB_JOB=check', () => {
+      const value = JSON.stringify({ plan: [unlistedReference], check: [spec.image] });
+      const override = plan(value, { GITHUB_JOB: 'plan', SERVICE_CONTAINER_JOB_IMAGES_JOB: 'check' });
+      const fallback = plan(value, { GITHUB_JOB: 'check', SERVICE_CONTAINER_JOB_IMAGES_JOB: '' });
+
+      expect(override.result.status).toBe(0);
+      expect(override.output).toBe(`count=1\nkey=${keyFor([spec.image])}\n`);
+      expect(override.output).toBe(fallback.output);
+      expect(override.calls).toEqual([]);
+    });
+
+    it('does nothing on an exact job-image warm hit, even without a manifest or archive', () => {
+      const { result, calls, output } = runEntry({
+        SERVICE_CONTAINER_MODE: 'warm', SERVICE_CONTAINER_JOB_IMAGES_HIT: 'true',
+      }, 'empty', undefined, undefined, { job: { command: 'job-images-load', manifest: null } });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('');
+      expect(calls).toEqual([]);
+      expect(output).toBe('');
+    });
+
     it('plans a zero count without warning for a job without a list', () => {
       const { result, calls, output } = plan(manifest([spec.image]), { GITHUB_JOB: 'smoke' });
 
@@ -1833,6 +1935,32 @@ describe('service container entry point', () => {
       expect(cacheEntries.sort()).toEqual(['0', '1']);
       expect(image).toBe('fresh image');
       expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('saved=true\n');
+    });
+
+    it('warms every image of the overridden job on a miss, including images already in Docker', () => {
+      const { result, calls, output, imageFile, cacheEntries } = load({
+        GITHUB_JOB: 'plan',
+        SERVICE_CONTAINER_MODE: 'warm',
+        SERVICE_CONTAINER_JOB_IMAGES_JOB: 'check',
+        STUB_PRESENT_ID: amd64ImageId,
+        STUB_PULLED_ID: amd64ImageId,
+        STUB_SECOND_REFERENCE: unlistedReference,
+        STUB_SECOND_PULLED_ID: unlistedId,
+      }, {
+        arch: 'x64', images: [spec.image, unlistedReference], imageIds: JSON.stringify({
+          [spec.image]: { amd64: [amd64ImageId] }, [unlistedReference]: { amd64: [unlistedId] },
+        }),
+      });
+      const secondArchive = join(dirname(dirname(imageFile)), '1', 'image.tar');
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([
+        `pull ${spec.image}`, inspectImage(spec.image), `save --output ${imageFile} ${amd64ImageId}`, ...archiveCheck(imageFile),
+        `pull ${unlistedReference}`, inspectImage(unlistedReference), `save --output ${secondArchive} ${unlistedId}`, ...archiveCheck(secondArchive),
+      ]);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(cacheEntries.sort()).toEqual(['0', '1']);
       expect(output).toBe('saved=true\n');
     });
 

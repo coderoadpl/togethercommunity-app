@@ -57,6 +57,7 @@ const DOCKER_CACHE_TIMEOUT_MS = 60_000;
 const DOCKER_IMAGE_METADATA_TIMEOUT_MS = 30_000;
 const ARCHIVE_READ_TIMEOUT_MS = 30_000;
 const CACHE_BUDGET_MS = 110_000;
+const WARM_SERVICE_BUDGET_MS = 180_000;
 const LOAD_RESERVATION_MS = DOCKER_CACHE_TIMEOUT_MS + DOCKER_IMAGE_METADATA_TIMEOUT_MS + 5_000;
 const SAVE_RESERVATION_MS = DOCKER_CACHE_TIMEOUT_MS + ARCHIVE_READ_TIMEOUT_MS;
 const MIN_JOB_PULL_TIME_MS = 15_000;
@@ -596,6 +597,52 @@ const verifyPulledImage = async (
   return undefined;
 };
 
+const acceptedServiceImageIds = (image: string, digest: string, arch: NodeJS.Architecture): ReadonlySet<string> | undefined => {
+  const platformIds = readPinnedPlatformImageIds(image, arch);
+  return platformIds === undefined ? undefined : new Set([...platformIds, `sha256:${digest.toLowerCase()}`]);
+};
+
+const warmServiceCache = async (env: Env, deps: ServiceDeps): Promise<number> => {
+  let warned = false;
+  const warn: typeof cacheWarning = (logger, message) => {
+    if (warned) return;
+    warned = true;
+    cacheWarning(logger, `${message} The jobs will pull the image themselves.`);
+  };
+  try {
+    const name = matching(required(env, 'SERVICE_CONTAINER_NAME'), 'SERVICE_CONTAINER_NAME', /^[a-z0-9][a-z0-9_.-]*$/);
+    if (env['SERVICE_CONTAINER_CACHE_HIT'] === 'true') {
+      deps.log(`service-container: ${name} cache entry present`);
+      return 0;
+    }
+    const image = required(env, 'SERVICE_CONTAINER_IMAGE');
+    const digest = pinnedReference.exec(image)?.[1];
+    if (digest === undefined) throw new Error('SERVICE_CONTAINER_IMAGE must include an @sha256: digest with 64 hexadecimal characters');
+    const directory = required(env, 'SERVICE_CONTAINER_CACHE_DIR');
+    const cache = { file: join(directory, 'image.tar'), hit: false, outputFile: required(env, 'GITHUB_OUTPUT') };
+    const acceptedIds = acceptedServiceImageIds(image, digest, process.arch);
+    const remaining = timeRemaining(deps, deps.now() + WARM_SERVICE_BUDGET_MS);
+    const pulled = await pullImage(image, deps, MAX_PULL_ATTEMPTS, remaining);
+    if (!pulled.ok) {
+      warn(deps, `${pulled.problem}: ${pulled.lastMessage}.`);
+      return 0;
+    }
+    const budgetProblem = `Time budget is used up for ${name}; the cache entry was not saved.`;
+    const verifyTimeout = Math.min(remaining(), DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+    if (verifyTimeout === 0) {
+      warn(deps, budgetProblem);
+      return 0;
+    }
+    const id = await verifyPulledImage(image, acceptedIds, deps, `service-container: ${name}`, warn, verifyTimeout);
+    if (id !== undefined && (remaining() < SAVE_RESERVATION_MS || !await saveCachedImage(name, cache, id, deps, warn, remaining))) {
+      warn(deps, budgetProblem);
+    }
+  } catch (cause) {
+    warn(deps, `Warm-up skipped: ${errorMessage(cause)}.`);
+  }
+  return 0;
+};
+
 export const startServiceContainer = async (
   spec: ServiceSpec,
   deps: ServiceDeps,
@@ -614,8 +661,7 @@ export const startServiceContainer = async (
   }
   let acceptedIds: ReadonlySet<string> | undefined | null;
   try {
-    const platformIds = readPinnedPlatformImageIds(spec.image, arch);
-    acceptedIds = platformIds === undefined ? undefined : new Set([...platformIds, `sha256:${digest.toLowerCase()}`]);
+    acceptedIds = acceptedServiceImageIds(spec.image, digest, arch);
   } catch (cause) {
     cacheWarning(deps, `Cannot use ${imageIdsPath}: ${errorMessage(cause)}. Pulling without the cache.`);
     acceptedIds = null;
@@ -719,10 +765,11 @@ const readJobImages = (env: Env, deps: ServiceDeps): string[] => {
   try {
     const manifest: unknown = JSON.parse(readFileSync(new URL('../ci/job-images.json', import.meta.url), 'utf8'));
     if (!isRecord(manifest)) throw new Error('expected an object');
+    const jobId = env['SERVICE_CONTAINER_JOB_IMAGES_JOB'] || env['GITHUB_JOB'];
     let images: string[] = [];
     for (const [job, list] of Object.entries(manifest)) {
       if (!isPinnedJobImageList(list)) throw new Error(`expected a list of pinned image references for ${job}`);
-      if (job === env['GITHUB_JOB']) images = list;
+      if (job === jobId) images = list;
     }
     return images;
   } catch (cause) {
@@ -779,13 +826,14 @@ const prepareJobImage = async (
   cache: ImageCache & { writable: boolean },
   deps: ServiceDeps,
   remaining: TimeRemaining,
+  warm: boolean,
 ): Promise<boolean> => {
   const acceptedIds = acceptedJobImageIds(image, deps);
   if (acceptedIds === undefined) return false;
 
   const label = `job-image: ${image}`;
-  const present = await findAcceptedImage(acceptedIds, deps, remaining);
-  if (present !== CACHE_BUDGET_USED_UP && present.id !== undefined) {
+  const present = warm ? undefined : await findAcceptedImage(acceptedIds, deps, remaining);
+  if (present !== undefined && present !== CACHE_BUDGET_USED_UP && present.id !== undefined) {
     deps.log(`${label} already present`);
     return false;
   }
@@ -819,16 +867,18 @@ const prepareJobImage = async (
 };
 
 const loadJobImages = async (env: Env, deps: ServiceDeps, remaining: TimeRemaining): Promise<void> => {
+  const hit = env['SERVICE_CONTAINER_JOB_IMAGES_HIT'] === 'true';
+  const warm = env['SERVICE_CONTAINER_MODE'] === 'warm';
+  if (warm && hit) return;
   const images = readJobImages(env, deps);
   if (images.length === 0) return;
   const directory = required(env, 'SERVICE_CONTAINER_JOB_IMAGES_DIR');
-  const hit = env['SERVICE_CONTAINER_JOB_IMAGES_HIT'] === 'true';
   const writable = !hit && resetJobImagesDirectory(directory, deps);
   let saved = 0;
   for (const [index, image] of images.entries()) {
     const cache = { file: join(directory, String(index), 'image.tar'), hit, writable, outputFile: undefined };
     try {
-      if (await prepareJobImage(image, cache, deps, remaining)) saved += 1;
+      if (await prepareJobImage(image, cache, deps, remaining, warm)) saved += 1;
     } catch (cause) {
       jobImageWarning(deps, `Could not prepare ${image}: ${errorMessage(cause)}. The job will pull it itself.`);
     }
@@ -846,6 +896,7 @@ const runJobImages = async (command: 'job-images-plan' | 'job-images-load', env:
 };
 
 export const main = async (env: Env, options: Pick<ServiceDeps, 'dockerCacheTimeoutMs'> = {}): Promise<number> => {
+  if (env['SERVICE_CONTAINER_MODE'] === 'warm') return warmServiceCache(env, { ...commandDeps, ...options });
   const spec = parseServiceSpec(env);
   const directory = env['SERVICE_CONTAINER_CACHE_DIR'];
   const cache = directory === undefined || directory === '' ? undefined : {

@@ -1,24 +1,37 @@
 name: Service container
 description: >-
   Restore or pull a pinned service image, start it detached with a published port and wait until it reports healthy.
-  Also keeps the job's listed images in the Docker daemon. Requires Node 24 on PATH.
+  Also keeps the job's listed images in the Docker daemon, or warms image caches without starting a container.
+  Requires Node 24 on PATH.
 inputs:
+  mode:
+    description: Use start to start a service, or warm to look up and fill missing cache entries.
+    required: false
+    default: start
+  job-images-job:
+    description: Job ID for the image list and cache key. Defaults to the calling job.
+    required: false
+    default: ''
   name:
-    description: Container name, also the suffix of the calling step name.
-    required: true
+    description: Container name, also the suffix of the calling step name. Omit only to warm job images alone.
+    required: false
+    default: ''
   image:
-    description: Image reference, pinned by digest.
-    required: true
+    description: Image reference, pinned by digest. Omit only to warm job images alone.
+    required: false
+    default: ''
   port:
-    description: Published port as host:container.
-    required: true
+    description: Published port as host:container, required in start mode.
+    required: false
+    default: ''
   container-env:
     description: Container environment, one KEY=VALUE pair per line.
     required: false
     default: ''
   health-cmd:
-    description: Health check command run inside the container.
-    required: true
+    description: Health check command run inside the container, required in start mode.
+    required: false
+    default: ''
   health-interval:
     description: Time between health checks.
     required: false
@@ -43,12 +56,15 @@ runs:
         [[ $driver =~ ^[A-Za-z0-9_.-]+$ ]] || driver=''
         printf 'driver=%s\n' "$driver" >> "$GITHUB_OUTPUT"
     - id: restore
+      if: ${{ inputs.mode != 'warm' || inputs.name != '' || inputs.image != '' || inputs.job-images-job == '' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
         key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}
+        lookup-only: ${{ inputs.mode == 'warm' }}
     - id: start
+      if: ${{ inputs.mode != 'warm' || inputs.name != '' || inputs.image != '' || inputs.job-images-job == '' }}
       shell: bash
       env:
         SERVICE_CONTAINER_CACHE_DIR: ${{ runner.temp }}/service-container/${{ inputs.name }}
@@ -56,6 +72,7 @@ runs:
         SERVICE_CONTAINER_NAME: ${{ inputs.name }}
         SERVICE_CONTAINER_IMAGE: ${{ inputs.image }}
         SERVICE_CONTAINER_PORT: ${{ inputs.port }}
+        SERVICE_CONTAINER_MODE: ${{ inputs.mode }}
         SERVICE_CONTAINER_ENV: ${{ inputs.container-env }}
         SERVICE_CONTAINER_HEALTH_CMD: ${{ inputs.health-cmd }}
         SERVICE_CONTAINER_HEALTH_INTERVAL: ${{ inputs.health-interval }}
@@ -70,6 +87,8 @@ runs:
         key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}
     - id: job-images
       shell: bash
+      env:
+        SERVICE_CONTAINER_JOB_IMAGES_JOB: ${{ inputs.job-images-job }}
       run: |
         if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then
           printf '%s\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true
@@ -81,13 +100,16 @@ runs:
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container-job-images
-        key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}
+        key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.job-images-job || github.job }}-${{ steps.job-images.outputs.key }}
+        lookup-only: ${{ inputs.mode == 'warm' }}
     - id: job-images-load
       if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' }}
       shell: bash
       env:
         SERVICE_CONTAINER_JOB_IMAGES_DIR: ${{ runner.temp }}/service-container-job-images
         SERVICE_CONTAINER_JOB_IMAGES_HIT: ${{ steps.job-images-restore.outputs.cache-hit }}
+        SERVICE_CONTAINER_JOB_IMAGES_JOB: ${{ inputs.job-images-job }}
+        SERVICE_CONTAINER_MODE: ${{ inputs.mode }}
       run: |
         timeout --signal=KILL 120 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || printf '%s\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true
     - if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' && steps.job-images-restore.outputs.cache-hit != 'true' && steps.job-images-load.outputs.saved == 'true' }}
@@ -95,4 +117,4 @@ runs:
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container-job-images
-        key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}
+        key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.job-images-job || github.job }}-${{ steps.job-images.outputs.key }}

@@ -71,7 +71,7 @@ describe('service containers in ci.yml', () => {
 
   it('starts a service container only in the jobs that need a database', () => {
     const starters = Object.entries(ci.jobs)
-      .filter(([, entry]) => entry.steps.some((step) => step.uses === actionPath))
+      .filter(([, entry]) => entry.steps.some((step) => step.uses === actionPath && step.with?.['mode'] !== 'warm'))
       .map(([id]) => id);
 
     expect(starters.sort()).toEqual(SERVICE_JOBS.map((entry) => entry.job).sort());
@@ -116,6 +116,10 @@ describe('service-container composite action', () => {
   const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
   const serviceSteps = action.runs.steps.slice(0, 4);
   const [store, restore, start, save] = serviceSteps;
+  const lookupOnly = "${{ inputs.mode == 'warm' }}";
+  const serviceCondition = "${{ inputs.mode != 'warm' || inputs.name != '' || inputs.image != '' || inputs.job-images-job == '' }}";
+  const jobOverride = '${{ inputs.job-images-job }}';
+  const mode = '${{ inputs.mode }}';
 
   it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
@@ -127,7 +131,10 @@ describe('service-container composite action', () => {
     expect(serviceSteps).toHaveLength(4);
     expect(store).toMatchObject({ id: 'store', shell: 'bash' });
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
-    expect(restore).toEqual({ id: 'restore', uses: `actions/cache/restore@${restorePin ?? ''}`, 'continue-on-error': true, with: cache });
+    expect(restore).toEqual({
+      id: 'restore', if: serviceCondition, uses: `actions/cache/restore@${restorePin ?? ''}`, 'continue-on-error': true,
+      with: { ...cache, 'lookup-only': lookupOnly },
+    });
     expect(start?.run).toBeDefined();
     expect(save).toEqual({
       if: `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`,
@@ -140,7 +147,7 @@ describe('service-container composite action', () => {
 
   it('adds a best-effort job-image plan, restore, load and save after the service steps', () => {
     const path = '${{ runner.temp }}/service-container-job-images';
-    const key = 'job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}';
+    const key = "job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.job-images-job || github.job }}-${{ steps.job-images.outputs.key }}";
     const count = "steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != ''";
     const condition = `\${{ ${count} }}`;
     const pin = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
@@ -150,6 +157,7 @@ describe('service-container composite action', () => {
     expect(plan).toEqual({
       id: 'job-images',
       shell: 'bash',
+      env: { SERVICE_CONTAINER_JOB_IMAGES_JOB: jobOverride },
       run: 'if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then\n'
         + "  printf '%s\\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true\n"
         + `  printf 'count=0\\n' >> "$GITHUB_OUTPUT" || true\nfi\n`,
@@ -159,7 +167,7 @@ describe('service-container composite action', () => {
       if: condition,
       uses: `actions/cache/restore@${pin}`,
       'continue-on-error': true,
-      with: { path, key },
+      with: { path, key, 'lookup-only': lookupOnly },
     });
     expect(load).toEqual({
       id: 'job-images-load',
@@ -168,6 +176,8 @@ describe('service-container composite action', () => {
       env: {
         SERVICE_CONTAINER_JOB_IMAGES_DIR: path,
         SERVICE_CONTAINER_JOB_IMAGES_HIT: '${{ steps.job-images-restore.outputs.cache-hit }}',
+        SERVICE_CONTAINER_JOB_IMAGES_JOB: jobOverride,
+        SERVICE_CONTAINER_MODE: mode,
       },
       run: 'timeout --signal=KILL 120 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || '
         + "printf '%s\\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true\n",
@@ -262,6 +272,7 @@ describe('service-container composite action', () => {
     expect(start?.uses).toBeUndefined();
     expect(start).toEqual({
       id: 'start',
+      if: serviceCondition,
       shell: 'bash',
       run: 'node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"',
       env: {
@@ -270,6 +281,7 @@ describe('service-container composite action', () => {
         SERVICE_CONTAINER_NAME: '${{ inputs.name }}',
         SERVICE_CONTAINER_IMAGE: '${{ inputs.image }}',
         SERVICE_CONTAINER_PORT: '${{ inputs.port }}',
+        SERVICE_CONTAINER_MODE: mode,
         SERVICE_CONTAINER_ENV: '${{ inputs.container-env }}',
         SERVICE_CONTAINER_HEALTH_CMD: '${{ inputs.health-cmd }}',
         SERVICE_CONTAINER_HEALTH_INTERVAL: '${{ inputs.health-interval }}',
@@ -279,14 +291,22 @@ describe('service-container composite action', () => {
     });
     expect(start?.run).not.toContain('${{');
     expect(Object.values(start?.env ?? {}).sort()).toEqual([
-      ...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath,
+      ...Object.keys(action.inputs).filter((input) => input !== 'job-images-job').map((input) => `\${{ inputs.${input} }}`), cachePath,
       `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
     ].sort());
   });
 
-  it('requires the image, name, port and health command', () => {
-    for (const input of ['name', 'image', 'port', 'health-cmd']) {
-      expect(action.inputs[input]?.required).toBe(true);
+  it('defaults to starting the service and selecting job images for the calling job', () => {
+    expect(action.inputs['mode']).toEqual({ required: false, default: 'start' });
+    expect(action.inputs['job-images-job']).toEqual({ required: false, default: '' });
+  });
+
+  it('allows omitting service inputs for job-image-only warm-up or start settings for a service warm-up', () => {
+    for (const input of ['name', 'image', 'port', 'health-cmd', 'container-env']) {
+      expect(action.inputs[input]).toEqual({ required: false, default: '' });
+    }
+    for (const input of ['health-interval', 'health-timeout', 'health-retries']) {
+      expect(action.inputs[input]?.required).toBe(false);
     }
   });
 });

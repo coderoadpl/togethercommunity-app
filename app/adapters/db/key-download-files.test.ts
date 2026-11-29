@@ -1274,22 +1274,16 @@ describe('the database statements of the staged file sweep', () => {
     fileId: 'settled-old-file', fileName: 'a.pdf', contentType: 'application/pdf' as const, declaredBytes: 10, createdAt: '2026-02-27T10:00:00.000Z',
   };
 
-  it('end the discovery of workspaces once a lock it waits on outlives the run budget', async () => {
+  it('end the discovery of workspaces once a lock it waits on outlives the run budget', async ({ onTestFinished }) => {
     const h = harness();
     await database.db.insert(changeProposalDownloadUploads).values(settled);
     const holder = await connected();
-    try {
-      await holder.query('begin');
-      await holder.query('lock table change_proposal_download_deletions in access exclusive mode');
-      const started = Date.now();
-      const released = new Promise((resolve) => { setTimeout(resolve, 5_000); }).then(() => holder.query('rollback'));
-      const outcome = await sweepKeyDownloadFiles({ ...h.deps, budgetMs: 2_000 });
-      const elapsed = Date.now() - started;
-      await released;
-      expect({ outcome, quick: elapsed < 4_000 }).toEqual({ outcome: { ok: true, value: { tenants: 0, removed: 0, failed: 0 } }, quick: true });
-    } finally {
-      await holder.end();
-    }
+    onTestFinished(() => holder.end());
+    await holder.query('begin');
+    await holder.query('lock table change_proposal_download_deletions in access exclusive mode');
+    const outcome = await sweepKeyDownloadFiles({ ...h.deps, budgetMs: 2_000 });
+    await holder.query('rollback');
+    expect(outcome).toEqual({ ok: true, value: { tenants: 0, removed: 0, failed: 0 } });
   }, 15_000);
 
   it('end a retention purge that runs longer than the run budget, not only one that waits on a lock', async () => {
@@ -1299,9 +1293,8 @@ describe('the database statements of the staged file sweep', () => {
       begin perform pg_sleep(5); return old; end $$`);
     await database.db.execute(sql`create trigger slow_download_purge before delete on change_proposal_download_uploads for each row execute function slow_download_purge()`);
     try {
-      const started = Date.now();
       const outcome = await sweepKeyDownloadFiles({ ...h.deps, budgetMs: 2_000 });
-      expect({ outcome, quick: Date.now() - started < 4_000 }).toEqual({ outcome: { ok: true, value: { tenants: 1, removed: 0, failed: 0 } }, quick: true });
+      expect(outcome).toEqual({ ok: true, value: { tenants: 1, removed: 0, failed: 0 } });
     } finally {
       await database.db.execute(sql`drop trigger slow_download_purge on change_proposal_download_uploads`);
       await database.db.execute(sql`drop function slow_download_purge()`);

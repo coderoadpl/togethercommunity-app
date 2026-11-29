@@ -53,6 +53,7 @@ import {
 } from './schema.js';
 import { expectedStaffRefundAlertPl } from '#core/domain/transactional-email.expected.pl.js';
 
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -1168,33 +1169,30 @@ describe('staff refunds against a real database', () => {
     expect(await fulfilmentOf('order-1')).toBe('to_pack');
   });
 
-  it('makes a carrier claim wait for a staff refund holding the order and then refuses it, so ShipX is never called for an order taken off the packing list', async () => {
+  it('makes a carrier claim wait for a staff refund holding the order and then refuses it, so ShipX is never called for an order taken off the packing list', async ({ signal }) => {
     const h = harness();
     const holder = new pg.Client({ connectionString: database.url });
     const observer = new pg.Client({ connectionString: database.url });
     await holder.connect();
     await observer.connect();
-    const lockWaiters = async (count: number) => {
-      for (let poll = 0; poll < 100; poll += 1) {
-        const waiting = await observer.query<{ count: number }>("SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type IN ('Lock', 'Advisory')");
-        if ((waiting.rows[0]?.count ?? 0) >= count) return true;
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-      return false;
-    };
+    const waitForLockWaiters = (count: number) => waitForTestCondition(signal, async () => {
+      const waiting = await observer.query<{ count: number }>("SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+      return (waiting.rows[0]?.count ?? 0) >= count;
+    });
     try {
       await holder.query('CREATE FUNCTION pause_staff_refund_insert() RETURNS trigger AS $$ BEGIN PERFORM pg_advisory_xact_lock(4242); RETURN NEW; END $$ LANGUAGE plpgsql');
       await holder.query('CREATE TRIGGER pause_staff_refund_insert BEFORE INSERT ON order_staff_refunds FOR EACH ROW EXECUTE FUNCTION pause_staff_refund_insert()');
       await holder.query('SELECT pg_advisory_lock(4242)');
       const requested = h.refund('order-1', { requestKey: 'req-1', expectedAmountCents: 4099 });
-      expect(await lockWaiters(1)).toBe(true);
+      void requested.catch(() => undefined);
+      await waitForLockWaiters(1);
       const claimed = createShipxShipmentRepository(database.db).acquire('tenant-a', { ...carrierClaim, now: minutes(1) });
-      const claimWaited = await lockWaiters(2);
+      void claimed.catch(() => undefined);
+      await waitForLockWaiters(2);
       await holder.query('SELECT pg_advisory_unlock(4242)');
 
       expect(unwrap(await requested).refund).toMatchObject({ restocked: true, removedFromPackingList: true });
       expect(await claimed).toStrictEqual({ kind: 'order_changed' });
-      expect(claimWaited).toBe(true);
       expect(await database.db.select().from(orderShipments)).toStrictEqual([]);
       expect(await fulfilmentOf('order-1')).toBeNull();
     } finally {

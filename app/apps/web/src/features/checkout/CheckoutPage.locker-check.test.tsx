@@ -134,15 +134,16 @@ describe('typed parcel locker code check', () => {
 
   it('shows a neutral line while the carrier is asked', async () => {
     serve();
-    server.use(http.get('/api/public/parcel-lockers/:code', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      return HttpResponse.json({ ok: true, data: lockers.WAW01M });
-    }));
-    renderCheckout();
-    await typeCode('waw01m');
-    await userEvent.tab();
-    expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(en.shipping.lockerChecking);
-    expect(screen.queryByText(en.shipping.lockerCodeHint)).not.toBeInTheDocument();
+    const release = holdLookups([]);
+    try {
+      renderCheckout();
+      await typeCode('waw01m');
+      await userEvent.tab();
+      await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(en.shipping.lockerChecking));
+      expect(screen.queryByText(en.shipping.lockerCodeHint)).not.toBeInTheDocument();
+    } finally {
+      release();
+    }
     await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(en.shipping.lockerCheckFound));
   });
 

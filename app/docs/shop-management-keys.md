@@ -155,7 +155,7 @@ and a route's scope check compares exact known scope names, so:
 
 Such a row does not affect the other keys of the workspace, their proposals
 and groups, or the owner's proposal views. A CLI or typed client built from a
-release before this one fails to parse the key list that holds such a key and
+release without the readers of this section fails to parse the key list that holds such a key and
 the answer that revokes it; update them before deploying a release that writes
 such a scope ([Values this release does not
 know](change-proposals.md#rolling-back)). This release cannot issue such a
@@ -2104,10 +2104,9 @@ This release reads key rows, proposals and proposal images that hold a scope,
 a target kind, an operation or an image kind it does not know, and writes none
 of them; what it does with each is under
 [Unknown scopes](#unknown-scopes) and [Values this release does not
-know](change-proposals.md#rolling-back). A retreat from this release to the
-one before it keeps the same schema and the same keys, which that release uses
-as this one does; it needs no data step while no such value is stored. That
-release's server parses key scopes, proposal target kinds and proposal image
+know](change-proposals.md#rolling-back). A retreat to a release
+without these readers needs no data step for such values while none is stored.
+The server of such a release parses key scopes, proposal target kinds and proposal image
 kinds with closed lists, and its proposal row parser also refuses an operation
 it knows stored with a target kind other than the one that operation changes,
 in any status. Once a later release has stored such a value, that server fails
@@ -2115,7 +2114,7 @@ on the reads that meet the row: a key or proposal row fails every read that
 parses it; a
 quarantined image row fails the quarantine release of its workspace that
 selects it; and its publication sweep fails only on a due publication record of
-a kind it does not know. Before retreating past this release, check that no
+a kind it does not know. Before retreating to such a release, check that no
 key holds a scope, no proposal holds a target kind or a known operation with
 another target kind, and no quarantined image or publication record holds an
 image kind that release does not know. Its CLI and typed client check only the

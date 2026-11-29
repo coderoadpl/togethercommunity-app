@@ -227,7 +227,7 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
-The server of the release before this one checks the rows it reads more
+The server of a release without these readers checks the rows it reads more
 strictly than its clients do: a read fails when it parses a row that holds one
 of these values, whatever the status of that row:
 
@@ -241,10 +241,11 @@ of these values, whatever the status of that row:
 - a publication record of a kind it does not know: its publication sweep reads
   publication records and fails only on a due record of such a kind.
 
-Before retreating from this release to the one before it, check that no key,
+Before retreating to a release without these readers, check that no key,
 proposal, quarantined image or publication record holds any of these values.
 
-A CLI or a typed client built from a release before this one parses key scopes
+A CLI or a typed client built from a release without these readers parses key
+scopes
 and target kinds with closed lists, but has no check that ties an operation to
 its target kind. A key with a scope it does not know makes
 it fail to parse the key list that holds that key and the answer that revokes
@@ -254,7 +255,7 @@ proposal, and a panel tab loaded from such a release fails the same way on the
 proposal answers it reads. An image kind it does not know is no such cause:
 in these answers an image appears only as an address string. Nor is an
 operation it does not know, on a target kind it knows, nor an operation it
-knows stored with another target kind it knows: that release already reads
+knows stored with another target kind it knows: such a release already reads
 both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
 this release does not know.

@@ -2134,7 +2134,7 @@ export interface PlatformAuthSendLog {
 }
 
 export interface EnrollmentTransactionPort {
-  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
 }
 
 export interface CheckoutConsentJob {
@@ -2180,6 +2180,7 @@ export interface PaymentTransactionPort {
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
     }) => Promise<Result<T, AppError>>,
+    tenantId?: string,
   ): Promise<Result<T, AppError>>;
 }
 

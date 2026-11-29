@@ -457,10 +457,11 @@ export const createEmailOutboxRepository = (
 });
 
 export const createEnrollmentTransactionPort = (db: Db): EnrollmentTransactionPort => ({
-  run: async (operation) => {
+  run: async (operation, tenantId) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
+        if (tenantId !== undefined) await lockEmailEventErasure(tx, tenantId);
         const result = await operation({
           members: createMemberRepository(tx),
           grants: createProductGrantRepository(tx),

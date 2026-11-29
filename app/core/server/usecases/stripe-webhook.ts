@@ -753,7 +753,7 @@ const applyCheckoutCompleted = async (
     const member = await deps.members.findById(tenant.id, memberId);
     if (member === null) return err(internal('Purchased order member is missing'));
     const persistedOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { checkoutSession: event.objectId });
-    const queued = await deps.enrollmentTransaction.run((transaction) => queueEnrollmentWelcome(tenant, member, product, metadata.language ?? null, transaction.emailOutbox, deps, persistedOrder ?? paidOrder));
+    const queued = await deps.enrollmentTransaction.run((transaction) => queueEnrollmentWelcome(tenant, member, product, metadata.language ?? null, transaction.emailOutbox, deps, persistedOrder ?? paidOrder), tenant.id);
     if (!queued.ok) return queued;
     emailsQueued = true;
   }
@@ -1371,7 +1371,7 @@ export const fulfillStripeWebhook = async (
         await transaction.checkoutConsentJobs.complete(tenant.id, job.checkoutSessionId, deps.clock.nowIso());
       }
       return ok({ processed: false, emailsQueued: consent.value.emailsQueued });
-    });
+    }, tenant.id);
     if (!retried.ok) {
       logPaymentFailure(tenant, event, deps, retried.error);
       return retried;
@@ -1416,7 +1416,7 @@ export const fulfillStripeWebhook = async (
         }
       }
       return result;
-    });
+    }, tenant.id);
   } catch (cause) {
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
     const error = internal(`Payment fulfillment failed: ${serializeErrorChain(cause)}`);

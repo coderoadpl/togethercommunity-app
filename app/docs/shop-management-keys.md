@@ -585,10 +585,11 @@ the key does not take back what it has read.
 The `data` object of a successful answer carries only these fields:
 
 - a course: `id`, `name`, `publiclyVisible`, `archived` (a boolean),
-  `createdAt` and `moduleIds`, the ids of the workspace's modules attached to
-  it in display order (the course's module order first, then the attached
-  modules missing from it, in creation order); no description and no image or
-  sales address;
+  `createdAt` and `moduleIds`, the ids of the workspace's modules whose stored
+  course list names it, in display order (the course's module order first,
+  then the attached modules missing from it, by creation instant, then id); a
+  module whose stored course list is not a list of ids is attached to no
+  course; no description and no image or sales address;
 - a module: `id`, `title`, `prefix` (or `null`), `name` (the display name,
   `<prefix> - <title>` or the title alone), `courseIds` (the courses of the
   workspace it is attached to), `chapters` as `[{ id, name, lessonIds }]` in
@@ -611,26 +612,46 @@ fails the parse.
 
 A list is ordered by creation instant, to the microsecond, ties by id:
 creation times stored with another precision or offset that name the same
-instant are one instant.
+instant are one instant. A row has no instant when its stored creation time
+is not `YYYY-MM-DDTHH:MM:SS` with an optional fraction and `Z` or an offset of
+at most 14:59, on a real day and time, or names an instant outside the years
+0001 to 9999; such rows sort after all others, by id.
 `limit` takes 1 to 100 rows (50 by default) and `cursor` the `nextCursor` of
-the previous page; the last page answers `nextCursor: null`. A page looks up
-the positions of at most `limit` + 1 rows to learn whether another page
-follows, and reads the fields of the rows it answers only. It also stops
-before a row that would take its rows over 1 MiB less 4,352 bytes kept for the
-envelope and the cursor, so it can hold fewer than `limit` rows, but it always
-holds its first row, so every page advances. A cursor is opaque and valid only
-for the list and the workspace that answered it; it is not signed. A malformed
-cursor, a cursor of another list or another workspace, an unknown query
-parameter or a `limit` outside its range answers `400 validation` on a list,
-and so does a detail id that is empty, longer than 200 characters or holds a
-NUL character. A well-formed course or lesson id of another workspace answers
-the same `404 not_found` as an id that does not exist. A stored row the answer
-cannot hold, such as a lesson block of an unknown type or a module with
-malformed chapters, answers `500 internal` with a message that names that row's
-id and nothing else of it; a list answers it only on a page that reads that
-row, one the page would answer or the one that would take it over the byte
-bound. A key without the scope gets `403 shop:courses:read is not permitted` on
-all five routes.
+the previous page; the last page answers `nextCursor: null`. A page is read
+with one statement that returns at most `limit` + 1 rows and only the columns
+the answer needs; the row past `limit` only tells that another page follows. A
+page of courses then reads the modules attached to its first `limit` rows with
+at most one more statement, and a page of modules checks which of the course
+and lesson ids those rows name exist in the workspace with at most two more,
+so the number of statements of a page does not grow with `limit`. The page
+builds the answer one row at a time, in order, and only for a row it is about
+to answer: it stops before a row that would take its rows, counted in bytes as
+encoded, over 1 MiB less 4,352 bytes kept for the envelope and the cursor, so
+it can hold fewer than `limit` rows, but it always holds its first row, so
+every page advances, and after a first row over that bound it builds no other
+row. `nextCursor` holds the position of the last row answered. A list is not a
+snapshot across requests: a row created, deleted or given another creation
+time between two pages can be missed or answered twice. A cursor is opaque and
+valid only for the list and the workspace that answered it; it is not signed.
+
+A malformed cursor, a cursor of another list or another workspace, an unknown
+query parameter or a `limit` outside its range answers `400 validation` on a
+list, and so does a course or lesson id that is longer than 200 characters or
+malformed (it holds a NUL character or an unpaired surrogate) on a detail
+route; a request without the id segment is another route. A well-formed course
+or lesson id of another workspace answers the same `404 not_found` as an id
+that does not exist; modules have no detail route. A stored row the answer
+cannot hold answers `500 internal` with a fixed message: a lesson block of an
+unknown type, a module with malformed chapters or course ids, a course with a
+malformed module order, a row without a creation instant and a row whose id a
+cursor cannot hold. A list therefore never answers a row whose own id a detail
+route or a cursor refuses, nor a cursor that it refuses itself. The message
+names the row's id only when the id is plain (a letter or digit followed by at
+most 199 letters, digits, `.`, `_`, `:` or `-`) and nothing else of the row. A
+list answers that error only when the row is the next one the page would
+answer: never for the row past `limit`, and never once the rows of the page
+have reached the byte bound. A key without the scope gets
+`403 shop:courses:read is not permitted` on all five routes.
 
 ```bash
 curl -s -H "$KEY" "$SHOP/courses?limit=20"
@@ -663,15 +684,25 @@ and its text output repeats it after the secret of a key created with the
 scope; with `--json` the note goes to standard error and standard output keeps
 its one JSON envelope.
 
-**Release order.** This release is merged into the staging branch only after
-a separate promotion that carries `6befddc8` or a later release, whose servers
-read a scope they do not know, is deployed to production. A release before
-`6befddc8` that reads shop management keys (migration `0159` or later) parses
-key scopes with a closed list and fails on a key that holds
-`shop:courses:read`: its key authentication, the workspace's key list and
-revocation fail on that row. Once a key with `shop:courses:read` exists, no
-release before `6befddc8`, such as the production release before that
-promotion, may be a rollback target. See [Rollback](#rollback).
+**Release order.** Four ranges of releases treat a key that holds
+`shop:courses:read` differently:
+
+- a release that predates migration `0159` has no shop management keys and
+  reads none;
+- a release from `0159` on that predates `6befddc8` has shop management keys
+  and parses their scopes with a closed list, so it fails on such a key: its
+  key authentication, the workspace's key list and revocation fail on that
+  row;
+- `6befddc8` and the later releases that predate this one do not know
+  `shop:courses:read`; they read a scope they do not know, keep it as stored
+  and grant nothing for it;
+- this release grants `course:catalog:read` for `shop:courses:read`.
+
+This release is therefore merged into the staging branch only after a separate
+promotion that carries `6befddc8` or a later release is deployed to
+production, and once a key with `shop:courses:read` exists, no release before
+`6befddc8`, such as the production release before that promotion, may be a
+rollback target. See [Rollback](#rollback).
 
 ## Product covers, gallery images and sales links
 
@@ -1480,7 +1511,7 @@ or use `createShopManagementClient`, which does that and returns a
 
 | Status | `error.code` | When | CLI exit code | What the backend does |
 |---|---|---|---|---|
-| 400 | `validation` | Malformed body or query (a course structure cursor of another list or workspace included), a course or lesson id that is empty, longer than 200 characters or holds NUL, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
+| 400 | `validation` | Malformed body or query (a course structure cursor of another list or workspace included), a course or lesson id that is longer than 200 characters or holds NUL or an unpaired surrogate, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
 | 400 | `locker_phone_invalid` | Public checkout selects an InPost rate without a valid Polish mobile number | 33 | Ask the buyer for a valid `shipping.phone` |
 | 401 | `unauthorized` | Missing, unknown, revoked, expired, legacy or other-workspace key; a key whose issuer is no longer a verified owner; a cookie or `Authorization` header on the request | 3 | Stop and alert; ask a current owner for a new key |
 | 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
@@ -1496,7 +1527,7 @@ or use `createShopManagementClient`, which does that and returns a
 | 502 | `integration_auth` | A provider rejected the stored credentials | 9 | Reconfigure the provider |
 | 503 | `integration_unavailable`, `shipx_unavailable` | A provider could not be reached, or a storage probe failed; for a download file completion, the upload can no longer be completed (the message says to start a new upload) | 11, 28 | Retry later with backoff; for a file completion, start a new upload instead |
 | 503 | `unavailable` | The key history row of an accepted `POST`, `PUT`, `PATCH` or `DELETE` could not be written, the workspace's download file staging or an upload is busy, or the storage did not confirm a download file completion; the handler did not run or nothing changed | 20 | Wait `Retry-After` seconds, then retry the same request |
-| 500 | `internal` | Unexpected server failure, or a stored course, module or lesson the course structure answer cannot hold (the message names its id) | 10 | Retry later with backoff; report if it persists |
+| 500 | `internal` | Unexpected server failure, or a stored course, module or lesson the course structure answer cannot hold (the message names its id when the id is plain) | 10 | Retry later with backoff; report if it persists |
 
 The CLI exit codes come from `EXIT_CODE_BY_ERROR_CODE` in
 `core/contract/http-status.ts`; with `--json` the CLI prints exactly one

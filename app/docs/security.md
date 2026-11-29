@@ -679,10 +679,13 @@ scopes on every shop key.
   field of a block other than its type, an attachment name, type or size, or
   an address, and none about members, buyers, grants, products, progress,
   legacy ids or storage. A stored row the answer cannot hold (an unknown block
-  type, malformed chapters) answers `500` with a fixed message that names only
-  its id, so no other stored value reaches the answer or the request span. Every
-  lookup, join, count and page boundary carries the workspace, an id of
-  another workspace answers the same `404` as a missing id, and a list cursor
+  type, malformed chapters, a stored creation time that is not a timestamp)
+  answers `500` with a fixed message that names at most its id, and only an id
+  of plain characters, so no other stored value reaches the answer or the
+  request span; converting a stored creation time cannot fail on its value.
+  Every lookup, join, count and page boundary carries the workspace, a
+  course or lesson id of another workspace answers the same `404` as a missing
+  id, and a list cursor
   is opaque and bound to its workspace and list, but not signed: it holds a
   position that is validated before any read, and another valid position only
   skips or repeats rows of that list the key may read anyway. The routes write
@@ -861,9 +864,11 @@ scopes on every shop key.
   stage alone and never reads the key's scopes (`accessCheckOf` in
   `core/server/usecases/change-proposal-operations.ts`), and the
   `product.create` and `product.set-access` submissions need only the
-  catalogue scopes, so the answer to a submission tells a key without
-  `shop:courses:read` nothing about the courses it names
-  ([What a product grants](#shop-management-keys), below). Every shop write route declares a propose-mode class in
+  catalogue scopes. A submission can still wait on, or answer busy for, a
+  course its list names that is being edited at that moment, which an id
+  naming no course never does, also for a key without `shop:courses:read`:
+  the timing difference described under
+  [What a product grants](#shop-management-keys), below. Every shop write route declares a propose-mode class in
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
   routes, the settings update and the three product file write routes store a
@@ -1105,11 +1110,15 @@ scopes on every shop key.
   hash domain, so the plain hash of the presented secret finds no row. Such a
   key never gains live write access, direct-mode keys whose scopes that release
   knows keep working, and pending change proposals stay untouched until the
-  roll forward; no purge is needed. A release from 0159 on that predates
-  `6befddc8` reads key scopes with a closed list and fails on a key holding a
-  scope it does not know, such as `shop:courses:read`; `6befddc8` and later
-  releases read such a key and grant nothing for that scope
-  ([Rollback](shop-management-keys.md#rollback)).
+  roll forward; no purge is needed. A key holding `shop:courses:read` meets
+  four ranges of releases: one that predates 0159 has no shop keys and reads
+  none; one from 0159 on that predates `6befddc8` reads key scopes with a
+  closed list and fails on the key; `6befddc8` and the later releases that
+  predate this one read a scope they do not know and do not know
+  `shop:courses:read`, so it grants nothing there; this release grants
+  `course:catalog:read` for it
+  ([Release order](shop-management-keys.md#course-structure-routes),
+  [Rollback](shop-management-keys.md#rollback)).
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

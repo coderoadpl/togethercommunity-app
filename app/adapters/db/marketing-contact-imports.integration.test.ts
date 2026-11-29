@@ -531,8 +531,10 @@ describe('suppression import and transactional enqueue ordering', () => {
   it('allows another address to enqueue while a large direct validation is checking a chunk', async () => {
     const rowCount = MARKETING_IMPORT_LIMITS.previewChunkRows + 1;
     const { batch } = await stageDraft('concurrent-validation', Array.from({ length: rowCount }, (_, index) => ({ email: `validation-${index}@example.test` })), null);
-    const checking = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
+    let reachedCheck: () => void = () => undefined;
+    const checking = new Promise<void>((resolve) => { reachedCheck = resolve; });
+    let resumeCheck: () => void = () => undefined;
+    const resume = new Promise<void>((resolve) => { resumeCheck = resolve; });
     const lookupsPerTransaction: number[] = [];
     const validating = { ...fixture.deps, transaction: {
       run: <T>(scope: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1], options?: Parameters<typeof fixture.deps.transaction.run<T>>[2]) => fixture.deps.transaction.run(scope, async (repos) => {
@@ -541,8 +543,8 @@ describe('suppression import and transactional enqueue ordering', () => {
         repos.contacts.findByEmail = async (tenantId, email) => {
           lookups += 1;
           if (email === 'validation-0@example.test') {
-            checking.resolve();
-            await resume.promise;
+            reachedCheck();
+            await resume;
           }
           return findByEmail(tenantId, email);
         };
@@ -555,7 +557,7 @@ describe('suppression import and transactional enqueue ordering', () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let enqueue: ReturnType<typeof sendReceipt> | undefined;
     try {
-      await Promise.race([checking.promise, validation.then(() => { throw new Error('Validation finished before the check barrier'); })]);
+      await Promise.race([checking, validation.then(() => { throw new Error('Validation finished before the check barrier'); })]);
       enqueue = sendReceipt('unrelated-validation-receipt@example.test');
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => { reject(new Error('Transactional enqueue waited for validation')); }, 1500);
@@ -563,7 +565,7 @@ describe('suppression import and transactional enqueue ordering', () => {
       expect(await Promise.race([enqueue, timeout])).toMatchObject({ ok: true });
     } finally {
       clearTimeout(timer);
-      resume.resolve();
+      resumeCheck();
       await Promise.allSettled([validation, enqueue]);
     }
     expect(await validation).toMatchObject({ ok: true, value: { counts: { validRows: rowCount } } });

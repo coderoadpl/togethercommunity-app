@@ -82,6 +82,12 @@ const SNAPSHOT_STATE = 'senderState';
 
 const SNAPSHOT_DIGEST = 'senderDigest';
 
+export const SHIPX_SENDER_EFFECT_FIELDS: readonly string[] = [
+  SNAPSHOT_STATE,
+  SNAPSHOT_DIGEST,
+  ...SHIPX_SENDER_FIELDS.map((field) => SNAPSHOT_FIELD[field]),
+];
+
 export const shipxSenderSnapshot = (stored: ShipxStoredSender): ChangeProposalInput => {
   const sender = readableShipxSender(stored);
   return {

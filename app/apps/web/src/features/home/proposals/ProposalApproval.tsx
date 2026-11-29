@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Typography } from '@mui/material';
 
+import { SHIPX_SENDER_EFFECT_FIELDS } from '#core/client/index.js';
 import {
   changeProposalAccessChange,
   changeProposalStagedFileIds,
@@ -30,6 +31,7 @@ import {
 } from './proposal-display.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
+import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
 import { fileTypeLabel, Isolated, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
 
 export type ApprovalFacts = Pick<
@@ -211,7 +213,10 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   const fallback: ApprovalSentence = { text: t.approveFallback({ operation: operationTitle(t, proposal.operation) }), names: [] };
   if (operation === null) return fallback;
   if (operation === 'settings.update') return { text: t.approveSettingsChange({ count: rows.length }), names: 'every-row' };
-  if (operation === 'shipx.set-sender') return fallback;
+  if (operation === 'shipx.set-sender') {
+    const review = senderReviewOf(proposal);
+    return review === null ? fallback : { text: <SenderApprovalText review={review} />, names: SHIPX_SENDER_EFFECT_FIELDS };
+  }
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>
@@ -459,6 +464,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
         {sentence.text}
         {sentence.closing === false ? null : ` ${closingSentence(t, rows, sentence.names)}`}
       </WrapAnywhereText>
+      <ApprovalSenderNote proposals={[proposal]} />
       <ApprovalImagesNote proposals={[proposal]} group={false} />
       <ApprovalFilesNote proposals={[proposal]} group={false} />
     </>

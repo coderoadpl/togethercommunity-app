@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { EMAIL_SEND_SOURCE_KINDS } from '#core/domain/index.js';
+import { EMAIL_SEND_SOURCE_KINDS, SHIPX_SENDER_FIELDS } from '#core/domain/index.js';
 
 import { en } from './en.js';
 import { format, type Messages } from './messages.js';
@@ -140,6 +140,24 @@ describe('i18n dictionaries', () => {
         );
       }
     }
+  });
+
+  it('labels every InPost sender field and words the sender confirmation in every language without gendered Polish', () => {
+    for (const messages of Object.values(dictionaries)) {
+      expect(Object.keys(messages.changeProposals.senderField)).toEqual([...SHIPX_SENDER_FIELDS]);
+      expect(new Set(Object.values(messages.changeProposals.senderChange)).size).toBe(5);
+      const sender = { name: 'Acme Studio', street: 'Main', building: '1', postCode: '00-001', city: 'Warsaw' };
+      for (const text of [messages.changeProposals.approveSenderSet(sender), messages.changeProposals.approveSenderReplaceUnreadable(sender)]) {
+        for (const value of Object.values(sender)) expect(text).toContain(value);
+      }
+      expect(messages.changeProposals.approveSenderCutover.startsWith(messages.changeProposals.approveSenderRemoveCutover)).toBe(true);
+    }
+    const polish = pl.changeProposals;
+    expect([
+      polish.senderUnreadablePending, polish.senderUnreadableDecided, polish.senderSharedNote, polish.approveSenderRemove,
+      polish.approveSenderCutover, polish.approveSenderChange({ fields: polish.senderField.phone }),
+    ].filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+    expect(polish.approveSenderCutover).not.toBe(en.changeProposals.approveSenderCutover);
   });
 
   it('share an identical key structure across every language', () => {

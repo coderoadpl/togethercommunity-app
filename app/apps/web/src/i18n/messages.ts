@@ -12,6 +12,8 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
+  ShipxSenderField,
+  ShipxSenderFieldChange,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -799,6 +801,20 @@ export interface Messages {
     approveGroupProductSetAccessRefusedDeleted: (params: { target: string }) => string;
     approveProductSetAccessUnchanged: (params: { target: string; access: string }) => string;
     approveProductSetAccessUnchangedNothing: (params: { target: string }) => string;
+    senderField: Record<ShipxSenderField, string>;
+    senderChange: Record<ShipxSenderFieldChange | 'replaced', string>;
+    senderFieldHeading: (params: { field: string; change: string }) => string;
+    senderNoCompany: string;
+    senderUnreadableValue: string;
+    senderUnreadablePending: string;
+    senderUnreadableDecided: string;
+    senderSharedNote: string;
+    approveSenderChange: (params: { fields: string }) => string;
+    approveSenderSet: (params: { name: string; street: string; building: string; postCode: string; city: string }) => string;
+    approveSenderReplaceUnreadable: (params: { name: string; street: string; building: string; postCode: string; city: string }) => string;
+    approveSenderRemove: string;
+    approveSenderCutover: string;
+    approveSenderRemoveCutover: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;

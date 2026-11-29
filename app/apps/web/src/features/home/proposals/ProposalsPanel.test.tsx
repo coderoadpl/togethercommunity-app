@@ -47,6 +47,13 @@ import {
   stockAdjustmentProposal,
 } from '../../../test/change-proposal-fixtures.js';
 import { renderWithProviders } from '../../../test/render.js';
+import {
+  SENDER_GROUP_ID,
+  senderChangeProposalGroup,
+  senderGroupProposals,
+  senderPhoneProposal,
+  senderUnreadableProposal,
+} from '../../../test/sender-proposal-fixtures.js';
 import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
@@ -1039,6 +1046,76 @@ describe('ProposalsPanel', () => {
     await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
 
     await waitFor(() => expect(body).toEqual({ itemIds: accessChangeProposalGroup.items.map((item) => item.id) }));
+  });
+
+  it('shows a sender proposal under its own title without a target line and approves it with a confirmation built from the stored proposal', async () => {
+    usePending([senderPhoneProposal, senderUnreadableProposal]);
+    let shipxRead = false;
+    const approved: string[] = [];
+    server.use(
+      http.get('/api/integrations/shipx', () => {
+        shipxRead = true;
+        return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'not expected' } }, { status: 500 });
+      }),
+      http.post('/api/change-proposals/:id/approve', ({ params }) => {
+        approved.push(String(params['id']));
+        return HttpResponse.json({ ok: true, data: { proposal: settledView(senderPhoneProposal, { status: 'applied' }) } });
+      }),
+    );
+
+    renderPanel();
+
+    const card = await screen.findByTestId(`proposal-card-${senderPhoneProposal.id}`);
+    expect(within(card).getByText(t.operation['shipx.set-sender'])).toBeInTheDocument();
+    expect(within(card).queryByTestId('proposal-target')).toBeNull();
+    expect(card).not.toHaveTextContent(t.targetKind.settings);
+    expect(within(card).queryByTestId('proposal-unknown-operation')).toBeNull();
+    expect(within(card).getByTestId('proposal-sender-phone')).toHaveTextContent(t.senderFieldHeading({ field: t.senderField.phone, change: t.senderChange.changed }));
+    expect(within(card).getAllByTestId(/^proposal-sender-(?!review)/u)).toHaveLength(8);
+
+    const unreadable = screen.getByTestId(`proposal-card-${senderUnreadableProposal.id}`);
+    expect(within(unreadable).getByTestId('proposal-sender-unreadable')).toHaveTextContent(t.senderUnreadablePending);
+
+    await userEvent.click(within(card).getByTestId('proposal-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? ''))
+      .toBe(`${t.approveSenderChange({ fields: t.senderField.phone })} ${t.approveNothingElse}`);
+    expect(within(dialog).getByTestId('proposal-approve-sender-note')).toHaveTextContent(t.approveSenderCutover);
+    await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
+
+    expect(await screen.findByText(t.outcomeApplied)).toBeInTheDocument();
+    expect(approved).toEqual([senderPhoneProposal.id]);
+    expect(shipxRead).toBe(false);
+  });
+
+  it('shows one sender review inside a mixed group and confirms it once with the group', async () => {
+    usePending(senderGroupProposals, senderChangeProposalGroup);
+    let body: unknown;
+    server.use(http.post('/api/change-proposals/groups/:id/approve', async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json({
+        ok: true,
+        data: { group: { ...senderChangeProposalGroup, status: 'applied', items: senderChangeProposalGroup.items.map((item) => ({ ...item, status: 'applied' })) } },
+      });
+    }));
+
+    renderPanel();
+
+    const group = await screen.findByTestId(`proposal-group-card-${SENDER_GROUP_ID}`);
+    const step = await within(group).findByTestId('proposal-group-item-proposal-shipping-sender');
+    expect(step).toHaveTextContent(t.groupStep({ position: 2, operation: t.operation['shipx.set-sender'] }));
+    expect(within(step).queryByTestId('proposal-target')).toBeNull();
+    expect(within(group).getAllByTestId('proposal-sender-review')).toHaveLength(1);
+
+    await userEvent.click(within(group).getByRole('button', { name: t.approveGroup({ count: 3 }) }));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getAllByTestId(/^proposal-approve-sender-proposal/u)).toHaveLength(1);
+    expect(normalized(within(dialog).getByTestId('proposal-approve-sender-proposal-shipping-sender').textContent ?? ''))
+      .toBe(t.approveSenderChange({ fields: t.senderField.phone }));
+    expect(within(dialog).getByTestId('proposal-approve-sender-note')).toHaveTextContent(t.approveSenderCutover);
+    await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
+
+    await waitFor(() => expect(body).toEqual({ itemIds: senderChangeProposalGroup.items.map((item) => item.id) }));
   });
 
   it('shows both lists of a decided access proposal in history without the notes of a pending one', async () => {

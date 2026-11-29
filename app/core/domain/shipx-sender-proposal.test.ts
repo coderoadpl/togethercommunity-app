@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  SHIPX_SENDER_EFFECT_FIELDS,
   SHIPX_SENDER_PHONE_MAX_LENGTH,
   shipxSenderReview,
   shipxSenderSettingsViewSchema,
@@ -120,6 +121,12 @@ describe('the owner review of a sender proposal', () => {
     const replaced = shipxSenderReview({ operation: 'shipx.set-sender', input: { sender }, effect: effectOf({ broken: true }, sender) });
     expect(replaced).toMatchObject({ storedBefore: 'unreadable', storedUnreadable: true });
     expect(replaced?.rows.every((row) => row.change === 'set' || row.field === 'company')).toBe(true);
+  });
+
+  it('lists every effect field a sender proposal can store, so the review accounts for each of them', () => {
+    const effect = effectOf({ broken: true }, { ...sender, company: 'Acme' });
+    expect(Object.keys(effect).every((field) => SHIPX_SENDER_EFFECT_FIELDS.includes(field))).toBe(true);
+    expect([...SHIPX_SENDER_EFFECT_FIELDS].sort()).toEqual(Object.keys(shipxSenderSnapshot(storedShipxSender(sender))).sort());
   });
 
   it('has no review for another operation', () => {

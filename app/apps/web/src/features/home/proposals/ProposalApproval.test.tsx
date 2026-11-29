@@ -135,25 +135,21 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
-const FALLBACK_SENTENCE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['shipx.set-sender']);
-
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(19);
-    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !FALLBACK_SENTENCE.has(candidate))) {
+    for (const operation of registeredChangeProposalOperationSchema.options) {
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
     }
   });
 
-  it('names no row in the fallback sentence of the sender and counts every changed field instead', () => {
-    for (const operation of FALLBACK_SENTENCE) {
-      expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveFieldCount({ count: 1 })}$`, 'u'));
-      expect(summaryOf(withUnnamedRow(samples[operation])), operation).toMatch(new RegExp(`${t.approveFieldCount({ count: 2 })}$`, 'u'));
-    }
+  it('names the changed sender fields instead of the fallback sentence', () => {
+    expect(summaryOf(samples['shipx.set-sender'])).toBe(`${t.approveSenderChange({ fields: t.senderField.phone })} ${t.approveNothingElse}`);
+    expect(summaryOf(samples['shipx.set-sender'])).not.toContain(t.approveFallback({ operation: t.operation['shipx.set-sender'] }));
   });
 
   it('never claims nothing else changes while an effect row is left unnamed', () => {
-    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !FALLBACK_SENTENCE.has(candidate))) {
+    for (const operation of registeredChangeProposalOperationSchema.options) {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));

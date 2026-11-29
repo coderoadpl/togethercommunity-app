@@ -1,9 +1,9 @@
-import { and, eq, isNull, lt, max, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, lte, max, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
-import { emailEventSchema, isTransactionalSuppressionReason, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
+import { emailEventSchema, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { emailEvents, emailOutbox, erasedMemberImports, marketingContacts, members, suppressions } from './schema.js';
+import { emailEvents, emailOutbox, erasedContactAddresses, erasedMemberImports, members, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
 export const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
@@ -17,37 +17,41 @@ export const claimableOutboxRows = (attemptsCap: number) => and(
   belowTerminalOutboxAttempts,
 );
 
-export const queuedAtOrBeforeErasure = (db: Db, tenantId: string, emailHmac: string) => {
-  const latestImport = db.select({ erasedAt: sql`max(${erasedMemberImports.erasedAt}::timestamptz)` })
-    .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, emailHmac)));
-  const contactErasure = db.select({ erasedAt: sql`coalesce(${marketingContacts.archivedAt}, ${marketingContacts.updatedAt})::timestamptz` })
-    .from(marketingContacts).where(and(
-      eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.emailHmac, emailHmac), eq(marketingContacts.source, 'erasure'),
-    ));
-  const latestSuppression = db.select({ createdAt: max(suppressions.createdAt) })
+export const transactionalSuppressionDecision = (
+  db: Db,
+  tenantId: string,
+  input: { emailHmac: string; to: string; queuedAt: string },
+) => {
+  const active = db.select({ reason: suppressions.reason }).from(suppressions).where(and(
+    eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), isNull(suppressions.liftedAt),
+    inArray(suppressions.reason, ['complaint', 'hard_bounce']),
+  ));
+  const memberErasure = db.select({ erasedAt: sql`max(${erasedMemberImports.erasedAt}::timestamptz)` })
+    .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)));
+  const contactErasure = db.select({ erasedAt: max(erasedContactAddresses.erasedAt) })
+    .from(erasedContactAddresses).where(and(eq(erasedContactAddresses.tenantId, tenantId), eq(erasedContactAddresses.emailHmac, input.emailHmac)));
+  const suppressionErasure = db.select({ erasedAt: max(suppressions.createdAt) })
     .from(suppressions).where(and(
-      eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), eq(suppressions.reason, 'erasure'),
+      eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), eq(suppressions.reason, 'erasure'),
     ));
-  return sql<boolean>`coalesce(${emailOutbox.createdAt} <= greatest((${latestImport}), (${contactErasure}), (${latestSuppression})), false)`;
+  const liveOwner = db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, tenantId), isNull(members.deletedAt),
+    eq(sql<string>`lower(btrim(${members.email}))`, normalizeEmail(input.to)),
+  ));
+  return db.select({
+    reason: sql<'complaint' | 'hard_bounce' | 'erasure' | null>`coalesce((${active}), case
+      when erased_at is null then null
+      when ${input.queuedAt}::timestamptz <= erased_at then 'erasure'
+      when not exists (${liveOwner}) then 'erasure'
+    end)`,
+  }).from(sql`(select greatest((${memberErasure}), (${contactErasure}), (${suppressionErasure})) as erased_at) as boundary`);
 };
 
 export const findTransactionalSuppression = async (
-  db: Db,
-  tenantId: string,
-  input: { emailHmac: string; to: string },
+  ...args: Parameters<typeof transactionalSuppressionDecision>
 ) => {
-  const [active] = await db.select({ reason: suppressions.reason }).from(suppressions).where(and(
-    eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), isNull(suppressions.liftedAt),
-  )).limit(1);
-  if (active === undefined || !isTransactionalSuppressionReason(active.reason)) return null;
-  if (active.reason !== 'erasure') return active.reason;
-
-  const [liveMember] = await db.select({ id: members.id }).from(members).where(and(
-    eq(members.tenantId, tenantId),
-    isNull(members.deletedAt),
-    eq(sql<string>`lower(btrim(${members.email}))`, normalizeEmail(input.to)),
-  )).limit(1);
-  return liveMember === undefined ? active.reason : null;
+  const [result] = await transactionalSuppressionDecision(...args);
+  return result?.reason ?? null;
 };
 
 export const skipSuppressedOutboxRows = async (
@@ -76,5 +80,6 @@ export const skipErasedOutboxRows = (
 ): Promise<void> => skipSuppressedOutboxRows(db, tenantId, and(
   dispatchableOutboxKinds,
   claimableOutboxRows(attemptsCap),
+  lte(emailOutbox.createdAt, now),
   match,
 ) ?? sql`false`, 'erasure', now);

@@ -5,7 +5,7 @@ import type { DispatchEmailOutboxRepository, EmailHmac, EmailOutboxItem, Enrollm
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
-import { belowTerminalOutboxAttempts, claimableOutboxRows, DEFAULT_OUTBOX_ATTEMPTS_CAP, dispatchableOutboxKinds, findTransactionalSuppression, platformAuthOutboxKinds, queuedAtOrBeforeErasure, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
+import { belowTerminalOutboxAttempts, claimableOutboxRows, DEFAULT_OUTBOX_ATTEMPTS_CAP, dispatchableOutboxKinds, findTransactionalSuppression, platformAuthOutboxKinds, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { lockNotAvailable } from './pg-errors.js';
@@ -165,7 +165,7 @@ export const createEmailOutboxRepository = (
         if (recipientSuppressionHmac !== undefined) {
           if (tenantId === null) return err(internal('Recipient suppression requires a tenant'));
           await lockEmailSuppression(tx, tenantId, recipientSuppressionHmac);
-          const reason = await findTransactionalSuppression(tx, tenantId, { emailHmac: recipientSuppressionHmac, to: input.to });
+          const reason = await findTransactionalSuppression(tx, tenantId, { emailHmac: recipientSuppressionHmac, to: input.to, queuedAt: now });
           if (reason !== null) {
             await tx.insert(emailEvents).values(emailEventSchema.parse({
               id: `${id}:skipped`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
@@ -309,12 +309,12 @@ export const createEmailOutboxRepository = (
           await limitPrepareLockWait(tx);
           await lockEmailSuppression(tx, tenantId, input.recipientSuppressionHmac);
           const [row] = await tx.select({
-            id: emailOutbox.id, to: emailOutbox.to,
-            predatesErasure: queuedAtOrBeforeErasure(tx, tenantId, input.recipientSuppressionHmac),
+            id: emailOutbox.id, to: emailOutbox.to, createdAt: emailOutbox.createdAt,
           }).from(emailOutbox).where(claim).for('update');
           if (row === undefined) return ok('lost');
-          const reason = row.predatesErasure ? 'erasure'
-            : await findTransactionalSuppression(tx, tenantId, { emailHmac: input.recipientSuppressionHmac, to: row.to });
+          const reason = await findTransactionalSuppression(tx, tenantId, {
+            emailHmac: input.recipientSuppressionHmac, to: row.to, queuedAt: row.createdAt,
+          });
           if (reason === null) return ok('send');
           await skipSuppressedOutboxRows(tx, tenantId, eq(emailOutbox.id, row.id), reason, input.now);
           return ok('skipped');

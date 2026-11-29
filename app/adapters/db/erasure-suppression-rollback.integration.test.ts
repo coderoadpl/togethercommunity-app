@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { bigserial, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +20,7 @@ import { directoryCtx } from './marketing-contact-test-fixture.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
-import { emailEvents, emailOutbox, members, tenants, user } from './schema.js';
+import { emailEvents, emailOutbox, erasedContactAddresses, marketingContacts, marketingDirectoryEvents, members, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const previousEmailOutbox = pgTable(
@@ -315,6 +316,44 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
       expect(claimed.map(({ id }) => id)).toEqual(['a-control']);
     }
     for (const id of skipped) expect(await outboxRow(id)).toMatchObject(terminal);
+  });
+
+  it('backfills unchanged contacts and leaves 0.49.0 blind to contact-only evidence', async () => {
+    const unchanged = 'unchanged-contact@example.test';
+    const rewritten = 'rewritten-contact@example.test';
+    const keys = [unchanged, rewritten].map((email) => hmac.compute(tenantId, email));
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`drop table ${erasedContactAddresses}`);
+      await tx.execute(sql`drop index members_tenant_live_email_idx`);
+      await tx.execute(sql`drop index suppressions_tenant_email_hmac_idx`);
+      await tx.insert(marketingContacts).values([
+        { id: 'unchanged', tenantId, email: 'deleted-unchanged@anonymized.invalid', emailHmac: hmac.compute(tenantId, unchanged), source: 'erasure', createdAt: at(-2), archivedAt: NOW, updatedAt: NOW },
+        { id: 'rewritten', tenantId, email: 'deleted-rewritten@anonymized.invalid', emailHmac: hmac.compute(tenantId, 'deleted-rewritten@anonymized.invalid'), source: 'manual', createdAt: at(-2), archivedAt: null, updatedAt: at(1) },
+      ]);
+      await tx.insert(marketingDirectoryEvents).values(['unchanged', 'rewritten'].map((subjectId) => ({
+        id: `${subjectId}-erased`, tenantId, subjectKind: 'contact', subjectId, sequence: 1, type: 'contact_erased',
+        actor: 'member_erasure', payload: {}, occurredAt: NOW, createdAt: NOW,
+      })));
+      const migration = readMigrationFiles({ migrationsFolder: 'drizzle' })[176];
+      if (migration === undefined) throw new Error('Missing erasure boundary migration');
+      for (const statement of migration.sql) await tx.execute(sql.raw(statement));
+    });
+    const backfill = await db.select().from(erasedContactAddresses).where(eq(erasedContactAddresses.tenantId, tenantId));
+    expect(backfill.map((row) => ({ ...row, erasedAt: new Date(row.erasedAt).toISOString() })))
+      .toEqual([{ tenantId, contactId: 'unchanged', emailHmac: hmac.compute(tenantId, unchanged), erasedAt: NOW }]);
+    expect(await db.select().from(previousSuppressions).where(and(eq(previousSuppressions.tenantId, tenantId), inArray(previousSuppressions.emailHmac, keys)))).toEqual([]);
+
+    await queue('backfilled', unchanged, { createdAt: at(-1) });
+    await queue('backfill-gap', rewritten, { createdAt: at(-1) });
+    expect((await previousDispatcher.claimBatch(db, { now: NOW, limit: 10, attemptsCap: ATTEMPTS_CAP })).map(({ id }) => id).sort())
+      .toEqual(['backfill-gap', 'backfilled']);
+
+    const { send, result } = dispatchCurrent(at(20));
+    expect(await result).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: rewritten }));
+    expect(await outboxRow('backfilled')).toMatchObject(terminal);
+    expect(await previouslyClaimable('backfilled', at(60))).toBe(false);
+    expect(await db.select().from(erasedContactAddresses).where(eq(erasedContactAddresses.tenantId, tenantId))).toEqual(backfill);
   });
 
   it('applies a late write only to a row 0.49.0 still holds, because the erasure sweep leaves sending rows alone', async () => {

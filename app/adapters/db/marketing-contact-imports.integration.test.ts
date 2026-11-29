@@ -77,7 +77,7 @@ const sendReceipt = (email: string, overrides: Partial<M2mTransactionalEmailDeps
       rateLimits: { claim: async () => true, release: async () => undefined }, limits: { perMinute: 60, perDay: 5000 },
       transports: { resolve: async () => ({ send: async () => ok({ messageId: 'receipt' }), healthcheck: async () => ok({ healthy: true }), test: async () => ok({ code: 'email.available', message: 'Email is available.' }) }) },
       suppressions: fixture.deps.suppressions, hmac: fixture.deps.hmac, outbox: createEmailOutboxRepository(fixture.db),
-      events: createEmailEventRepository(fixture.db), ids: fixture.deps.ids, clock: fixture.deps.clock, hash: { compute: fixture.deps.contentHash.sha256 },
+      events: createEmailEventRepository(fixture.db), ids: fixture.deps.ids, clock: { nowIso: () => '2026-09-08T10:00:01.000Z' }, hash: { compute: fixture.deps.contentHash.sha256 },
       ...overrides,
     });
 };
@@ -409,7 +409,7 @@ describe('durable contact imports', () => {
 });
 
 describe('member erasure and transactional recipient suppression', () => {
-  it.each(['manual', 'unsubscribe_global', 'hard_bounce'] as const)('keeps an erasure suppression in place of %s until staff lift it explicitly', async (reason) => {
+  it.each(['manual', 'unsubscribe_global', 'hard_bounce'] as const)('does not reopen transactional mail after staff lift an erasure suppression that replaced %s', async (reason) => {
     const email = `erasure-${reason}@example.test`;
     const memberId = await seedMember(email);
     const priorId = await seedSuppression(email, reason);
@@ -425,7 +425,7 @@ describe('member erasure and transactional recipient suppression', () => {
 
     expect(await lift(active.id)).toMatchObject({ ok: true, value: { liftedBy: 'directory-owner' } });
     expect(await activeSuppression(email)).toBeNull();
-    expect(await sendReceipt(email)).toMatchObject({ ok: true, value: { replayed: false } });
+    expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
   });
 
   it('accepts a transactional receipt for a live address without lifting its erasure suppression', async () => {

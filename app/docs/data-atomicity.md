@@ -118,8 +118,7 @@ at all.
   Suppression writes and lifts serialize on the tenant erasure lock, then the
   address HMAC lock. Erasure, new-member creation, transactional enqueue and
   send preparation use the same order: tenant lock (814), then address lock (815).
-  Import staging and application take the tenant lock before the import or
-  address locks; validation uses the import lock without the tenant lock.
+  Import transactions take the tenant lock before the import or address locks.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `DispatchEmailOutboxRepository.prepareSend`,
   `EmailOutboxRepository.markSent`, `EmailOutboxRepository.markFailed`, and

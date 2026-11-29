@@ -263,6 +263,11 @@ late write from that release makes it retryable for its dispatcher. Before
 letting the 0.50.0 dispatcher run, pause dispatch and let in-flight claims
 expire. Then resume dispatch.
 
+Import validation holds the tenant erasure lock for the whole validation of a
+draft. While a large draft validates, transactional enqueue, send preparation
+and member creation in that workspace wait for it; dispatch defers rows that
+wait longer than its lock timeout without spending an attempt.
+
 ### Meta purchase-sharing evidence
 
 Erasure retains `meta_capi_consent_evidence` and terminal `meta_capi_events`

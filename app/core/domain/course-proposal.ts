@@ -8,14 +8,10 @@ const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 
 export const courseCreateProposalInputSchema = strictInput(z.object({ name: proposedCourseNameSchema }).strict());
 
-export type CourseCreateProposalInput = z.input<typeof courseCreateProposalInputSchema>;
-
 export const courseUpdateProposalInputSchema = strictInput(z.object({
   id: changeProposalIdentifierSchema,
   name: proposedCourseNameSchema,
 }).strict());
-
-export type CourseUpdateProposalInput = z.input<typeof courseUpdateProposalInputSchema>;
 
 export type ChangeProposalCourseReview =
   | { operation: 'course.create'; name: string }

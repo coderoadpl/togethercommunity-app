@@ -7,6 +7,7 @@ import { toWireShipmentRequest } from './wire.js';
 const request = (sender: ShipxSender) => toWireShipmentRequest({
   reference: 'order-acme-1',
   service: 'inpost_courier_standard',
+  sendingMethod: 'pop',
   parcelTemplate: 'medium',
   targetPoint: null,
   receiver: { firstName: 'Ada', lastName: 'Buyer', email: 'buyer@example.test', phone: '600000002', address: null },

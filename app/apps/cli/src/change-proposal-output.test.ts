@@ -73,6 +73,20 @@ describe('changeProposalSenderLines', () => {
     expect(changeProposalSenderLines({ operation: 'settings.update', status: 'pending', input: {}, effect: {} })).toBeNull();
   });
 
+  it('escapes a double quote inside a value, so two changes that differ in where a quoted arrow sits print different lines', () => {
+    const streetLine = (before: string, after: string) => (changeProposalSenderLines({
+      operation: 'shipx.set-sender',
+      status: 'pending',
+      input: { sender: { ...sender, street: after } },
+      effect: { senderStreet: { before, after } },
+    }) ?? []).find((line) => line.startsWith('  street: '));
+    const first = streetLine('Main" -> "North', 'Side');
+    const second = streetLine('Main', 'North" -> "Side');
+    expect(first).toBe('  street: "Main\\" -> \\"North" -> "Side" (changed)');
+    expect(second).toBe('  street: "Main" -> "North\\" -> \\"Side" (changed)');
+    expect(first).not.toBe(second);
+  });
+
   it('says that approving replaces an unreadable sender only while the proposal is pending', () => {
     const unreadable = (status: string) => changeProposalSenderLines({
       operation: 'shipx.set-sender',

@@ -12,9 +12,14 @@ const SINGLE_LINE_MESSAGE = 'must be a single line without control, bidirectiona
 
 const LINE_SEPARATORS = /[\u2028\u2029]/u;
 
+const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
+
 const singleLineText = (text: string): boolean => !hasControlOrBidiCharacters(text) && !LINE_SEPARATORS.test(text);
 
-const singleLine = (schema: z.ZodString) => z.string().refine(singleLineText, SINGLE_LINE_MESSAGE).pipe(schema);
+const singleLine = (schema: z.ZodString) => z.string()
+  .refine((text) => !UNPAIRED_SURROGATE.test(text), 'must be well-formed Unicode text')
+  .refine(singleLineText, SINGLE_LINE_MESSAGE)
+  .pipe(schema);
 
 export const SHIPX_SENDER_PHONE_MAX_LENGTH = 20;
 

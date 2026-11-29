@@ -57,6 +57,17 @@ describe('the sender a key may propose', () => {
     },
   );
 
+  it.each(['name', 'street', 'city', 'company', 'buildingNumber'] as const)(
+    'refuses an unpaired surrogate in %s and accepts a character outside the basic plane',
+    (field) => {
+      for (const injected of ['Main\uD800', '\uDC00Main', 'Ma\uDBFFin', 'Main\uDE00\uD83D']) {
+        expect(parse({ sender: { ...sender, [field]: injected } }).success, JSON.stringify(injected)).toBe(false);
+      }
+      const astral = parse({ sender: { ...sender, [field]: 'Main \u{1F4E6}' } });
+      expect(astral.success && astral.data.sender?.[field]).toBe('Main \u{1F4E6}');
+    },
+  );
+
   it('refuses a post code of the wrong shape and an e-mail that is not an address', () => {
     for (const postCode of ['00-0001', '00001', '0-0001', '00 001']) {
       expect(parse({ sender: { ...sender, postCode } }).success, postCode).toBe(false);

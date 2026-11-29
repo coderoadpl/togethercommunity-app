@@ -66,7 +66,7 @@ const SENDER_FIELD_LABEL: Record<ShipxSenderField, string> = {
 };
 
 const senderValueText = (field: ShipxSenderField, value: string | null, unreadable: boolean): string => {
-  if (value !== null) return `"${shipxSenderValueText(value)}"`;
+  if (value !== null) return `"${shipxSenderValueText(value).replaceAll('"', '\\"')}"`;
   if (unreadable) return '(could not be read)';
   return field === 'company' ? '(no company)' : '(empty)';
 };

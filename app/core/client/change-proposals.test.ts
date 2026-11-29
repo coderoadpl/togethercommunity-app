@@ -14,6 +14,8 @@ import {
   changeProposalsInvalidates,
   changeProposalsQuery,
   changeProposalSummaryQuery,
+  contentHistoryQuery,
+  coursesQuery,
   productDownloadAssetsQuery,
   productPricesQuery,
   productsQuery,
@@ -400,6 +402,9 @@ describe('owner change proposal client', () => {
       productStockQuery(api, 'product-1').queryKey,
       productDownloadAssetsQuery(api, 'product-1').queryKey,
       shipxSettingsQuery(api).queryKey,
+      coursesQuery(api).queryKey,
+      coursesQuery(api, { archived: true }).queryKey,
+      contentHistoryQuery(api, { courseId: 'course-1' }).queryKey,
     ]) expect(covered(queryKey), JSON.stringify(queryKey)).toBe(true);
   });
 });

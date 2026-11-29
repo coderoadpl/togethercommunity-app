@@ -1004,12 +1004,10 @@ const enqueueMarketingMessagesExecution = async (
     if (!initial.eligibility.eligible) {
       const skippedId = deps.ids.nextId();
       const email = normalizeEmail(input.to);
-      const erased = input.source === 'api' && initial.eligibility.reason === 'suppressed'
-        && await deps.suppressions.isErased(tenantId.value, { email, emailHmac: deps.hmac.compute(tenantId.value, email) });
       const skipped: CampaignSend = {
         id: skippedId, runId: deps.runId ?? null, tenantId: tenantId.value, campaignId: input.campaignId, source: input.source,
         contactId: input.contactId ?? null, audienceSnapshotId: input.audienceSnapshotId ?? null,
-        memberId: input.memberId, email, subject: erased ? 'marketing-campaign' : input.subject,
+        memberId: input.memberId, email, subject: input.subject,
         ownerMemberId: input.memberId ?? (input.source === 'api' ? initial.latest?.memberId ?? null : null),
         ownerContactId: input.contactId ?? null,
         consentRowId: initial.latest?.id ?? null,

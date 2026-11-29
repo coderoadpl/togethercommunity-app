@@ -1,7 +1,7 @@
 import { and, eq, exists, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, memberTombstone, renderEmailOutboxPayload, type EmailOutboxPayload } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, REDACTED_EMAIL_RECIPIENT, renderEmailOutboxPayload, type EmailOutboxPayload } from '#core/domain/index.js';
 import { exportEmailSends, getEmailSend, listMemberTimeline, sendMarketingMessages } from '#core/server/index.js';
 
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
@@ -13,7 +13,7 @@ import { directoryValue } from './marketing-contact-test-fixture.js';
 import { createDeliveryFixture, deliveryCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createCourseLessonRepository, createCourseRepository, createMemberErasureRepository, createMemberRepository } from './repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingConsents, marketingContacts, memberEvents, members, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, memberEvents, members, user } from './schema.js';
 
 const tenantId = 'delivery-a';
 const at = DELIVERY_NOW;
@@ -64,7 +64,8 @@ it('attributes an accepted buyer notice to its recorded owner after the recipien
   expect(await sends().findById(tenantId, 'transactional', id, { memberId: 'buyer-next' })).toBeNull();
   await erase('buyer-first');
   expect(await timeline('buyer-first')).toMatchObject([{ type: 'email-sent', payload: { subject: receipt.kind, subjectRedacted: true } }]);
-  expect(await sends().findById(tenantId, 'transactional', id, { memberId: 'buyer-first' })).toMatchObject({ subjectRedacted: true });
+  expect(await sends().findById(tenantId, 'transactional', id, { memberId: 'buyer-first' })).toMatchObject({ subjectRedacted: true, recipient: REDACTED_EMAIL_RECIPIENT });
+  expect(await sends().listForMember(tenantId, { memberId: 'buyer-first', email: newEmail })).toMatchObject([{ id, recipient: REDACTED_EMAIL_RECIPIENT }]);
 });
 
 it('redacts list, detail, CSV and a contact-only send without marking a different tenant', async () => {
@@ -80,7 +81,7 @@ it('redacts list, detail, CSV and a contact-only send without marking a differen
   await erase('erase-owned');
   expect(await fixture.db.select({ redactedAt: emailOutbox.redactedAt }).from(emailOutbox).where(eq(emailOutbox.id, 'owned-other-tenant'))).toEqual([{ redactedAt: null }]);
   expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ id, subject: receipt.kind, subjectRedacted: true, failureMessage: null }]);
-  expect((await sends().listPage(tenantId, { contactId: 'owned-contact', limit: 25 })).sends).toMatchObject([{ id, subjectRedacted: true, recipient: '' }]);
+  expect((await sends().listPage(tenantId, { contactId: 'owned-contact', limit: 25 })).sends).toMatchObject([{ id, subjectRedacted: true, recipient: REDACTED_EMAIL_RECIPIENT }]);
   expect(await sends().findById(tenantId, 'transactional', id, { contactId: 'owned-contact' })).toBeNull();
   const detail = directoryValue(await getEmailSend(deliveryCtx(), { kind: 'transactional', id }, { sends: sends(), events: createEmailEventRepository(fixture.db) }));
   expect(detail.send).toMatchObject({ subjectRedacted: true });
@@ -155,7 +156,7 @@ it('marks a marketing send with an owner supplied by its consent', async () => {
   await erase('marketing-erase');
   const after = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
   expect(after).toMatchObject({ redactedAt: expect.any(String) });
-  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ subject: 'marketing-campaign', subjectRedacted: true }]);
+  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ subject: 'api-campaign', subjectRedacted: true }]);
 });
 
 it('looks up buyer notices by tenant and order id through an index', async () => {
@@ -208,4 +209,24 @@ it('sets a marker when a transactional send is enqueued for an erased recorded o
   await enqueue(memberId, email, memberId);
   const [row] = await fixture.db.select().from(emailOutbox).where(eq(emailOutbox.id, memberId));
   expect(row).toMatchObject({ ownerMemberId: memberId, redactedAt: expect.any(String) });
+});
+
+
+it('keeps the current owner’s subject when a separate manual suppression skips a send to a previously erased address', async () => {
+  const email = 'manual-suppression-reassigned@example.test';
+  const memberId = 'manual-suppression-current';
+  const subject = 'New owner’s campaign subject';
+  const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+  await addMember(memberId, email);
+  await fixture.db.insert(erasedMemberImports).values({ tenantId, memberId: 'manual-suppression-former', emailHmac, erasedAt: deletedAt });
+  await fixture.db.insert(marketingContacts).values({ id: 'manual-suppression-contact', tenantId, memberId, email, emailHmac, createdAt: at, updatedAt: at });
+  await fixture.consent(email, memberId);
+  await fixture.deps.suppressions.record(tenantId, { id: 'independent-manual-suppression', tenantId, email, emailHmac, reason: 'manual',
+    sourceRef: null, meta: null, createdAt: at, liftedAt: null, liftedBy: null });
+  const [result] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null,
+    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], fixture.deps));
+  if (result?.sendId == null) throw new Error('Missing skipped send');
+  expect(result).toMatchObject({ status: 'skipped', reason: 'suppressed' });
+  const [row] = await fixture.db.select().from(campaignSends).where(eq(campaignSends.id, result.sendId));
+  expect(row).toMatchObject({ subject, ownerMemberId: memberId, redactedAt: null });
 });

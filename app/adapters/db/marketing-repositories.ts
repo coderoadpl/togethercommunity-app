@@ -16,7 +16,9 @@ import {
   emailEventSchema,
   marketingConsentSchema,
   marketingMessageDto,
+  marketingSendSubjectKind,
   normalizeEmail,
+  REDACTED_MARKETING_SEND_SUBJECT,
   snsWebhookDeliverySchema,
   snsWebhookDeliveryStaleBefore,
   suppressionSchema,
@@ -463,17 +465,15 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
   },
 });
 
-const marketingMessageRows = (db: Db, tenantId: string, redaction = sendRedaction(db, campaignSends)) => db.select({
+const marketingMessageRows = (db: Db, redaction = sendRedaction(db, campaignSends)) => db.select({
   send: campaignSends,
-  campaignName: campaigns.name,
   redacted: redaction,
   ownerless: isOwnerlessSend(campaignSends),
-}).from(campaignSends)
-  .leftJoin(campaigns, and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId)));
+}).from(campaignSends);
 
 const projectMarketingMessages = async (db: Db, tenantId: string, hmac: EmailHmac, rows: Awaited<ReturnType<typeof marketingMessageRows>>): Promise<MarketingMessageDto[]> => {
   const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.email);
-  return rows.map(({ send, redacted, campaignName }) => marketingMessageDto(parseSend(send), redacted || addressErased(send), campaignName));
+  return rows.map(({ send, redacted }) => marketingMessageDto(parseSend(send), redacted || addressErased(send)));
 };
 
 const sendDeliverySchema = campaignSendSchema.pick({ status: true, skipReason: true, sesMessageId: true,
@@ -547,7 +547,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
           : values.ownerContactId ?? values.contactId ?? (candidate === null ? null : await contactForMember(tx, tenantId, candidate));
         const ownerMemberId = addressOnly && ownerContactId === null ? null : candidate;
         await tx.insert(campaignSends).values({ ...values, ownerMemberId, ownerContactId, ownerRecordedAt: values.createdAt });
-        const [marked] = await tx.update(campaignSends).set({ redactedAt: values.createdAt, subject: 'marketing-campaign' }).where(and(
+        const [marked] = await tx.update(campaignSends).set({ redactedAt: values.createdAt, subject: REDACTED_MARKETING_SEND_SUBJECT }).where(and(
           eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, values.id),
           sendRedaction(tx, campaignSends, hmac === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, values.email) }),
         )).returning({ id: campaignSends.id });
@@ -568,7 +568,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
     ? findCampaignSend(db, tenantId, eq(campaignSends.id, sendId))
     : correlateCampaignSend(db, tenantId, eq(campaignSends.id, sendId), hmac),
   findForApi: async (tenantId, sendId, hmac) => {
-    const rows = await marketingMessageRows(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);
+    const rows = await marketingMessageRows(db).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);
     return (await projectMarketingMessages(db, tenantId, hmac, rows))[0] ?? null;
   },
   recordPreparation: async (tenantId, sendId, preparation, events = []) => {
@@ -595,15 +595,12 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
         }));
       }
       if (row?.status === 'sent' && row.sentAt !== null && row.ownerMemberId !== null) {
-        const campaign = row.redacted && row.campaignId !== null
-          ? await tx.query.campaigns.findFirst({ columns: { name: true }, where: and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, row.campaignId)) })
-          : undefined;
         await appendEmailSentMemberEvents(tx, {
           tenantId,
           ownerMemberId: row.ownerMemberId,
           sendId: row.id,
           mailKind: 'marketing',
-          subject: row.redacted ? campaign?.name || 'marketing-campaign' : row.subject,
+          subject: row.redacted ? marketingSendSubjectKind(row.source) : row.subject,
           source: row.source,
           transport: 'tenant-ses',
           occurredAt: new Date(row.sentAt).toISOString(),
@@ -651,7 +648,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
     if (email !== undefined) filters.push(eq(campaignSends.email, email), not(redaction));
     if (query.status !== undefined) filters.push(eq(campaignSends.status, query.status));
     if (query.cursor !== undefined) filters.push(gt(campaignSends.id, query.cursor));
-    const rows = await marketingMessageRows(db, tenantId, redaction).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
+    const rows = await marketingMessageRows(db, redaction).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
     const page = rows.slice(0, query.limit);
     const sends = email === undefined ? await projectMarketingMessages(db, tenantId, hmac, page)
       : page.map(({ send }) => marketingMessageDto(parseSend(send)));

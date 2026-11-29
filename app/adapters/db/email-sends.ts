@@ -3,7 +3,9 @@ import { and, desc, eq, ilike, isNotNull, isNull, lt, notExists, or, sql, type S
 import {
   emailOutboxPayloadSchema,
   emailSendProjectionSchema,
+  marketingSendSubjectKind,
   normalizeEmail,
+  REDACTED_EMAIL_RECIPIENT,
   renderEmailOutboxPayload,
   type EmailSendListQuery,
   type EmailSendProjection,
@@ -97,7 +99,7 @@ const marketingProjection = (
   kind: 'marketing',
   recipient: send.email,
   ...(subjectRedacted
-    ? { subject: campaignName || 'marketing-campaign', subjectRedacted: true }
+    ? { subject: marketingSendSubjectKind(send.source), subjectRedacted: true }
     : { subject: send.subject }),
   sourceKind: 'marketing-campaign',
   source: send.source,
@@ -111,7 +113,7 @@ const marketingProjection = (
   campaignId: send.campaignId,
   contactId: send.contactId,
   audienceSnapshotId: send.audienceSnapshotId,
-  campaignName,
+  campaignName: subjectRedacted ? null : campaignName,
   sesMessageId: send.sesMessageId,
   transport: 'tenant-ses',
   createdAt: new Date(send.createdAt).toISOString(),
@@ -186,7 +188,7 @@ const transactionalRows = async (
   const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.to);
   return rows.flatMap(({ send, redacted, legacyPersonRedacted }) => {
     const projection = transactionalProjection(tenantId, send, redacted || legacyPersonRedacted || addressErased(send));
-    return projection === null ? [] : [maskContactRecipient(projection, person)];
+    return projection === null ? [] : [maskPersonRecipient(projection, person)];
   });
 };
 
@@ -226,13 +228,13 @@ const marketingRows = async (
     .orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
   const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.email);
-  return rows.map(({ send, campaignName, redacted, legacyPersonRedacted }) => maskContactRecipient(
+  return rows.map(({ send, campaignName, redacted, legacyPersonRedacted }) => maskPersonRecipient(
     marketingProjection(tenantId, send, campaignName, redacted || legacyPersonRedacted || addressErased(send)), person,
   ));
 };
 
-const maskContactRecipient = (send: EmailSendProjection, person: PersonScope | undefined): EmailSendProjection =>
-  person?.kind === 'contact' && send.subjectRedacted ? { ...send, recipient: '' } : send;
+const maskPersonRecipient = (send: EmailSendProjection, person: PersonScope | undefined): EmailSendProjection =>
+  person !== undefined && send.subjectRedacted ? { ...send, recipient: REDACTED_EMAIL_RECIPIENT } : send;
 
 const newestFirst = (left: EmailSendProjection, right: EmailSendProjection): number =>
   right.createdAt.localeCompare(left.createdAt)

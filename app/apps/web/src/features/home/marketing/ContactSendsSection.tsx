@@ -64,7 +64,7 @@ export const ContactSendsSection = ({ contactId, memberId }: { contactId: string
         {send.deliveryStatus === null
           ? <Chip size="small" variant="outlined" label={sendStatusLabel(send.status, t)} />
           : <Chip size="small" color={deliveryStatusColor(send.deliveryStatus)} label={deliveryStatusLabel(send.deliveryStatus, t)} />}
-        {send.subjectRedacted && !send.campaignName ? null : <Chip size="small" variant="outlined" label={sourceKindLabel(send.sourceKind, t)} />}
+        {send.subjectRedacted ? null : <Chip size="small" variant="outlined" label={sourceKindLabel(send.sourceKind, t)} />}
         <Typography variant="body2" color="text.secondary">{sendHistoryDate(send, language)}</Typography>
         {send.skipReason === null ? null : <Chip size="small" variant="outlined" label={`${t.marketing.skipReason}: ${skipReasonLabel(send.skipReason, t)}`} />}
       </Stack>)}

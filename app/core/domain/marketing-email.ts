@@ -509,7 +509,11 @@ export type CampaignSend = z.output<typeof campaignSendSchema>;
 const marketingMessageDtoSchema = campaignSendSchema.omit({ ownerMemberId: true, ownerContactId: true });
 export type MarketingMessageDto = z.output<typeof marketingMessageDtoSchema> & { subjectRedacted?: true };
 
-export const marketingMessageDto = (send: CampaignSend, redacted = false, campaignName?: string | null): MarketingMessageDto => {
+export const REDACTED_MARKETING_SEND_SUBJECT = 'marketing-campaign';
+
+export const marketingSendSubjectKind = (source: string) => source === 'api' ? 'api-campaign' : REDACTED_MARKETING_SEND_SUBJECT;
+
+export const marketingMessageDto = (send: CampaignSend, redacted = false): MarketingMessageDto => {
   if (!redacted) return marketingMessageDtoSchema.parse(send);
   return {
     id: send.id,
@@ -518,7 +522,7 @@ export const marketingMessageDto = (send: CampaignSend, redacted = false, campai
     campaignId: send.campaignId,
     source: send.source,
     email: REDACTED_EMAIL_RECIPIENT,
-    subject: campaignName || 'marketing-campaign',
+    subject: marketingSendSubjectKind(send.source),
     subjectRedacted: true,
     memberId: null,
     contactId: null,

@@ -4349,6 +4349,7 @@ export const pl: Messages = {
     kindTransactional: 'Transakcyjna', kindMarketing: 'Marketingowa', statusLabel: 'Status',
     messageKind: 'Typ wiadomości',
     authContentRedacted: 'Ze względów bezpieczeństwa treść wiadomości i dane logowania nie są przechowywane.',
+    apiCampaignLabel: 'Kampania API',
     sourceKindLabels: {
       authMagicLink: 'Link do logowania (platforma)',
       authPasswordReset: 'Link do zmiany hasła (platforma)',

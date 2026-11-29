@@ -139,13 +139,13 @@ describe('send subjects after member erasure', () => {
 
     const { email: erasedAddress } = memberTombstone('campaign-buyer');
     const { send: detail } = directoryValue(await api.getEmailSend('marketing', 'named-send'));
-    expect(detail).toMatchObject({ subject: campaign.name, recipient: erasedAddress });
+    expect(detail).toMatchObject({ subject: 'api-campaign', campaignName: null, recipient: erasedAddress });
     expect(directoryValue(await api.getEmailSend('marketing', 'old-address-send')).send).toMatchObject({
-      subject: 'marketing-campaign', recipient: oldAddress,
+      subject: 'api-campaign', recipient: oldAddress,
     });
     expect(directoryValue(await api.listEmailSends({ contactId: 'campaign-contact' })).sends).toMatchObject([
-      { id: 'old-address-send', subject: 'marketing-campaign', subjectRedacted: true, recipient: '' },
-      { id: 'named-send', subject: campaign.name, subjectRedacted: true, recipient: '' },
+      { id: 'old-address-send', subject: 'api-campaign', subjectRedacted: true, recipient: 'redacted@anonymized.invalid' },
+      { id: 'named-send', subject: 'api-campaign', subjectRedacted: true, recipient: 'redacted@anonymized.invalid' },
       { id: 'current-send', subject: 'Current update' },
     ]);
     const rows = await fixture.db.query.campaignSends.findMany({
@@ -153,7 +153,7 @@ describe('send subjects after member erasure', () => {
       where: (send, { and, eq, inArray }) => and(eq(send.tenantId, tenantId), inArray(send.id, ['named-send', 'old-address-send'])),
       orderBy: (send, { asc }) => asc(send.id),
     });
-    expect(rows).toEqual([{ id: 'named-send', subject: campaign.name }, { id: 'old-address-send', subject: 'marketing-campaign' }]);
+    expect(rows).toEqual([{ id: 'named-send', subject: 'marketing-campaign' }, { id: 'old-address-send', subject: 'marketing-campaign' }]);
     const outbox = await fixture.db.query.marketingOutbox.findMany({
       where: (row, { and, eq, inArray }) => and(eq(row.tenantId, tenantId), inArray(row.id, ['old-address-send', 'current-send'])),
       orderBy: (row, { asc }) => asc(row.id),
@@ -173,10 +173,10 @@ describe('send subjects after member erasure', () => {
     await addDeliveryEvent('placeholder-send', 'marketing', address, 'Private campaign subject');
 
     const detail = directoryValue(await api.getEmailSend('marketing', 'placeholder-send'));
-    expect(detail.send).toMatchObject({ subject: 'marketing-campaign', subjectRedacted: true });
+    expect(detail.send).toMatchObject({ subject: 'api-campaign', subjectRedacted: true });
     expectNeutralDeliveryEvent(detail.events);
     expect(directoryValue(await api.listEmailSends({ recipient: address })).sends).toMatchObject([
-      { id: 'placeholder-send', subject: 'marketing-campaign', subjectRedacted: true },
+      { id: 'placeholder-send', subject: 'api-campaign', subjectRedacted: true },
     ]);
   });
 
@@ -194,10 +194,10 @@ describe('send subjects after member erasure', () => {
     directoryValue(await api.removeMember({ memberId: 'guest-era-buyer' }));
 
     expect(directoryValue(await api.getEmailSend('marketing', 'guest-era-send')).send).toMatchObject({
-      subject: 'marketing-campaign', subjectRedacted: true,
+      subject: 'api-campaign', subjectRedacted: true,
     });
     expect(directoryValue(await api.listEmailSends({ recipient: address })).sends).toMatchObject([
-      { id: 'guest-era-send', subject: 'marketing-campaign', subjectRedacted: true },
+      { id: 'guest-era-send', subject: 'api-campaign', subjectRedacted: true },
     ]);
   });
 
@@ -339,7 +339,7 @@ describe('member email history', () => {
     expect(sends).toMatchObject([
       { id: 'unattributed-notice', subject: 'm2m-transactional', subjectRedacted: true },
       { id: 'order-refund-issued:current-refund', subject: 'Current refund' },
-      { id: 'unattributed-campaign', subject: campaign.name, subjectRedacted: true },
+      { id: 'unattributed-campaign', subject: 'api-campaign', subjectRedacted: true },
       { id: 'current-campaign', subject: 'Current campaign' },
     ]);
     expect(sends.filter(({ subjectRedacted }) => subjectRedacted !== true).map(({ id }) => id)).toEqual([
@@ -366,11 +366,11 @@ describe('machine email read models', () => {
     await fixture.db.insert(marketingContacts).values({ id: 'm2m-contact', tenantId, memberId, email: address,
       emailHmac: fixture.deps.hmac.compute(tenantId, address), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
     await fixture.consent(address, memberId);
-    const campaign = directoryValue(await api.createMarketingCampaign({ name: 'API: account-updates', subject: 'Update', bodyHtml: '<p>Update</p>', consentDefinitionId: 'consent' })).campaign;
+    const campaign = directoryValue(await api.createMarketingCampaign({ name: `API: ${address}`, subject: 'Update', bodyHtml: '<p>Update</p>', consentDefinitionId: 'consent' })).campaign;
     const [marketingSend] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {}, idempotencySource: 'private-request-key' }], fixture.deps));
     if (marketingSend?.sendId == null) throw new Error('Missing marketing send');
     const marketingPath = `/api/m2m/marketing/messages/${marketingSend.sendId}`;
-    const listPath = '/api/m2m/marketing/messages?campaignKey=account-updates';
+    const listPath = `/api/m2m/marketing/messages?campaignKey=${encodeURIComponent(address)}`;
     expect(await fixture.db.query.campaignSends.findFirst({ where: (row, { eq }) => eq(row.id, marketingSend.sendId ?? '') })).toMatchObject({ ownerMemberId: memberId, ownerContactId: 'm2m-contact' });
 
     const live = await requestM2m(marketingPath);
@@ -387,7 +387,7 @@ describe('machine email read models', () => {
     const listBody = await list.json();
     const marketingProjection = {
       id: marketingSend.sendId, tenantId, campaignId: campaign.id, runId: null, source: 'api',
-      email: 'redacted@anonymized.invalid', subject: campaign.name, subjectRedacted: true,
+      email: 'redacted@anonymized.invalid', subject: 'api-campaign', subjectRedacted: true,
       memberId: null, contactId: null, audienceSnapshotId: null, consentRowId: null, unsubscribeTokenId: null, idempotencySource: null,
       status: 'pending', skipReason: null, sesMessageId: null, deliveryStatus: null, deliveryOccurredAt: null,
       renderedBodyPurgedAt: null, createdAt: expect.any(String), sentAt: null,
@@ -448,7 +448,7 @@ describe('machine email read models', () => {
 
     const detail = await requestM2m(`/api/m2m/marketing/messages/${queuedId}`);
     expect.soft(await detail.json()).toMatchObject({ ok: true, data: {
-      id: queuedId, email: 'redacted@anonymized.invalid', subject: campaign.name, subjectRedacted: true,
+      id: queuedId, email: 'redacted@anonymized.invalid', subject: 'api-campaign', subjectRedacted: true,
     } });
     const [skipped] = directoryValue(await sendMarketingMessages(deliveryCtx(), [message], fixture.deps));
     expect(skipped).toMatchObject({ status: 'skipped', reason: 'suppressed', sendId: expect.any(String) });
@@ -470,12 +470,12 @@ describe('machine email read models', () => {
     ]);
     const legacyDetail = await requestM2m('/api/m2m/marketing/messages/legacy-without-campaign');
     expect(await legacyDetail.json()).toMatchObject({ ok: true, data: {
-      email: 'redacted@anonymized.invalid', subject: 'marketing-campaign', subjectRedacted: true, memberId: null, contactId: null,
+      email: 'redacted@anonymized.invalid', subject: 'api-campaign', subjectRedacted: true, memberId: null, contactId: null,
     } });
     const path = '/api/m2m/marketing/messages?campaignKey=address-updates';
     const all = await requestM2m(path);
     expect.soft(await all.json()).toMatchObject({ ok: true, data: { sends: expect.arrayContaining([
-      expect.objectContaining({ id: 'aaa-legacy-marketing', email: 'redacted@anonymized.invalid', subject: campaign.name, subjectRedacted: true }),
+      expect.objectContaining({ id: 'aaa-legacy-marketing', email: 'redacted@anonymized.invalid', subject: 'api-campaign', subjectRedacted: true }),
       expect.objectContaining({ id: 'unaffected-legacy-marketing', email: 'other-legacy@example.test', subject: 'Other update' }),
       expect.objectContaining({ id: queuedId, email: 'redacted@anonymized.invalid', subjectRedacted: true }),
     ]) } });

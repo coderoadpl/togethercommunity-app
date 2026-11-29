@@ -118,7 +118,7 @@ afterAll(async () => { await fixture?.close(); });
 
 const sends = () => createEmailSendRepository(fixture.db, fixture.deps.hmac);
 const detailDeps = () => ({ sends: sends(), events: createEmailEventRepository(fixture.db) });
-const label = (send: Send) => send.kind === 'marketing' ? 'marketing-campaign' : sourceKind;
+const label = (send: Send) => send.kind === 'marketing' ? 'api-campaign' : sourceKind;
 const found = <T>(result: Result<T, AppError>) => !result.ok && result.error.code === 'not_found' ? null : directoryValue(result);
 const stateOf = (row: { subject: string; subjectRedacted?: boolean | undefined } | null | undefined, send: Send): State => {
   if (row == null) return 'absent';
@@ -134,7 +134,7 @@ const studio = (row: { subject: string; subjectRedacted?: boolean | undefined; f
   const state = stateOf(row, send);
   if (state === 'masked') {
     expect(row?.failureMessage).toBeNull();
-    if (blankRecipient) expect(row?.recipient).toBe('');
+    if (blankRecipient) expect(row?.recipient).toBe(REDACTED_EMAIL_RECIPIENT);
   }
   return state;
 };
@@ -159,7 +159,7 @@ const readers: { name: string; kind?: Kind; read: (send: Send) => Promise<State>
   } },
   { name: 'Studio CSV', read: async (send) => {
     const csv = directoryValue(await exportEmailSends(ctx, { format: 'csv', recipient: send.email }, { sends: sends() }));
-    const prefix = `"${send.kind}","${label(send)}","${send.email}",`;
+    const prefix = `"${send.kind}","${send.kind === 'marketing' ? 'marketing-campaign' : sourceKind}","${send.email}",`;
     const rows = csv.content.split('\n');
     if (rows.some((row) => row.startsWith(`${prefix}"${send.subject}",`))) return 'unmasked';
     return rows.some((row) => row.startsWith(`${prefix}"${label(send)}",`)) ? 'masked' : 'absent';
@@ -167,7 +167,7 @@ const readers: { name: string; kind?: Kind; read: (send: Send) => Promise<State>
   { name: 'Studio by address', read: async (send) => studio((await sends().listByEmailAcrossKinds(tenantId, send.email)).find(({ id }) => id === send.id), send) },
   { name: 'contact card', read: async (send) => studio(directoryValue(await listEmailSends(ctx, { contactId: send.contactId }, { sends: sends() })).sends.find(({ id }) => id === send.id), send, true) },
   { name: 'contact detail', read: async (send) => studio(found(await getEmailSend(ctx, { ...send, context: { contactId: send.contactId } }, detailDeps()))?.send, send) },
-  { name: 'member history', read: async (send) => studio(directoryValue(await listMemberEmailSends(ctx, send, { members: createMemberRepository(fixture.db), sends: sends() })).sends.find(({ id }) => id === send.id), send) },
+  { name: 'member history', read: async (send) => studio(directoryValue(await listMemberEmailSends(ctx, send, { members: createMemberRepository(fixture.db), sends: sends() })).sends.find(({ id }) => id === send.id), send, true) },
   { name: 'member timeline', read: async (send) => {
     const events = await createMemberEventRepository(fixture.db).listForTimeline?.(tenantId, send.memberId);
     const match = events?.find(({ id }) => id === `member-event-${send.id}`);

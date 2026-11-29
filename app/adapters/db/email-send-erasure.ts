@@ -1,24 +1,21 @@
 import { and, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
 
-import { normalizeEmail } from '#core/domain/index.js';
+import { normalizeEmail, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { buyerRefundNoticeMatch, erasedSendConsent, isOwnerlessSend } from './email-send-ownership.js';
-import { campaigns, campaignSends, emailOutbox, marketingConsents, orders, orderStaffRefunds } from './schema.js';
+import { campaignSends, emailOutbox, marketingConsents, orders, orderStaffRefunds } from './schema.js';
 
 export const eraseMemberSendSubjects = async (
   db: Db,
   tenantId: string,
   input: { memberId: string; email: string; tombstoneEmail: string },
 ): Promise<void> => {
-  const campaignName = db.select({ name: campaigns.name }).from(campaigns).where(and(
-    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId),
-  ));
   const addressedToCurrentEmail = eq(campaignSends.email, input.email);
   await db.update(campaignSends).set({
     memberId: sql`case when ${addressedToCurrentEmail} then null else ${campaignSends.memberId} end`,
     email: sql`case when ${addressedToCurrentEmail} then ${input.tombstoneEmail} else ${campaignSends.email} end`,
-    subject: sql`coalesce(nullif((${campaignName}), ''), 'marketing-campaign')`,
+    subject: REDACTED_MARKETING_SEND_SUBJECT,
   }).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.memberId, input.memberId)));
 
   const memberRefund = db.select({ id: orderStaffRefunds.id }).from(orderStaffRefunds)
@@ -28,6 +25,16 @@ export const eraseMemberSendSubjects = async (
     payload: sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`,
   }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.status, 'sent'), exists(memberRefund)));
 };
+
+const redactedCampaignValues = (at: string) => ({ redactedAt: at, subject: REDACTED_MARKETING_SEND_SUBJECT });
+
+const redactedOutboxValues = (at: string) => ({
+  redactedAt: at,
+  payload: sql`case when ${emailOutbox.status} = 'sent' and ${emailOutbox.kind} in ('m2m-transactional', 'support-message')
+      and ${emailOutbox.payload} ? 'subject'
+    then jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))
+    else ${emailOutbox.payload} end`,
+});
 
 export const markOwnerSendsRedacted = async (
   db: Db,
@@ -40,8 +47,8 @@ export const markOwnerSendsRedacted = async (
       input.contactIds.length === 0 ? undefined : inArray(send.ownerContactId, input.contactIds),
     ),
   );
-  await db.update(emailOutbox).set({ redactedAt: input.at }).where(matches(emailOutbox));
-  await db.update(campaignSends).set({ redactedAt: input.at }).where(matches(campaignSends));
+  await db.update(emailOutbox).set(redactedOutboxValues(input.at)).where(matches(emailOutbox));
+  await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(matches(campaignSends));
 };
 
 export const markOwnerlessSendsRedacted = async (
@@ -56,17 +63,17 @@ export const markOwnerlessSendsRedacted = async (
   const memberConsents = db.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
     eq(marketingConsents.tenantId, tenantId), eq(marketingConsents.memberId, input.memberId),
   ));
-  await db.update(emailOutbox).set({ redactedAt: input.at }).where(and(
+  await db.update(emailOutbox).set(redactedOutboxValues(input.at)).where(and(
     ownerless(emailOutbox), sql`lower(btrim(${emailOutbox.to})) = ${address}`,
   ));
-  await db.update(campaignSends).set({ redactedAt: input.at }).where(and(
+  await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
     ownerless(campaignSends), or(sql`lower(btrim(${campaignSends.email})) = ${address}`, inArray(campaignSends.consentRowId, memberConsents)),
   ));
 };
 
 export const persistErasedConsentSendRedactions = async (db: Db, tenantId: string, consentIds: string[], at: string): Promise<void> => {
   if (consentIds.length === 0) return;
-  await db.update(campaignSends).set({ redactedAt: at, subject: 'marketing-campaign' }).where(and(
+  await db.update(campaignSends).set(redactedCampaignValues(at)).where(and(
     eq(campaignSends.tenantId, tenantId), isNull(campaignSends.redactedAt), isOwnerlessSend(campaignSends),
     sql`${campaignSends.consentRowId} = any(${sql.param(consentIds)}::text[])`, erasedSendConsent(db),
   ));

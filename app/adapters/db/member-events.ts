@@ -4,6 +4,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 
 import {
   EMAIL_SEND_SOURCE_KINDS,
+  marketingSendSubjectKind,
   memberEventSchema,
   type MemberEvent,
   type MemberTimelineSourceEvent,
@@ -114,7 +115,7 @@ const memberTimeline = async (db: Db, tenantId: string, memberId: string): Promi
       if (send.ownerMemberId !== memberId) return [];
       if (!send.redacted) return [event];
     }
-    const subject = event.payload.mailKind === 'marketing' ? 'marketing-campaign'
+    const subject = event.payload.mailKind === 'marketing' ? marketingSendSubjectKind(event.payload.source)
       : EMAIL_SEND_SOURCE_KINDS.find((kind) => kind === event.payload.source) ?? 'transactional';
     return [{ ...event, payload: { ...event.payload, subject, subjectRedacted: true } }];
   });

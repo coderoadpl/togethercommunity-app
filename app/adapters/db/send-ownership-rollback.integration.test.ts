@@ -2,6 +2,9 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { bigserial, boolean, integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { renderEmailOutboxPayload } from '#core/domain/index.js';
+
+import { markOwnerlessSendsRedacted } from './email-send-erasure.js';
 import { campaignSends, campaigns, emailOutbox, marketingConsents, members, schedulerRuns, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -143,6 +146,21 @@ describe('send ownership schema compatibility', () => {
       .toEqual([{ ownerMemberId: 'buyer' }]);
     expect(await db.select({ ownerMemberId: campaignSends.ownerMemberId }).from(campaignSends).where(eq(campaignSends.id, 'owned-marketing')))
       .toEqual([{ ownerMemberId: 'buyer' }]);
+  });
+
+  it('shows only a neutral subject in marker-unaware send projections', async () => {
+    const { db } = database;
+    await db.insert(campaignSends).values({ ...campaignRow, id: 'redacted-marketing', memberId: null, ownerRecordedAt: at });
+    await db.insert(emailOutbox).values({ ...outboxRow, id: 'redacted-transactional', status: 'sent', ownerRecordedAt: at });
+    await markOwnerlessSendsRedacted(db, tenantId, { memberId: 'buyer', email, at });
+    const [campaign] = await db.select().from(previousCampaignSends).where(and(
+      eq(previousCampaignSends.tenantId, tenantId), eq(previousCampaignSends.id, 'redacted-marketing'),
+    )).limit(1);
+    const [transactional] = await db.select().from(previousEmailOutbox).where(and(
+      eq(previousEmailOutbox.tenantId, tenantId), eq(previousEmailOutbox.id, 'redacted-transactional'),
+    )).limit(1);
+    expect(campaign?.subject).toBe('marketing-campaign');
+    expect(renderEmailOutboxPayload(transactional?.payload)).toMatchObject({ success: true, data: { subject: payload.kind } });
   });
 
   it('rejects owner identifiers from another workspace', async () => {

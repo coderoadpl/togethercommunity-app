@@ -75,11 +75,13 @@ frame navigation, so capture readiness does not use its network-idle wait.
 It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
-animation freezing. The request policy answers an external image with a fixed
-placeholder and a navigation of a child frame to an external document with a
-blank black stand-in document, so an embedded player does not show the browser's
-own error page, whose layout depends on when the frame was sized; a request whose
-frame cannot be identified, and every other external request, is aborted. Each
+animation freezing. The request policy first aborts the mutation paths it lists
+and lets other local requests through. Of the remaining external requests, an
+image gets a fixed placeholder and a navigation of an identified child frame to
+an external document gets a blank black stand-in document, so an embedded player
+does not show the browser's own error page, whose layout depends on when the
+frame was sized; every other external request, including a document whose frame
+cannot be identified, is aborted. Each
 story must finish its fixture calls and queries before capture; fonts and
 image decoding also settle, every attached child frame showing an `http` or
 `https` document finishes loading within 20 seconds or fails the capture (a

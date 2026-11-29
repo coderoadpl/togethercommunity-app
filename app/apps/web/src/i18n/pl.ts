@@ -989,7 +989,7 @@ export const pl: Messages = {
     ),
     approveSenderNoVisibleChange: 'Ta propozycja nie zmienia żadnej wartości nadawcy przesyłek InPost.',
     approveSenderRemove: 'Nadawca przesyłek InPost zostanie usunięty, więc InPost użyje danych Twojej organizacji.',
-    approveSenderCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione. Jeśli przewoźnik odrzuci nowego nadawcę, tworzenie etykiet będzie kończyć się błędem, dopóki nadawca nie zostanie poprawiony.',
+    approveSenderCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione. Jeśli przewoźnik odrzuci nowego nadawcę, etykieta nie zostanie utworzona. Aby tworzenie etykiet się powiodło, trzeba poprawić nadawcę.',
     approveSenderRemoveCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione.',
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',

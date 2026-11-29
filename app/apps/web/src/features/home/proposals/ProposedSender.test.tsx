@@ -162,7 +162,7 @@ describe('the sender confirmation', () => {
     expect(t.approveSenderCutover).toContain('every label creation that reads the sender after approval');
     expect(t.approveSenderCutover).toContain('A request that has already read the sender keeps it.');
     expect(t.approveSenderCutover).toContain('An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.');
-    expect(t.approveSenderCutover).toContain('If the carrier refuses the new sender, label creation fails until the sender is corrected.');
+    expect(t.approveSenderCutover).toContain('If the carrier refuses the new sender, that label creation fails, and the sender has to be corrected for label creation to succeed.');
   });
 
   const sentenceOf = (sender: Omit<typeof storedSender, 'company'> & { company: string | null }) => ({

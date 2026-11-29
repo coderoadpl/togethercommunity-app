@@ -205,8 +205,8 @@ including delivery, carrier and payment configuration. Workspace-bound,
 expiring, revocable keys with explicit scopes may therefore call the shop
 management routes under `/api/m2m/shop`; a direct-mode key with `shop:integrations:write`
 may configure the payment account of its workspace, including the live slot,
-its carrier credentials and sender, its invoicing credentials and its object
-storage connection, and nothing else: a key never writes webhook signing
+its carrier credentials, sender and the two ShipX sending methods, its
+invoicing credentials and its object storage connection, and nothing else: a key never writes webhook signing
 secrets or webhook endpoint ids directly (the payment configuration creates
 them), the Meta Conversions API token, video-hosting, marketing or telemetry
 credentials, or any secret not on the allow-list in

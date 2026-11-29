@@ -1292,8 +1292,8 @@ storing their KSeF credentials.
   (`shipx.production.organizationId`, `shipx.production.token`,
   `shipx.sandbox.organizationId`, `shipx.sandbox.token`); they are not on the
   generic allow-list above, and the route writes no other secret. Its body
-  may change the sender together with credentials, so it stays refused to a
-  propose-mode key.
+  may change the sender and the sending methods together with credentials, so
+  it stays refused to a propose-mode key.
 - **Sender** `POST /api/m2m/shop/integrations/shipx/sender` takes only
   `{ "sender": { … } }` or `{ "sender": null }` and changes nothing else; its
   input is stricter than the configuration body (single-line values, the phone
@@ -1366,10 +1366,14 @@ pnpm --silent run cli --tenant acme shop integrations shipx sender set --json-fi
 pnpm --silent run cli --tenant acme shop integrations shipx sender set --clear --group "$GROUP_ID"
 ```
 
-`shipx sender show` prints whether each connection is configured and the
-sender, or `(no sender to show)` when the narrow read has none to show (none is
-stored, or the stored value does not parse); control, bidirectional formatting
-and line separator characters in a value are printed as visible escapes.
+`shipx sender show` prints whether each connection is configured
+(`sandbox: configured` or `sandbox: not configured`, then the same for
+`production`) and one sender line with the name and the postal address only,
+`sender: <name>, <street> <building number>, <post code> <city>`, without the
+company, e-mail or phone; it prints `sender: (no sender to show)` when the
+narrow read has none to show (none is stored, or the stored value does not
+parse). Control, bidirectional formatting and line separator characters and a
+backslash in a value are printed as visible escapes.
 `shipx sender set` replaces the whole sender from `--json-file` (or `-` for
 stdin) or removes it with `--clear`, as a proposal that may join a group with
 `--group <id>`; a file that is not valid JSON answers "The sender file is not

@@ -1174,9 +1174,9 @@ scopes on every shop key.
   stricter sender body. Every body they take refuses unknown fields, and
   `shop:integrations:read` returns masked previews only. Each accepted call writes its key history row before the use-case
   runs, so a configure or secret call whose row cannot be written answers
-  `503` and stores nothing. A stolen key with this scope can therefore
-  redirect the workspace's live payments and storage until it expires, is
-  revoked or the off switch is set.
+  `503` and stores nothing. A stolen direct-mode key with this scope can
+  therefore redirect the workspace's live payments and storage until it
+  expires, is revoked or the off switch is set.
   `shop:settings:write` grants `tenant:settings:write`, and a key ctx holds
   that capability only when the use-case names the shop settings update or
   the branding asset upload with fields from the allow-list
@@ -1190,8 +1190,8 @@ scopes on every shop key.
   a key ctx; owner and admin sessions are unchanged.
 
 Whoever holds a key can change that workspace's shop within its scopes and,
-with `shop:integrations:write`, its payment configuration, until the key
-expires or is revoked; the owner accepted this risk. See
+with `shop:integrations:write` on a direct-mode key, its payment configuration,
+until the key expires or is revoked; the owner accepted this risk. See
 [Shop management keys](shop-management-keys.md) for the procedure.
 
 ## Public newsletter signup

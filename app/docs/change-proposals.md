@@ -229,9 +229,9 @@ taken from that release as it shipped. Its assertions on those copies show:
   [unknown operation](#approval) that cannot be approved;
 - the copied approval step ends it `stale` with the unknown-operation note
   before any target lock;
-- run over a group's stored items in order (a settings change, the sender item
-  and a product change), the copied approval step stops at the sender item with
-  that note, and neither the settings nor the product of the group changes;
+- run over a mixed group's stored items in order (a settings change, the
+  sender item and a product change), the copied approval step stops at the
+  sender item with that note, before any target lock;
 - a catalogue proposal beside the group passes the copied step, and this
   release approves it.
 
@@ -241,10 +241,15 @@ operation, so a pending sender proposal is listed, can be rejected and is
 counted like any other pending row; the test runs the summary and the
 rejection of this release, not of that one. A `stale` decision writes the
 proposal's status and an event, never a target. Group approval runs its image
-and file checks first, then its items in order inside a savepoint: an earlier
-check or item can end the group before the sender item is reached, and
-otherwise the sender item ends `stale`; in every case the savepoint is rolled
-back and no live effect of the group is committed.
+and file checks first, and an earlier check can end the group before any item
+runs. Otherwise the items run in order inside a savepoint: an earlier item can
+end the group before the sender item is reached, and otherwise the sender item
+ends `stale`; the savepoint is then rolled back. In every case no live effect
+of the group is committed. On that release the four integration writes without
+a resource id (Stripe configuration and probe, storage configuration and the
+ShipX configuration) again record a top-level `id` or `productId` of the
+request body as the resource id in the key history, also for a request the
+route then refuses.
 
 Before such a rollback, count the pending, unexpired proposals that release
 cannot apply (the summary counts a pending row only until it expires):
@@ -276,8 +281,10 @@ Reads (`GET`) behave as before for both modes: the staged download file list
 files, a product's file list
 (`GET /api/m2m/shop/products/:productId/downloads`) is an ordinary read, and
 the narrow sender read (`GET /api/m2m/shop/integrations/shipx/sender`) answers
-only a key holding `integration:settings:read`, which only a propose-mode
-key's `shop:integrations:write` grants.
+only a key holding `integration:settings:read`. Among shop key scopes only the
+propose-mode `shop:integrations:write` puts that capability on a key; the owner
+role lists it so that the key's intersection with its issuing owner keeps it,
+and no owner-session route uses the narrow read.
 The order on a write route is
 unchanged: authenticate the key and its issuer, apply the rate limit and the
 scope, write the key history `request` row, then dispatch by class. A proposal
@@ -720,19 +727,21 @@ The confirmation names the changed fields ("The InPost sender will change:
 Phone."), the whole new sender when none was stored ("The InPost sender will be
 set to …" with the name, the company when it is set, the e-mail, the phone, the
 street and building number, the post code and the city, each value in its own
-`<bdi>` element), the whole new sender in the same way when it replaces a
-stored sender that could not be read, or the removal, after which InPost uses
-the organization's own data. An effect without a changed sender field, which the
-server refuses to store, would read "This proposal changes none of the InPost
-sender values." instead of an empty list. "Nothing else changes." follows under
-the rule above, since the sentence accounts for every sender field of the
-effect. Further sentences say that the change applies to every label creation
-that reads the sender after approval, that a request that has already read the
-sender keeps it, and that an unconfirmed attempt adopted later and a shipment
-already created at the carrier are not rewritten; unless the sender is removed,
-they add that if the carrier refuses the new sender, label creation fails until
-the sender is corrected. A group's confirmation adds the sender sentence,
-without "Nothing else changes.", and the further sentences once.
+`<bdi>` element), the whole new sender in a sentence of its own when it replaces
+a stored sender that could not be read ("The stored InPost sender, which could
+not be read, will be replaced with …", followed by the same values), or the
+removal, after which InPost uses the organization's own data. An effect without
+a changed sender field, which the server refuses to store, would read "This
+proposal changes none of the InPost sender values." instead of an empty list.
+"Nothing else changes." follows under the rule above, since the sentence
+accounts for every sender field of the effect. Further sentences say that the
+change applies to every label creation that reads the sender after approval,
+that a request that has already read the sender keeps it, and that an
+unconfirmed attempt adopted later and a shipment already created at the carrier
+are not rewritten; unless the sender is removed, they add that if the carrier
+refuses the new sender, that label creation fails, and the sender has to be
+corrected for label creation to succeed. A group's confirmation adds the sender
+sentence, without "Nothing else changes.", and the further sentences once.
 
 `proposals show` and `proposals group show` in the owner CLI print the same
 review as text: a line `InPost sender (now -> after approval):`, then one line
@@ -742,8 +751,9 @@ parentheses. A control character, a bidirectional formatting character, either
 Unicode line separator and a backslash in a value are printed as visible
 escapes (`\u{1b}`, `\u{202e}`, `\u{2028}`, `\\`), never raw, because a stored
 sender saved through the owner's configuration need not pass the proposal's
-rules. When the stored sender could not be read, a line says so, and while the
-proposal is pending it adds that approving replaces it. The digest and the
+rules; a double quote inside a value is printed as `\"`, so the quotes around
+each value stay unambiguous. When the stored sender could not be read, a line
+says so, and while the proposal is pending it adds that approving replaces it. The digest and the
 state of the stored value are not printed; any other field of the effect
 follows as a generic effect line. `--json` prints the stored values unchanged.
 
@@ -1193,8 +1203,8 @@ answer is `409` with `changeProposalCap` set to `group_items` or
 `key_open_groups`. A group holds at most one `shipx.set-sender` item. A second
 one that the submission already sees in the group answers `409` with the
 existing item's id in `changeProposalGroupItem`; a second one appended
-concurrently can instead answer the general `409` that the group changed, and
-a full group answers the `group_items` cap first
+concurrently, after that read, answers the general `409` that the group changed
+instead; and a full group answers the `group_items` cap first
 ([Integration data](#integration-data)). Every item counts against the proposal limits above. The
 cost of the group dry runs grows with the group; the item cap, the key's rate
 limit, the one-dry-run-per-group rule and the statement time bounds of
@@ -1228,7 +1238,7 @@ without it, the key's scope check answers `403`. Both routes answer
 integration.
 
 **Narrow read.** `GET /api/m2m/shop/integrations/shipx/sender` answers exactly
-this, under `data` in the success envelope:
+this success envelope:
 
 ```json
 { "ok": true,
@@ -1244,9 +1254,12 @@ and the answer holds no masked preview, update time,
 organization id, secret name or Stripe setting. `sender` is `null` both when
 no sender is stored and when the stored value does not parse strictly (an
 unknown field counts as not parsing); the stored JSON is never returned. The
-read needs `integration:settings:read`, which only a propose-mode key's
-`shop:integrations:write` grants: a direct-mode key gets `403` and reads the
-sender on `GET /api/m2m/shop/integrations/shipx` with `shop:integrations:read`.
+read needs `integration:settings:read`. Among shop key scopes only the
+propose-mode `shop:integrations:write` puts it on a key; the owner role lists it
+so that the key's intersection with its issuing owner keeps it, and no
+owner-session route uses the narrow read. A direct-mode key gets `403` and reads
+the sender on `GET /api/m2m/shop/integrations/shipx` with
+`shop:integrations:read`.
 
 **The proposal.** `POST /api/m2m/shop/integrations/shipx/sender` with
 `{ "sender": { … } }` or `{ "sender": null }` (remove the sender, so InPost
@@ -1256,7 +1269,8 @@ propose-mode key: target `{ "kind": "settings", "id": null }`, family
 `integration:settings:read`. The input is stricter than the owner's form:
 
 - `sender` is required, and an unknown property is refused at every depth;
-- every value is one line: no control character (a tab or line break
+- every value is well-formed Unicode text (no unpaired UTF-16 surrogate) and
+  one line: no control character (a tab or line break
   included), no bidirectional formatting character and neither Unicode line
   separator (U+2028, U+2029). This is checked on the value as sent, so a tab or
   line break at either end is refused rather than trimmed away; the value is
@@ -1314,14 +1328,15 @@ proposal alone.
 - The key history records the route with no resource id: the body of this
   route holds none, so no value of it is ever copied into the history.
 
-**When it takes effect.** Label creation reads the sender once, after it has
-loaded the order and the credentials, and holds no lock across the carrier
-request. An approved sender is therefore used by every label creation that
-reads the sender after the approval; a request that has already read the
-sender keeps it. An unconfirmed attempt that is adopted later and a shipment
-already created at the carrier are not rewritten. If the carrier refuses the
-sender, that label creation fails, and so does every later one until the
-sender is corrected.
+**When it takes effect.** Label creation (`createInpostShipment`) reads the
+workspace settings, the sender with both sending methods, once: after it has
+loaded the order and before it resolves the credentials. It holds no lock
+across the carrier request. An approved sender is therefore used by every label
+creation that reads the workspace settings after the approval; a request that
+has already read them keeps its sender. An unconfirmed attempt that is adopted
+later and a shipment already created at the carrier are not rewritten. If the
+carrier refuses the sender, that label creation fails; the sender has to be
+corrected for label creation to succeed.
 
 **Direct-mode keys.** For a direct-mode key with `shop:integrations:write` the
 same `POST` route saves the sender alone, live, under the same input rules,
@@ -2770,8 +2785,8 @@ and the modules and products whose exclusions close again, with the query in
   the whole proposed sender in its `input` and, in its `effect`, only the
   sender fields that differ from the stored sender (with the digest and state
   of the stored value where they changed); one that removes the sender keeps
-  `sender: null` in its `input` and the previous values of the fields it
-  clears in its `effect`.
+  `sender: null` in its `input` and, in its `effect`, the previous values of
+  the fields it clears with the state and digest of the stored value.
 
 ## Residual lost update
 

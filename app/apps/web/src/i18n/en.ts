@@ -943,7 +943,7 @@ export const en: Messages = {
     ),
     approveSenderNoVisibleChange: 'This proposal changes none of the InPost sender values.',
     approveSenderRemove: 'The InPost sender will be removed, so InPost uses your organization’s data.',
-    approveSenderCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten. If the carrier refuses the new sender, label creation fails until the sender is corrected.',
+    approveSenderCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten. If the carrier refuses the new sender, that label creation fails, and the sender has to be corrected for label creation to succeed.',
     approveSenderRemoveCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.',
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',

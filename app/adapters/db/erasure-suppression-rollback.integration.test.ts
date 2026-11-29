@@ -18,6 +18,8 @@ import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { directoryCtx } from './marketing-contact-test-fixture.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
+import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
+import { eraseMarketingMemberContactIn0490 } from './previous-marketing-contact-erasure.test-fixture.js';
 import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import { emailEvents, emailOutbox, erasedContactAddresses, marketingContacts, marketingDirectoryEvents, members, tenants, user } from './schema.js';
@@ -323,6 +325,8 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
     const rewritten = 'rewritten-contact@example.test';
     const keys = [unchanged, rewritten].map((email) => hmac.compute(tenantId, email));
     await db.transaction(async (tx) => {
+      await tx.execute(sql`drop trigger if exists marketing_directory_events_record_erased_contact_address on marketing_directory_events`);
+      await tx.execute(sql`drop function if exists public.record_erased_contact_address()`);
       await tx.execute(sql`drop table ${erasedContactAddresses}`);
       await tx.execute(sql`drop index members_tenant_live_email_idx`);
       await tx.execute(sql`drop index suppressions_tenant_email_hmac_idx`);
@@ -337,10 +341,29 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
       const migration = readMigrationFiles({ migrationsFolder: 'drizzle' })[176];
       if (migration === undefined) throw new Error('Missing erasure boundary migration');
       for (const statement of migration.sql) await tx.execute(sql.raw(statement));
+      await tx.insert(marketingDirectoryEvents).values({
+        id: 'unchanged-erased-replayed', tenantId, subjectKind: 'contact', subjectId: 'unchanged', sequence: 2, type: 'contact_erased',
+        actor: 'member_erasure', payload: {}, occurredAt: NOW, createdAt: NOW,
+      });
+      await tx.insert(marketingContacts).values({
+        id: 'triggered-before-replay', tenantId, email: 'deleted-triggered@anonymized.invalid',
+        emailHmac: hmac.compute(tenantId, 'triggered@example.test'), source: 'erasure', createdAt: at(-2), updatedAt: NOW,
+      });
+      await tx.insert(marketingDirectoryEvents).values({
+        id: 'triggered-erased', tenantId, subjectKind: 'contact', subjectId: 'triggered-before-replay', sequence: 1, type: 'contact_erased',
+        actor: 'member_erasure', payload: {}, occurredAt: NOW, createdAt: NOW,
+      });
+      expect(await tx.select().from(erasedContactAddresses).where(eq(erasedContactAddresses.contactId, 'triggered-before-replay'))).toHaveLength(1);
+      const backfill = migration.sql.at(-1);
+      if (backfill === undefined) throw new Error('Missing erasure address backfill');
+      await tx.execute(sql.raw(backfill));
     });
-    const backfill = await db.select().from(erasedContactAddresses).where(eq(erasedContactAddresses.tenantId, tenantId));
-    expect(backfill.map((row) => ({ ...row, erasedAt: new Date(row.erasedAt).toISOString() })))
-      .toEqual([{ tenantId, contactId: 'unchanged', emailHmac: hmac.compute(tenantId, unchanged), erasedAt: NOW }]);
+    const readTraces = () => db.select().from(erasedContactAddresses).where(eq(erasedContactAddresses.tenantId, tenantId)).orderBy(erasedContactAddresses.contactId);
+    const backfill = await readTraces();
+    expect(backfill.map((row) => ({ ...row, erasedAt: new Date(row.erasedAt).toISOString() }))).toEqual([
+      { tenantId, contactId: 'triggered-before-replay', emailHmac: hmac.compute(tenantId, 'triggered@example.test'), erasedAt: NOW },
+      { tenantId, contactId: 'unchanged', emailHmac: hmac.compute(tenantId, unchanged), erasedAt: NOW },
+    ]);
     expect(await db.select().from(previousSuppressions).where(and(eq(previousSuppressions.tenantId, tenantId), inArray(previousSuppressions.emailHmac, keys)))).toEqual([]);
 
     await queue('backfilled', unchanged, { createdAt: at(-1) });
@@ -353,7 +376,45 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: rewritten }));
     expect(await outboxRow('backfilled')).toMatchObject(terminal);
     expect(await previouslyClaimable('backfilled', at(60))).toBe(false);
-    expect(await db.select().from(erasedContactAddresses).where(eq(erasedContactAddresses.tenantId, tenantId))).toEqual(backfill);
+    expect(await readTraces()).toEqual(backfill);
+  });
+
+  it.each(['0.49.0', 'current'] as const)('records exactly one original alias trace from %s erasure', async (release) => {
+    const memberId = `alias-owner-${release}`;
+    const contactId = `alias-contact-${release}`;
+    const primary = `${memberId}@example.test`;
+    const alias = `${contactId}@example.test`;
+    const emailHmac = hmac.compute(tenantId, alias);
+    await db.insert(user).values({ id: memberId, name: 'Alias owner', email: primary });
+    await db.insert(members).values({ id: memberId, tenantId, userId: memberId, email: primary, createdAt: at(-2) });
+    await db.insert(marketingContacts).values({ id: contactId, tenantId, memberId, email: alias, emailHmac, createdAt: at(-2), updatedAt: at(-2) });
+    const queuedId = `queued-${release}`;
+    await queue(queuedId, alias, { createdAt: at(-1) });
+    await db.transaction(async (tx) => {
+      const input = { memberId, email: primary, deletedAt: NOW };
+      if (release === '0.49.0') await eraseMarketingMemberContactIn0490(tx, tenantId, { ...input, tombstoneEmail: memberTombstone(memberId).email }, hmac);
+      else await eraseMarketingMemberContact(tx, tenantId, input, hmac);
+    });
+
+    const [contact] = await db.select().from(marketingContacts).where(eq(marketingContacts.id, contactId));
+    expect(contact).toMatchObject({ emailHmac, memberId: null, source: 'erasure' });
+    expect(contact?.email).not.toBe(alias);
+    const traces = await db.select().from(erasedContactAddresses).where(and(
+      eq(erasedContactAddresses.tenantId, tenantId), eq(erasedContactAddresses.contactId, contactId),
+    ));
+    expect(traces.map((trace) => ({ ...trace, erasedAt: new Date(trace.erasedAt).toISOString() })))
+      .toEqual([{ tenantId, contactId, emailHmac, erasedAt: NOW }]);
+    await db.update(marketingContacts).set({ emailHmac: hmac.compute(tenantId, `replacement-${release}@example.test`), updatedAt: at(1) })
+      .where(eq(marketingContacts.id, contactId));
+
+    expect(await createEmailOutboxRepository(db).enqueue({
+      id: `refused-${release}`, tenantId, to: alias, now: at(1), recipientSuppressionHmac: emailHmac,
+      payload: { kind: 'm2m-transactional', subject: 'Receipt', text: 'Paid' },
+    })).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+    const { send, result } = dispatchCurrent(at(release === '0.49.0' ? 10 : 11));
+    expect(await result).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(send).not.toHaveBeenCalled();
+    expect(await outboxRow(queuedId)).toMatchObject(terminal);
   });
 
   it('applies a late write only to a row 0.49.0 still holds, because the erasure sweep leaves sending rows alone', async () => {

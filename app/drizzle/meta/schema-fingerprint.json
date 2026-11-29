@@ -1,6 +1,6 @@
 {
-  "hash": "62bdc055a143526966c248c01346327c592d5077d6935a62b79ddf5b0e99f1b9",
-  "shortId": "62bdc055a143",
+  "hash": "202ce8dfa626f2bb555a4eee7e8c14be0a95713e8e25075c9f4d2be6a3832f91",
+  "shortId": "202ce8dfa626",
   "schema": {
     "constraints": [
       {
@@ -2839,6 +2839,11 @@
         "arguments": "",
         "definition": "CREATE OR REPLACE FUNCTION project_marketing_signup_confirmation() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN UPDATE marketing_signup_submissions SET confirmed_at = NEW.occurred_at WHERE tenant_id = NEW.tenant_id AND consent_id = NEW.previous_id AND confirmed_at IS NULL; RETURN NEW; END; $function$",
         "name": "project_marketing_signup_confirmation"
+      },
+      {
+        "arguments": "",
+        "definition": "CREATE OR REPLACE FUNCTION record_erased_contact_address() RETURNS trigger LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'public' AS $function$ BEGIN INSERT INTO erased_contact_addresses (tenant_id, contact_id, email_hmac, erased_at) SELECT NEW.tenant_id, NEW.subject_id, contact.email_hmac, NEW.occurred_at::timestamptz FROM marketing_contacts AS contact WHERE contact.tenant_id = NEW.tenant_id AND contact.id = NEW.subject_id ON CONFLICT (tenant_id, contact_id, erased_at) DO NOTHING; RETURN NULL; END; $function$",
+        "name": "record_erased_contact_address"
       },
       {
         "arguments": "",
@@ -18093,6 +18098,11 @@
         "definition": "CREATE TRIGGER invoices_record_update AFTER UPDATE ON invoices FOR EACH ROW WHEN ((old.* IS DISTINCT FROM new.*)) EXECUTE FUNCTION record_invoice_order_change()",
         "name": "invoices_record_update",
         "table": "invoices"
+      },
+      {
+        "definition": "CREATE TRIGGER marketing_directory_events_record_erased_contact_address AFTER INSERT ON marketing_directory_events FOR EACH ROW WHEN (((new.subject_kind = 'contact'::text) AND (new.type = 'contact_erased'::text))) EXECUTE FUNCTION record_erased_contact_address()",
+        "name": "marketing_directory_events_record_erased_contact_address",
+        "table": "marketing_directory_events"
       },
       {
         "definition": "CREATE TRIGGER marketing_member_directory_trigger AFTER INSERT OR UPDATE OF email, deleted_at ON members FOR EACH ROW EXECUTE FUNCTION marketing_member_directory_changed()",

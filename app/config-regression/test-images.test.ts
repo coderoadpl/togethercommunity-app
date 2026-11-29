@@ -23,9 +23,10 @@ const ciSchema = z.object({
   }).passthrough()),
 });
 const ci = ciSchema.parse(parse(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')));
+const serviceAction = './.github/actions/service-container';
 const ciServiceImages = Object.values(ci.jobs)
   .flatMap((job) => job.steps)
-  .filter((step) => step.uses === './.github/actions/service-container')
+  .filter((step) => step.uses === serviceAction)
   .map((step) => String(step.with?.['image']));
 
 describe('test container images', () => {
@@ -58,11 +59,27 @@ describe('test container images', () => {
     expect(ciServiceImages.every((image) => /@sha256:[0-9a-f]{64}$/.test(image))).toBe(true);
   });
 
-  it('lists valid cache image ids for exactly the CI service images', () => {
+  const readJobImages = () => z.record(z.array(z.string().regex(/^[^@\s]+@sha256:[0-9a-f]{64}$/)))
+    .parse(JSON.parse(readFileSync(new URL('../ci/job-images.json', import.meta.url), 'utf8')));
+
+  it('lists valid cache image ids for exactly the CI service and job images', () => {
     const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
     const imageIds = z.record(z.object({ amd64: z.array(digest).nonempty(), arm64: z.array(digest).optional() }).strict());
     const pins = imageIds.parse(JSON.parse(readFileSync(new URL('../ci/service-images.json', import.meta.url), 'utf8')));
 
-    expect(Object.keys(pins).sort()).toEqual([...new Set(ciServiceImages)].sort());
+    expect(Object.keys(pins).sort()).toEqual([...new Set([...ciServiceImages, ...Object.values(readJobImages()).flat()])].sort());
+  });
+
+  it('lists job images only for CI jobs that use the service container action', () => {
+    for (const job of Object.keys(readJobImages())) {
+      expect(ci.jobs[job]?.steps.some((step) => step.uses === serviceAction), job).toBe(true);
+    }
+  });
+
+  it('lists exactly the Compose Caddy image for the check job', () => {
+    const schema = z.object({ services: z.object({ caddy: z.object({ image: z.string() }) }) });
+    const compose = schema.parse(parse(readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8')));
+
+    expect(readJobImages()['check']).toEqual([compose.services.caddy.image]);
   });
 });

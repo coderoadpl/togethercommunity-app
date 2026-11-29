@@ -58,3 +58,31 @@ runs:
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
         key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+    - id: job-images
+      shell: bash
+      run: |
+        if ! node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then
+          printf '%s\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true
+          printf 'count=0\n' >> "$GITHUB_OUTPUT" || true
+        fi
+    - id: job-images-restore
+      if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/service-container-job-images
+        key: job-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.job-images.outputs.key }}
+    - id: job-images-load
+      if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' }}
+      shell: bash
+      env:
+        SERVICE_CONTAINER_JOB_IMAGES_DIR: ${{ runner.temp }}/service-container-job-images
+        SERVICE_CONTAINER_JOB_IMAGES_HIT: ${{ steps.job-images-restore.outputs.cache-hit }}
+      run: |
+        node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || printf '%s\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true
+    - if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' && steps.job-images-restore.outputs.cache-hit != 'true' && steps.job-images-load.outputs.saved == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/service-container-job-images
+        key: job-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.job-images.outputs.key }}

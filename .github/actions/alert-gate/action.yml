@@ -66,19 +66,31 @@ runs:
           --jq '.workflow_runs[0].conclusion // ""') || conclusion=""
         echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
 
-        if ! id=$(gh api "repos/$REPOSITORY/actions/artifacts?name=$artifact&per_page=1" \
-          --jq '[.artifacts[] | select(.expired == false)][0].id // ""'); then
-          state_read=unreadable
-        elif [ -z "$id" ]; then
-          state_read=absent
-        elif gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" > "$directory/previous.zip"; then
-          state_read=downloaded
-          unzip -o -q "$directory/previous.zip" -d "$directory/previous" || true
-        else
-          state_read=unreadable
+        state_read=unreadable
+        archive="$directory/previous.zip"
+        state_file="$directory/previous/state.json"
+        if artifact_info=$(gh api "repos/$REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
+          --jq '[.artifacts[] | select(.expired == false)][0] | select(.id != null and .id != "") | [.id, (.digest | if type == "string" then . else "" end)] | @tsv' \
+          --paginate); then
+          IFS=$'\t' read -r id digest <<< "$artifact_info"
+          if [ -z "$id" ]; then
+            state_read=absent
+          elif gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" > "$archive"; then
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              { checksum=$(sha256sum < "$archive") && [ "sha256:${checksum%% *}" = "$digest" ]; }; then
+              unzip_status=0
+              unzip -o -q "$archive" -d "$directory/previous" || unzip_status=$?
+              case "$unzip_status" in
+                0|1) state_read=downloaded ;;
+                2|3|51|81|82)
+                  if rm -f -- "$state_file"; then state_read=downloaded; fi ;;
+                *) rm -f -- "$state_file" || true ;;
+              esac
+            fi
+          fi
         fi
         echo "state_read=$state_read" >> "$GITHUB_OUTPUT"
-        echo "state_file=$directory/previous/state.json" >> "$GITHUB_OUTPUT"
+        echo "state_file=$state_file" >> "$GITHUB_OUTPUT"
     - name: Decide whether this run may page
       id: decide
       shell: bash

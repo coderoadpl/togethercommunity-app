@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,29 +55,54 @@ const monitors = MONITORS.map(({ workflow, environment }) => {
   };
 });
 
+const archiveBytes = 'zip\n';
+const recordedArtifact = {
+  id: 123,
+  expired: false,
+  digest: `sha256:${createHash('sha256').update(archiveBytes).digest('hex')}`,
+};
+const mismatchedDigest = `sha256:${'0'.repeat(64)}`;
+
+type ArtifactFixture = { id: number; expired: boolean; digest?: string };
+
+type StateReadCase = {
+  readCase: string;
+  expected: 'absent' | 'downloaded' | 'unreadable';
+  extracted: boolean;
+  artifacts?: readonly ArtifactFixture[];
+  downloadId?: number;
+  listFails?: boolean;
+  downloadFails?: boolean;
+  checksumFails?: boolean;
+  unzipExit?: number;
+};
+
 const ghStub = `#!/bin/bash
 case "$2" in
   */runs"?"*) printf '%s\\n' success ;;
   */artifacts"?"*)
-    case "$STATE_READ_CASE" in
-      list-fails) exit 1 ;;
-      list-empty) exit 0 ;;
-      *) printf '%s\\n' 123 ;;
-    esac ;;
-  */artifacts/123/zip)
-    if [ "$STATE_READ_CASE" = 'download-fails' ]; then exit 1; fi
-    printf '%s\\n' zip ;;
+    if [ "$LIST_FAILS" = 'true' ]; then exit 1; fi
+    if [ "$3" != '--jq' ]; then exit 2; fi
+    printf '%s\\n' "$ARTIFACT_LIST" | jq -r "$4" ;;
+  */artifacts/*/zip)
+    artifact_path="\${2%/zip}"
+    printf '%s\\n' "\${artifact_path##*/}" >> "$DOWNLOAD_CALLS"
+    if [ "$DOWNLOAD_FAILS" = 'true' ]; then exit 1; fi
+    printf '%s' "$ARCHIVE_BYTES" ;;
   *) exit 2 ;;
 esac
 `;
 
 const unzipStub = `#!/bin/bash
-if [ "$STATE_READ_CASE" = 'unzip-fails' ]; then exit 9; fi
+printf '%s\\n' unzip >> "$UNZIP_CALLS"
 printf '%s\\n' '{}' > "$5/state.json"
-if [ "$STATE_READ_CASE" = 'unzip-warns' ]; then exit 1; fi
+exit "$UNZIP_EXIT"
 `;
 
-function readRecordedState(readCase: string) {
+function readRecordedState({
+  artifacts = [recordedArtifact], listFails = false, downloadFails = false,
+  checksumFails = false, unzipExit = 0,
+}: StateReadCase) {
   const script = action.runs.steps.find((step) => step.id === 'previous')?.run;
   if (script === undefined) throw new Error('Alert gate read step is missing');
   const directory = mkdtempSync(join(tmpdir(), 'alert-gate-action-'));
@@ -85,7 +111,12 @@ function readRecordedState(readCase: string) {
     mkdirSync(bin);
     writeFileSync(join(bin, 'gh'), ghStub, { mode: 0o755 });
     writeFileSync(join(bin, 'unzip'), unzipStub, { mode: 0o755 });
+    if (checksumFails) writeFileSync(join(bin, 'sha256sum'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
     const output = join(directory, 'github-output');
+    const downloadCalls = join(directory, 'download-calls');
+    const unzipCalls = join(directory, 'unzip-calls');
+    writeFileSync(downloadCalls, '');
+    writeFileSync(unzipCalls, '');
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
       cwd: directory,
       encoding: 'utf8',
@@ -99,7 +130,13 @@ function readRecordedState(readCase: string) {
         BRANCH: '',
         RUNNER_TEMP: directory,
         GITHUB_OUTPUT: output,
-        STATE_READ_CASE: readCase,
+        ARCHIVE_BYTES: archiveBytes,
+        ARTIFACT_LIST: JSON.stringify({ artifacts }),
+        DOWNLOAD_CALLS: downloadCalls,
+        DOWNLOAD_FAILS: String(downloadFails),
+        LIST_FAILS: String(listFails),
+        UNZIP_CALLS: unzipCalls,
+        UNZIP_EXIT: String(unzipExit),
       },
     });
     if (result.error !== undefined) throw result.error;
@@ -107,6 +144,8 @@ function readRecordedState(readCase: string) {
       status: result.status,
       stderr: result.stderr,
       outputs: readFileSync(output, 'utf8'),
+      downloadCalls: readFileSync(downloadCalls, 'utf8'),
+      unzipCalls: readFileSync(unzipCalls, 'utf8'),
       extractedStateFiles: globSync('alert-gate-*/previous/state.json', { cwd: directory })
         .map((path) => join(directory, path)),
     };
@@ -129,20 +168,49 @@ describe('alert-gate composite action', () => {
       .toEqual(['should_page', 'recovered', 'observe_only', 'pageable', 'reason']);
   });
 
-  it.each([
-    { readCase: 'list-fails', expected: 'unreadable', extracted: false },
-    { readCase: 'list-empty', expected: 'absent', extracted: false },
-    { readCase: 'download-fails', expected: 'unreadable', extracted: false },
-    { readCase: 'unzip-fails', expected: 'downloaded', extracted: false },
-    { readCase: 'unzip-warns', expected: 'downloaded', extracted: true },
-    { readCase: 'all-succeed', expected: 'downloaded', extracted: true },
-  ])('reports $expected when $readCase', ({ readCase, expected, extracted }) => {
-    const result = readRecordedState(readCase);
+  it.each<StateReadCase>([
+    { readCase: 'list-fails', expected: 'unreadable', extracted: false, listFails: true },
+    { readCase: 'list-empty', expected: 'absent', extracted: false, artifacts: [] },
+    { readCase: 'list-expired', expected: 'absent', extracted: false, artifacts: [{ id: 456, expired: true }] },
+    {
+      readCase: 'list-starts-with-an-expired-artifact', expected: 'downloaded', extracted: true,
+      artifacts: [{ id: 456, expired: true }, recordedArtifact, { id: 12, expired: false }], downloadId: 123,
+    },
+    { readCase: 'download-fails', expected: 'unreadable', extracted: false, downloadId: 123, downloadFails: true },
+    {
+      readCase: 'digest-mismatch', expected: 'unreadable', extracted: false, downloadId: 123,
+      artifacts: [{ ...recordedArtifact, digest: mismatchedDigest }],
+    },
+    { readCase: 'checksum-fails', expected: 'unreadable', extracted: false, downloadId: 123, checksumFails: true },
+    {
+      readCase: 'digest-malformed', expected: 'downloaded', extracted: true, downloadId: 123,
+      artifacts: [{ ...recordedArtifact, digest: ` ${mismatchedDigest}` }], checksumFails: true,
+    },
+    { readCase: 'unzip-fails', expected: 'unreadable', extracted: false, downloadId: 123, unzipExit: 9 },
+    {
+      readCase: 'unzip-warns', expected: 'downloaded', extracted: true, downloadId: 123, unzipExit: 1,
+      artifacts: [{ id: 123, expired: false }], checksumFails: true,
+    },
+    { readCase: 'all-succeed', expected: 'downloaded', extracted: true, downloadId: 123 },
+    ...[2, 3, 51, 81, 82].map((unzipExit) => ({
+      readCase: `unzip-reports-a-bad-archive-${unzipExit}`, expected: 'downloaded' as const,
+      extracted: false, downloadId: 123, unzipExit,
+    })),
+    ...[50, 127].map((unzipExit) => ({
+      readCase: `unzip-cannot-complete-${unzipExit}`, expected: 'unreadable' as const,
+      extracted: false, downloadId: 123, unzipExit,
+    })),
+  ])('reports $expected when $readCase', (scenario) => {
+    const { expected, extracted, downloadId, unzipExit } = scenario;
+    const result = readRecordedState(scenario);
 
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
     expect(result.outputs).toMatch(/^conclusion=success$/m);
     const outputs = result.outputs.split('\n');
-    expect(outputs).toContain(`state_read=${expected}`);
+    expect(outputs.filter((line) => line.startsWith('state_read='))).toEqual([`state_read=${expected}`]);
+    expect(result.downloadCalls).toBe(downloadId === undefined ? '' : `${downloadId}\n`);
+    expect(result.unzipCalls).toBe(expected === 'downloaded' || unzipExit !== undefined ? 'unzip\n' : '');
     expect(result.extractedStateFiles).toHaveLength(extracted ? 1 : 0);
     if (extracted) expect(outputs).toContain(`state_file=${result.extractedStateFiles[0]}`);
   });

@@ -617,4 +617,14 @@ describe('shop management client course structure calls', () => {
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
     expect((await client.getLesson('l')).ok).toBe(false);
   });
+
+  it('answers a course rename whose id cannot be a course id with a validation error and sends nothing', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true, data: {} }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+
+    for (const id of ['course-\ud800', 'course-\u0000', '']) {
+      expect(await client.proposeCourseRename(id, { name: 'Basics' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

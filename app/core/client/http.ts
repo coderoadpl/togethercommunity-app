@@ -425,6 +425,8 @@ import {
   err,
   internal,
   ok,
+  shopCourseCatalogIdSchema,
+  validation,
   type AppError,
   type DevGrantInput,
   type MemberExportFormat,
@@ -3471,8 +3473,16 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       request(options, routes.getLesson.method, idPath(routes.getLesson.path, id), contracts.getLesson.output, undefined, signal),
     proposeCourse: (input: z.input<typeof contracts.createCourse.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       request(options, routes.createCourse.method, routes.createCourse.path, contracts.createCourse.output, input, signal, proposalHeaders(proposal)),
-    proposeCourseRename: (id: string, input: z.input<typeof contracts.renameCourse.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
-      request(options, routes.renameCourse.method, idPath(routes.renameCourse.path, id), contracts.renameCourse.output, input, signal, proposalHeaders(proposal)),
+    proposeCourseRename: async (
+      id: string,
+      input: z.input<typeof contracts.renameCourse.input>,
+      signal?: AbortSignal,
+      proposal?: ProposalRequestOptions,
+    ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      const courseId = shopCourseCatalogIdSchema.safeParse(id);
+      if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
+      return request(options, routes.renameCourse.method, idPath(routes.renameCourse.path, courseId.data), contracts.renameCourse.output, input, signal, proposalHeaders(proposal));
+    },
   };
 };
 

@@ -123,10 +123,12 @@ Staff list layouts in other workspaces stay until their auth user is deleted,
 which cascades through the `user_id` foreign key in
 `0173_staff_list_layouts.sql`.
 
-The same transaction redacts buyer conversations owned by the member or by
-contacts erased with the member. It scrubs message and author details, keeps
-only the delivery history, and removes attachment rows. The removal use case
-deletes those private objects after the transaction commits.
+The same transaction redacts conversations owned by the erased member and any
+member-less conversation in the ownership epoch closed when an associated
+contact is erased. Other members and earlier contact epochs are not affected.
+It scrubs message and author details, keeps delivery metadata, and removes
+attachment rows. The removal use case deletes those private objects after the
+transaction commits.
 
 The transaction returns the avatar URL it cleared, and `removeMember` then
 deletes the stored `image-assets/<tenantId>/avatar/<id>.webp` object through the
@@ -312,3 +314,20 @@ that reaches its transaction after erasure is rejected and writes nothing; later
 requests from that visitor are handled as anonymous and are never linked to the
 erased member.
 See [Surveys](surveys.md#privacy-and-erasure).
+
+## After a rollback to a release without buyer conversation erasure
+
+After redeploying a release with buyer conversation erasure, the deployment
+owner runs the scrub for each affected tenant. From the `app/` directory, with
+`DATABASE_URL` set to the target database, preview the counts first:
+
+```sh
+pnpm exec tsx scripts/scrub-erased-buyer-conversations.ts --tenant <tenant-id>
+```
+
+Then repeat with `--apply` under the deployment's erasure approval process.
+Both modes take the same tenant erasure lock as member removal. The command
+only reports counts and does not print note contents, identities or object
+keys. After a successful apply, a second preview should report zero affected
+rows. This database repair does not call object storage; use the private
+storage orphan report if any attachment rows were removed.

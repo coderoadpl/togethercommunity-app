@@ -244,6 +244,46 @@ describe('durable buyer note writes', () => {
     expect(await repo.addNote('foreign-timeline', target, note(linked))).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
+  it('erases only the erased member’s notes, not previous contact epochs', async () => {
+    const tenantId = 'timeline-note-erasure-epochs';
+    const id = tenantId + '-contact';
+    const db = database.db;
+    await seedTenant(tenantId);
+    await seedContact(tenantId, id, 'transfer@example.test', null);
+    const target = { scope: 'contact', id } as const;
+    const repo = createBuyerConversationRepository(db);
+    const write = async (body: string) => {
+      const revision = requiredRevision(await timeline().forContact(tenantId, id, first));
+      const result = await repo.addNote(tenantId, target, { ...note(revision), body });
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value.entry.id;
+    };
+    const oldGuest = await write('Previous guest note');
+    await seedMember(tenantId, 'owner-a', 'transfer@example.test');
+    const ownerA = await write('Owner A note');
+    await db.update(members).set({ email: 'owner-a@example.test' }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'owner-a')));
+    await seedMember(tenantId, 'owner-b', 'transfer@example.test');
+    const ownerB = await write('Owner B note');
+    const formerRevision = requiredRevision(await timeline().forContact(tenantId, id, first));
+    const source = createMemberErasureRepository(db, hmac);
+    const erase = (memberId: string) => source.pseudonymize(tenantId, { memberId, deletedAt: at,
+      tombstoneEmail: 'deleted-' + memberId + '@anonymized.invalid', postAuthorDisplay: 'Deleted member', severedUserId: 'deleted-' + memberId });
+    const stored = async (entryId: string) => (await db.select().from(buyerConversationEntries)
+      .where(and(eq(buyerConversationEntries.tenantId, tenantId), eq(buyerConversationEntries.id, entryId))))[0];
+    await erase('owner-b');
+    expect(await stored(ownerA)).toMatchObject({ bodyText: 'Owner A note', authorUserId: 'staff' });
+    expect(await stored(oldGuest)).toMatchObject({ bodyText: 'Previous guest note' });
+    expect(await stored(ownerB)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
+    const erased = await timeline().forContact(tenantId, id, first);
+    expect(erased?.entries).toEqual([]);
+    for (const revision of [formerRevision, requiredRevision(erased)]) {
+      expect(await repo.addNote(tenantId, target, note(revision))).toMatchObject({ ok: false, error: { code: 'buyer_owner_erased' } });
+    }
+    await erase('owner-a');
+    expect(await stored(ownerA)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
+    expect(await stored(oldGuest)).toMatchObject({ bodyText: 'Previous guest note' });
+  });
+
   it('rechecks the owner after waiting for erasure to commit', async () => {
     const db = database.db;
     const tenantId = 'timeline-note-erasure';

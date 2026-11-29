@@ -2,7 +2,7 @@ import type { Command } from 'commander';
 import { z } from 'zod';
 
 import type { ApiClient, BuyerTimelineScope } from '#core/client/index.js';
-import { err, validation, type AppError, type Result } from '#core/domain/index.js';
+import { buyerTimelineOwnerRevisionSchema, err, validation, type AppError, type Result } from '#core/domain/index.js';
 
 import { emit } from './output.js';
 
@@ -20,6 +20,7 @@ export const runBuyerTimeline = async (ctx: TimelineCliContext, scope: BuyerTime
     ...page.entries.map((entry) => [entry.createdAt, entry.channel, entry.direction, entry.authorEmail ?? entry.author,
       entry.deliveryStatus ?? entry.status, entry.subject ?? entry.bodyText].filter(Boolean).join('\t')),
     ...(page.hasHiddenContactHistory ? ['Earlier conversations are hidden because the address changed owner.'] : []),
+    `owner revision: ${page.ownerRevision}`,
     `next cursor: ${page.nextCursor ?? 'none'}`,
   ].join('\n'));
 };
@@ -35,22 +36,24 @@ export const registerBuyerTimelineCommand = (group: Command, scope: BuyerTimelin
     });
 };
 
-
-type NoteCliContext = TimelineCliContext & { api: Pick<ApiClient, 'addOrderBuyerNote' | 'addContactBuyerNote'> };
-const noteOptions = z.object({ body: z.string() });
+type NoteCliContext = { json: boolean; api: Pick<ApiClient, 'addOrderBuyerNote' | 'addContactBuyerNote'> };
+const noteOptions = z.object({ body: z.string(), revision: buyerTimelineOwnerRevisionSchema });
 
 export const runBuyerNote = async (ctx: NoteCliContext, scope: BuyerTimelineScope, id: string, raw: unknown) => {
   const options = noteOptions.safeParse(raw);
   if (!options.success) { emit(err(validation('Invalid note options', options.error.flatten())), ctx.json, () => ''); return; }
-  const current = scope === 'order' ? await ctx.api.getOrderTimeline(id, { limit: 1 }) : await ctx.api.getContactTimeline(id, { limit: 1 });
-  if (!current.ok) { emit(current, ctx.json, () => ''); return; }
-  const input = { ownerRevision: current.value.ownerRevision, body: options.data.body };
+  const input = { ownerRevision: options.data.revision, body: options.data.body };
   const saved = scope === 'order' ? await ctx.api.addOrderBuyerNote(id, input) : await ctx.api.addContactBuyerNote(id, input);
+  if (!saved.ok && saved.error.code === 'owner_revision_stale') {
+    emit(err({ ...saved.error, message: 'Buyer timeline owner changed. Rerun timeline without --before and review it before writing a new note.' }), ctx.json, () => '');
+    return;
+  }
   emit(saved, ctx.json, ({ entry }) => `Saved internal note ${entry.id}`);
 };
 
 export const registerBuyerNoteCommand = (group: Command, scope: BuyerTimelineScope, context: () => Result<NoteCliContext, AppError>) => {
   group.command('note').description('Manage internal staff notes').command('add <id>').description('Save an internal staff note')
+    .requiredOption('--revision <ownerRevision>', 'the owner revision from the timeline you reviewed')
     .requiredOption('--body <text>', 'the note text')
     .action(async (id: string, raw: unknown) => {
       const ctx = context();

@@ -24,15 +24,25 @@ it('uses the conflict exit code and gives the way back to the first page', async
   expect(stderr).toHaveBeenCalledWith(expect.stringContaining('rerun without --before'));
 });
 
-it('fetches a revision before posting a note and does not retry after an owner change', async () => {
+it.each(['contact', 'order'] as const)('sends the revision from a separate %s read and refuses a stale note', async (scope) => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-  const getContactTimeline = vi.fn(async () => ok(page));
-  const changed = appError('owner_revision_stale', 'Owner changed; review the latest timeline', { ownerRevision: 'b'.repeat(64) });
-  const addContactBuyerNote = vi.fn(async () => err(changed));
-  await runBuyerNote({ json: true, api: { getContactTimeline, addContactBuyerNote, getOrderTimeline: vi.fn(), addOrderBuyerNote: vi.fn() } },
-    'contact', 'parent', { body: 'Internal note' });
-  expect(getContactTimeline).toHaveBeenCalledExactlyOnceWith('parent', { limit: 1 });
-  expect(addContactBuyerNote).toHaveBeenCalledExactlyOnceWith('parent', { body: 'Internal note', ownerRevision: page.ownerRevision });
-  expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ok: false, error: changed }, null, 2));
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  let current = page.ownerRevision;
+  const written: string[] = [];
+  const read = vi.fn(async () => ok({ ...page, ownerRevision: current }));
+  const post = vi.fn(async (_id: string, input: { body: string; ownerRevision: string }) => {
+    if (input.ownerRevision !== current) return err(appError('owner_revision_stale', 'Owner changed', { ownerRevision: current }));
+    written.push(input.body);
+    throw new Error('The stale note should not be written');
+  });
+  const api = { getContactTimeline: read, getOrderTimeline: read, addContactBuyerNote: post, addOrderBuyerNote: post };
+  await runBuyerTimeline({ json: false, api }, scope, 'parent', {});
+  expect(log).toHaveBeenCalledWith(expect.stringContaining(page.ownerRevision));
+  current = 'b'.repeat(64);
+  await runBuyerNote({ json: false, api }, scope, 'parent', { revision: page.ownerRevision, body: 'Internal note' });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledExactlyOnceWith('parent', { body: 'Internal note', ownerRevision: page.ownerRevision });
+  expect(written).toEqual([]);
+  expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/rerun.*timeline/i));
   expect(process.exitCode).toBe(6);
 });

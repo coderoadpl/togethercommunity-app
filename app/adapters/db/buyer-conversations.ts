@@ -7,7 +7,7 @@ import { createBuyerReplyToken } from '../crypto/buyer-reply-token.js';
 import { buyerContactRevision, buyerOrderRevision, currentBuyerContactEpoch } from './buyer-timeline-owner.js';
 import type { Db } from './client.js';
 import { shareEmailEventErasureLock } from './email-event-erasure.js';
-import { lockNotAvailable } from './pg-errors.js';
+import { lockNotAvailable, safePgFailure } from './pg-errors.js';
 import { buyerConversationEntries, buyerConversations, marketingContacts, members, orders } from './schema.js';
 
 const ownerBusy = () => err(appError('conflict', 'The buyer timeline is busy; retry the note in a moment'));
@@ -86,7 +86,7 @@ export const createBuyerConversationRepository = (db: Db): BuyerConversationRepo
       });
     } catch (error) {
       if (lockNotAvailable(error)) return ownerBusy();
-      throw error;
+      throw new Error('Buyer conversation write failed (' + safePgFailure(error) + ')');
     }
   },
 });

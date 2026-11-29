@@ -1,3 +1,6 @@
+import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { marketingContacts, tenants } from '#adapters/db/schema.js';
 import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH } from '#adapters/auth/create-auth.js';
 import { signInTimingMiddleware } from './sign-in-timing.js';
@@ -13,6 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { err, internal, type Identity } from '#core/domain/index.js';
 
+import { buyerContactRevision } from '#adapters/db/buyer-timeline-owner.js';
 import { recordException, telemetryMiddleware } from './telemetry.js';
 
 const exporter = new InMemorySpanExporter();
@@ -184,4 +188,46 @@ it('records only an email hash and uniform sign-in outcome codes', async () => {
   expect(serialized).not.toContain('Member@Example.com');
   expect(serialized).not.toContain('secret-password');
   expect(serialized).not.toContain('private-link');
+});
+
+it('omits the note and its author from a failed insert exception and exported span', async () => {
+  const baseUrl = process.env['DATABASE_URL'];
+  if (baseUrl === undefined) throw new Error('A base database is required');
+  const fixture = await createTestDatabase('together_buyer_note_telemetry', baseUrl);
+  try {
+    const at = '2026-11-25T10:00:00.000Z';
+    const tenantId = 'note-telemetry';
+    const id = 'contact';
+    const body = 'Distinctive private note 4058';
+    const authorEmail = 'hidden-author@example.test';
+    await fixture.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt: at });
+    await fixture.db.insert(marketingContacts).values({ id, tenantId, email: 'buyer@example.test', emailHmac: 'hash', createdAt: at, updatedAt: at });
+    await fixture.db.execute('alter table buyer_conversation_entries add constraint buyer_note_insert_probe check (false) not valid');
+    const repo = createBuyerConversationRepository(fixture.db);
+    const app = new Hono();
+    const errors: Error[] = [];
+    app.use('*', telemetryMiddleware);
+    app.onError((error) => {
+      errors.push(error);
+      recordException(error);
+      return new Response(null, { status: 500 });
+    });
+    app.post('/notes', async (c) => {
+      const result = await repo.addNote(tenantId, { scope: 'contact', id }, { body, at, authorUserId: 'staff', authorEmail,
+        ownerRevision: buyerContactRevision(id, false, 0, null, false) });
+      return c.json(result);
+    });
+    expect((await app.request('/notes', { method: 'POST' })).status).toBe(500);
+    const span = await soleSpan();
+    expect(errors).toHaveLength(1);
+    const [error] = errors;
+    expect(error?.message).toBe('Buyer conversation write failed (check violation: buyer_note_insert_probe)');
+    expect(error?.cause).toBeUndefined();
+    expect(span.events).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'exception' })]));
+    const recorded = JSON.stringify({ stack: error?.stack, attributes: span.attributes, events: span.events, status: span.status });
+    expect(recorded).not.toContain(body);
+    expect(recorded).not.toContain(authorEmail);
+  } finally {
+    await fixture.close();
+  }
 });

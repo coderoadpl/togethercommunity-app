@@ -165,7 +165,7 @@ export const createEmailOutboxRepository = (
         if (recipientSuppressionHmac !== undefined) {
           if (tenantId === null) return err(internal('Recipient suppression requires a tenant'));
           await lockEmailSuppression(tx, tenantId, recipientSuppressionHmac);
-          const reason = await findTransactionalSuppression(tx, tenantId, recipientSuppressionHmac);
+          const reason = await findTransactionalSuppression(tx, tenantId, { emailHmac: recipientSuppressionHmac, to: input.to, createdAt: now });
           if (reason !== null) {
             await tx.insert(emailEvents).values(emailEventSchema.parse({
               id: `${id}:skipped`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
@@ -308,9 +308,10 @@ export const createEmailOutboxRepository = (
         return await db.transaction(async (tx) => {
           await limitPrepareLockWait(tx);
           await lockEmailSuppression(tx, tenantId, input.recipientSuppressionHmac);
-          const [row] = await tx.select({ id: emailOutbox.id }).from(emailOutbox).where(claim).for('update');
+          const [row] = await tx.select({ id: emailOutbox.id, to: emailOutbox.to, createdAt: emailOutbox.createdAt })
+            .from(emailOutbox).where(claim).for('update');
           if (row === undefined) return ok('lost');
-          const reason = await findTransactionalSuppression(tx, tenantId, input.recipientSuppressionHmac);
+          const reason = await findTransactionalSuppression(tx, tenantId, { emailHmac: input.recipientSuppressionHmac, to: row.to, createdAt: row.createdAt });
           if (reason === null) return ok('send');
           await skipSuppressedOutboxRows(tx, tenantId, eq(emailOutbox.id, row.id), reason, input.now);
           return ok('skipped');

@@ -428,6 +428,20 @@ describe('member erasure and transactional recipient suppression', () => {
     expect(await sendReceipt(email)).toMatchObject({ ok: true, value: { replayed: false } });
   });
 
+  it('accepts a transactional receipt for a live address without lifting its erasure suppression', async () => {
+    const email = 'erasure-returned@example.test';
+    const memberId = await seedMember(email);
+    expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
+    expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+
+    const rejoinedId = await seedMember(email);
+    expect(rejoinedId).not.toBe(memberId);
+    const accepted = directoryValue(await sendReceipt(email));
+    expect(await fixture.db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, accepted.messageId) }))
+      .toMatchObject({ tenantId, to: email, status: 'queued', tenantTransportRequired: true });
+    expect(await activeSuppression(email)).toMatchObject({ reason: 'erasure', sourceRef: memberId, liftedAt: null });
+  });
+
   it('keeps an erasure suppression for a linked contact address', async () => {
     const email = 'erasure-current@example.test';
     const alias = 'erasure-linked@example.test';

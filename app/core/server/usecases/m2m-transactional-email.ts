@@ -3,7 +3,6 @@ import {
   emailEventSchema,
   err,
   integrationNotConfigured,
-  isTransactionalSuppressionReason,
   m2mTransactionalMessageInputSchema,
   normalizeEmail,
   notFound,
@@ -147,7 +146,7 @@ export const sendM2mTransactionalMessage = async (
   const recipient = normalizeEmail(parsed.data.to);
   const recipientSuppressionHmac = deps.hmac.compute(tenantId.value, recipient);
   const suppression = await deps.suppressions.findActive(tenantId.value, recipientSuppressionHmac);
-  if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
+  if (suppression?.reason === 'complaint' || suppression?.reason === 'hard_bounce') {
     await deps.events.append(tenantId.value, emailEventSchema.parse({
       id: deps.ids.nextId(),
       tenantId: tenantId.value,

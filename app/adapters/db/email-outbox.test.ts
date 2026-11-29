@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, err, internal, memberSchema, memberTombstone, ok, type Member, type ProductGrant } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, err, internal, memberSchema, memberTombstone, ok, type EmailOutboxPayload, type Member, type ProductGrant } from '#core/domain/index.js';
 import { dispatchEmailBatch, type EmailHmac, type TransactionalEmailSender } from '#core/server/index.js';
 
 import { createEmailHmac } from '../crypto/email-hmac.js';
@@ -347,6 +347,55 @@ describe('email outbox database adapter', () => {
     });
     expect(await dispatch(send)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('sends fresh welcome and shipment mail but not mail queued before a live member returned', async () => {
+    const tenantId = 'tenant-outbox';
+    const to = 'rejoined@example.test';
+    const recipientSuppressionHmac = hmac.compute(tenantId, to);
+    const outbox = createEmailOutboxRepository(db);
+    const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Example', actionUrl: 'https://example.test/sign-in', productType: 'course' as const };
+    const shipment: EmailOutboxPayload = {
+      kind: 'order-shipped', language: 'en', tenantName: 'Example', shipment: {
+        orderNumber: 'new-order', items: ['Printed item'], delivery: { method: 'ship', pickupPoint: null, address: null },
+        carrier: 'other', trackingNumber: 'tracking-number', trackingUrl: null,
+      },
+    };
+    expect(await outbox.enqueue({ id: 'old-welcome', tenantId, to, payload: welcome, now: '2026-07-21T11:58:00.000Z' }))
+      .toEqual(ok({ id: 'old-welcome' }));
+    await recordSuppression(to, 'erasure');
+    await db.insert(members).values({ id: 'rejoined', tenantId, userId: 'rejoined', email: to.toUpperCase(), createdAt: '2026-07-21T13:59:00.000+02:00' });
+
+    expect(await outbox.enqueue({ id: 'new-welcome', tenantId, to, payload: welcome, now: NOW })).toEqual(ok({ id: 'new-welcome' }));
+    expect(await outbox.enqueue({ id: 'new-shipment', tenantId, to, payload: shipment, now: NOW })).toEqual(ok({ id: 'new-shipment' }));
+    expect(await outbox.enqueue({ ...transactionalRow('new-api-message', to), now: NOW, recipientSuppressionHmac }))
+      .toEqual(ok({ id: 'new-api-message' }));
+    expect(await createSuppressionRepository(db).findActive(tenantId, recipientSuppressionHmac))
+      .toMatchObject({ reason: 'erasure', liftedAt: null });
+
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 3, sentCount: 3, failedCount: 0 }));
+    const rows = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(eq(emailOutbox.status, 'sent'));
+    expect(rows.map(({ id }) => id).sort()).toEqual(['new-api-message', 'new-shipment', 'new-welcome']);
+    await expectSkipped('old-welcome', 'erasure');
+  });
+
+  it.each(['complaint', 'hard_bounce', 'erasure'] as const)('blocks %s at enqueue and dispatch without an applicable live member', async (reason) => {
+    const tenantId = 'tenant-outbox';
+    const to = `member-block-${reason}@example.test`;
+    await db.insert(members).values([
+      { id: 'member-block', tenantId, userId: 'member-block', email: to, createdAt: NOW, deletedAt: reason === 'erasure' ? NOW : null },
+      { id: 'other-member-block', tenantId: 'other-outbox', userId: 'other-member-block', email: to, createdAt: NOW },
+    ]);
+    await recordSuppression(to, reason);
+    const queued = transactionalRow(`member-queued-${reason}`, to);
+    expect(await createEmailOutboxRepository(db).enqueue({ ...queued, now: NOW, recipientSuppressionHmac: hmac.compute(tenantId, to) }))
+      .toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason } } });
+    await db.insert(emailOutbox).values(queued);
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(send).not.toHaveBeenCalled();
+    await expectSkipped(queued.id, reason);
   });
 
   it('checks suppression again for each claimed row before sending it', async () => {

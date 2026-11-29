@@ -1,9 +1,9 @@
-import { and, eq, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, lt, lte, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
-import { emailEventSchema, isTransactionalSuppressionReason, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
+import { emailEventSchema, isTransactionalSuppressionReason, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { emailEvents, emailOutbox, suppressions } from './schema.js';
+import { emailEvents, emailOutbox, members, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
 const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
@@ -17,11 +17,24 @@ export const claimableOutboxRows = (attemptsCap: number) => and(
   belowTerminalOutboxAttempts,
 );
 
-export const findTransactionalSuppression = async (db: Db, tenantId: string, emailHmac: string) => {
+export const findTransactionalSuppression = async (
+  db: Db,
+  tenantId: string,
+  input: { emailHmac: string; to: string; createdAt: string },
+) => {
   const [active] = await db.select({ reason: suppressions.reason }).from(suppressions).where(and(
-    eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt),
+    eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), isNull(suppressions.liftedAt),
   )).limit(1);
-  return active !== undefined && isTransactionalSuppressionReason(active.reason) ? active.reason : null;
+  if (active === undefined || !isTransactionalSuppressionReason(active.reason)) return null;
+  if (active.reason !== 'erasure') return active.reason;
+
+  const [liveMember] = await db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, tenantId),
+    isNull(members.deletedAt),
+    eq(sql<string>`lower(btrim(${members.email}))`, normalizeEmail(input.to)),
+    lte(sql`${members.createdAt}::timestamptz`, sql`${input.createdAt}::timestamptz`),
+  )).limit(1);
+  return liveMember === undefined ? active.reason : null;
 };
 
 export const skipSuppressedOutboxRows = async (

@@ -172,6 +172,18 @@ describe('transactional M2M e-mail', () => {
     expect(h.outbox.items).toHaveLength(0);
   });
 
+  it('leaves an active erasure suppression to the atomic enqueue check', async () => {
+    const h = harness();
+    await h.suppressions.record('tenant-1', {
+      id: 'suppression-erasure', tenantId: 'tenant-1', email: null, emailHmac: 'tenant-1:buyer@example.test',
+      reason: 'erasure', sourceRef: null, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null,
+    });
+    const key = apiKey();
+    expect(await sendM2mTransactionalMessage(ctx(key), key, input(), h.deps))
+      .toEqual(ok({ messageId: 'id-1', replayed: false }));
+    expect(h.outbox.items).toHaveLength(1);
+  });
+
   it('blocks hard-bounce suppression while ignoring global unsubscribe', async () => {
     const hardBounce = harness();
     await hardBounce.suppressions.record('tenant-1', {

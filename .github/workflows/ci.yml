@@ -78,7 +78,7 @@ jobs:
         timeout-minutes: 2
         uses: ./.github/actions/registry-login
         with:
-          role-arn: ${{ vars.ECR_PUBLIC_ROLE_ARN }}
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container
@@ -260,7 +260,7 @@ jobs:
         timeout-minutes: 2
         uses: ./.github/actions/registry-login
         with:
-          role-arn: ${{ vars.ECR_PUBLIC_ROLE_ARN }}
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: mongodb'
         timeout-minutes: 6
         uses: ./.github/actions/service-container
@@ -364,7 +364,7 @@ jobs:
         timeout-minutes: 2
         uses: ./.github/actions/registry-login
         with:
-          role-arn: ${{ vars.ECR_PUBLIC_ROLE_ARN }}
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container
@@ -433,7 +433,7 @@ jobs:
         timeout-minutes: 2
         uses: ./.github/actions/registry-login
         with:
-          role-arn: ${{ vars.ECR_PUBLIC_ROLE_ARN }}
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container

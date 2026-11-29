@@ -135,14 +135,18 @@ stands and the gate says the step names are unavailable.
 
 To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
 sign in through GitHub OIDC before starting service containers. Set the
-`ECR_PUBLIC_ROLE_ARN` repository variable, not a secret: a role ARN is an
-identifier, not a credential. Only `check`, `smoke`, `e2e`, and
-`telemetry-mongodb` have `id-token: write` in `ci.yml`. The AWS role must
+`ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
+identifier, not a credential; it is stored as a secret only so that the AWS
+account number is masked in the public run logs. Only `check`, `smoke`, `e2e`,
+and `telemetry-mongodb` have `id-token: write` in `ci.yml`. The AWS role must
 trust only this repository and grant only the actions needed to request a
 registry sign-in ticket: `ecr-public:GetAuthorizationToken` and
-`sts:GetServiceBearerToken`. Pull requests from forks and unconfigured
-repositories pull anonymously. A failed sign-in never fails the job;
-CI continues with anonymous pulls.
+`sts:GetServiceBearerToken`. The short-lived role credentials are passed to
+the sign-in step alone and never exported to the job environment, so the
+steps that follow see no `AWS_*` variable; they only find the registry ticket
+in the Docker client configuration. Pull requests from forks and unconfigured
+repositories pull anonymously. A failed sign-in never fails the job; CI
+continues with anonymous pulls.
 
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action

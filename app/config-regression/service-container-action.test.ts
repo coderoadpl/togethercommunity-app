@@ -275,7 +275,7 @@ describe('registry-login composite action', () => {
     return result;
   };
 
-  it('uses the pinned AWS action only when configured and pipes the password with no shell interpolation', () => {
+  it('keeps the AWS credentials out of the job environment and pipes the password with no shell interpolation', () => {
     const pin = 'aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd';
     const configured = "${{ inputs.role-arn != '' }}";
     const registry = loginAction();
@@ -284,6 +284,7 @@ describe('registry-login composite action', () => {
     expect(registry.inputs).toEqual({ 'role-arn': { required: false, default: '' } });
     expect(registry.runs.steps).toEqual([
       {
+        id: 'aws',
         if: configured,
         uses: pin,
         with: {
@@ -292,11 +293,18 @@ describe('registry-login composite action', () => {
           'role-session-name': 'ci-registry-login',
           'mask-aws-account-id': true,
           'role-duration-seconds': 900,
+          'output-credentials': true,
+          'output-env-credentials': false,
         },
       },
       {
         if: configured,
         shell: 'bash',
+        env: {
+          AWS_ACCESS_KEY_ID: '${{ steps.aws.outputs.aws-access-key-id }}',
+          AWS_SECRET_ACCESS_KEY: '${{ steps.aws.outputs.aws-secret-access-key }}',
+          AWS_SESSION_TOKEN: '${{ steps.aws.outputs.aws-session-token }}',
+        },
         run: 'aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws\n'
           + "printf '%s\\n' 'registry-login: signed in to public.ecr.aws'\n",
       },
@@ -351,7 +359,7 @@ describe('registry-login composite action', () => {
       uses: registryAction,
       'continue-on-error': true,
       'timeout-minutes': 2,
-      with: { 'role-arn': '${{ vars.ECR_PUBLIC_ROLE_ARN }}' },
+      with: { 'role-arn': '${{ secrets.ECR_PUBLIC_ROLE_ARN }}' },
     });
   });
 

@@ -196,9 +196,6 @@ export const suppressionSchema = z.object({
 
 export type Suppression = z.output<typeof suppressionSchema>;
 
-export const isTransactionalSuppressionReason = (reason: Suppression['reason']) =>
-  reason === 'hard_bounce' || reason === 'complaint' || reason === 'erasure';
-
 export type MarketingIneligibilityReason =
   | 'not_consented'
   | 'suppressed'

@@ -11,7 +11,6 @@ import {
   consentDefinitionVersionSchema,
   emailLayoutSchema,
   emailEventSchema,
-  isTransactionalSuppressionReason,
   marketingConsentSchema,
   normalizeEmail,
   snsWebhookDeliverySchema,
@@ -632,7 +631,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
         }
       }
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
-      const [upgraded] = inserted === undefined && isTransactionalSuppressionReason(parsed.reason)
+      const [upgraded] = inserted === undefined && (parsed.reason === 'hard_bounce' || parsed.reason === 'complaint')
         ? await tx.update(suppressions).set({
             email: parsed.email,
             reason: parsed.reason,

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { createEmailNotificationChannel } from '#adapters/notifications/email.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
@@ -8,10 +9,10 @@ import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { deliveryCtx, DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, memberSubscriptions, members, orders, orderStaffRefunds, productPrices, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
-import { memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
-import { dispatchEmailBatch, sendMarketingMessages } from '#core/server/index.js';
+import { memberTombstone, ok, tenantSettingsSchema, type EmailOutboxPayload } from '#core/domain/index.js';
+import { dispatchEmailBatch, fulfillStripeWebhook, queueEnrollmentWelcome, sendMarketingMessages, sendSupportMessage } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -21,6 +22,7 @@ const tenantId = 'delivery-a';
 const owner = { userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null };
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
 let api: ReturnType<typeof createApiClient>;
+let configured: ReturnType<typeof createDeps>;
 let requestM2m: (path: string, init?: RequestInit) => Promise<Response>;
 
 beforeAll(async () => {
@@ -28,7 +30,7 @@ beforeAll(async () => {
   await fixture.db.insert(user).values({ id: owner.userId, email: owner.email, name: owner.name, emailVerified: true });
   await fixture.db.insert(tenantAdmins).values({ id: 'owner-grant', tenantId, userId: owner.userId, role: 'owner' });
   const env = envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: fixture.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_DOMAIN: 'example.org', APP_BASE_URL: 'https://platform.example.org', SECRETS_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') });
-  const configured = createDeps(env, { db: fixture.db, clock: fixture.deps.clock });
+  configured = createDeps(env, { db: fixture.db, clock: fixture.deps.clock });
   const key = configured.apiKeyCrypto.generateSecret();
   await configured.tenantApiKeys.create(tenantId, { id: 'mail-key', tenantId, keyHash: configured.apiKeyCrypto.hash(key), name: 'orders-app', scopes: ['marketing', 'transactional'], createdAt: DELIVERY_NOW, expiresAt: null, revokedAt: null });
   const app = buildApp({ ...configured,
@@ -409,4 +411,47 @@ describe('machine email read models', () => {
     expect(JSON.stringify(data.events)).not.toContain('Recipient-specific diagnostic');
     expect(JSON.stringify(data.events)).not.toContain(address);
   });
+});
+
+
+it('persists member owners for welcome, notification and subscription notices and keeps operator mail address-only', async () => {
+  const email = 'notice-owner@example.test';
+  const memberId = 'notice-owner';
+  const contactId = 'notice-contact';
+  const productId = 'notice-course';
+  await addMember(memberId, email);
+  await fixture.db.insert(marketingContacts).values({ id: contactId, tenantId, memberId, email, emailHmac: fixture.deps.hmac.compute(tenantId, email), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await fixture.db.insert(products).values({ id: productId, tenantId, type: 'course', slug: 'notice-course', title: 'Course', description: '', priceCents: 1000, currency: 'PLN', published: true, createdAt: DELIVERY_NOW });
+  await fixture.db.insert(productPrices).values({ id: 'notice-price', tenantId, productId, kind: 'recurring', interval: 'month', amountCents: 1000, currency: 'PLN', providerPriceId: 'price_notice', createdAt: DELIVERY_NOW });
+  await fixture.db.insert(memberSubscriptions).values({ id: 'notice-subscription', tenantId, memberId, productId, priceId: 'notice-price', provider: 'stripe', providerSubscriptionId: 'sub_notice', status: 'active', currentPeriodEnd: '2026-10-09T10:00:00.000Z', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  const tenant = await configured.tenants.findById(tenantId);
+  const member = await configured.members.findById(tenantId, memberId);
+  const product = await configured.products.findById(tenantId, productId);
+  if (tenant === null || member === null || product === null) throw new Error('Missing notice fixtures');
+  const deps = { ...configured, exposeMagicLinks: false, dispatchEmail: () => undefined };
+  directoryValue(await queueEnrollmentWelcome(tenant, member, product, 'en', deps.emailOutbox, { ...deps,
+    authPort: { ...deps.authPort, createEnrollmentMagicLink: async () => ({ url: 'https://example.test/sign-in' }) },
+  }));
+  directoryValue(await createEmailNotificationChannel(deps.emailOutbox, deps.clock, deps.dispatchEmail).deliver({
+    id: 'notice-delivery', tenantId, recipientUserId: member.userId, kind: 'thread-reply',
+    payload: { rootPostId: 'post-root', postId: 'post-reply', contextKind: 'lesson', contextId: 'lesson', courseId: productId, eventId: null, domain: null, lessonName: 'Example lesson', authorDisplay: 'Reader', authorAvatarUrl: null, snippet: 'Reply' },
+    sourceKey: null, readAt: null, createdAt: DELIVERY_NOW,
+  }, { recipientMemberId: memberId, recipientEmail: email, tenantName: tenant.name, contextName: 'Example lesson', contextUrl: 'https://example.test/lesson', language: 'en' }));
+  expect(directoryValue(await fulfillStripeWebhook(tenant, {
+    id: 'notice-payment-failed', type: 'invoice.payment_failed', objectId: 'in_notice', checkoutSession: null,
+    invoice: { subscriptionId: 'sub_notice', amountCents: 1000, currency: 'PLN', periodEnd: null },
+  }, deps))).toMatchObject({ processed: true });
+  expect(directoryValue(await fulfillStripeWebhook(tenant, {
+    id: 'notice-subscription-deleted', type: 'customer.subscription.deleted', objectId: 'sub_notice', checkoutSession: null,
+  }, deps))).toMatchObject({ processed: true });
+  directoryValue(await sendSupportMessage(deliveryCtx(), { subject: 'Question', body: 'Can you help with the course?' }, {
+    ...deps, tenants: { ...deps.tenants, findSettings: async () => tenantSettingsSchema.parse({ name: tenant.name, billingPortalUrl: null, bunnyStreamLibraryId: null, supportEmail: email }) },
+  }));
+  const rows = await fixture.db.query.emailOutbox.findMany({ where: (row, { and, eq }) => and(eq(row.tenantId, tenantId), eq(row.to, email)) });
+  expect(rows).toHaveLength(5);
+  const byKind = new Map(rows.map((row) => [row.kind, row]));
+  for (const kind of ['welcome-sign-in', 'thread-reply', 'subscription-payment-failed', 'subscription-ended'] as const) {
+    expect(byKind.get(kind)).toMatchObject({ ownerMemberId: memberId, ownerContactId: contactId, ownerRecordedAt: expect.any(String) });
+  }
+  expect(byKind.get('support-message')).toMatchObject({ ownerMemberId: null, ownerContactId: null, ownerRecordedAt: expect.any(String) });
 });

@@ -240,8 +240,8 @@ address. The CSV leaves redacted auth subjects empty.
 
 After applying the database migration, run from `app/` with the target database
 and the existing address HMAC key configured through `DATABASE_URL` and
-`SECRETS_MASTER_KEY`. Start with a tenant-scoped dry run. It reports only linked
-and redacted row counts for transactional and marketing mail.
+`SECRETS_MASTER_KEY`. Start with a tenant-scoped dry run. The command prints
+one JSON object: `{tenantId, mode, transactional:{linked,redacted}, marketing:{linked,redacted}}`.
 
 ```bash
 pnpm exec tsx scripts/backfill-send-ownership.ts --tenant <tenant-id>

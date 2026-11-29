@@ -226,12 +226,12 @@ describe('recorded contact ownership', () => {
     await addMember('welcome-member', address);
     await addContact('welcome-contact', address, 'welcome-member');
     await fixture.db.insert(campaignSends).values({ id: 'only-member-send', tenantId, source: 'api', ownerMemberId: 'welcome-member', ownerRecordedAt: DELIVERY_NOW, email: 'earlier@example.test', subject: 'Member update', status: 'sent', createdAt: DELIVERY_NOW });
-    expect((await list({ contactId: 'welcome-contact' })).sends).toMatchObject([{ id: 'only-member-send', subject: 'Member update' }]);
     expect(await createEmailOutboxRepository(fixture.db).enqueue({ id: 'member-welcome', tenantId, to: address, now: DELIVERY_NOW, owner: { memberId: 'welcome-member', contactId: null }, payload: {
       kind: 'welcome-sign-in', language: 'en', tenantName: 'Example', actionUrl: 'https://example.test/sign-in', productType: 'course',
     } })).toMatchObject({ ok: true });
     const [welcome] = await fixture.db.select().from(emailOutbox).where(eq(emailOutbox.id, 'member-welcome'));
     expect(welcome).toMatchObject({ ownerMemberId: 'welcome-member', ownerContactId: 'welcome-contact' });
+    expect((await list({ contactId: 'welcome-contact', kind: 'marketing' })).sends).toMatchObject([{ id: 'only-member-send', subject: 'Member update' }]);
     expect((await list({ contactId: 'welcome-contact', kind: 'transactional' })).sends).toMatchObject([{ id: 'member-welcome', sourceKind: 'welcome-sign-in' }]);
   });
 });

@@ -142,10 +142,10 @@ does not minimize these event and report fields.
 
 The erasure transaction marks transactional and marketing send rows owned by
 the member or a contact erased in that transaction. The mark does not change
-outbox payloads, recipients, attempts or dispatch status. Existing erasure of
-delivery address fields and personalisation text in outbox payloads, and
-cancellation of pending marketing mail, still apply. There is no new subject
-rewrite for queued, sending or failed transactional mail.
+outbox payloads, recipients, attempts or dispatch status. Erasure also removes
+delivery address fields and personalisation text from outbox payloads and
+cancels pending marketing mail. Subjects of queued, sending or failed
+transactional mail are not rewritten.
 
 Delivery lists, detail and export substitute a campaign name or neutral message
 label when the mark is set or a recorded owner is erased. Detail events omit

@@ -34,7 +34,7 @@ const erase = async (memberId: string) => {
 };
 const enqueue = async (id: string, to: string, owner: string | null, payload: EmailOutboxPayload = receipt, scope = tenantId) => {
   expect((await createEmailOutboxRepository(fixture.db).enqueue({ id, to, tenantId: scope, payload, now: at,
-    owner: owner === null ? 'by-address' : { memberId: owner, contactId: null },
+    owner: owner === null ? { addressHmac: fixture.deps.hmac.compute(scope, to) } : { memberId: owner, contactId: null },
   })).ok).toBe(true);
 };
 const markSent = async (id: string) => {
@@ -78,7 +78,8 @@ it('redacts list, detail, CSV and a contact-only send without marking a differen
   await erase('erase-owned');
   expect(await fixture.db.select({ redactedAt: emailOutbox.redactedAt }).from(emailOutbox).where(eq(emailOutbox.id, 'owned-other-tenant'))).toEqual([{ redactedAt: null }]);
   expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ id, subject: receipt.kind, subjectRedacted: true, failureMessage: null }]);
-  expect(await sends().findById(tenantId, 'transactional', id, { contactId: 'owned-contact' })).toMatchObject({ subjectRedacted: true });
+  expect((await sends().listPage(tenantId, { contactId: 'owned-contact', limit: 25 })).sends).toMatchObject([{ id, subjectRedacted: true, recipient: '' }]);
+  expect(await sends().findById(tenantId, 'transactional', id, { contactId: 'owned-contact' })).toBeNull();
   const detail = directoryValue(await getEmailSend(deliveryCtx(), { kind: 'transactional', id }, { sends: sends(), events: createEmailEventRepository(fixture.db) }));
   expect(detail.send).toMatchObject({ subjectRedacted: true });
   expect(JSON.stringify(detail)).not.toContain('Private diagnostic');
@@ -144,10 +145,11 @@ it('uses erased owner state without a marker and masks legacy sends and timeline
 it('marks a marketing send with an owner supplied by its consent', async () => {
   const email = 'marketing-erasure@example.test';
   await addMember('marketing-erase', email);
+  await fixture.db.insert(marketingContacts).values({ id: 'marketing-owned-contact', tenantId, email, memberId: 'marketing-erase', emailHmac: fixture.deps.hmac.compute(tenantId, email), createdAt: at, updatedAt: at });
   await fixture.consent(email, 'marketing-erase');
   expect(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'Private marketing subject', bodyHtml: '<p>Message</p>', data: {} }], fixture.deps)).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
   const row = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
-  expect(row).toMatchObject({ memberId: null, ownerMemberId: 'marketing-erase' });
+  expect(row).toMatchObject({ memberId: null, ownerMemberId: 'marketing-erase', ownerContactId: 'marketing-owned-contact' });
   await erase('marketing-erase');
   const after = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
   expect(after).toMatchObject({ redactedAt: expect.any(String) });

@@ -1,9 +1,9 @@
 import { eq } from 'drizzle-orm';
-import { createEmailHmac } from '../crypto/email-hmac.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
-import { emailOutbox, marketingContacts, members, tenants } from './schema.js';
+import { campaignSends, emailOutbox, marketingContacts, members, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const at = '2026-11-28T00:00:00.000Z';
@@ -14,7 +14,7 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 beforeAll(async () => {
   database = await createTestDatabase('together_send_ownership', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
-  await database.db.insert(tenants).values([{ id: tenantId, slug: tenantId, name: 'Workspace A', createdAt: at }]);
+  await database.db.insert(tenants).values([tenantId, 'workspace-b'].map((id) => ({ id, slug: id, name: 'Workspace', createdAt: at })));
   await database.db.insert(members).values([
     { id: 'alice', tenantId, userId: 'u1', email: 'Alice@example.org', createdAt: at },
     { id: 'duplicate-1', tenantId, userId: 'u2', email: 'shared@example.org', createdAt: at },
@@ -52,4 +52,11 @@ describe('transactional send ownership at enqueue', () => {
       expect(row).toMatchObject({ ownerMemberId: null, ownerContactId: null, ownerRecordedAt: scope === null ? null : expect.any(String) });
     }
   });
+});
+
+it('rejects a recorded owner contact from another tenant for both send tables', async () => {
+  const { db } = database;
+  const owner = { tenantId: 'workspace-b', ownerContactId: 'contact-alice', ownerRecordedAt: at, createdAt: at };
+  await expect(db.insert(emailOutbox).values({ ...owner, id: 'foreign-transactional', to: 'alice@example.org', kind: payload.kind, payload, nextAttemptAt: at })).rejects.toMatchObject({ cause: { code: '23503', constraint: 'email_outbox_tenant_owner_contact_fk' } });
+  await expect(db.insert(campaignSends).values({ ...owner, id: 'foreign-marketing', email: 'alice@example.org', source: 'api', subject: 'News', status: 'sent' })).rejects.toMatchObject({ cause: { code: '23503', constraint: 'campaign_sends_tenant_owner_contact_fk' } });
 });

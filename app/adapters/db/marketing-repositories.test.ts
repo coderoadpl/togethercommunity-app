@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -1020,8 +1020,8 @@ describe('marketing database repositories', () => {
     expect(await repository.findById('tenant-b', document.id)).toBeNull();
   });
 
-  it('emits a typed member event when a marketing email is sent', async () => {
-    const tenantId = 'tenant-marketing-member-event';
+  it.each([false, true])('emits a typed member event when a marketing email is sent (redacted: %s)', async (redacted) => {
+    const tenantId = `tenant-marketing-member-event-${String(redacted)}`;
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Member event', createdAt: NOW });
     await db.insert(members).values({
       id: 'member-marketing-email',
@@ -1033,7 +1033,7 @@ describe('marketing database repositories', () => {
     await createConsentDefinitionRepository(db).create(tenantId, definition(tenantId), version(tenantId));
     await createCampaignRepository(db).create(tenantId, campaign(tenantId));
     const consent: MarketingConsent = {
-      id: 'consent-marketing-member-event',
+      id: `consent-${tenantId}`,
       tenantId,
       memberId: 'member-marketing-email',
       email: 'member-marketing@example.test',
@@ -1049,7 +1049,7 @@ describe('marketing database repositories', () => {
     };
     await createMarketingConsentRepository(db).record(tenantId, consent);
     const pending: CampaignSend = {
-      id: 'marketing-member-event',
+      id: `marketing-member-event-${String(redacted)}`,
       tenantId,
       campaignId: `campaign-${tenantId}`,
       source: 'broadcast',
@@ -1070,10 +1070,11 @@ describe('marketing database repositories', () => {
     };
     const sends = createCampaignSendRepository(db);
     await sends.claimRecipient(tenantId, pending);
+    if (redacted) await db.update(campaignSends).set({ redactedAt: NOW }).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, pending.id)));
     await sends.update(tenantId, {
       ...pending,
       status: 'sent',
-      sesMessageId: 'ses-marketing-member-event',
+      sesMessageId: `ses-${tenantId}`,
       sentAt: NOW,
     });
 
@@ -1083,9 +1084,9 @@ describe('marketing database repositories', () => {
     )).toContainEqual(expect.objectContaining({
       type: 'email-sent',
       payload: {
-        sendId: 'marketing-member-event',
+        sendId: pending.id,
         mailKind: 'marketing',
-        subject: 'Campaign subject',
+        subject: redacted ? campaign(tenantId).name : 'Campaign subject',
         source: 'broadcast',
         transport: 'tenant-ses',
       },

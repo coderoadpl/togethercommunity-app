@@ -171,6 +171,9 @@ describe('email outbox database adapter', () => {
       status: 'sent',
       sesMessageId: 'ses-auth-log',
       transport: 'platform',
+      ownerMemberId: 'member-auth-log',
+      ownerContactId: null,
+      ownerRecordedAt: expect.any(String),
     });
     const serializedRow = JSON.stringify(stored);
     expect(serializedRow).not.toContain('http');
@@ -213,6 +216,7 @@ describe('email outbox database adapter', () => {
       tenantId: 'tenant-outbox',
       to: 'auth-log@example.test',
       kind: 'auth-password-reset',
+      authUserId: 'unmapped-auth-user',
       now: NOW,
     })).toEqual(ok(undefined));
     expect(await authSendLog.settle({
@@ -229,6 +233,9 @@ describe('email outbox database adapter', () => {
       transport: 'platform',
       lastError: null,
       lastErrorCode: 'internal',
+      ownerMemberId: null,
+      ownerContactId: null,
+      ownerRecordedAt: expect.any(String),
     });
     expect(failedEvents.map((event) => event.type)).toEqual(['queued', 'failed']);
     expect(JSON.stringify({ failed, failedEvents })).not.toContain('http');

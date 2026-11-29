@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { createEmailSendRepository } from '#adapters/db/email-sends.js';
-import { campaignSends, emailOutbox, erasedMemberImports, marketingContacts, members, notifications, orders, orderStaffRefunds, products, tenants } from '#adapters/db/schema.js';
+import { campaignSends, emailOutbox, erasedMemberImports, marketingContacts, members, notifications, orders, orderStaffRefunds, products, suppressions, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 
 const execute = promisify(execFile);
@@ -15,6 +15,7 @@ const at = '2026-11-04T12:00:00.000Z';
 const tenantId = 'workspace-one';
 const anotherTenant = 'workspace-two';
 const formerAddress = 'former@example.test';
+const suppressedAddress = 'suppressed-address@example.test';
 const erasedAddress = 'erased@example.test';
 const privatePayload = { kind: 'm2m-transactional', subject: 'Private subject', text: 'Private text' } as const;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -29,6 +30,7 @@ beforeAll(async () => {
     { id: 'erased', tenantId, userId: 'erased-user', email: 'deleted-erased@anonymized.invalid', createdAt: at, deletedAt: at },
     { id: 'buyer', tenantId: anotherTenant, userId: 'separate-user', email: formerAddress, createdAt: at },
   ]);
+  await db.insert(suppressions).values({ id: 'erasure-tombstone', tenantId, email: null, emailHmac: hmac.compute(tenantId, suppressedAddress), reason: 'erasure', createdAt: at });
   await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased', emailHmac: hmac.compute(tenantId, erasedAddress), erasedAt: at });
   await db.insert(marketingContacts).values({ id: 'erased-contact', tenantId, source: 'erasure', email: 'deleted-erased@anonymized.invalid', emailHmac: hmac.compute(tenantId, erasedAddress), createdAt: at, updatedAt: at });
   const offer = { type: 'physical', slug: 'print', title: 'Print', description: '', priceCents: 1000, currency: 'PLN', published: true, accessItems: [], createdAt: at } as const;
@@ -55,6 +57,7 @@ beforeAll(async () => {
     { ...outbox, id: '03-sold-out', kind: soldOut.kind, payload: soldOut },
     { ...outbox, id: '04-unlinked', kind: privatePayload.kind, payload: privatePayload },
     { ...outbox, id: '05-hmac', to: erasedAddress, kind: privatePayload.kind, payload: privatePayload },
+    { ...outbox, id: '05-suppressed', to: suppressedAddress, kind: privatePayload.kind, payload: privatePayload },
     { ...outbox, id: '06-cross-tenant', kind: receipt.kind, payload: { ...receipt, purchase: { orderNumber: 'different-order' } } },
     { ...outbox, id: '07-recorded-address', to: erasedAddress, kind: privatePayload.kind, payload: privatePayload, ownerRecordedAt: at },
     { ...outbox, id: '08-inconsistent-kind', kind: privatePayload.kind, payload: receipt },
@@ -75,8 +78,8 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 const counts = z.object({ linked: z.number(), redacted: z.number() });
-const run = async (apply: boolean) => {
-  const { stdout } = await execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-send-ownership.ts', '--tenant', tenantId, '--batch-size', '2', ...(apply ? ['--apply'] : [])], {
+const run = async (apply: boolean, tenant = tenantId) => {
+  const { stdout } = await execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-send-ownership.ts', '--tenant', tenant, '--batch-size', '2', ...(apply ? ['--apply'] : [])], {
     env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: key },
   });
   return z.object({ tenantId: z.string(), mode: z.string(), transactional: counts, marketing: counts }).parse(JSON.parse(stdout));
@@ -89,7 +92,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   expect(await sends.findById(tenantId, 'transactional', '07-recorded-address')).toMatchObject({ subject: privatePayload.subject });
   const originalOutbox = await db.query.emailOutbox.findMany();
   const originalCampaigns = await db.query.campaignSends.findMany();
-  const expected = { tenantId, transactional: { linked: 5, redacted: 2 }, marketing: { linked: 2, redacted: 2 } };
+  const expected = { tenantId, transactional: { linked: 5, redacted: 3 }, marketing: { linked: 2, redacted: 2 } };
   expect(await run(false)).toEqual({ ...expected, mode: 'dry-run' });
   expect(await db.query.emailOutbox.findMany()).toEqual(originalOutbox);
   expect(await db.query.campaignSends.findMany()).toEqual(originalCampaigns);
@@ -102,6 +105,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   }
   expect(byId.get('02-shipped')).toMatchObject({ ownerMemberId: 'erased', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) });
   expect(byId.get('05-hmac')).toMatchObject({ ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String), payload: privatePayload });
+  expect(byId.get('05-suppressed')).toMatchObject({ ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String), payload: privatePayload });
   for (const id of ['04-unlinked', '06-cross-tenant', '07-recorded-address', '08-inconsistent-kind', 'notification:other-notice', 'notification:before-membership', 'other-workspace']) {
     expect(byId.get(id)).toEqual(originalOutbox.find((row) => row.id === id));
   }
@@ -116,3 +120,10 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   expect(await db.query.emailOutbox.findMany()).toEqual(outbox);
   expect(await db.query.campaignSends.findMany()).toEqual(marketing);
 }, 60000);
+
+it('refuses to apply for an unknown tenant without writing rows', async () => {
+  const { db } = database;
+  const before = await db.query.emailOutbox.findMany();
+  await expect(run(true, 'unknown-workspace')).rejects.toThrow('Tenant id was not found');
+  expect(await db.query.emailOutbox.findMany()).toEqual(before);
+});

@@ -2039,6 +2039,7 @@ describe('marketing HTTP surfaces', () => {
         vi.spyOn(marketing.campaigns, 'create'),
         vi.spyOn(marketing.campaignSends, 'listPage'),
         vi.spyOn(marketing.campaignSends, 'findById'),
+        vi.spyOn(marketing.campaignSends, 'findForApi'),
         vi.spyOn(marketing.campaignSends, 'claimRecipient'),
         vi.spyOn(marketing.events, 'listByRef'),
         vi.spyOn(marketing.events, 'append'),
@@ -2099,7 +2100,7 @@ describe('marketing HTTP surfaces', () => {
         expect(await response.json()).toMatchObject({ ok: true });
       }
       expect(suppressions).toHaveBeenCalledWith('t-acme', { limit: 50 });
-      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 });
+      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 }, marketing.hmac);
     },
   );
 

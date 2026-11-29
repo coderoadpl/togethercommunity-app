@@ -227,10 +227,14 @@ pnpm --silent run cli campaign sends --contact contact-id
 
 `campaign create --audience <json>` selects the same contract. The dedicated
 setter uses `POST /api/marketing/campaigns/audience` and only accepts drafts.
-The send journal accepts `contactId` on list and CSV-export queries to scope
-history to the contact's current owner. Studio contact detail links sends
-attributed to that owner to their delivery timelines. Unattributed entries
-show a campaign name or message type with status and date.
+The send journal accepts `contactId` on list and CSV-export queries. A send
+recorded for the contact shows its subject only when its recorded member is
+still the contact's linked member, or both member IDs are empty. The card also
+includes sends recorded for the linked member without a recorded contact.
+A former linkage or erasure masks the send. Owner-unknown rows may appear at
+the contact's current address unless an existing record identifies another
+owner. Masked and owner-unknown entries show a campaign name or message type,
+status, and date, without a delivery timeline link.
 
 ## Public signup forms
 

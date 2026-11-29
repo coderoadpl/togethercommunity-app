@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -588,8 +588,14 @@ it('holds the tenant erasure lock before a double opt-in takes the contact row l
   }, { ...deps, transaction: { run: (scope, operation) => transaction.run(scope, (repos) => operation({
     ...repos, contacts: { ...repos.contacts, findByEmailForUpdate: async (contactScope, email) => {
       const contact = await repos.contacts.findByEmailForUpdate(contactScope, email);
-      const probe = await db.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${tenantId}, 814)) as acquired`);
-      secondConnectionAcquiredTenantLock = probe.rows[0]?.acquired;
+      const probe = new pg.Client({ connectionString: database.url });
+      await probe.connect();
+      try {
+        const result = await probe.query<{ acquired: boolean }>('select pg_try_advisory_xact_lock(hashtextextended($1, 814)) as acquired', [contactScope]);
+        secondConnectionAcquiredTenantLock = result.rows[0]?.acquired;
+      } finally {
+        await probe.end();
+      }
       erasure = erase(tenantId);
       return contact;
     } },

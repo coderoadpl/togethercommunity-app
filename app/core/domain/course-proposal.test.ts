@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+
+import type { ChangeProposalEffect } from './change-proposal.js';
+import { changeProposalCreatedProductAccess } from './change-proposal-inputs.js';
+import { changeProposalCourseSummary } from './course-proposal.js';
+
+const created: ChangeProposalEffect = {
+  exists: { before: false, after: true },
+  name: { before: null, after: 'Field course' },
+  description: { before: null, after: '' },
+  publiclyVisible: { before: null, after: false },
+  archived: { before: null, after: false },
+  moduleOrder: { before: null, after: [] },
+};
+
+const create = (effect: ChangeProposalEffect) => ({ operation: 'course.create', input: { name: 'Field course' }, effect });
+
+const rename = (input: { id: string; name: string }, targetCourse?: { publiclyVisible: boolean; archived: boolean }) => ({
+  operation: 'course.update',
+  input,
+  effect: { name: { before: 'Intro course', after: input.name } },
+  ...(targetCourse === undefined ? {} : { targetCourse }),
+});
+
+describe('changeProposalCourseSummary', () => {
+  it('reads a new course as private and empty and accounts for every field of its effect', () => {
+    expect(changeProposalCourseSummary(create(created))).toEqual({
+      operation: 'course.create',
+      name: 'Field course',
+      privateAndEmpty: true,
+      reviewedFields: ['exists', 'name', 'description', 'publiclyVisible', 'archived', 'moduleOrder'],
+    });
+  });
+
+  it.each([
+    ['a visible course', { ...created, publiclyVisible: { before: null, after: true } }],
+    ['a course with modules', { ...created, moduleOrder: { before: null, after: ['module-1'] } }],
+    ['a description', { ...created, description: { before: null, after: 'About it' } }],
+    ['an archived course', { ...created, archived: { before: null, after: true } }],
+    ['a cover', { ...created, imageUrl: { before: null, after: '/cover.png' } }],
+    ['no visibility at all', Object.fromEntries(Object.entries(created).filter(([field]) => field !== 'publiclyVisible'))],
+  ])('never calls %s private and empty, and leaves every field but the name to the generic rows', (_label, effect) => {
+    expect(changeProposalCourseSummary(create(effect))).toMatchObject({ privateAndEmpty: false, reviewedFields: ['exists', 'name'] });
+  });
+
+  it('leaves a field it does not know to the generic rows', () => {
+    const summary = changeProposalCourseSummary(create({ ...created, giftWrap: { before: null, after: true } }));
+    expect(summary).toMatchObject({ privateAndEmpty: true });
+    expect(summary?.reviewedFields).not.toContain('giftWrap');
+  });
+
+  it('says whether the public page of a renamed course shows the new name', () => {
+    expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }, { publiclyVisible: true, archived: false })))
+      .toEqual({ operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', publicPage: 'shown', reviewedFields: ['name'] });
+    expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }, { publiclyVisible: false, archived: true })))
+      .toMatchObject({ publicPage: 'none' });
+    expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }))).toMatchObject({ publicPage: 'unknown' });
+    expect(changeProposalCourseSummary(rename({ id: '$proposal:proposal-1', name: 'Basics' }))).toMatchObject({ publicPage: 'none' });
+  });
+
+  it('has no summary for another operation or an effect without a name change', () => {
+    expect(changeProposalCourseSummary({ operation: 'product.update', input: {}, effect: { name: { before: 'A', after: 'B' } } })).toBeNull();
+    expect(changeProposalCourseSummary({ operation: 'course.update', input: { id: 'course-intro', name: 'B' }, effect: {} })).toBeNull();
+  });
+});
+
+describe('changeProposalCreatedProductAccess', () => {
+  const grants = [{ level: 'course', courseId: '$proposal:proposal-1' }];
+
+  it('reads what a new product grants from its effect, and nothing else', () => {
+    expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: { accessItems: { before: null, after: grants } } })).toEqual(grants);
+    expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: { accessItems: { before: null, after: [] } } })).toBeNull();
+    expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: { accessItems: { before: [], after: grants } } })).toBeNull();
+    expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: { accessItems: { before: null, after: [{ level: 'chapter' }] } } })).toBeNull();
+    expect(changeProposalCreatedProductAccess({ operation: 'product.set-access', effect: { accessItems: { before: null, after: grants } } })).toBeNull();
+    expect(changeProposalCreatedProductAccess({ operation: 'product.create', effect: {} })).toBeNull();
+  });
+});

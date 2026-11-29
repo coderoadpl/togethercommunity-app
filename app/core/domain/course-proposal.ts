@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { changeProposalIdentifierSchema, type ChangeProposalOwnerView } from './change-proposal.js';
+import { changeProposalIdentifierSchema, type ChangeProposalEffect, type ChangeProposalOwnerView } from './change-proposal.js';
+import { isChangeProposalReference } from './change-proposal-group.js';
 import { singleLine } from './shipx-sender-proposal.js';
 import { strictInput } from './strict-input.js';
 
@@ -38,4 +39,47 @@ export const changeProposalCourseReview = (
     nameAfter: renamed.data.after,
     publiclyVisible: proposal.targetCourse?.publiclyVisible ?? null,
   };
+};
+
+const createdAs = <T extends z.ZodTypeAny>(after: T) => z.object({ before: z.null(), after }).strict();
+
+const privateEmptyCourseEffectShape = {
+  exists: z.object({ before: z.literal(false), after: z.literal(true) }).strict(),
+  name: createdAs(z.string()),
+  publiclyVisible: createdAs(z.literal(false)),
+  moduleOrder: createdAs(z.tuple([])),
+  description: createdAs(z.union([z.literal(''), z.null()])).optional(),
+  archived: createdAs(z.literal(false)).optional(),
+  imageUrl: createdAs(z.null()).optional(),
+  salesUrl: createdAs(z.null()).optional(),
+};
+
+const privateEmptyCourseEffectSchema = z.object(privateEmptyCourseEffectShape);
+
+type ChangeProposalCoursePublicPage = 'shown' | 'unknown' | 'none';
+
+export type ChangeProposalCourseSummary =
+  | { operation: 'course.create'; name: string; privateAndEmpty: boolean; reviewedFields: string[] }
+  | { operation: 'course.update'; nameBefore: string; nameAfter: string; publicPage: ChangeProposalCoursePublicPage; reviewedFields: string[] };
+
+const publicPageOf = (publiclyVisible: boolean | null, id: unknown): ChangeProposalCoursePublicPage => {
+  if (publiclyVisible !== null) return publiclyVisible ? 'shown' : 'none';
+  return typeof id === 'string' && isChangeProposalReference(id) ? 'none' : 'unknown';
+};
+
+const privateEmptyFields = (effect: ChangeProposalEffect): string[] | null =>
+  privateEmptyCourseEffectSchema.safeParse(effect).success ? Object.keys(effect).filter((field) => Object.hasOwn(privateEmptyCourseEffectShape, field)) : null;
+
+// A course created earlier in the same group is private when this release renames it, so a rename of a reference shows no public page.
+export const changeProposalCourseSummary = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect' | 'targetCourse'>,
+): ChangeProposalCourseSummary | null => {
+  const review = changeProposalCourseReview(proposal);
+  if (review === null) return null;
+  if (review.operation === 'course.update') {
+    const { publiclyVisible, ...names } = review;
+    return { ...names, publicPage: publicPageOf(publiclyVisible, proposal.input['id']), reviewedFields: ['name'] };
+  }
+  const fields = privateEmptyFields(proposal.effect);
+  return { ...review, privateAndEmpty: fields !== null, reviewedFields: fields ?? ['exists', 'name'] };
 };

@@ -74,6 +74,14 @@ export const changeProposalAccessChange = (proposal: Pick<ChangeProposal, 'opera
   return before.success && after.success ? { before: before.data, after: after.data } : null;
 };
 
+export const changeProposalCreatedProductAccess = (proposal: Pick<ChangeProposal, 'operation' | 'effect'>): AccessItem[] | null => {
+  if (proposal.operation !== 'product.create') return null;
+  const change = proposal.effect['accessItems'];
+  if (change === undefined || !('before' in change) || change.before !== null) return null;
+  const after = z.array(accessItemSchema).min(1).safeParse(change.after);
+  return after.success ? after.data : null;
+};
+
 export interface AccessItemIds {
   courseIds: string[];
   moduleIds: string[];

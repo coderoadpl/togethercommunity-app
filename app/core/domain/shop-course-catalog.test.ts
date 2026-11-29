@@ -5,6 +5,7 @@ import {
   encodeShopCourseCatalogCursor,
   shopCourseCatalogIdSchema,
   shopCourseCatalogListQuerySchema,
+  shopCourseCatalogPositionSchema,
   shopCourseSchema,
   shopLessonSchema,
   shopModuleSchema,
@@ -32,15 +33,24 @@ describe('shop course catalog cursor', () => {
     ['a position at a day that does not exist', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: '2026-02-30T00:00:00.000000Z', id: 'course-1' })],
     ['a position whose id holds NUL', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: position.instant, id: 'course\u00001' })],
     ['a position whose id is too long', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: position.instant, id: 'c'.repeat(201) })],
+    ['a position in the year 0000', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: '0000-01-01T00:00:00.000000Z', id: 'course-1' })],
+    ['a position whose id holds an unpaired surrogate', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: position.instant, id: 'course-\ud800' })],
   ])('refuses %s', (_label, cursor) => {
     expect(decodeShopCourseCatalogCursor(cursor, 'courses', 'binding-acme')).toBeNull();
   });
 });
 
 describe('shop course catalog ids', () => {
-  it('accepts 1 to 200 characters without NUL', () => {
-    expect(shopCourseCatalogIdSchema.safeParse('i'.repeat(200)).success).toBe(true);
-    for (const id of ['', 'i'.repeat(201), 'lesson\u00001']) expect(shopCourseCatalogIdSchema.safeParse(id).success, JSON.stringify(id)).toBe(false);
+  it('accepts 1 to 200 characters of well-formed Unicode without NUL', () => {
+    for (const id of ['i'.repeat(200), 'lesson-\ud83d\ude00']) expect(shopCourseCatalogIdSchema.safeParse(id).success, JSON.stringify(id)).toBe(true);
+    for (const id of ['', 'i'.repeat(201), 'lesson\u00001', 'lesson-\ud800', 'lesson-\udc00-1']) expect(shopCourseCatalogIdSchema.safeParse(id).success, JSON.stringify(id)).toBe(false);
+  });
+
+  it('accept a position from the year 0001 to the year 9999 only', () => {
+    for (const instant of ['0001-01-01T00:00:00.000000Z', '9999-12-31T23:59:59.999999Z']) {
+      expect(shopCourseCatalogPositionSchema.safeParse({ instant, id: 'course-1' }).success, instant).toBe(true);
+    }
+    expect(shopCourseCatalogPositionSchema.safeParse({ instant: '0000-12-31T23:59:59.999999Z', id: 'course-1' }).success).toBe(false);
   });
 });
 

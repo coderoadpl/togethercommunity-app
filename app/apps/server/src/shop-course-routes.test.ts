@@ -21,6 +21,9 @@ const T2 = '2026-11-03T00:00:00.000Z';
 const EXPIRES_AT = '2026-11-20T00:00:00.000Z';
 const START = Date.parse('2026-11-15T10:00:00.000Z');
 const SENTINEL = 'sentinel-stored-block-type-5c1d';
+const UNDATED = 'sentinel-stored-created-at-8e2b';
+const WIDE_TITLE = '\u00e9'.repeat(130_000);
+const MIB = 1_048_576;
 
 const exporter = new InMemorySpanExporter();
 const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
@@ -132,11 +135,13 @@ beforeAll(async () => {
     { id: 'course-paid', tenantId: 'acme', name: 'Paid course', description: 'For buyers', moduleOrder: ['module-paid'], publiclyVisible: true, createdAt: T0 },
     { id: 'course-studio', tenantId: 'studio', name: 'Studio course', description: '', createdAt: T0 },
     { id: 'course-private', tenantId: 'studio', name: 'Studio private course', description: '', createdAt: T0 },
+    { id: 'course-undated', tenantId: 'studio', name: 'Undated course', description: '', createdAt: UNDATED },
     { id: 'course-b', tenantId: 'akademia', name: 'Milliseconds', description: '', createdAt: '2026-11-01T00:00:00.000Z' },
     { id: 'course-a', tenantId: 'akademia', name: 'Whole seconds', description: '', createdAt: '2026-11-01T00:00:00Z' },
     { id: 'course-0', tenantId: 'akademia', name: 'Offset', description: '', createdAt: '2026-11-01T01:00:00+01:00' },
     { id: 'course-c', tenantId: 'akademia', name: 'Half a second', description: '', createdAt: '2026-11-01T00:00:00.5Z' },
     { id: 'course-d', tenantId: 'akademia', name: 'Nanoseconds', description: '', createdAt: '2026-11-01T00:00:01.123456789Z' },
+    { id: 'course-e', tenantId: 'akademia', name: 'After the nanoseconds', description: '', createdAt: '2026-11-01T00:00:02Z' },
   ]);
   await db.insert(courseModules).values([
     { id: 'module-attached', tenantId: 'acme', courseIds: ['course-private'], title: 'Basics', prefix: 'Part 1', chapters: [{ id: 'chapter-1', name: 'Start', contents: [{ id: 'content-1', name: 'Paid lesson', lessonId: 'lesson-paid' }] }], legacyId: 'legacy-module', createdAt: T0 },
@@ -145,8 +150,15 @@ beforeAll(async () => {
     { id: 'module-unattached', tenantId: 'acme', courseIds: [], title: 'Loose', prefix: null, chapters: [], createdAt: T1 },
     { id: 'module-studio', tenantId: 'studio', courseIds: ['course-private'], title: 'Studio module', prefix: null, chapters: [], createdAt: T0 },
     { id: 'module-bad', tenantId: 'akademia', courseIds: [], title: 'Bad chapters', prefix: null, chapters: [], createdAt: T0 },
+    { id: 'module-keyed', tenantId: 'akademia', courseIds: [], title: 'Course ids as keys', prefix: null, chapters: [], createdAt: T1 },
+    { id: 'module-scalar', tenantId: 'akademia', courseIds: [], title: 'Course id as text', prefix: null, chapters: [], createdAt: T1 },
+    { id: 'module-z-early', tenantId: 'akademia', courseIds: ['course-b'], title: 'Whole seconds', prefix: null, chapters: [], createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'module-a-late', tenantId: 'akademia', courseIds: ['course-b'], title: 'Half a second', prefix: null, chapters: [], createdAt: '2026-11-01T00:00:00.5Z' },
+    ...[1, 2, 3].map((index) => ({ id: `module-wide-${String(index)}`, tenantId: 'studio', courseIds: [], title: WIDE_TITLE, prefix: null, chapters: [], createdAt: `2026-10-0${String(index)}T00:00:00.000Z` })),
   ]);
   await db.execute(`update course_modules set chapters = '${JSON.stringify([{ id: 'chapter-bad', name: SENTINEL, contents: SENTINEL }])}'::jsonb where tenant_id = 'akademia' and id = 'module-bad'`);
+  await db.execute(`update course_modules set course_ids = '{"course-a": true}'::jsonb where tenant_id = 'akademia' and id = 'module-keyed'`);
+  await db.execute(`update course_modules set course_ids = '"course-a"'::jsonb where tenant_id = 'akademia' and id = 'module-scalar'`);
   await db.insert(courseLessons).values([
     {
       id: 'lesson-paid', tenantId: 'acme', name: 'Paid lesson', isPreview: false, durationMinutes: 15, legacyId: 'legacy-lesson', createdAt: T0,
@@ -161,6 +173,9 @@ beforeAll(async () => {
     { id: 'lesson-unplaced', tenantId: 'acme', name: 'Unplaced lesson', isPreview: true, contents: [], createdAt: T1 },
     { id: 'lesson-studio', tenantId: 'studio', name: 'Studio lesson', contents: [], createdAt: T0 },
     { id: 'lesson-paid', tenantId: 'studio', name: 'Studio paid lesson', contents: [], createdAt: T0 },
+    { id: 'lesson-big', tenantId: 'studio', name: 'b'.repeat(1_100_000), contents: [], createdAt: '2026-10-01T00:00:00.000Z' },
+    { id: 'lesson-broken', tenantId: 'studio', name: 'Broken blocks', contents: [], createdAt: '2026-10-02T00:00:00.000Z' },
+    { id: 'lesson-undated', tenantId: 'studio', name: 'Undated lesson', contents: [], createdAt: UNDATED },
     { id: 'lesson-1', tenantId: 'akademia', name: 'First', contents: [{ type: 'html', html: '<p>1</p>' }], createdAt: T0 },
     { id: 'lesson-2', tenantId: 'akademia', name: 'Second', contents: [], createdAt: T0 },
     { id: 'lesson-3', tenantId: 'akademia', name: 'Scalar blocks', contents: [], createdAt: T1 },
@@ -168,6 +183,7 @@ beforeAll(async () => {
   ]);
   await db.execute(`update course_lessons set contents = '"not a list"'::jsonb where tenant_id = 'akademia' and id = 'lesson-3'`);
   await db.execute(`update course_lessons set contents = '${JSON.stringify([{ type: 'html', html: '<p>4</p>' }, { type: SENTINEL }])}'::jsonb where tenant_id = 'akademia' and id = 'lesson-4'`);
+  await db.execute(`update course_lessons set contents = '${JSON.stringify([{ type: SENTINEL }])}'::jsonb where tenant_id = 'studio' and id = 'lesson-broken'`);
   await db.insert(lessonAttachments).values([
     { id: 'attachment-ready', tenantId: 'acme', lessonId: 'lesson-paid', fileName: 'worksheet-name.pdf', contentType: 'application/pdf', sizeBytes: 4321, storageKey: 'lesson-attachments/acme/worksheet-storage-key.pdf', status: 'ready', createdAt: T0 },
     { id: 'attachment-pending', tenantId: 'acme', lessonId: 'lesson-paid', fileName: 'pending-name.pdf', contentType: 'application/pdf', sizeBytes: 99, storageKey: 'lesson-attachments/acme/pending-storage-key.pdf', status: 'pending', createdAt: T0 },
@@ -262,7 +278,7 @@ describe('course structure routes for a shop management key', () => {
       expect(foreignText).toBe(await missingResponse.text());
       expect(JSON.parse(foreignText)).toEqual({ ok: false, error: { code: 'not_found', message } });
     }
-    const studioList = await dataOf(await keyed('studio', SHOP_COURSE_ROUTES.listCourses.path, 'studio'), shopCourseContracts.listCourses.output);
+    const studioList = await dataOf(await keyed('studio', `${SHOP_COURSE_ROUTES.listCourses.path}?limit=2`, 'studio'), shopCourseContracts.listCourses.output);
     expect(studioList.courses.map((course) => course.id)).toEqual(['course-private', 'course-studio']);
   });
 
@@ -285,8 +301,79 @@ describe('course structure routes for a shop management key', () => {
 
   it('order and continue by the creation instant whatever its stored spelling, with cursors of one length', async () => {
     const { seen, cursors } = await walk('akademia', SHOP_COURSE_ROUTES.listCourses.path, 'akademia', LISTS[0].ids);
-    expect(seen).toEqual(['course-0', 'course-a', 'course-b', 'course-c', 'course-d']);
+    expect(seen).toEqual(['course-0', 'course-a', 'course-b', 'course-c', 'course-d', 'course-e']);
     expect(new Set(cursors.map((cursor) => cursor.length)).size).toBe(1);
+  });
+
+  it('continue after a row stored with a nine-digit fraction with the cursor answered for that row', async () => {
+    const path = SHOP_COURSE_ROUTES.listCourses.path;
+    const upTo = await dataOf(await keyed('akademia', `${path}?limit=5`, 'akademia'), shopCourseContracts.listCourses.output);
+    expect(upTo.courses.map((course) => course.id).at(-1)).toBe('course-d');
+    expect(upTo.courses.at(-1)?.createdAt).toBe('2026-11-01T00:00:01.123456789Z');
+    if (upTo.nextCursor === null) throw new Error('expected a cursor for the nine-digit fraction row');
+    const next = await dataOf(await keyed('akademia', `${path}?limit=5&cursor=${upTo.nextCursor}`, 'akademia'), shopCourseContracts.listCourses.output);
+    expect(next).toEqual({ courses: [expect.objectContaining({ id: 'course-e' })], nextCursor: null });
+  });
+
+  it('order the modules of a course missing from its stored order by creation instant, not by the stored spelling', async () => {
+    const answer = await dataOf(await keyed('akademia', pathOf(SHOP_COURSE_ROUTES.getCourse, 'course-b'), 'akademia'), shopCourseContracts.getCourse.output);
+    expect(answer.course.moduleIds).toEqual(['module-z-early', 'module-a-late']);
+  });
+
+  it('attach no module whose stored course ids are an object keyed by the course id or a single text value', async () => {
+    const answer = await dataOf(await keyed('akademia', pathOf(SHOP_COURSE_ROUTES.getCourse, 'course-a'), 'akademia'), shopCourseContracts.getCourse.output);
+    expect(answer.course.moduleIds).toEqual([]);
+    const listed = await dataOf(await keyed('akademia', `${SHOP_COURSE_ROUTES.listCourses.path}?limit=2`, 'akademia'), shopCourseContracts.listCourses.output);
+    expect(listed.courses).toEqual([expect.objectContaining({ id: 'course-0', moduleIds: [] }), expect.objectContaining({ id: 'course-a', moduleIds: [] })]);
+  });
+
+  it('keep the complete encoded answer within 1 MiB, counting bytes of multibyte text near the bound', async () => {
+    const response = await keyed('studio', `${SHOP_COURSE_ROUTES.listModules.path}?limit=10`, 'studio');
+    expect(response.status).toBe(200);
+    const bytes = new Uint8Array(await response.clone().arrayBuffer()).length;
+    const page = await dataOf(response, shopCourseContracts.listModules.output);
+    expect(page.modules.map((module) => module.id)).toEqual(['module-wide-1', 'module-wide-2']);
+    expect(bytes).toBeLessThanOrEqual(MIB);
+    expect(bytes).toBeGreaterThan(MIB - 10_000);
+    expect(JSON.stringify(page).length).toBeLessThan(MIB / 2);
+    if (page.nextCursor === null) throw new Error('expected a next page');
+    const rest = await dataOf(await keyed('studio', `${SHOP_COURSE_ROUTES.listModules.path}?limit=10&cursor=${page.nextCursor}`, 'studio'), shopCourseContracts.listModules.output);
+    expect(rest.modules.map((module) => module.id)).toEqual(['module-wide-3', 'module-studio']);
+  });
+
+  it('answer an oversized first row alone although an unreadable row follows it on a wider page', async () => {
+    const path = SHOP_COURSE_ROUTES.listLessons.path;
+    const response = await keyed('studio', `${path}?limit=10`, 'studio');
+    const page = await dataOf(response, shopCourseContracts.listLessons.output);
+    expect(page.lessons.map((lesson) => lesson.id)).toEqual(['lesson-big']);
+    if (page.nextCursor === null) throw new Error('expected a next page');
+    const next = await keyed('studio', `${path}?limit=10&cursor=${page.nextCursor}`, 'studio');
+    expect(next.status).toBe(500);
+    expect(await next.json()).toEqual({ ok: false, error: { code: 'internal', message: 'The stored lesson lesson-broken does not fit the course structure answer' } });
+  });
+
+  it('answer a row whose stored creation time is not a timestamp with the fixed error, in a list and in both details, keeping that value out of the answer and the telemetry', async () => {
+    exporter.reset();
+    const first = await dataOf(await keyed('studio', `${SHOP_COURSE_ROUTES.listCourses.path}?limit=2`, 'studio'), shopCourseContracts.listCourses.output);
+    expect(first.courses.map((course) => course.id)).toEqual(['course-private', 'course-studio']);
+    if (first.nextCursor === null) throw new Error('expected the undated course to sort after the others');
+    const responses = [
+      await keyed('studio', `${SHOP_COURSE_ROUTES.listCourses.path}?limit=2&cursor=${first.nextCursor}`, 'studio'),
+      await keyed('studio', pathOf(SHOP_COURSE_ROUTES.getCourse, 'course-undated'), 'studio'),
+      await keyed('studio', pathOf(SHOP_COURSE_ROUTES.getLesson, 'lesson-undated'), 'studio'),
+    ];
+    const texts = await Promise.all(responses.map(async (response) => {
+      expect(response.status).toBe(500);
+      return response.text();
+    }));
+    expect(texts.map((text) => JSON.parse(text))).toEqual([
+      { ok: false, error: { code: 'internal', message: 'The stored course course-undated does not fit the course structure answer' } },
+      { ok: false, error: { code: 'internal', message: 'The stored course course-undated does not fit the course structure answer' } },
+      { ok: false, error: { code: 'internal', message: 'The stored lesson lesson-undated does not fit the course structure answer' } },
+    ]);
+    const telemetry = await recordedTelemetry();
+    expect(telemetry).toContain('"app.error.code":"internal"');
+    for (const recorded of [...texts, telemetry]) expect(recorded).not.toContain(UNDATED);
   });
 
   it.each(LISTS)('refuse on $route.path a malformed cursor, a cursor of another list, a cursor of another workspace and bad queries with 400', async ({ route }) => {

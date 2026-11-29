@@ -405,8 +405,8 @@ const deps = (input: {
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
     shopCourseCatalog: {
-      listCoursePositions: async () => [], findCourse: async () => null, listModulePositions: async () => [], findModule: async () => null,
-      listLessonPositions: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
+      listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
+      listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
     },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {

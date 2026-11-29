@@ -5,20 +5,20 @@ export interface ShopCourseCatalogPage {
   limit: number;
 }
 
-interface ShopCourseCatalogAttachedModule {
-  id: string;
-  courseIds: string[];
-  createdAt: string;
-}
-
 export interface StoredShopCourse {
   id: string;
   name: string;
   publiclyVisible: boolean;
   archived: boolean;
   createdAt: string;
+  instant: string | null;
   storedModuleOrder: unknown;
-  attachedModules: ShopCourseCatalogAttachedModule[];
+}
+
+export interface StoredShopCourseModule {
+  id: string;
+  instant: string | null;
+  storedCourseIds: unknown;
 }
 
 export interface StoredShopModule {
@@ -28,6 +28,7 @@ export interface StoredShopModule {
   storedCourseIds: unknown;
   storedChapters: unknown;
   createdAt: string;
+  instant: string | null;
 }
 
 export interface StoredShopLesson {
@@ -36,16 +37,17 @@ export interface StoredShopLesson {
   isPreview: boolean;
   durationMinutes: number | null;
   createdAt: string;
+  instant: string | null;
   storedBlockTypes: unknown;
   attachmentCount: number;
 }
 
 export interface ShopCourseCatalogReader {
-  listCoursePositions(tenantId: string, page: ShopCourseCatalogPage): Promise<ShopCourseCatalogPosition[]>;
+  listCourses(tenantId: string, page: ShopCourseCatalogPage): Promise<StoredShopCourse[]>;
   findCourse(tenantId: string, id: string): Promise<StoredShopCourse | null>;
-  listModulePositions(tenantId: string, page: ShopCourseCatalogPage): Promise<ShopCourseCatalogPosition[]>;
-  findModule(tenantId: string, id: string): Promise<StoredShopModule | null>;
-  listLessonPositions(tenantId: string, page: ShopCourseCatalogPage): Promise<ShopCourseCatalogPosition[]>;
+  modulesOfCourses(tenantId: string, courseIds: readonly string[]): Promise<StoredShopCourseModule[]>;
+  listModules(tenantId: string, page: ShopCourseCatalogPage): Promise<StoredShopModule[]>;
+  listLessons(tenantId: string, page: ShopCourseCatalogPage): Promise<StoredShopLesson[]>;
   findLesson(tenantId: string, id: string): Promise<StoredShopLesson | null>;
   existingCourseIds(tenantId: string, ids: readonly string[]): Promise<string[]>;
   existingLessonIds(tenantId: string, ids: readonly string[]): Promise<string[]>;

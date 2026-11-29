@@ -89,9 +89,7 @@ const rollUpCompletion = (statuses: CompletionStatus[]): CompletionStatus => {
   return 'partially-completed';
 };
 
-type OrderedModule = Pick<CourseModule, 'id' | 'courseIds' | 'createdAt'>;
-
-const byModuleOrder = (a: OrderedModule, b: OrderedModule): number =>
+const byModuleOrder = (a: CourseModule, b: CourseModule): number =>
   a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt);
 
 /**
@@ -100,7 +98,7 @@ const byModuleOrder = (a: OrderedModule, b: OrderedModule): number =>
  * creation order at the end — so a freshly attached module is stable until it
  * is positioned.
  */
-export const modulesForCourse = <M extends OrderedModule>(course: Pick<Course, 'id' | 'moduleOrder'>, modules: readonly M[]): M[] => {
+export const modulesForCourse = (course: Course, modules: CourseModule[]): CourseModule[] => {
   const rank = new Map(course.moduleOrder.map((moduleId, index) => [moduleId, index]));
   return modules
     .filter((module) => module.courseIds.includes(course.id))

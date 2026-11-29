@@ -13,6 +13,11 @@ const T1 = '2026-11-02T00:00:00.000Z';
 const T2 = '2026-11-03T00:00:00.000Z';
 const I0 = '2026-11-01T00:00:00.000000Z';
 const I1 = '2026-11-02T00:00:00.000000Z';
+const I2 = '2026-11-03T00:00:00.000000Z';
+const UNREADABLE_CREATED_AT = [
+  'sentinel-created-at', '2026-02-30T00:00:00Z', '2026-11-01 00:00:00Z', '0000-01-01T00:00:00Z', '0001-01-01T00:30:00+01:00',
+  '9999-12-31T23:59:59.9999999Z', '2026-11-01T24:00:00Z', '2026-11-01T00:00:60Z', '2026-13-01T00:00:00Z', '',
+];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let reader: ReturnType<typeof createShopCourseCatalogReader>;
@@ -40,13 +45,19 @@ beforeAll(async () => {
     { id: 'course-0', tenantId: AKADEMIA, name: 'Offset', description: '', createdAt: '2026-11-01T01:00:00+01:00' },
     { id: 'course-c', tenantId: AKADEMIA, name: 'Half a second', description: '', createdAt: '2026-11-01T00:00:00.5Z' },
     { id: 'course-d', tenantId: AKADEMIA, name: 'Nanoseconds', description: '', createdAt: '2026-11-01T00:00:01.123456789Z' },
+    ...UNREADABLE_CREATED_AT.map((createdAt, index) => ({ id: `course-unreadable-${String(index)}`, tenantId: STUDIO, name: 'Unreadable', description: '', createdAt })),
   ]);
   await db.insert(courseModules).values([
     { id: 'module-a', tenantId: ACME, courseIds: ['course-private', 'course-public'], title: 'Basics', prefix: 'Part 1', chapters: [chapter('chapter-1', ['lesson-paid', 'lesson-studio-only'])], createdAt: T0 },
     { id: 'module-b', tenantId: ACME, courseIds: ['course-private', 'course-studio-only'], title: 'Advanced', prefix: null, chapters: [], createdAt: T1 },
     { id: 'module-free', tenantId: ACME, courseIds: [], title: 'Unattached', prefix: null, chapters: [], legacyId: 'legacy-module', createdAt: T2 },
     { id: 'module-studio', tenantId: STUDIO, courseIds: ['course-private'], title: 'Studio module', prefix: null, chapters: [chapter('chapter-s', ['lesson-paid'])], createdAt: T0 },
+    { id: 'module-keyed', tenantId: ACME, courseIds: [], title: 'Keyed', prefix: null, chapters: [], createdAt: T2 },
+    { id: 'module-text', tenantId: ACME, courseIds: [], title: 'Text', prefix: null, chapters: [], createdAt: T2 },
+    { id: 'module-undated', tenantId: ACME, courseIds: ['course-private'], title: 'Undated', prefix: null, chapters: [], createdAt: 'not a time' },
   ]);
+  await db.execute(sql`update course_modules set course_ids = '{"course-private": true}'::jsonb where tenant_id = ${ACME} and id = 'module-keyed'`);
+  await db.execute(sql`update course_modules set course_ids = '"course-private"'::jsonb where tenant_id = ${ACME} and id = 'module-text'`);
   await db.insert(courseLessons).values([
     {
       id: 'lesson-paid', tenantId: ACME, name: 'Paid lesson', isPreview: false, durationMinutes: 12, legacyId: 'legacy-lesson', createdAt: T0,
@@ -74,84 +85,116 @@ beforeAll(async () => {
 
 afterAll(async () => { await database?.close(); });
 
-describe('shop course catalog positions', () => {
+const positions = (rows: readonly { id: string; instant: string | null }[]) => rows.map((row) => ({ id: row.id, instant: row.instant }));
+
+describe('shop course catalog pages', () => {
   it('list the rows of the workspace only, by creation instant then id, with the instant in one canonical form', async () => {
-    expect(await reader.listCoursePositions(ACME, { after: null, limit: 10 })).toEqual([
+    expect(positions(await reader.listCourses(ACME, { after: null, limit: 10 }))).toEqual([
       { id: 'course-private', instant: I0 }, { id: 'course-public', instant: I0 }, { id: 'course-later', instant: I1 },
     ]);
-    expect(await reader.listModulePositions(ACME, { after: null, limit: 10 })).toEqual([
-      { id: 'module-a', instant: I0 }, { id: 'module-b', instant: I1 }, { id: 'module-free', instant: '2026-11-03T00:00:00.000000Z' },
+    expect(positions(await reader.listModules(ACME, { after: null, limit: 10 }))).toEqual([
+      { id: 'module-a', instant: I0 }, { id: 'module-b', instant: I1 }, { id: 'module-free', instant: I2 },
+      { id: 'module-keyed', instant: I2 }, { id: 'module-text', instant: I2 }, { id: 'module-undated', instant: null },
     ]);
-    expect(await reader.listLessonPositions(ACME, { after: null, limit: 10 })).toEqual([
+    expect(positions(await reader.listLessons(ACME, { after: null, limit: 10 }))).toEqual([
       { id: 'lesson-paid', instant: I0 }, { id: 'lesson-unplaced', instant: I0 },
     ]);
   });
 
   it('continue after a position with a tied instant by id, and read no more rows than asked', async () => {
-    expect(await reader.listCoursePositions(ACME, { after: { instant: I0, id: 'course-private' }, limit: 10 }))
+    expect(positions(await reader.listCourses(ACME, { after: { instant: I0, id: 'course-private' }, limit: 10 })))
       .toEqual([{ id: 'course-public', instant: I0 }, { id: 'course-later', instant: I1 }]);
-    expect(await reader.listCoursePositions(ACME, { after: { instant: I0, id: 'course-public' }, limit: 1 }))
+    expect(positions(await reader.listCourses(ACME, { after: { instant: I0, id: 'course-public' }, limit: 1 })))
       .toEqual([{ id: 'course-later', instant: I1 }]);
   });
 
   it('order one instant written with another precision or offset as the same time, and round a long fraction to one canonical instant', async () => {
-    const all = await reader.listCoursePositions(AKADEMIA, { after: null, limit: 10 });
-    expect(all).toEqual([
+    const all = await reader.listCourses(AKADEMIA, { after: null, limit: 10 });
+    expect(positions(all)).toEqual([
       { id: 'course-0', instant: I0 }, { id: 'course-a', instant: I0 }, { id: 'course-b', instant: I0 },
       { id: 'course-c', instant: '2026-11-01T00:00:00.500000Z' }, { id: 'course-d', instant: '2026-11-01T00:00:01.123457Z' },
     ]);
     const walked: string[] = [];
     let after: { instant: string; id: string } | null = null;
     for (;;) {
-      const [next]: { instant: string; id: string }[] = await reader.listCoursePositions(AKADEMIA, { after, limit: 1 });
-      if (next === undefined) break;
+      const [next]: { instant: string | null; id: string }[] = await reader.listCourses(AKADEMIA, { after, limit: 1 });
+      if (next?.instant === undefined || next.instant === null) break;
       walked.push(next.id);
-      after = next;
+      after = { instant: next.instant, id: next.id };
     }
     expect(walked).toEqual(['course-0', 'course-a', 'course-b', 'course-c', 'course-d']);
+  });
+
+  it('read a creation time that is not a timestamp of the years 0001 to 9999 as no instant, after every other row, by id, without failing', async () => {
+    const unreadable = UNREADABLE_CREATED_AT.map((_, index) => `course-unreadable-${String(index)}`).sort();
+    const all = await reader.listCourses(STUDIO, { after: null, limit: 20 });
+    expect(positions(all)).toEqual([
+      { id: 'course-private', instant: I0 }, { id: 'course-studio-only', instant: I0 },
+      ...unreadable.map((id) => ({ id, instant: null })),
+    ]);
+    expect(all.find((row) => row.id === 'course-unreadable-0')?.createdAt).toBe('sentinel-created-at');
+    expect(positions(await reader.listCourses(STUDIO, { after: { instant: I0, id: 'course-studio-only' }, limit: 20 })))
+      .toEqual(unreadable.map((id) => ({ id, instant: null })));
+    expect(await reader.findCourse(STUDIO, 'course-unreadable-0')).toMatchObject({ instant: null, createdAt: 'sentinel-created-at' });
+  });
+
+  it('read only the projected columns of a course row', async () => {
+    expect((await reader.listCourses(ACME, { after: null, limit: 1 }))[0]).toEqual({
+      id: 'course-private', name: 'Private course', publiclyVisible: false, archived: true, createdAt: T0, instant: I0,
+      storedModuleOrder: ['module-b', 'module-studio', 'module-a'],
+    });
+  });
+
+  it('read a module with its stored references as stored', async () => {
+    expect((await reader.listModules(ACME, { after: null, limit: 1 }))[0]).toEqual({
+      id: 'module-a', title: 'Basics', prefix: 'Part 1', storedCourseIds: ['course-private', 'course-public'],
+      storedChapters: [chapter('chapter-1', ['lesson-paid', 'lesson-studio-only'])], createdAt: T0, instant: I0,
+    });
   });
 });
 
 describe('shop course catalog rows', () => {
-  it('find a course of the workspace with the modules of the workspace attached to it, never one of another workspace', async () => {
+  it('find a course of the workspace, never one of another workspace', async () => {
     expect(await reader.findCourse(ACME, 'course-private')).toEqual({
-      id: 'course-private', name: 'Private course', publiclyVisible: false, archived: true, createdAt: T0,
+      id: 'course-private', name: 'Private course', publiclyVisible: false, archived: true, createdAt: T0, instant: I0,
       storedModuleOrder: ['module-b', 'module-studio', 'module-a'],
-      attachedModules: [
-        { id: 'module-a', courseIds: ['course-private', 'course-public'], createdAt: T0 },
-        { id: 'module-b', courseIds: ['course-private', 'course-studio-only'], createdAt: T1 },
-      ],
     });
-    expect((await reader.findCourse(STUDIO, 'course-private'))?.attachedModules.map((module) => module.id)).toEqual(['module-studio']);
-    expect(await reader.findCourse(ACME, 'course-later')).toMatchObject({ attachedModules: [] });
     expect(await reader.findCourse(STUDIO, 'course-public')).toBeNull();
     expect(await reader.findCourse(ACME, 'course-missing')).toBeNull();
   });
 
-  it('find a module of the workspace with its stored references as stored', async () => {
-    expect(await reader.findModule(ACME, 'module-a')).toEqual({
-      id: 'module-a', title: 'Basics', prefix: 'Part 1', storedCourseIds: ['course-private', 'course-public'],
-      storedChapters: [chapter('chapter-1', ['lesson-paid', 'lesson-studio-only'])], createdAt: T0,
-    });
-    expect(await reader.findModule(STUDIO, 'module-a')).toBeNull();
+  it('read the modules of the workspace whose stored course list names one of the courses, in one statement', async () => {
+    const attached = await reader.modulesOfCourses(ACME, ['course-private', 'course-later']);
+    expect([...attached].sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: 'module-a', instant: I0, storedCourseIds: ['course-private', 'course-public'] },
+      { id: 'module-b', instant: I1, storedCourseIds: ['course-private', 'course-studio-only'] },
+      { id: 'module-undated', instant: null, storedCourseIds: ['course-private'] },
+    ]);
+    expect((await reader.modulesOfCourses(STUDIO, ['course-private'])).map((module) => module.id)).toEqual(['module-studio']);
+    expect(await reader.modulesOfCourses(ACME, ['course-later'])).toEqual([]);
+    expect(await reader.modulesOfCourses(ACME, [])).toEqual([]);
   });
 
   it('name the block types of a lesson in order and count only its ready attachments', async () => {
     expect(await reader.findLesson(ACME, 'lesson-paid')).toEqual({
-      id: 'lesson-paid', name: 'Paid lesson', isPreview: false, durationMinutes: 12, createdAt: T0, storedBlockTypes: ['video', 'html', 'link'], attachmentCount: 2,
+      id: 'lesson-paid', name: 'Paid lesson', isPreview: false, durationMinutes: 12, createdAt: T0, instant: I0, storedBlockTypes: ['video', 'html', 'link'], attachmentCount: 2,
     });
     expect(await reader.findLesson(ACME, 'lesson-unplaced')).toEqual({
-      id: 'lesson-unplaced', name: 'Unplaced lesson', isPreview: true, durationMinutes: null, createdAt: T0, storedBlockTypes: [], attachmentCount: 0,
+      id: 'lesson-unplaced', name: 'Unplaced lesson', isPreview: true, durationMinutes: null, createdAt: T0, instant: I0, storedBlockTypes: [], attachmentCount: 0,
     });
     expect(await reader.findLesson(STUDIO, 'lesson-paid')).toEqual({
-      id: 'lesson-paid', name: 'Studio lesson', isPreview: false, durationMinutes: null, createdAt: T0, storedBlockTypes: ['html'], attachmentCount: 1,
+      id: 'lesson-paid', name: 'Studio lesson', isPreview: false, durationMinutes: null, createdAt: T0, instant: I0, storedBlockTypes: ['html'], attachmentCount: 1,
     });
     expect(await reader.findLesson(STUDIO, 'lesson-unplaced')).toBeNull();
+    expect(await reader.listLessons(ACME, { after: null, limit: 10 })).toEqual([
+      await reader.findLesson(ACME, 'lesson-paid'), await reader.findLesson(ACME, 'lesson-unplaced'),
+    ]);
   });
 
   it('read stored blocks that are not a list, or a block without a type, without failing', async () => {
     expect(await reader.findLesson(AKADEMIA, 'lesson-scalar')).toMatchObject({ storedBlockTypes: null });
     expect(await reader.findLesson(AKADEMIA, 'lesson-untyped')).toMatchObject({ storedBlockTypes: ['html', null, null] });
+    expect((await reader.listLessons(AKADEMIA, { after: null, limit: 10 })).map((row) => row.storedBlockTypes)).toEqual([null, ['html', null, null]]);
   });
 
   it('confirm only the course and lesson ids of the workspace, not ids that exist only in another workspace', async () => {

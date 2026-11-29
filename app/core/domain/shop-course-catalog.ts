@@ -64,16 +64,19 @@ export const shopCourseCatalogListQuerySchema = z.object({
 
 export type ShopCourseCatalogListQuery = z.input<typeof shopCourseCatalogListQuerySchema>;
 
+const UNPAIRED_SURROGATE_PATTERN = /\p{Cs}/u;
+
 export const shopCourseCatalogIdSchema = z
   .string()
   .min(1)
   .max(SHOP_COURSE_CATALOG_LIMITS.idMaxLength)
-  .refine((id) => !id.includes('\u0000'), 'An id holds no NUL character');
+  .refine((id) => !id.includes('\u0000'), 'An id holds no NUL character')
+  .refine((id) => !UNPAIRED_SURROGATE_PATTERN.test(id), 'An id is well-formed Unicode');
 
 const CANONICAL_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u;
 
 const isCanonicalInstant = (value: string): boolean => {
-  if (!CANONICAL_INSTANT_PATTERN.test(value)) return false;
+  if (!CANONICAL_INSTANT_PATTERN.test(value) || value.startsWith('0000')) return false;
   const milliseconds = Date.parse(`${value.slice(0, 23)}Z`);
   return !Number.isNaN(milliseconds) && new Date(milliseconds).toISOString().slice(0, 23) === value.slice(0, 23);
 };
@@ -83,11 +86,16 @@ export interface ShopCourseCatalogPosition {
   id: string;
 }
 
+export const shopCourseCatalogPositionSchema = z.object({
+  instant: z.string().refine(isCanonicalInstant),
+  id: shopCourseCatalogIdSchema,
+});
+
 const storedCursorSchema = z.object({
   l: z.enum(SHOP_COURSE_CATALOG_LISTS),
   w: z.string().min(1),
-  c: z.string().refine(isCanonicalInstant),
-  i: shopCourseCatalogIdSchema,
+  c: shopCourseCatalogPositionSchema.shape.instant,
+  i: shopCourseCatalogPositionSchema.shape.id,
 }).strict();
 
 const base64UrlPattern = /^[A-Za-z0-9_-]+$/u;

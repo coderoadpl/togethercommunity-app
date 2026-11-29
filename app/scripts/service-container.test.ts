@@ -722,6 +722,26 @@ describe('service container entry point', () => {
     expect(result.stdout).not.toContain(warning);
   });
 
+  it('accepts a clean load when a tag keeps its image id but gains a digest', () => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_BEFORE_LIST: `app\t1\t<none>\t${unlistedId}`,
+      STUB_AFTER_LIST: `app\t1\t${platformDigest}\t${unlistedId}\n<none>\t<none>\t<none>\t${imageId}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      ...acceptedIds.slice(0, acceptedIds.indexOf(imageId) + 1).map(inspectImage),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain('service-container: postgres from cache');
+    expect(result.stdout).not.toContain(warning);
+  });
+
   it('accepts a clean load when Docker warns on stderr while listing images', () => {
     const row = `app\t1\t<none>\t${unlistedId}`;
     const { result, calls, imageFile } = runEntry({

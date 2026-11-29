@@ -376,10 +376,13 @@ const removeNewImageNames = async (
   after: ReadonlySet<string>,
   deps: ServiceDeps,
 ): Promise<string | undefined> => {
-  const previousIds = new Map<string, string>();
+  const previousIds = new Map<string, string[]>();
   for (const row of before) {
     const image = imageRowName(row);
-    if (typeof image !== 'string') previousIds.set(image.name, image.id);
+    if (typeof image === 'string') continue;
+    const ids = previousIds.get(image.name);
+    if (ids === undefined) previousIds.set(image.name, [image.id]);
+    else ids.push(image.id);
   }
 
   const names = new Map<string, NamedImageRow>();
@@ -388,7 +391,7 @@ const removeNewImageNames = async (
     if (before.has(row)) continue;
     const image = imageRowName(row);
     if (image === 'unaddressable') unaddressable += 1;
-    else if (image !== 'unnamed') names.set(image.name, image);
+    else if (image !== 'unnamed' && previousIds.get(image.name)?.includes(image.id) !== true) names.set(image.name, image);
   }
 
   const count = names.size + unaddressable;
@@ -396,13 +399,13 @@ const removeNewImageNames = async (
   let removed = 0;
   let moved = 0;
   let restored = 0;
-  for (const { name, id, tagged } of names.values()) {
+  for (const { name, tagged } of names.values()) {
     const result = await deps.docker(['image', 'rm', name]);
     if (result.code === 0) removed += 1;
     else logFailedCommand(deps, 'docker image rm', result);
 
-    const previousId = previousIds.get(name);
-    if (previousId === undefined || previousId === id) continue;
+    const previousId = previousIds.get(name)?.at(-1);
+    if (previousId === undefined) continue;
     moved += 1;
     if (!tagged) continue;
     const retagged = await deps.docker(['tag', previousId, name]);

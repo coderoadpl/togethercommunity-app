@@ -743,17 +743,33 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
     if (save.isSuccess || save.isError) save.reset();
   };
 
+  const acknowledge = (draft: CourseDetailsDraft, sent: Partial<CourseDetailsDraft>) => {
+    const unlessRetyped = <T,>(submitted: T, value: T | undefined) => (current: T): T =>
+      value !== undefined && current === submitted ? value : current;
+    setBaseline((current) => ({ ...current, ...sent }));
+    setName(unlessRetyped(draft.name, sent.name));
+    setDescription(unlessRetyped(draft.description, sent.description));
+    setImageUrl(unlessRetyped(draft.imageUrl, sent.imageUrl));
+    setSalesUrl(unlessRetyped(draft.salesUrl, sent.salesUrl));
+    setPubliclyVisible(unlessRetyped(draft.publiclyVisible, sent.publiclyVisible));
+  };
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const draft: CourseDetailsDraft = { name, description, imageUrl, salesUrl, publiclyVisible };
-    save.mutate({
-      id: course.id,
+    const sent: Partial<CourseDetailsDraft> = {
       ...(draft.name === baseline.name ? {} : { name: draft.name.trim() }),
       ...(draft.description === baseline.description ? {} : { description: draft.description }),
-      ...(draft.imageUrl === baseline.imageUrl ? {} : { imageUrl: draft.imageUrl.trim() || null }),
+      ...(draft.imageUrl === baseline.imageUrl ? {} : { imageUrl: draft.imageUrl.trim() }),
       ...(draft.publiclyVisible === baseline.publiclyVisible ? {} : { publiclyVisible: draft.publiclyVisible }),
-      ...(draft.salesUrl === baseline.salesUrl ? {} : { salesUrl: draft.salesUrl.trim() || null }),
-    }, { onSuccess: () => setBaseline(draft) });
+      ...(draft.salesUrl === baseline.salesUrl ? {} : { salesUrl: draft.salesUrl.trim() }),
+    };
+    save.mutate({
+      id: course.id,
+      ...sent,
+      ...(sent.imageUrl === undefined ? {} : { imageUrl: sent.imageUrl || null }),
+      ...(sent.salesUrl === undefined ? {} : { salesUrl: sent.salesUrl || null }),
+    }, { onSuccess: () => acknowledge(draft, sent) });
   };
 
   return (

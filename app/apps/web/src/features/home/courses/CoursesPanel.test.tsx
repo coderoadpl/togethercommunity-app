@@ -281,6 +281,7 @@ describe('CoursesPanel courses tab', () => {
 
   const detailsSaves = (initial: Course) => {
     let current = initial;
+    let gate: Promise<void> | null = null;
     const inputs: ReturnType<typeof updateCourseInputSchema.parse>[] = [];
     server.use(
       http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [current] } })),
@@ -290,12 +291,54 @@ describe('CoursesPanel courses tab', () => {
       http.post('/api/courses/update', async ({ request }) => {
         const input = updateCourseInputSchema.parse(await request.json());
         inputs.push(input);
+        if (gate !== null) await gate;
         current = courseSchema.parse({ ...current, ...input });
         return HttpResponse.json({ ok: true, data: { course: current } });
       }),
     );
-    return { inputs, changeStored: (fields: Partial<Course>) => { current = { ...current, ...fields }; } };
+    const holdNextSave = (): (() => void) => {
+      let release: () => void = () => undefined;
+      gate = new Promise<void>((resolve) => { release = () => { gate = null; resolve(); }; });
+      return () => release();
+    };
+    return { inputs, holdNextSave, changeStored: (fields: Partial<Course>) => { current = { ...current, ...fields }; } };
   };
+
+  it('takes the sent name as the saved value and keeps typing done while the save ran', async () => {
+    const saves = detailsSaves(course());
+    const release = saves.holdNextSave();
+    await renderCoursesPanel('/panel/courses/course-1');
+
+    const title = await screen.findByLabelText(en.courses.titleLabel);
+    await userEvent.clear(title);
+    await userEvent.type(title, ' New ');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1', name: 'New' }]));
+    await userEvent.clear(title);
+    await userEvent.type(title, 'New');
+    release();
+    expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
+    expect(title).toHaveValue('New');
+
+    await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+
+    await waitFor(() => expect(saves.inputs).toHaveLength(2));
+    expect(saves.inputs[1]).toEqual({ id: 'course-1', publiclyVisible: true });
+  });
+
+  it('shows the sent name in an input nobody changed while the save ran', async () => {
+    detailsSaves(course());
+    await renderCoursesPanel('/panel/courses/course-1');
+
+    const title = await screen.findByLabelText(en.courses.titleLabel);
+    await userEvent.clear(title);
+    await userEvent.type(title, '  Spaced  ');
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+
+    expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
+    expect(title).toHaveValue('Spaced');
+  });
 
   it('sends only the fields changed since the form loaded, also after a refetch brings another description', async () => {
     const saves = detailsSaves(course());
@@ -306,6 +349,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.type(title, 'Renamed course');
     saves.changeStored({ description: 'Written elsewhere' });
     await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    expect(await screen.findByText(en.courses.detailsSaved)).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Renamed course' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));

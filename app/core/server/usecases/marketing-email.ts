@@ -1710,10 +1710,14 @@ export const applyVerifiedSesEvent = async (
         event.occurredAt,
       )],
     );
-    const erasedHardBounce = erased && classification === 'hard' && recipientMatches(send.email);
-    const recipientHmac = !erased || erasedHardBounce
+    const sendAddressIsTombstone = send.email.endsWith('@anonymized.invalid');
+    const matchesRealSendAddress = !sendAddressIsTombstone && recipientMatches(send.email);
+    const erasedHardBounce = erased && classification === 'hard' && matchesRealSendAddress;
+    const useSendAddress = matchesRealSendAddress && (!erased || classification === 'complaint' || erasedHardBounce);
+    const recipientHmac = useSendAddress
       ? deps.hmac.compute(tenantId.value, send.email)
-      : event.recipientHmac ?? (event.recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, event.recipient));
+      : event.recipientHmac ?? (event.recipient === undefined || event.recipient.endsWith('@anonymized.invalid')
+        ? undefined : deps.hmac.compute(tenantId.value, event.recipient));
     if (recipientHmac !== undefined && (!erased || classification === 'complaint' || erasedHardBounce) && bounceAction(classification).suppress) {
       await deps.suppressions.record(
         tenantId.value,

@@ -235,9 +235,10 @@ const assertInboxScrubbed = async (tenantId: string) => {
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
 
 it.each((['transactional', 'marketing'] as const).flatMap((mailKind) =>
-  (['registration', 'address-change'] as const).map((rejoin) => ({ mailKind, rejoin }))),
-)('blocks future sends after a redacted $mailKind hard bounce following $rejoin', async ({ mailKind, rejoin }) => {
-  const tenantId = `bounce-${mailKind}-${rejoin}`;
+  (['registration', 'address-change'] as const).flatMap((rejoin) =>
+    (['hard_bounce', 'complaint'] as const).map((reason) => ({ mailKind, rejoin, reason })))),
+)('blocks future sends after a redacted $mailKind $reason following $rejoin', async ({ mailKind, rejoin, reason }) => {
+  const tenantId = `${reason.replace('_', '-')}-${mailKind}-${rejoin}`;
   const { db } = database;
   const registeredAt = '2026-11-01T12:00:01.000Z';
   const sentAt = '2026-11-01T12:00:02.000Z';
@@ -258,9 +259,11 @@ it.each((['transactional', 'marketing'] as const).flatMap((mailKind) =>
   if (rejoin === 'address-change') await memberRepo.updateEmail(tenantId, ownerId, address);
   const activeAfterRejoin = rejoin === 'registration' ? null : original;
   expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(activeAfterRejoin);
-  const submitBounce = async (messageId: string) => {
-    const message = JSON.stringify({ eventType: 'Bounce', mail: { messageId, destination: [address] },
-      bounce: { timestamp: feedbackAt, bounceType: 'Permanent', bounceSubType: 'General',
+  const submitFeedback = async (messageId: string) => {
+    const mail = { messageId, destination: [address] };
+    const message = JSON.stringify(reason === 'complaint'
+      ? { eventType: 'Complaint', mail, complaint: { timestamp: feedbackAt, complaintFeedbackType: 'abuse' } }
+      : { eventType: 'Bounce', mail, bounce: { timestamp: feedbackAt, bounceType: 'Permanent', bounceSubType: 'General',
         bouncedRecipients: [{ emailAddress: address, status: '5.1.1', diagnosticCode: 'Private Person' }] } });
     const signed = createSignedSnsNotification({ message, messageId: `sns-${messageId}`, timestamp: feedbackAt, topicArn: 'topic' });
     const verified = await signed.verifier.verify({ rawBody: JSON.stringify(signed.envelope), headers: {}, region: 'eu-central-1' });
@@ -268,8 +271,12 @@ it.each((['transactional', 'marketing'] as const).flatMap((mailKind) =>
     expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), { envelope: verified.value }, deps)).ok).toBe(true);
     expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
   };
-  await submitBounce(`${tenantId}-${mailKind}`);
-  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(activeAfterRejoin);
+  if (reason === 'hard_bounce' || mailKind === 'marketing') {
+    await submitFeedback(`${tenantId}-${mailKind}`);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(activeAfterRejoin);
+    const tombstone = memberTombstone(`${tenantId}-member`);
+    expect(await deps.suppressions.findActive(tenantId, hmac.compute(tenantId, tombstone.email))).toBeNull();
+  }
 
   const outbox = createEmailOutboxRepository(db);
   const payload = { kind: 'm2m-transactional', subject: 'Receipt', text: 'Paid' } as const;
@@ -290,21 +297,21 @@ it.each((['transactional', 'marketing'] as const).flatMap((mailKind) =>
       subject: 'News', status: 'sent', sesMessageId: providerMessageId, sentAt, createdAt: sentAt });
   }
   expect(await enqueue(`${tenantId}-current-owner-queued`, sentAt)).toEqual(ok({ id: `${tenantId}-current-owner-queued` }));
-  await submitBounce(providerMessageId);
+  await submitFeedback(providerMessageId);
 
-  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ reason: 'hard_bounce', email: null, meta: null, sourceRef: null, liftedAt: null });
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ reason, emailHmac, email: null, meta: null, sourceRef: null, liftedAt: null });
   expect(await deps.suppressions.findById(tenantId, original.id)).toMatchObject({ reason: 'erasure', createdAt: original.createdAt });
-  const bounced = mailKind === 'transactional'
+  const projectedSend = mailKind === 'transactional'
     ? await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, sentId) })
     : await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, sentId) });
-  expect(bounced).toMatchObject({ deliveryStatus: 'bounced' });
+  expect(projectedSend).toMatchObject({ deliveryStatus: reason === 'complaint' ? 'complained' : 'bounced' });
   await assertInboxScrubbed(tenantId);
   assertScrubbed((await rows(tenantId)).filter((row) => row.refId === sentId));
-  expect(await enqueue(`${tenantId}-current-owner-refused`, feedbackAt)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'hard_bounce' } } });
+  expect(await enqueue(`${tenantId}-current-owner-refused`, feedbackAt)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason } } });
   expect(await dispatch(feedbackAt)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
   expect(send).toHaveBeenCalledTimes(mailKind === 'transactional' ? 1 : 0);
   expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, `${tenantId}-current-owner-queued:skipped:outbox`) }))
-    .toMatchObject({ type: 'skipped', meta: { reason: 'suppressed:hard_bounce' } });
+    .toMatchObject({ type: 'skipped', meta: { reason: `suppressed:${reason}` } });
 });
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {

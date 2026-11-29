@@ -1247,6 +1247,13 @@
       "when": 1795578000000,
       "tag": "0177_shop_courses_read_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1795579000000,
+      "tag": "0178_shop_courses_write_scope",
+      "breakpoints": true
     }
   ]
 }

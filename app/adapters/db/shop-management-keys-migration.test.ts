@@ -15,6 +15,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
+  createShopManagementKeyInputSchema,
   shopManagementKeyEventResourceId,
   shopManagementScopeSchema,
   type ShopManagementKey,
@@ -31,6 +32,7 @@ import { uniqueTestDatabaseName } from './test-database-name.js';
 
 const LAST_MIGRATION_WITHOUT_SHOP_KEYS = 154;
 const LAST_MIGRATION_WITHOUT_COURSE_READS = 176;
+const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 177;
 const SCOPES_BEFORE_COURSE_READS = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:fulfilment:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:integrations:write'];
 const TEST_DB = uniqueTestDatabaseName('together_shop_management_keys_test');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -52,8 +54,10 @@ let pool: pg.Pool;
 let db: Db;
 let partialMigrations: string;
 let migrationsBeforeCourseReads: string;
+let migrationsBeforeCourseWrites: string;
 let legacyShapeBefore: unknown;
 let otherKeyChecksBefore: unknown;
+let otherKeyChecksAfterCourseReads: unknown;
 
 const tenantApiKeysShape = async () => ({
   columns: (await pool.query<{ column_name: string; data_type: string; is_nullable: string; column_default: string | null }>(
@@ -97,6 +101,12 @@ const insertScopes = (id: string, scopes: readonly string[], mode: 'direct' | 'p
   [id, TENANT, `hash-${id}`, JSON.stringify(scopes), mode, NOW, EXPIRY],
 );
 
+const KEYS_BEFORE_COURSE_WRITES: ReadonlyArray<readonly [string, readonly string[], 'direct' | 'propose']> = [
+  ['before-writes-direct', [...SCOPES_BEFORE_COURSE_READS, 'shop:courses:read'], 'direct'],
+  ['before-writes-propose', ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read'], 'propose'],
+  ['before-writes-propose-read', ['shop:courses:read'], 'propose'],
+];
+
 const shopKey = (overrides: Partial<ShopManagementKey> = {}): ShopManagementKey => ({
   id: 'shop-key', tenantId: TENANT, name: 'Shop backend', keyHash: 'hash-shop',
   scopes: ['shop:catalog:read'], mode: 'direct', issuedByUserId: 'user-owner', createdAt: NOW, expiresAt: EXPIRY, revokedAt: null,
@@ -128,6 +138,7 @@ beforeAll(async () => {
 
   partialMigrations = migrationsUpTo(LAST_MIGRATION_WITHOUT_SHOP_KEYS);
   migrationsBeforeCourseReads = migrationsUpTo(LAST_MIGRATION_WITHOUT_COURSE_READS);
+  migrationsBeforeCourseWrites = migrationsUpTo(LAST_MIGRATION_WITHOUT_COURSE_WRITES);
 
   pool = new pg.Pool({ connectionString: testUrl });
   db = drizzle(pool, { schema: dbSchema });
@@ -154,6 +165,9 @@ beforeAll(async () => {
      values ('before-course-reads', $1, 'Before course reads', 'hash-before-course-reads', $2::jsonb, 'user-owner', $3, $4)`,
     [TENANT, JSON.stringify(SCOPES_BEFORE_COURSE_READS), NOW, EXPIRY],
   );
+  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeCourseWrites });
+  otherKeyChecksAfterCourseReads = await otherKeyChecks();
+  for (const [id, scopes, mode] of KEYS_BEFORE_COURSE_WRITES) await insertScopes(id, scopes, mode);
   await runMigrations({ connectionString: testUrl, migrationsFolder: 'drizzle' });
 }, 120_000);
 
@@ -161,6 +175,7 @@ afterAll(async () => {
   await pool.end();
   rmSync(partialMigrations, { recursive: true, force: true });
   rmSync(migrationsBeforeCourseReads, { recursive: true, force: true });
+  rmSync(migrationsBeforeCourseWrites, { recursive: true, force: true });
   const admin = new pg.Client({ connectionString: baseDatabaseUrl });
   await admin.connect();
   await admin.query(`DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)`);
@@ -246,7 +261,7 @@ describe('course structure read scope migration', () => {
   });
 
   it.each([
-    ['a write scope no release issues', ['shop:courses:write']],
+    ['a write scope no release issues', ['shop:spaces:write']],
     ['an unknown scope beside the new one', ['shop:courses:read', 'shop:courses:all']],
     ['a scope in another case', ['SHOP:COURSES:READ']],
   ])('refuses %s', async (_label, scopes) => {
@@ -254,7 +269,7 @@ describe('course structure read scope migration', () => {
   });
 
   it('leaves every other check of the table exactly as it was', async () => {
-    expect(await otherKeyChecks()).toEqual(otherKeyChecksBefore);
+    expect(otherKeyChecksAfterCourseReads).toEqual(otherKeyChecksBefore);
     await expect(insertScopes('propose-fulfilment', ['shop:courses:read', 'shop:fulfilment:write'], 'propose'))
       .rejects.toThrow(/shop_management_keys_propose_scopes_check/u);
     await expect(insertScopes('propose-write-alone', ['shop:courses:read', 'shop:catalog:write'], 'propose'))
@@ -270,6 +285,76 @@ describe('course structure read scope migration', () => {
       'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_scopes_check"',
       'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_scopes_check"',
     ]);
+  });
+});
+
+describe('course write scope migration', () => {
+  const COURSE_SETS: ReadonlyArray<readonly string[]> = [[], ['shop:courses:read'], ['shop:courses:write'], ['shop:courses:read', 'shop:courses:write']];
+  const OLDER_SETS: ReadonlyArray<readonly string[]> = [[], ...SCOPES_BEFORE_COURSE_READS.map((scope) => [scope])];
+  let sequence = 0;
+
+  const constraint = async (name: string) => (await pool.query<{ definition: string; validated: boolean }>(
+    `select pg_get_constraintdef(oid) as definition, convalidated as validated from pg_constraint where conname = $1`,
+    [name],
+  )).rows;
+
+  it('validates every check it adds or replaces', async () => {
+    for (const name of ['shop_management_keys_scopes_check', 'shop_management_keys_direct_courses_write_check', 'shop_management_keys_propose_read_scopes_check', 'change_proposals_target_kind_check']) {
+      expect(await constraint(name), name).toEqual([expect.objectContaining({ validated: true })]);
+    }
+    expect((await constraint('change_proposals_target_kind_check'))[0]?.definition).toContain("'course'::text");
+  });
+
+  it('keeps every key stored before it valid and readable with its scopes', async () => {
+    const keys = await createShopManagementKeyRepository(db).listByTenant(TENANT);
+    for (const [id, scopes] of KEYS_BEFORE_COURSE_WRITES) expect(keys.find((key) => key.id === id)?.scopes, id).toEqual(scopes);
+    expect(keys.find((key) => key.id === 'before-course-reads')?.scopes).toEqual(SCOPES_BEFORE_COURSE_READS);
+  });
+
+  it.each(['direct', 'propose'] as const)('accepts at the database exactly the %s-mode keys that key creation issues', async (mode) => {
+    for (const courseScopes of COURSE_SETS) {
+      for (const older of OLDER_SETS) {
+        const scopes = [...older, ...courseScopes];
+        if (scopes.length === 0) continue;
+        const issued = createShopManagementKeyInputSchema.safeParse({ name: 'Matrix', scopes, expiresAt: EXPIRY, mode }).success;
+        const id = `matrix-${String(++sequence)}`;
+        const stored = await insertScopes(id, scopes, mode).then(() => true, () => false);
+        expect(stored, `${mode} ${scopes.join(',')}`).toBe(issued);
+      }
+    }
+  });
+
+  it('names the check that refuses a direct-mode key with the course write scope', async () => {
+    for (const scopes of [['shop:courses:write'], ['shop:courses:read', 'shop:courses:write']]) {
+      await expect(insertScopes('direct-course-write', scopes)).rejects.toThrow(/shop_management_keys_direct_courses_write_check/u);
+    }
+  });
+
+  it('names the check that refuses a propose-mode key with the course write scope and without its read scope', async () => {
+    await expect(insertScopes('propose-course-write', ['shop:catalog:read', 'shop:courses:write'], 'propose'))
+      .rejects.toThrow(/shop_management_keys_propose_read_scopes_check/u);
+    await insertScopes('propose-course-write-read', ['shop:courses:read', 'shop:courses:write'], 'propose');
+  });
+
+  it('bounds its lock wait and statement time, validates each check it adds, and changes only those checks', () => {
+    const migration = readFileSync('drizzle/0178_shop_courses_write_scope.sql', 'utf8');
+    expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
+    expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
+    expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(4);
+    expect(migration.match(/ALTER TABLE "(\w+)" (\w+) CONSTRAINT "(\w+)"/gu)).toEqual([
+      'ALTER TABLE "shop_management_keys" DROP CONSTRAINT "shop_management_keys_scopes_check"',
+      'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_scopes_check"',
+      'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_scopes_check"',
+      'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_direct_courses_write_check"',
+      'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_direct_courses_write_check"',
+      'ALTER TABLE "shop_management_keys" DROP CONSTRAINT "shop_management_keys_propose_read_scopes_check"',
+      'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_propose_read_scopes_check"',
+      'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_propose_read_scopes_check"',
+      'ALTER TABLE "change_proposals" DROP CONSTRAINT "change_proposals_target_kind_check"',
+      'ALTER TABLE "change_proposals" ADD CONSTRAINT "change_proposals_target_kind_check"',
+      'ALTER TABLE "change_proposals" VALIDATE CONSTRAINT "change_proposals_target_kind_check"',
+    ]);
+    expect(migration.trimEnd()).toMatch(/SET LOCAL statement_timeout = DEFAULT;$/u);
   });
 });
 

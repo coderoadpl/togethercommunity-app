@@ -1118,7 +1118,7 @@ export const shopManagementKeys = pgTable(
     uniqueIndex('shop_management_keys_key_hash_uidx').on(table.keyHash),
     check(
       'shop_management_keys_scopes_check',
-      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read"]'::jsonb`,
+      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read", "shop:courses:write"]'::jsonb`,
     ),
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),
     check(
@@ -1127,7 +1127,11 @@ export const shopManagementKeys = pgTable(
     ),
     check(
       'shop_management_keys_propose_read_scopes_check',
-      sql`${table.mode} <> 'propose' OR ((NOT ${table.scopes} ? 'shop:catalog:write' OR ${table.scopes} ? 'shop:catalog:read') AND (NOT ${table.scopes} ? 'shop:settings:write' OR ${table.scopes} ? 'shop:settings:read'))`,
+      sql`${table.mode} <> 'propose' OR ((NOT ${table.scopes} ? 'shop:catalog:write' OR ${table.scopes} ? 'shop:catalog:read') AND (NOT ${table.scopes} ? 'shop:settings:write' OR ${table.scopes} ? 'shop:settings:read') AND (NOT ${table.scopes} ? 'shop:courses:write' OR ${table.scopes} ? 'shop:courses:read'))`,
+    ),
+    check(
+      'shop_management_keys_direct_courses_write_check',
+      sql`${table.mode} <> 'direct' OR NOT (${table.scopes} ? 'shop:courses:write')`,
     ),
   ],
 );

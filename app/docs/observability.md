@@ -56,15 +56,19 @@ the repository's artifact retention period.
 
 If the artifact list confirms there is no unexpired state, the gate starts in
 observe-only. If it reads the recorded state, it uses it and records the next
-state. If it cannot fetch the artifact because the list call or download fails,
-or if reading the extracted file fails for a reason other than a missing file,
-the gate holds. It warns in the log and summary and sends no SMS. If every read
-fails (for example, the token cannot list artifacts), every run stays on hold and
-warns. No SMS is sent in that situation, just as before.
+state. The gate checks the downloaded archive against the digest GitHub reports
+for the artifact and holds if they differ or it cannot compute the digest. If
+GitHub reports no usable digest, the gate skips the comparison.
 
-A downloaded archive that cannot be unpacked into a usable `state.json` is
-considered damaged, as is a missing file or one whose contents are not a JSON
-object. The gate warns, replaces the damaged state and starts in observe-only.
+The gate treats the recorded state as damaged only if the archive cannot be
+unpacked because it is malformed, truncated or uses an unsupported format, or
+if `state.json` is missing or does not contain a JSON object. It warns, replaces
+the damaged state and starts in observe-only. Any other failure to unpack the
+archive, such as a full disk, makes the gate hold. The gate also holds when the
+list call or download fails, or when reading the extracted file fails for a
+reason other than a missing file. On hold, it warns in the log and summary and
+sends no SMS. If every read fails (for example, the token cannot list artifacts),
+every run stays on hold and warns.
 
 A hold records nothing. A green result seen only during a hold does not arm the
 monitor or clear a check to page. If an armed monitor still has pageable failures
@@ -72,10 +76,11 @@ on the first run that can read the state again, it pages if that failing set
 changed from the recorded set, not from the held run.
 
 A hold preserves the recorded state for as long as the artifact is retained. If
-the hold outlasts the repository's artifact retention period, the gate starts
-again in observe-only and any outstanding page gets no `RECOVERED` SMS. An
-expired, deleted or damaged artifact has always had this effect. It is a limit
-of storing the state in an artifact, not a change to the alerting doctrine.
+the hold outlasts the repository's artifact retention period, it does not end by
+itself. The gate starts again in observe-only on the first run whose list call
+succeeds and finds no unexpired state. Any outstanding page gets no `RECOVERED`
+SMS. An expired, deleted or damaged artifact has always had this effect. It is a
+limit of storing the state in an artifact, not a change to the alerting doctrine.
 
 A run that was skipped or died before its checks also leaves the recorded failing
 set untouched — an intervening skipped run cannot turn a still-unchanged failure

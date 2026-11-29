@@ -10,7 +10,7 @@ import { createMemberRepository } from '#adapters/db/repositories.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, suppressions, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { capabilitiesForPrincipal, MARKETING_IMPORT_ATTESTATION_VERSION, memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
-import { applyVerifiedSesEvent, dispatchEmailBatch, processMarketingContactImport } from '#core/server/index.js';
+import { applyVerifiedSesEvent, dispatchEmailBatch, processMarketingContactImport, processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -453,6 +453,17 @@ it.each([
   await fixture.deps.unsubscribes.create(tenantId, {
     id: tokenId, tenantId, token, email: address, memberId: null, campaignSendId: sendId, scope, createdAt: DELIVERY_NOW, usedAt: null,
   });
+  const oldSend = { id: 'feedback-old-address', to: address };
+  const liveSend = { id: 'feedback-live-address', to: 'live-transactional-feedback@example.test' };
+  const feedbackSends = [oldSend, liveSend];
+  if (marker === 'contact-one-click-lifted') {
+    for (const send of feedbackSends) {
+      await fixture.db.insert(emailOutbox).values({
+        ...send, tenantId, kind: 'm2m-transactional', payload: { kind: 'm2m-transactional', subject: 'Notice', text: 'Notice' },
+        status: 'sent', sesMessageId: send.id, nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+      });
+    }
+  }
   if (marker === 'member') {
     await fixture.db.insert(erasedMemberImports).values({ tenantId, memberId: 'previous-member', emailHmac, erasedAt: DELIVERY_NOW });
   } else if (marker === 'suppression') {
@@ -487,6 +498,38 @@ it.each([
   if (marker === 'contact-one-click' || marker === 'contact-one-click-lifted') {
     if (marker === 'contact-one-click-lifted') {
       expect(await fixture.deps.suppressions.lift(tenantId, { ...active, liftedAt: DELIVERY_NOW, liftedBy: owner.userId })).not.toBeNull();
+      const ctx = deliveryWebhookCtx(tenantId);
+      const complaints = feedbackSends.map(({ id, to }) => ({
+        eventType: 'Complaint',
+        mail: { messageId: id, destination: [to] },
+        complaint: { timestamp: DELIVERY_NOW, complainedRecipients: [{ emailAddress: to }] },
+      }));
+      for (const complaint of complaints) {
+        const messageId = `notification-${complaint.mail.messageId}`;
+        directoryValue(await recordVerifiedMarketingSnsEnvelope(ctx, { envelope: {
+          type: 'Notification', messageId, topicArn: 'topic-a', timestamp: DELIVERY_NOW, message: JSON.stringify(complaint), subscribeUrl: null,
+        } }, fixture.deps));
+      }
+      const receipts = await fixture.deps.snsInbox.list(tenantId);
+      const oldReceipt = receipts.find((receipt) => receipt.snsMessageId === `notification-${oldSend.id}`);
+      const liveReceipt = receipts.find((receipt) => receipt.snsMessageId === `notification-${liveSend.id}`);
+      expect(oldReceipt).toMatchObject({ status: 'pending', rawBody: expect.any(String) });
+      expect(oldReceipt?.rawBody).not.toContain(address);
+      expect(liveReceipt?.rawBody).toContain(liveSend.to);
+
+      expect(directoryValue(await processMarketingSnsInbox(ctx, {
+        workerId: 'feedback-worker', deadlineAt: new Date(Date.parse(DELIVERY_NOW) + 60_000).toISOString(), maxEvents: 2,
+      }, fixture.deps))).toEqual({ processed: 2, retried: 0 });
+      const oldEvents = await fixture.deps.events.listByRef(tenantId, 'transactional', oldSend.id);
+      expect(oldEvents).toMatchObject([{ type: 'complained', meta: { rawProviderPayload: { mail: { messageId: oldSend.id } } } }]);
+      expect(JSON.stringify(oldEvents.map((event) => event.meta))).not.toContain(address);
+      const liveEvents = await fixture.deps.events.listByRef(tenantId, 'transactional', liveSend.id);
+      expect(liveEvents.find((event) => event.type === 'complained')?.meta).toEqual({ rawProviderPayload: complaints[1] });
+      expect(await fixture.db.query.suppressions.findMany({
+        where: (row, { and, eq }) => and(eq(row.tenantId, tenantId), eq(row.emailHmac, emailHmac)),
+      })).toMatchObject([{ id: active.id, email: null, reason: 'unsubscribe_global' }]);
+      expect(await fixture.deps.suppressions.findActive(tenantId, fixture.deps.hmac.compute(tenantId, liveSend.to)))
+        .toMatchObject({ email: liveSend.to, reason: 'complaint', meta: complaints[1] });
     }
     await importMarketingCsv('suppressions', marker, `email,reason,at\n${address},complaint,${DELIVERY_NOW}`);
     const expected = { email: null, emailHmac, meta: null, reason: 'complaint', liftedAt: null };

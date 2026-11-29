@@ -21,12 +21,6 @@ export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHa
   }).where(and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, emailHashes)));
 };
 
-export const hasScrubbedSuppression = async (db: Db, tenantId: string, emailHmac: string): Promise<boolean> => (
-  await db.select({ id: suppressions.id }).from(suppressions).where(and(
-    eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.email),
-  )).limit(1)
-).length !== 0;
-
 export const isSuppressionSubjectErased = async (
   db: Db,
   tenantId: string,
@@ -55,7 +49,10 @@ export const isSuppressionSubjectErased = async (
       contactErasureEvent,
       or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId), sendContact),
     ))),
-    exists(db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), eq(suppressions.emailHmac, input.emailHmac)))),
+    exists(db.select({ id: suppressions.id }).from(suppressions).where(and(
+      eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac),
+      or(eq(suppressions.reason, 'erasure'), isNull(suppressions.email)),
+    ))),
   )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   return row?.erased === true;
 };

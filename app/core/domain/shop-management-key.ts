@@ -23,8 +23,12 @@ export type ShopManagementKeyMode = z.output<typeof shopManagementKeyModeSchema>
 
 export const SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE = [
   'shop:fulfilment:write',
-  'shop:integrations:write',
 ] as const satisfies readonly ShopManagementScope[];
+
+// shop:integrations:read on a propose-mode key reads secret names and masked previews, which a key proposing integration data must not hold.
+const SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE = [
+  ['shop:integrations:read', 'shop:integrations:write'],
+] as const satisfies ReadonlyArray<readonly [ShopManagementScope, ShopManagementScope]>;
 
 const scopeRefusedInProposeMode = (scope: ShopManagementScope): boolean =>
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE.some((refused) => refused === scope);
@@ -95,6 +99,15 @@ export const createShopManagementKeyInputSchema = z.object({
       });
     }
   });
+  for (const [first, second] of SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE) {
+    if (input.scopes.includes(first) && input.scopes.includes(second)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scopes', input.scopes.indexOf(second)],
+        message: `${first} and ${second} cannot be granted together to a propose-mode key: ${second} reads the sender through its own narrow read, and ${first} would add secret names and masked previews`,
+      });
+    }
+  }
 });
 
 export type CreateShopManagementKeyInput = z.input<typeof createShopManagementKeyInputSchema>;
@@ -118,7 +131,7 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:settings:read': ['tenant:settings:read'],
   'shop:settings:write': ['proposal:submit:settings', 'proposal:asset:upload'],
   'shop:integrations:read': ['tenant:secret:read'],
-  'shop:integrations:write': [],
+  'shop:integrations:write': ['proposal:submit:integrations', 'integration:settings:read'],
 };
 
 const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {

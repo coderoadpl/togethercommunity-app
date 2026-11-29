@@ -73,6 +73,30 @@ describe('createShopManagementKeyInputSchema', () => {
     }).success).toBe(true);
   });
 
+  it('grants shop:integrations:write alone to a propose-mode key and needs no read scope for it', () => {
+    expect(createShopManagementKeyInputSchema.safeParse({
+      name: 'Sender agent', scopes: ['shop:integrations:write'], expiresAt: EXPIRY, mode: 'propose',
+    }).success).toBe(true);
+    expect(createShopManagementKeyInputSchema.safeParse({
+      name: 'Sender agent', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'], expiresAt: EXPIRY, mode: 'propose',
+    }).success).toBe(true);
+  });
+
+  it('refuses shop:integrations:read together with shop:integrations:write on a propose-mode key, in either order', () => {
+    for (const scopes of [['shop:integrations:read', 'shop:integrations:write'], ['shop:integrations:write', 'shop:integrations:read']] as const) {
+      const parsed = createShopManagementKeyInputSchema.safeParse({ name: 'Sender agent', scopes, expiresAt: EXPIRY, mode: 'propose' });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.map(({ path }) => path)).toEqual([['scopes', scopes.indexOf('shop:integrations:write')]]);
+      expect(parsed.error?.issues[0]?.message).toContain('cannot be granted together to a propose-mode key');
+    }
+    expect(createShopManagementKeyInputSchema.safeParse({
+      name: 'Reader', scopes: ['shop:integrations:read'], expiresAt: EXPIRY, mode: 'propose',
+    }).success).toBe(true);
+    expect(createShopManagementKeyInputSchema.safeParse({
+      name: 'Provisioner', scopes: ['shop:integrations:read', 'shop:integrations:write'], expiresAt: EXPIRY, mode: 'direct',
+    }).success).toBe(true);
+  });
+
   it.each(SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE)('still grants %s to a direct-mode key', (scope) => {
     expect(createShopManagementKeyInputSchema.safeParse({
       name: 'Shop backend', scopes: [scope], expiresAt: EXPIRY, mode: 'direct',
@@ -156,7 +180,16 @@ describe('propose-mode shop management capabilities', () => {
     expect(shop('shop:catalog:write')).toEqual(['proposal:submit:catalog', 'proposal:asset:upload', 'proposal:own:manage']);
     expect(shop('shop:settings:write')).toEqual(['proposal:submit:settings', 'proposal:asset:upload', 'proposal:own:manage']);
     expect(shop('shop:fulfilment:write')).toEqual(['proposal:own:manage']);
-    expect(shop('shop:integrations:write')).toEqual(['proposal:own:manage']);
+  });
+
+  it('turns the integrations write scope into the integration proposal and its narrow read, never a secret capability', () => {
+    const capabilities = shop('shop:integrations:write');
+    expect(capabilities).toEqual(['proposal:submit:integrations', 'integration:settings:read', 'proposal:own:manage']);
+    expect(capabilities).not.toContain('tenant:secret:read');
+    expect(capabilities).not.toContain('tenant:secret:write');
+    expect(capabilities).not.toContain('proposal:asset:upload');
+    expect(shop('shop:integrations:read')).toEqual(['tenant:secret:read', 'proposal:own:manage']);
+    expect(shopManagementCapabilities(['shop:integrations:write'], 'direct')).toEqual(['tenant:secret:write']);
   });
 
   it('holds no live write capability for any combination of scopes', () => {
@@ -166,7 +199,7 @@ describe('propose-mode shop management capabilities', () => {
   });
 
   it('grants only the management of its own proposals to a key whose scopes map to nothing', () => {
-    expect(shopManagementCapabilities(['shop:fulfilment:write', 'shop:integrations:write'], 'propose')).toEqual(['proposal:own:manage']);
+    expect(shopManagementCapabilities(['shop:fulfilment:write'], 'propose')).toEqual(['proposal:own:manage']);
   });
 
   it('maps only to capabilities the owner holds, so the owner intersection keeps them', () => {

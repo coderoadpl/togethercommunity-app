@@ -227,17 +227,28 @@ suppression. A lift restores neither the erased identity nor withdrawn consent.
 Mail that is still queued can become eligible; permanently skipped messages are
 not requeued.
 
+For transactional API enqueue and tenant outbox dispatch, an active `erasure`
+suppression does not block mail if a live member in the same workspace has the
+same normalized address and was created at or before the enqueue timestamp.
+While the suppression remains active, mail queued before that member was created
+is still blocked. This exception does not apply to complaints, hard bounces,
+or marketing sends.
+
 ### Reconcile historical suppressions
 
 From `app/`, run `pnpm exec tsx scripts/reconcile-erasure-suppressions.ts`
-with the intended `DATABASE_URL`. The default is a dry run across workspaces;
+with the intended `DATABASE_URL` and the same `SECRETS_MASTER_KEY` as the
+running application. The default is a dry run across workspaces;
 `--tenant <tenant-id>` scopes it to one workspace and `--apply` writes the changes.
 The script reports counts only. It uses recorded HMACs from `erased_member_imports`
-and marketing contacts with source `erasure`, creates missing protections, and
-replaces active `manual` or `unsubscribe_global` entries with `erasure`. It
-keeps any active complaint, hard bounce or erasure suppression and honors
-explicit staff and rejoin lifts at or after the latest recorded erasure.
-Repeated application does not duplicate protections.
+and marketing contacts with source `erasure`. It hashes live member addresses
+within each workspace, counts matching candidates as `liveMember`, and leaves
+their suppressions untouched. For other candidates it creates missing
+protections, replaces active `manual` or `unsubscribe_global` entries with
+`erasure`, keeps active complaints, hard bounces and erasure suppressions, and
+honors explicit staff and rejoin lifts at or after the latest recorded erasure.
+Repeated application does not duplicate protections. Do not run `--apply` alongside
+a bulk workspace import.
 
 ### Meta purchase-sharing evidence
 

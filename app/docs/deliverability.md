@@ -47,9 +47,11 @@ oracle.
 | Platform pool | Pool-level acceptance and only the feedback exposed by the platform transport | Results describe the shared fallback pool rather than a tenant-owned sender identity. |
 
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
-recipient address. Any active suppression blocks marketing. Hard-bounce, complaint, and erasure
-suppressions also block new messages submitted through the [transactional API](transactional-m2m-email.md)
-and tenant-scoped transactional messages at outbox dispatch. Direct platform auth delivery and
+recipient address. Any active suppression blocks marketing. Hard-bounce and complaint suppressions
+also block new messages submitted through the [transactional API](transactional-m2m-email.md) and
+tenant-scoped transactional messages at outbox dispatch. Erasure suppressions block those messages
+unless a live member in the same workspace has the same normalized address and was created at or
+before the message was queued. Direct platform auth delivery and
 messages with no tenant are outside the tenant outbox suppression check. Verified SES complaints
 and attested complaint imports supersede active erasure suppressions without restoring plaintext
 addresses or provider metadata. A complaint is permanent.
@@ -83,8 +85,8 @@ The dispatcher claims one row at a time, paces it, then checks campaign state, c
 suppression, SES readiness and shared tenant quota before submitting to SES. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
 The transactional API checks suppression atomically with enqueue. The transactional outbox also
-checks the recipient's active suppression before submitting each claimed row. A hard bounce,
-complaint or erasure at that check permanently skips the row. The database records `status = failed`,
+checks the recipient's active suppression before submitting each claimed row. A binding
+suppression at that check permanently skips the row. The database records `status = failed`,
 `attempts = 2147483647`, `last_error = suppressed`, `last_error_code = suppressed` and a `skipped`
 event with reason `suppressed:<reason>`. Workspace send views classify these rows as skipped, not
 as transport failures. [Member erasure](member-erasure.md) also skips queued and failed rows below the attempts cap for the

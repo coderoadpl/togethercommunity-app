@@ -47,7 +47,7 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 
 `GET /api/m2m/transactional/messages/:id` returns the send projection and its delivery events. Use the same tenant API key authentication.
 
-A message accepted with `202` can later be skipped because of a hard-bounce, complaint or erasure suppression. Its status response is `failed`, with `failureCode: suppressed` and a `skipped` event. It is not retried.
+A message accepted with `202` can later be skipped because of a hard-bounce, complaint or applicable erasure suppression. Its status response is `failed`, with `failureCode: suppressed` and a `skipped` event. It is not retried.
 
 ## Message language
 
@@ -60,7 +60,7 @@ Platform templates resolve their language in this order: the recipient's stored 
 - `403` when the API key lacks the `transactional` scope.
 - `409` when an idempotency key was used for a different request.
 - `412` when the tenant has no configured SES, SMTP, or Resend transport.
-- `422` when the recipient has an active hard-bounce, complaint, or erasure suppression. Manual marketing suppressions and global marketing unsubscribe do not block the transactional API. The outbox rechecks the recipient’s suppression in the same transaction that queues the message.
+- `422` when the recipient has an active hard-bounce or complaint suppression, or an active erasure suppression without a qualifying live member. An erasure suppression does not block a message if a live member in the same workspace has the same normalized address and was created at or before the enqueue timestamp. This rule applies to both enqueue and dispatch. Manual marketing suppressions and global marketing unsubscribe do not block the transactional API. The outbox checks the recipient’s suppression in the same transaction that queues the message.
 - `429` when the per-key minute or daily limit is exceeded. Honor the `Retry-After` response header.
 
 API-submitted messages never use Together's platform fallback pool. They enter the normal transactional outbox and appear in the send log with the API key name as the source app.

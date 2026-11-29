@@ -118,8 +118,8 @@ send on durable HMAC proof. An API marketing attempt skipped because of erasure 
 
 ## 6. Migration and rollback
 
-- Provisional `drizzle/0174_send_ownership.sql` (latest on this branch: `0173_staff_list_layouts`); renumber at rebase if
-  staging takes 0174. `ALTER TABLE … ADD COLUMN` (nullable, no default), the four FKs, four partial indexes; no backfill
+- Provisional `drizzle/0176_send_ownership.sql` (the next number after staging's last migration); renumber at rebase if
+  staging takes it. `ALTER TABLE … ADD COLUMN` (nullable, no default), the four FKs, four partial indexes; no backfill
   in SQL, no data change.
 - Rollback to 0.49.0: forward-only; its migrator applies nothing (journal fence). 0.49.0 selects explicit drizzle
   columns, so it ignores the new ones; its inserts leave them null (= owner unknown); its erasure sets no marker (owner-

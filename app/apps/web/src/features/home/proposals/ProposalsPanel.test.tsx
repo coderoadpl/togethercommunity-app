@@ -352,6 +352,58 @@ describe('ProposalsPanel', () => {
     expect(row).not.toHaveTextContent(t.operation['settings.update']);
   });
 
+  it('explains a stale history row this version cannot apply by the version, and the stale rows beside it without blaming the shop', async () => {
+    const misfiledNote = 'This release applies the operation "settings.update" only to a settings target, not to a "product" target, so the proposal cannot be applied; nothing was changed';
+    const sibling = settledView({ ...settingsProposal, id: 'proposal-history-sibling', groupId: 'group-version', groupPosition: 1 }, { status: 'stale' });
+    const misfiled = settledView({
+      ...settingsProposal, id: 'proposal-history-misfiled', groupId: 'group-version', groupPosition: 2, target: { kind: 'product', id: 'product-1' },
+    }, { status: 'stale' });
+    const unrecorded = settledView({ ...settingsProposal, id: 'proposal-history-unrecorded', target: { kind: 'course', id: 'course-1' } }, { status: 'stale' });
+    const notes: Record<string, string | null> = {
+      [sibling.id]: `Not applied: item 2 (${misfiled.id}) of this group could not be applied, so nothing in the group was changed`,
+      [misfiled.id]: misfiledNote,
+      [unrecorded.id]: null,
+    };
+    usePending([]);
+    server.use(
+      http.get('/api/change-proposals', ({ request }) => HttpResponse.json({
+        ok: true,
+        data: { proposals: new URL(request.url).searchParams.get('status') === 'decided' ? [sibling, misfiled, unrecorded] : [], nextCursor: null, hasMore: false },
+      })),
+      http.get('/api/change-proposals/:id', ({ params }) => {
+        const proposal = [sibling, misfiled, unrecorded].find((entry) => entry.id === params['id']) ?? unrecorded;
+        return HttpResponse.json({
+          ok: true,
+          data: { proposal: { ...proposal, events: [{ sequence: 1, kind: 'stale', actorUserId: 'owner', apiKeyId: null, note: notes[proposal.id] ?? null, at: '2026-11-20T12:00:00.000Z' }] } },
+        });
+      }),
+    );
+
+    renderPanel();
+
+    await userEvent.click(await screen.findByRole('tab', { name: t.tabHistory }));
+    const misfiledRow = await screen.findByTestId(`proposal-history-${misfiled.id}`);
+    expect(await within(misfiledRow).findByText(t.outcomeStaleNotApplicable)).toBeInTheDocument();
+    expect(within(misfiledRow).getByTestId('proposal-history-status')).toHaveTextContent(t.statusStaleNotApplicable);
+    const siblingRow = screen.getByTestId(`proposal-history-${sibling.id}`);
+    expect(within(siblingRow).getByTestId('proposal-history-status')).toHaveTextContent(t.statusStaleUndetermined);
+    expect(siblingRow).toHaveTextContent(t.outcomeStaleUndetermined);
+    const unrecordedRow = screen.getByTestId(`proposal-history-${unrecorded.id}`);
+    await waitFor(() => expect(unrecordedRow).toHaveTextContent(t.outcomeStaleUndetermined));
+    expect(within(unrecordedRow).getByTestId('proposal-history-status')).toHaveTextContent(t.statusStaleUndetermined);
+
+    for (const row of [misfiledRow, siblingRow, unrecordedRow]) await userEvent.click(within(row).getByTestId('proposal-history-toggle'));
+    expect(await within(misfiledRow).findByTestId('proposal-timeline')).toHaveTextContent(t.eventStaleNotApplicable);
+    expect(await within(siblingRow).findByTestId('proposal-timeline')).toHaveTextContent(t.eventStaleUndetermined);
+    expect(await within(unrecordedRow).findByTestId('proposal-timeline')).toHaveTextContent(t.eventStaleUndetermined);
+    for (const row of [misfiledRow, siblingRow, unrecordedRow]) {
+      expect(row).not.toHaveTextContent(t.status.stale);
+      expect(row).not.toHaveTextContent(t.event.stale);
+      expect(row).not.toHaveTextContent(t.outcomeStale);
+      expect(row).not.toHaveTextContent(t.outcomeStaleUnconfirmed);
+    }
+  });
+
   it.each(['lesson_image', 'Lesson-Image'])('never loads a content-addressed image whose kind segment is %s', async (kind) => {
     const later = `/api/public/assets/${kind}/${'a'.repeat(64)}.png`;
     usePending([{ ...settingsProposal, id: 'proposal-later-image', input: { logoUrl: later }, effect: { logoUrl: { before: null, after: later } } }]);

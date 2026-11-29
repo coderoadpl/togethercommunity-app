@@ -820,6 +820,8 @@ export interface Messages {
     outcomeStale: string;
     outcomeImageUnavailable: string;
     outcomeStaleUnconfirmed: string;
+    outcomeStaleNotApplicable: string;
+    outcomeStaleUndetermined: string;
     outcomeFileUnavailable: string;
     outcomeFailed: (params: { reason: string }) => string;
     refusal: Record<ChangeProposalRefusal, string>;
@@ -843,6 +845,10 @@ export interface Messages {
     eventStaleImageUnavailable: string;
     statusStaleFileUnavailable: string;
     eventStaleFileUnavailable: string;
+    statusStaleNotApplicable: string;
+    eventStaleNotApplicable: string;
+    statusStaleUndetermined: string;
+    eventStaleUndetermined: string;
     fields: {
       type: string;
       slug: string;

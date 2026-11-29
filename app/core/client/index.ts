@@ -18,5 +18,6 @@ export {
   changeProposalApplicable,
   changeProposalCreatedKind,
   changeProposalGroupItemsDigest,
+  changeProposalNotApplicableNote,
   knownChangeProposalTargetKind,
 } from '#core/domain/index.js';

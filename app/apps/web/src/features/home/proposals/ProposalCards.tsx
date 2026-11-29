@@ -16,7 +16,7 @@ import {
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
-import { actions, changeProposalApplicable, knownChangeProposalTargetKind } from '../../../api.js';
+import { actions, changeProposalApplicable, changeProposalNotApplicableNote, knownChangeProposalTargetKind } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { useToast } from '../../../components/ui/Toast.js';
@@ -40,7 +40,7 @@ export type SettledStatus = 'stale' | 'failed' | 'expired';
 
 export type MissingAsset = 'image' | 'file';
 
-export type StaleCause = MissingAsset | 'unconfirmed';
+export type StaleCause = MissingAsset | 'unconfirmed' | 'not_applicable' | 'undetermined';
 
 export interface Failure {
   operation: string;
@@ -82,6 +82,8 @@ const groupItemsChanged = (error: unknown): boolean =>
 const staleExplanation = (t: Translations, missing: StaleCause | null): string => {
   if (missing === 'image') return t.outcomeImageUnavailable;
   if (missing === 'file') return t.outcomeFileUnavailable;
+  if (missing === 'not_applicable') return t.outcomeStaleNotApplicable;
+  if (missing === 'undetermined') return t.outcomeStaleUndetermined;
   return missing === 'unconfirmed' ? t.outcomeStaleUnconfirmed : t.outcomeStale;
 };
 
@@ -103,6 +105,17 @@ export const missingAssetOf = (event: Pick<ChangeProposalEventView, 'kind' | 'no
 
 export const staleForMissingAsset = (events: readonly ChangeProposalEventView[]): MissingAsset | null =>
   events.map(missingAssetOf).find((missing) => missing !== null) ?? null;
+
+export const staleForNotApplicable = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'> & { events: readonly ChangeProposalEventView[] }): boolean => {
+  const note = changeProposalNotApplicableNote(proposal);
+  return note !== null && proposal.events.some((event) => event.kind === 'stale' && event.note === note);
+};
+
+export const staleBesideNotApplicable = (
+  proposal: Pick<ChangeProposalOwnerView, 'status' | 'operation' | 'target' | 'groupId'>,
+  siblings: readonly Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'groupId'>[],
+): boolean => proposal.status === 'stale' && (!changeProposalApplicable(proposal)
+  || (proposal.groupId !== null && siblings.some((sibling) => sibling.groupId === proposal.groupId && !changeProposalApplicable(sibling))));
 
 export const mayBeStaleForMissingAsset = (proposal: Pick<ChangeProposalOwnerView, 'status' | 'operation' | 'input'>): boolean =>
   proposal.status === 'stale'

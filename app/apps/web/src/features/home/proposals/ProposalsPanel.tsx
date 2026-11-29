@@ -9,7 +9,7 @@ import {
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
-import { actions } from '../../../api.js';
+import { actions, changeProposalApplicable } from '../../../api.js';
 import { PanelPage, StatusView } from '../../../components/layout/index.js';
 import { PanelListRow } from '../../../components/ui/PanelListRow.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
@@ -26,7 +26,9 @@ import {
   ProposalBody,
   ProposedBy,
   SingleProposalCard,
+  staleBesideNotApplicable,
   staleForMissingAsset,
+  staleForNotApplicable,
   TargetLine,
   type MissingAsset,
   type SettledOutcome,
@@ -166,15 +168,19 @@ const PendingTab = () => {
   );
 };
 
-const eventLabel = (t: Translations, event: ChangeProposalEventView): string => {
+const eventLabel = (t: Translations, event: ChangeProposalEventView, proposal: ChangeProposalOwnerView, besideNotApplicable: boolean): string => {
   const missing = missingAssetOf(event);
   if (missing === 'image') return t.eventStaleImageUnavailable;
-  return missing === 'file' ? t.eventStaleFileUnavailable : t.event[event.kind];
+  if (missing === 'file') return t.eventStaleFileUnavailable;
+  if (event.kind !== 'stale' || !besideNotApplicable) return t.event[event.kind];
+  return staleForNotApplicable({ ...proposal, events: [event] }) ? t.eventStaleNotApplicable : t.eventStaleUndetermined;
 };
 
-const statusLabel = (t: Translations, proposal: Pick<ChangeProposalOwnerView, 'status'>, missing: MissingAsset | null): string => {
-  if (missing === 'image') return t.statusStaleImageUnavailable;
-  return missing === 'file' ? t.statusStaleFileUnavailable : t.status[proposal.status];
+const statusLabel = (t: Translations, proposal: Pick<ChangeProposalOwnerView, 'status'>, cause: StaleCause | null): string => {
+  if (cause === 'image') return t.statusStaleImageUnavailable;
+  if (cause === 'file') return t.statusStaleFileUnavailable;
+  if (cause === 'not_applicable') return t.statusStaleNotApplicable;
+  return cause === 'undetermined' ? t.statusStaleUndetermined : t.status[proposal.status];
 };
 
 const eventNote = (t: Translations, event: ChangeProposalEventView): string | null => {
@@ -185,7 +191,11 @@ const eventNote = (t: Translations, event: ChangeProposalEventView): string | nu
   return null;
 };
 
-const HistoryDetails = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView; siblings: readonly ChangeProposalOwnerView[] }) => {
+const HistoryDetails = ({ proposal, siblings, besideNotApplicable }: {
+  proposal: ChangeProposalOwnerView;
+  siblings: readonly ChangeProposalOwnerView[];
+  besideNotApplicable: boolean;
+}) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const detail = useQuery(actions.changeProposal(proposal.id));
@@ -209,7 +219,7 @@ const HistoryDetails = ({ proposal, siblings }: { proposal: ChangeProposalOwnerV
             return (
               <Typography key={event.sequence} component="li" variant="body2">
                 <EntryDate component="time" dateTime={event.at}>{formatDateTime(event.at, language)}</EntryDate>
-                {` · ${eventLabel(t.changeProposals, event)}`}
+                {` · ${eventLabel(t.changeProposals, event, detail.data.proposal, besideNotApplicable)}`}
                 {note === null ? null : <>{' · '}<bdi>{note}</bdi></>}
               </Typography>
             );
@@ -227,15 +237,27 @@ const decidedLine = (t: Translations, proposal: ChangeProposalOwnerView, languag
   return proposal.decidedByIsFormerTeamMember ? t.decidedByFormerTeamMember({ date }) : t.decidedByUnknown({ date });
 };
 
+const historyStaleCause = (
+  assetStale: boolean,
+  besideNotApplicable: boolean,
+  missing: MissingAsset | null,
+  detail: Parameters<typeof staleForNotApplicable>[0] | undefined,
+): StaleCause | null => {
+  if (missing !== null) return missing;
+  if (besideNotApplicable) return detail !== undefined && staleForNotApplicable(detail) ? 'not_applicable' : 'undetermined';
+  return assetStale && detail === undefined ? 'unconfirmed' : null;
+};
+
 const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView; siblings: readonly ChangeProposalOwnerView[] }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const assetStale = mayBeStaleForMissingAsset(proposal);
-  const detail = useQuery({ ...actions.changeProposal(proposal.id), enabled: assetStale });
+  const besideNotApplicable = staleBesideNotApplicable(proposal, siblings);
+  const detail = useQuery({ ...actions.changeProposal(proposal.id), enabled: assetStale || (besideNotApplicable && !changeProposalApplicable(proposal)) });
   const missing = assetStale && detail.data !== undefined ? staleForMissingAsset(detail.data.proposal.events) : null;
-  const cause: StaleCause | null = assetStale && detail.data === undefined ? 'unconfirmed' : missing;
+  const cause = historyStaleCause(assetStale, besideNotApplicable, missing, detail.data?.proposal);
   const explanation = outcomeExplanation(t, proposal.status, failureOf(proposal), cause);
   const decided = decidedLine(t, proposal, language);
   const keyName = proposal.proposedBy.keyName;
@@ -248,7 +270,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
           <Chip
             size="small"
             variant="outlined"
-            label={statusLabel(t, proposal, missing)}
+            label={statusLabel(t, proposal, cause)}
             data-testid="proposal-history-status"
           />
           <Button
@@ -289,7 +311,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
     >
       {expanded ? (
         <Box id={detailsId}>
-          <HistoryDetails proposal={proposal} siblings={siblings} />
+          <HistoryDetails proposal={proposal} siblings={siblings} besideNotApplicable={besideNotApplicable} />
         </Box>
       ) : null}
     </PanelListRow>

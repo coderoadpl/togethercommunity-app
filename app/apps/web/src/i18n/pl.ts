@@ -980,6 +980,8 @@ export const pl: Messages = {
     outcomeStale: 'Od czasu tej propozycji sklep się zmienił, więc nic nie zostało wprowadzone. Nadawca może wysłać ją ponownie.',
     outcomeImageUnavailable: 'Proponowanego obrazka już nie ma, więc nic nie zostało zmienione. Trzeba go przesłać i zaproponować ponownie.',
     outcomeStaleUnconfirmed: 'Nic nie zostało wprowadzone: sklep zmienił się od czasu tej propozycji albo proponowany obrazek lub plik nie jest już dostępny. Historia propozycji pokazuje, co się stało.',
+    outcomeStaleNotApplicable: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc nic nie zostało wprowadzone.',
+    outcomeStaleUndetermined: 'Nic nie zostało wprowadzone.',
     outcomeFileUnavailable: 'Proponowanego pliku już nie ma, więc nic nie zostało zmienione. Trzeba go ponownie przesłać lub skopiować i zaproponować.',
     outcomeFailed: ({ reason }) => format('Sklep nie przyjął tej zmiany, więc nic nie zostało wprowadzone: {reason}', { reason }),
     refusal: {
@@ -1031,6 +1033,10 @@ export const pl: Messages = {
     eventStaleImageUnavailable: 'Nie wprowadzono: proponowanego obrazka już nie było',
     statusStaleFileUnavailable: 'Nie wprowadzono: pliku już nie ma',
     eventStaleFileUnavailable: 'Nie wprowadzono: proponowanego pliku już nie było',
+    statusStaleNotApplicable: 'Nie wprowadzono: ta wersja tego nie obsługuje',
+    eventStaleNotApplicable: 'Nie wprowadzono: ta wersja aplikacji nie umie tego wprowadzić',
+    statusStaleUndetermined: 'Nie wprowadzono',
+    eventStaleUndetermined: 'Nie wprowadzono',
     fields: {
       type: 'Rodzaj produktu',
       slug: 'Adres strony',

@@ -1118,7 +1118,7 @@ export const shopManagementKeys = pgTable(
     uniqueIndex('shop_management_keys_key_hash_uidx').on(table.keyHash),
     check(
       'shop_management_keys_scopes_check',
-      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write"]'::jsonb`,
+      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read"]'::jsonb`,
     ),
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),
     check(

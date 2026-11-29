@@ -1,6 +1,6 @@
 {
-  "hash": "202ce8dfa626f2bb555a4eee7e8c14be0a95713e8e25075c9f4d2be6a3832f91",
-  "shortId": "202ce8dfa626",
+  "hash": "9ea112f49a397bdd9bf4677dccbca3d16032351b6565e6d3233af071357e5f15",
+  "shortId": "9ea112f49a39",
   "schema": {
     "constraints": [
       {
@@ -1287,11 +1287,6 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "entity_versions_tenant_id_tenants_id_fk",
         "table": "entity_versions"
-      },
-      {
-        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
-        "name": "erased_contact_addresses_tenant_id_fkey",
-        "table": "erased_contact_addresses"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2634,11 +2629,6 @@
         "table": "tenant_config_sources"
       },
       {
-        "definition": "PRIMARY KEY (tenant_id, contact_id, erased_at)",
-        "name": "erased_contact_addresses_tenant_id_contact_id_erased_at_pk",
-        "table": "erased_contact_addresses"
-      },
-      {
         "definition": "PRIMARY KEY (tenant_id, event_id)",
         "name": "payment_event_rejections_tenant_id_event_id_pk",
         "table": "payment_event_rejections"
@@ -2839,11 +2829,6 @@
         "arguments": "",
         "definition": "CREATE OR REPLACE FUNCTION project_marketing_signup_confirmation() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN UPDATE marketing_signup_submissions SET confirmed_at = NEW.occurred_at WHERE tenant_id = NEW.tenant_id AND consent_id = NEW.previous_id AND confirmed_at IS NULL; RETURN NEW; END; $function$",
         "name": "project_marketing_signup_confirmation"
-      },
-      {
-        "arguments": "",
-        "definition": "CREATE OR REPLACE FUNCTION record_erased_contact_address() RETURNS trigger LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'public' AS $function$ BEGIN INSERT INTO erased_contact_addresses (tenant_id, contact_id, email_hmac, erased_at) SELECT NEW.tenant_id, NEW.subject_id, contact.email_hmac, NEW.occurred_at::timestamptz FROM marketing_contacts AS contact WHERE contact.tenant_id = NEW.tenant_id AND contact.id = NEW.subject_id ON CONFLICT (tenant_id, contact_id, erased_at) DO NOTHING; RETURN NULL; END; $function$",
-        "name": "record_erased_contact_address"
       },
       {
         "arguments": "",
@@ -3253,11 +3238,6 @@
         "table": "entity_versions"
       },
       {
-        "definition": "CREATE INDEX erased_contact_addresses_tenant_email_hmac_idx ON erased_contact_addresses USING btree (tenant_id, email_hmac)",
-        "name": "erased_contact_addresses_tenant_email_hmac_idx",
-        "table": "erased_contact_addresses"
-      },
-      {
         "definition": "CREATE INDEX erased_member_imports_tenant_email_hmac_idx ON erased_member_imports USING btree (tenant_id, email_hmac)",
         "name": "erased_member_imports_tenant_email_hmac_idx",
         "table": "erased_member_imports"
@@ -3400,11 +3380,6 @@
       {
         "definition": "CREATE INDEX members_tenant_banned_idx ON members USING btree (tenant_id, banned_at) WHERE (banned_at IS NOT NULL)",
         "name": "members_tenant_banned_idx",
-        "table": "members"
-      },
-      {
-        "definition": "CREATE INDEX members_tenant_live_email_idx ON members USING btree (tenant_id, lower(btrim(email))) WHERE (deleted_at IS NULL)",
-        "name": "members_tenant_live_email_idx",
         "table": "members"
       },
       {
@@ -3651,11 +3626,6 @@
         "definition": "CREATE INDEX stock_reservations_tenant_status_expires_idx ON stock_reservations USING btree (tenant_id, status, expires_at)",
         "name": "stock_reservations_tenant_status_expires_idx",
         "table": "stock_reservations"
-      },
-      {
-        "definition": "CREATE INDEX suppressions_tenant_email_hmac_idx ON suppressions USING btree (tenant_id, email_hmac)",
-        "name": "suppressions_tenant_email_hmac_idx",
-        "table": "suppressions"
       },
       {
         "definition": "CREATE INDEX survey_responses_page_idx ON survey_responses USING btree (tenant_id, survey_id, updated_at, id)",
@@ -15536,43 +15506,6 @@
             "default": null,
             "generated": "",
             "identity": "",
-            "name": "contact_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "email_hmac",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "erased_at",
-            "notNull": true,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "tenant_id",
-            "notNull": true,
-            "type": "text"
-          }
-        ],
-        "name": "erased_contact_addresses"
-      },
-      {
-        "columns": [
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
             "name": "content",
             "notNull": true,
             "type": "text"
@@ -18098,11 +18031,6 @@
         "definition": "CREATE TRIGGER invoices_record_update AFTER UPDATE ON invoices FOR EACH ROW WHEN ((old.* IS DISTINCT FROM new.*)) EXECUTE FUNCTION record_invoice_order_change()",
         "name": "invoices_record_update",
         "table": "invoices"
-      },
-      {
-        "definition": "CREATE TRIGGER marketing_directory_events_record_erased_contact_address AFTER INSERT ON marketing_directory_events FOR EACH ROW WHEN (((new.subject_kind = 'contact'::text) AND (new.type = 'contact_erased'::text))) EXECUTE FUNCTION record_erased_contact_address()",
-        "name": "marketing_directory_events_record_erased_contact_address",
-        "table": "marketing_directory_events"
       },
       {
         "definition": "CREATE TRIGGER marketing_member_directory_trigger AFTER INSERT OR UPDATE OF email, deleted_at ON members FOR EACH ROW EXECUTE FUNCTION marketing_member_directory_changed()",

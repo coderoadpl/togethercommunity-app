@@ -1233,13 +1233,6 @@
       "when": 1795576525000,
       "tag": "0175_shipx_sending_method",
       "breakpoints": true
-    },
-    {
-      "idx": 176,
-      "version": "7",
-      "when": 1795576526000,
-      "tag": "0176_transactional_erasure_boundary",
-      "breakpoints": true
     }
   ]
 }

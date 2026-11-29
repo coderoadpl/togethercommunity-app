@@ -4,7 +4,7 @@ import { memberTombstone, normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { erasedContactAddresses, marketingCampaignAudienceContacts, marketingContacts, marketingContactImports, marketingContactImportRows, marketingListMemberships } from './schema.js';
+import { marketingCampaignAudienceContacts, marketingContacts, marketingContactImports, marketingContactImportRows, marketingListMemberships } from './schema.js';
 import { createMarketingDirectoryEventRepository, lockMarketingAddress } from './marketing-contact-repositories.js';
 import { eraseTelemetrySubject } from './telemetry-outbox.js';
 
@@ -25,8 +25,6 @@ export const eraseMarketingMemberContact = async (db: Db, tenantId: string, inpu
     await db.update(marketingCampaignAudienceContacts).set({ email: tombstoneEmail, memberIdSnapshot: null, displayNameSnapshot: null, firstNameSnapshot: null }).where(and(eq(marketingCampaignAudienceContacts.tenantId, tenantId), eq(marketingCampaignAudienceContacts.contactId, contact.id)));
     const removed = await db.update(marketingListMemberships).set({ removedAt: input.deletedAt }).where(and(eq(marketingListMemberships.tenantId, tenantId), eq(marketingListMemberships.contactId, contact.id), isNull(marketingListMemberships.removedAt))).returning();
     for (const membership of removed) await createMarketingDirectoryEventRepository(db).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'membership', subjectId: `${membership.listId}:${contact.id}`, type: 'membership_removed', actor: 'member_erasure', importId: null, payload: {}, occurredAt: input.deletedAt, createdAt: input.deletedAt });
-    await db.insert(erasedContactAddresses).values({ tenantId, contactId: contact.id, emailHmac: contact.emailHmac, erasedAt: input.deletedAt })
-      .onConflictDoNothing({ target: [erasedContactAddresses.tenantId, erasedContactAddresses.contactId, erasedContactAddresses.erasedAt] });
     await createMarketingDirectoryEventRepository(db).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'contact', subjectId: contact.id, type: 'contact_erased', actor: 'member_erasure', importId: null, payload: {}, occurredAt: input.deletedAt, createdAt: input.deletedAt });
   }
   await eraseTelemetrySubject(db, tenantId, { contactIds: contacts.map((contact) => contact.id), memberIds: [input.memberId] });

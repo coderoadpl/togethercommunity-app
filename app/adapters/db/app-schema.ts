@@ -317,7 +317,6 @@ export const members = pgTable(
     check('members_language_check', sql`${table.language} IS NULL OR ${table.language} IN ('pl', 'en')`),
     index('members_tenantId_idx').on(table.tenantId),
     index('members_userId_idx').on(table.userId),
-    index('members_tenant_live_email_idx').on(table.tenantId, sql`lower(btrim(${table.email}))`).where(sql`${table.deletedAt} IS NULL`),
     uniqueIndex('members_tenant_user_uidx').on(table.tenantId, table.userId),
     uniqueIndex('members_tenant_legacy_uidx')
       .on(table.tenantId, table.legacyId)
@@ -2290,7 +2289,6 @@ export const suppressions = pgTable(
     liftedBy: text('lifted_by'),
   },
   (table) => [
-    index('suppressions_tenant_email_hmac_idx').on(table.tenantId, table.emailHmac),
     uniqueIndex('suppressions_tenant_email_hmac_active_uidx')
       .on(table.tenantId, table.emailHmac)
       .where(sql`${table.liftedAt} is null`),
@@ -2542,16 +2540,6 @@ export const marketingContacts = pgTable('marketing_contacts', {
   check('marketing_contacts_normalized_email_check', sql`${t.email} = lower(btrim(${t.email}))`),
   check('marketing_contacts_names_check', sql`length(${t.displayName}) <= 200 AND length(${t.firstName}) <= 200 AND length(${t.lastName}) <= 200 AND length(${t.source}) BETWEEN 1 AND 120`),
   check('marketing_contacts_tags_check', sql`jsonb_typeof(${t.tags}) = 'array' AND jsonb_array_length(${t.tags}) <= 50`),
-]);
-
-export const erasedContactAddresses = pgTable('erased_contact_addresses', {
-  tenantId: text('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
-  contactId: text('contact_id').notNull(),
-  emailHmac: text('email_hmac').notNull(),
-  erasedAt: timestamp('erased_at', { withTimezone: true, mode: 'string' }).notNull(),
-}, (table) => [
-  primaryKey({ columns: [table.tenantId, table.contactId, table.erasedAt] }),
-  index('erased_contact_addresses_tenant_email_hmac_idx').on(table.tenantId, table.emailHmac),
 ]);
 
 export const marketingLists = pgTable('marketing_lists', {

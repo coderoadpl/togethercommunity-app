@@ -3,15 +3,12 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberSchema, memberTombstone, ok } from '#core/domain/index.js';
 
-import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 
 import { createEmailOutboxRepository } from './email-outbox.js';
-import { createMarketingContactRepository } from './marketing-contact-repositories.js';
-import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
-import { emailEvents, emailOutbox, erasedMemberImports, marketingContacts, members, suppressions, tenants, user } from './schema.js';
+import { emailEvents, emailOutbox, erasedMemberImports, members, suppressions, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -185,33 +182,6 @@ const cases: Scenario[] = [
       await b.owner('next');
       await b.enqueue('old', after, 'accepted');
       await b.enqueue('fresh', after, 'accepted');
-    },
-    dispatch: oldAndNew,
-  },
-  {
-    name: 'alias erasure survives rewriting, archiving and restoring the contact',
-    setup: async (b) => {
-      const contacts = createMarketingContactRepository(b.db, {
-        clock: { nowIso: () => latest }, ids: { nextId: () => crypto.randomUUID() }, hmac,
-        contentHash: createContentHash(),
-      });
-      await b.owner('other-address', { email: 'primary@example.test' });
-      await b.db.insert(marketingContacts).values({ id: 'alias', tenantId, memberId: 'other-address', email: to,
-        emailHmac: b.recipientKey(), createdAt: before, updatedAt: before });
-      await b.db.transaction((tx) => eraseMarketingMemberContact(tx, tenantId, { memberId: 'other-address', email: 'primary@example.test', deletedAt: erasedAt }, hmac));
-      expect(await b.db.select().from(erasedMemberImports)).toEqual([]);
-      expect(await b.db.select().from(suppressions)).toEqual([]);
-      await b.enqueue('unowned-alias', between, 'erasure');
-      const contact = await contacts.findById(tenantId, 'alias');
-      if (contact === null) throw new Error('Missing alias contact');
-      expect(await contacts.upsertByEmail(tenantId, { email: contact.email })).toMatchObject({ outcome: 'updated', contact: { emailHmac: hmac.compute(tenantId, contact.email) } });
-      await contacts.update(tenantId, contact.id, { source: 'manual' });
-      await contacts.archive(tenantId, { contactId: contact.id, archivedAt: latest });
-      await contacts.archive(tenantId, { contactId: contact.id, archivedAt: null });
-      await b.owner('next');
-      await b.enqueue('alias-tie', erasedAt, 'erasure');
-      await b.queued('old', erasedAt);
-      await b.enqueue('fresh', between, 'accepted');
     },
     dispatch: oldAndNew,
   },

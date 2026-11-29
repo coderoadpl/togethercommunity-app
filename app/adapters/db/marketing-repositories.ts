@@ -56,7 +56,6 @@ import {
   consentDefinitions,
   consentDefinitionVersions,
   emailLayouts,
-  erasedContactAddresses,
   erasedMemberImports,
   marketingContacts,
   emailEvents,
@@ -591,7 +590,6 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
 export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   isErased: async (tenantId, input) => {
     const [row] = await db.select({ erased: sql<boolean>`${or(
-      exists(db.select({ id: erasedContactAddresses.contactId }).from(erasedContactAddresses).where(and(eq(erasedContactAddresses.tenantId, tenantId), eq(erasedContactAddresses.emailHmac, input.emailHmac)))),
       exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)))),
       exists(db.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt), or(sql`lower(btrim(${members.email})) = ${normalizeEmail(input.email)}`, input.memberId == null ? undefined : eq(members.id, input.memberId))))),
       exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.source, 'erasure'), or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId))))),

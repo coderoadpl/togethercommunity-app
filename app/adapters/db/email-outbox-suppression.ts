@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, lt, lte, max, notInArray, or, sql, type SQL }
 import { emailEventSchema, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { emailEvents, emailOutbox, erasedContactAddresses, erasedMemberImports, members, suppressions } from './schema.js';
+import { emailEvents, emailOutbox, erasedMemberImports, members, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
 export const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
@@ -28,8 +28,6 @@ export const transactionalSuppressionDecision = (
   ));
   const memberErasure = db.select({ erasedAt: sql`max(${erasedMemberImports.erasedAt}::timestamptz)` })
     .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)));
-  const contactErasure = db.select({ erasedAt: max(erasedContactAddresses.erasedAt) })
-    .from(erasedContactAddresses).where(and(eq(erasedContactAddresses.tenantId, tenantId), eq(erasedContactAddresses.emailHmac, input.emailHmac)));
   const suppressionErasure = db.select({ erasedAt: max(suppressions.createdAt) })
     .from(suppressions).where(and(
       eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), eq(suppressions.reason, 'erasure'),
@@ -44,7 +42,7 @@ export const transactionalSuppressionDecision = (
       when ${input.queuedAt}::timestamptz <= erased_at then 'erasure'
       when not exists (${liveOwner}) then 'erasure'
     end)`,
-  }).from(sql`(select greatest((${memberErasure}), (${contactErasure}), (${suppressionErasure})) as erased_at) as boundary`);
+  }).from(sql`(select greatest((${memberErasure}), (${suppressionErasure})) as erased_at) as boundary`);
 };
 
 export const findTransactionalSuppression = async (

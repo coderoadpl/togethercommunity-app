@@ -551,16 +551,17 @@ describe('proposal references inside a group', () => {
       .toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
-  it('refuses a reference-looking value in a single proposal before any dry run, and leaves other single proposals as they were', async () => {
+  it('refuses a value in the reference namespace in a single proposal before any dry run, and leaves other single proposals as they were', async () => {
     const h = harness();
 
     for (const [operation, input] of [
       ['product.publish', { id: changeProposalReference('generated-1') }],
-      ['product.update', { id: 'product-mug', title: '$proposal' }],
+      ['product.update', { id: 'product-mug', title: '$proposal:' }],
     ] as const) {
       expect(await submitChangeProposal(keyCtx(), { operation, input }, h.deps), operation).toMatchObject({ ok: false, error: { code: 'validation' } });
     }
     expect(h.transaction.calls).toEqual([]);
+    expect(unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: '$proposal' } }, h.deps)).groupId).toBeNull();
     const single = unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
     expect(single.groupId).toBeNull();
     expect(await approveChangeProposal(ownerSession, { id: single.id }, h.deps)).toMatchObject({ ok: true, value: { status: 'applied', groupId: null, groupTitle: null } });

@@ -48,8 +48,9 @@ oracle.
 
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
 recipient address. Any active suppression blocks marketing. Hard-bounce, complaint, and erasure
-suppressions also block new messages submitted through the [transactional API](transactional-m2m-email.md).
-Platform-generated service messages, such as password resets and invoices, use their own delivery policy.
+suppressions also block new messages submitted through the [transactional API](transactional-m2m-email.md)
+and tenant-scoped transactional messages at outbox dispatch. Direct platform auth delivery and
+messages with no tenant are outside the tenant outbox suppression check.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and
@@ -79,8 +80,12 @@ marketing outbox. A scheduled campaign advances its member cursor in that same t
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,
 suppression, SES readiness and shared tenant quota before submitting to SES. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
-The transactional API checks suppression atomically with enqueue. That check does not cancel
-transactional messages already in the outbox.
+The transactional API checks suppression atomically with enqueue. The transactional outbox also
+checks the recipient's active suppression before submitting each claimed row. A hard bounce,
+complaint or erasure at that check permanently skips the row, records a terminal failure and appends
+a skip event with the suppression reason. Member erasure also skips pending rows for the member and
+linked contact addresses in that workspace. Lifting an erasure suppression allows new mail only;
+it does not requeue skipped rows. A message already submitted to a provider cannot be recalled.
 
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an

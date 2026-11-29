@@ -86,8 +86,11 @@ follow the same member-erasure selection as live orders.
   name or a neutral campaign label. Sends to the member's current address use
   the tombstone address. Sends to prior addresses keep their delivery
   correlation. The member's rendered marketing outbox payloads are purged;
-- replaces the stored subject of a sent refund notice with its message type.
-  Refund notices that can still be dispatched keep their delivery subject;
+- permanently skips pending transactional e-mail, including retries, addressed
+  to the member or a linked contact in the current workspace. Each skipped
+  outbox row is recorded as a terminal failure with a skip event for erasure.
+  Already-sent rows are not skipped; the stored subject of a sent refund notice
+  is still replaced with its message type;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased
@@ -208,6 +211,8 @@ metadata. An active complaint remains permanent; otherwise the active reason
 is erasure. Closing a superseded suppression does not lift the erasure
 suppression. Only an explicit staff action on the erasure entry can lift it,
 and lifting it does not restore the member, contact, or withdrawn consent.
+It permits new transactional messages to that address but does not requeue
+messages already skipped.
 
 ### Meta purchase-sharing evidence
 

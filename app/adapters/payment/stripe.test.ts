@@ -854,6 +854,32 @@ describe('verifyWebhookEvent', () => {
       expect(api.requests[0]?.headers.get('authorization')).toBe('Bearer rk_test_unused');
     });
 
+    it('returns the workspace credential refusal without contacting Stripe', async () => {
+      const workspaceError = validation('Workspace Stripe credentials are unavailable');
+      const resolveWorkspace = vi.fn(async () => err(workspaceError));
+      const resolveEffective = vi.fn(async () => ok('rk_live_unused'));
+      const transport = vi.fn(async () => stripeJson({ id: 'in_renewal', payments: { data: [] } }));
+      const clientFactory = vi.fn((key: string) => new Stripe(key, {
+        httpClient: Stripe.createFetchHttpClient(transport), maxNetworkRetries: 0,
+      }));
+      const payment = createStripePaymentProvider({
+        resolver: { resolve: resolveEffective },
+        workspaceResolver: { scope: 'workspace', resolve: resolveWorkspace },
+        clientFactory,
+      });
+      const payloadRaw = invoiceWebhook(type);
+      const result = await payment.verifyWebhookEvent({
+        tenantId: 'tenant-a', mode: 'live', payloadRaw, webhookSecret,
+        signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
+      });
+
+      expect(result).toStrictEqual(err(workspaceError));
+      expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith('tenant-a', 'stripe.restrictedKey');
+      expect(resolveEffective).not.toHaveBeenCalled();
+      expect(clientFactory).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    });
+
     it('does not fetch payments already included in the verified event', async () => {
       const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
       expect(await api.verify(invoiceWebhook(type, { data: [{
@@ -1782,14 +1808,14 @@ it('applies the direct checkout promotion and redemption metadata with manual co
   expect(params.metadata).toMatchObject({ directCheckout: 'true', salesLinkId: 'link-1', checkoutSnapshotId: 'snapshot-1', couponCheckoutSessionId: 'coupon-session-1' });
 });
 
-it('collects a Polish shipping address and phone with exactly one inclusive fixed shipping option', () => {
+it('collects a Polish shipping address with one fixed option and a phone only for couriers', () => {
   const params = stripeCheckoutSessionParams({
     tenantId: 'tenant-a', productId: 'accessory', productName: 'Printed accessory', priceCents: 4900, currency: 'PLN',
     successUrl: 'https://alpha.example.com/success', cancelUrl: 'https://alpha.example.com/cancel', checkoutSnapshotId: 'snapshot-1',
-    shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Parcel locker', amountCents: 1499, currency: 'PLN', deliveryEstimateDays: { min: 1, max: 2 } } },
+    shipping: { allowedCountries: ['PL'], phone: false, option: { label: 'Parcel locker', amountCents: 1499, currency: 'PLN', deliveryEstimateDays: { min: 1, max: 2 } } },
   });
   expect(params.shipping_address_collection).toEqual({ allowed_countries: ['PL'] });
-  expect(params.phone_number_collection).toEqual({ enabled: true });
+  expect(params.phone_number_collection).toEqual({ enabled: false });
   expect(params.shipping_options).toEqual([{ shipping_rate_data: {
     type: 'fixed_amount', fixed_amount: { amount: 1499, currency: 'pln' }, display_name: 'Parcel locker', tax_behavior: 'inclusive',
     delivery_estimate: { minimum: { unit: 'business_day', value: 1 }, maximum: { unit: 'business_day', value: 2 } },
@@ -1801,6 +1827,7 @@ it('collects a Polish shipping address and phone with exactly one inclusive fixe
     successUrl: 'https://alpha.example.com/success', cancelUrl: 'https://alpha.example.com/cancel',
     shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Courier', amountCents: 1999, currency: 'PLN' } },
   });
+  expect(withoutEstimate.phone_number_collection).toEqual({ enabled: true });
   expect(withoutEstimate.shipping_options).toEqual([{ shipping_rate_data: {
     type: 'fixed_amount', fixed_amount: { amount: 1999, currency: 'pln' }, display_name: 'Courier', tax_behavior: 'inclusive',
   } }]);

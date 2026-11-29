@@ -30,6 +30,7 @@ import type {
   EmailIntegrationTransport,
   EmailReputationCounts,
   EmailSendListQuery,
+  EmailSendPersonContext,
   EmailSendProjection,
   TransactionalEmailTransport,
   EmailOutboxPayload,
@@ -186,6 +187,13 @@ import type {
   WipedTable,
   CollectedShipping,
   FulfilmentStatus,
+  ListLayout,
+  ListLayoutId,
+  OrderBillingFilter,
+  OrderInvoiceRequestedFilter,
+  OrderInvoiceFilter,
+  OrderSortDirection,
+  OrderSortField,
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
@@ -1310,7 +1318,7 @@ export interface PaymentProvider {
     lines?: { productId: string; name: string; grossCents: number; quantity?: number | undefined }[];
     shipping?: {
       allowedCountries: string[];
-      phone: true;
+      phone: boolean;
       option: {
         label: string;
         amountCents: number;
@@ -1913,6 +1921,11 @@ export interface OrderListQuery {
   couponId?: string;
   fulfilmentStatus?: FulfilmentStatus;
   search?: string;
+  invoice?: OrderInvoiceFilter;
+  billing?: OrderBillingFilter;
+  invoiceRequested?: OrderInvoiceRequestedFilter;
+  sortBy?: OrderSortField;
+  sortDirection?: OrderSortDirection;
   page: number;
   pageSize: number;
 }
@@ -1958,7 +1971,7 @@ export interface PaymentRefundRepository {
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,
@@ -2016,6 +2029,12 @@ export interface PaymentEventRejectionRepository {
   ): Promise<PaymentEventRejection>;
   resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
   listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
+}
+
+export interface ListLayoutRepository {
+  get(tenantId: string, userId: string, listId: ListLayoutId): Promise<ListLayout | null>;
+  put(tenantId: string, userId: string, listId: ListLayoutId, layout: ListLayout): Promise<void>;
+  delete(tenantId: string, userId: string, listId: ListLayoutId): Promise<void>;
 }
 
 /** Generates and hashes tenant API-key secrets; kept behind a port for deterministic tests. */
@@ -2091,8 +2110,10 @@ export interface EmailSendRepository {
     tenantId: string,
     kind: EmailEventMailKind,
     id: string,
+    context?: EmailSendPersonContext,
   ): Promise<EmailSendProjection | null>;
   listByEmailAcrossKinds(tenantId: string, email: string): Promise<EmailSendProjection[]>;
+  listForMember(tenantId: string, input: { memberId: string; email: string }): Promise<EmailSendProjection[]>;
 }
 
 export interface EmailOutboxItem {

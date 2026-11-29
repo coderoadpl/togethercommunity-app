@@ -51,6 +51,7 @@ import type {
 } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
+import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
 import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
@@ -220,30 +221,34 @@ export const validateCheckoutSelection = async (
   return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps);
 };
 
-const freeShippedOrder = async (
+export const priceShippedCheckout = async (
   tenantId: string,
   input: Pick<CheckoutSessionInput, 'couponCode' | 'email'>,
   selection: CheckoutSelection,
   deps: CheckoutDeps,
-): Promise<boolean> => {
-  if (selection.shipping === undefined || selection.shipping.amountCents > 0 || selection.price?.kind === 'recurring') return false;
+): Promise<Result<{ selection: CheckoutSelection; coupon?: Awaited<ReturnType<typeof validateSelectionCoupon>> }, AppError>> => {
+  const { shipping } = selection;
+  if (shipping === undefined || shipping.amountCents > 0 || selection.price?.kind === 'recurring') return ok({ selection });
   const built = await buildCheckoutLines(tenantId, selection, deps);
-  if (!built.ok) return false;
-  if (built.value.totalCents === 0) return true;
-  if (input.couponCode === undefined) return false;
+  if (!built.ok) return built;
+  const { totalCents, currency } = built.value;
+  if (totalCents === 0) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
+  if (input.couponCode === undefined) return ok({ selection });
   const coupon = await validateSelectionCoupon(tenantId, {
     code: input.couponCode,
     ...(input.email === undefined ? {} : { email: input.email }),
-    amountCents: built.value.totalCents, currency: built.value.currency,
+    amountCents: totalCents, currency,
   }, selection, deps);
-  return coupon.ok && coupon.value.breakdown.finalCents === 0;
+  if (!coupon.ok || coupon.value.breakdown.finalCents > 0) return ok({ selection, coupon });
+  if (shipping.baseAmountCents === undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
+  return ok({ selection: { ...selection, shipping: { ...shipping, amountCents: shipping.baseAmountCents } }, coupon });
 };
 
 export const startCheckoutSession = async (
   tenant: Tenant,
   tenantBaseUrl: string,
   input: CheckoutSessionInput | CheckoutCartInput,
-  selection: CheckoutSelection,
+  initialSelection: CheckoutSelection,
   deps: CheckoutDeps,
   checkoutConsentCaptureId?: string,
   testSession?: { mode: 'test'; memberId: string },
@@ -255,7 +260,8 @@ export const startCheckoutSession = async (
   checkoutSnapshotId?: string;
   free: boolean;
 }, AppError>> => {
-  const { product, price } = selection;
+  const invoiceRequest = resolveCheckoutInvoiceRequest(input);
+  if (!invoiceRequest.ok) return invoiceRequest;
   const mode = testSession?.mode ?? 'live';
   const paymentSource = await deps.paymentSource.read(tenant.id, mode);
   const inheritedRefusal = inheritedPaymentsRefusal(paymentSource, mode);
@@ -263,12 +269,15 @@ export const startCheckoutSession = async (
   const fields = attributionSchema.parse(input.attribution);
   if (fields !== undefined && deps.clock === undefined) return err(validation('Checkout clock is not configured'));
   const attribution = fields === undefined || deps.clock === undefined ? undefined : { ...fields, capturedAt: deps.clock.nowIso() };
-  if (await freeShippedOrder(tenant.id, input, selection, deps)) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
+  const priced = await priceShippedCheckout(tenant.id, input, initialSelection, deps);
+  if (!priced.ok) return priced;
+  const { selection, coupon: pricedShippingCoupon } = priced.value;
+  const { product, price, shipping } = selection;
   const captured = await captureCheckoutSelection(tenant.id, selection, deps, attribution, input.clientReference);
   if (!captured.ok) return captured;
   const { totalCents, currency, lines, checkoutSnapshotId } = captured.value;
   const shippingCents = captured.value.shippingCents ?? 0;
-  const shipping = selection.shipping;
+  const invoiceRequested = invoiceRequest.value;
   if (mode === 'test') {
     const rejected = testCheckoutRejection(input, selection);
     if (rejected !== null) return err(rejected);
@@ -304,7 +313,7 @@ export const startCheckoutSession = async (
     ) {
       return err(validation('Coupon checkout is not configured'));
     }
-    const validated = await validateSelectionCoupon(tenant.id, {
+    const validated = pricedShippingCoupon ?? await validateSelectionCoupon(tenant.id, {
       code: input.couponCode,
       ...(input.email === undefined ? {} : { email: input.email }),
       amountCents: totalCents, currency,
@@ -419,6 +428,7 @@ export const startCheckoutSession = async (
         amountCents: totalCents + shippingCents, currency,
         provider: 'stripe', providerObjectIds: { checkoutSession: created.value.sessionId },
         couponId: null, discountCents: 0, billing: null, lines, salesLinkId: selection.salesLinkId ?? null, createdAt: deps.clock.nowIso(),
+        ...(invoiceRequested === null ? {} : { invoiceRequested }),
       });
     } catch (cause) {
       await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode: 'test' });

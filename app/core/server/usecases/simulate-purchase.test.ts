@@ -229,6 +229,17 @@ const harness = (input: { products: Product[]; prices?: ProductPrice[] }) => {
 };
 
 describe('simulatePurchase', () => {
+  it.each([
+    { input: { invoiceRequested: false }, expected: false },
+    { input: { billing: { nip: null, companyName: 'Jane Example', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' } }, expected: true },
+    { input: {}, expected: undefined },
+  ])('records only a known invoice choice ($expected)', async ({ input, expected }) => {
+    const h = harness({ products: [product('p1', 't-acme', true)] });
+    expect(await simulatePurchase('t-acme', { email: 'buyer@example.test', productId: 'p1', ...input }, h.deps)).toMatchObject({ ok: true });
+    expect(h.orders).toHaveLength(1);
+    if (expected === undefined) expect(h.orders[0]).not.toHaveProperty('invoiceRequested');
+    else expect(h.orders[0]).toHaveProperty('invoiceRequested', expected);
+  });
   it('provisions exactly one member, one grant and one order when run twice', async () => {
     const h = harness({ products: [product('p1', 't-acme', true)] });
 
@@ -432,7 +443,7 @@ describe('simulated shipped purchase', () => {
   it('synthesises a Polish address and records the same shipped order shape as a paid checkout', async () => {
     const h = shippedHarness();
     const result = await simulatePurchase('t-acme', {
-      email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
+      email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
     }, h.deps);
     expect(result).toMatchObject({ ok: true, value: { alreadyOwned: false } });
     expect(h.orders).toHaveLength(1);
@@ -441,7 +452,7 @@ describe('simulated shipped purchase', () => {
       lines: [{ productId: 'accessory', productType: 'physical', grossCents: 4900 }, { productId: 'shipping:locker', productType: 'shipping', grossCents: 1499, vatRate: 23, issuedCount: null }],
       shipping: {
         rateId: 'locker', label: 'Parcel locker', pickupPoint: { provider: 'inpost', code: 'WAW01M', name: 'Next to the main entrance', address: 'Main Street 1, 00-001 Warsaw' },
-        address: { country: 'PL' }, phone: expect.any(String),
+        address: { country: 'PL' }, phone: '+48500000000',
       },
     });
     expect(h.grants.size).toBe(0);
@@ -451,7 +462,7 @@ describe('simulated shipped purchase', () => {
     const h = shippedHarness();
     const directory = createPickupPointDirectoryFake();
     h.deps.pickupPoints = directory;
-    const input = { email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost' as const, code: 'waw01m' } } };
+    const input = { email: 'buyer@together.dev', productId: 'accessory', shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost' as const, code: 'waw01m' } } };
     const selection = await validateCheckoutSelection('t-acme', input, h.deps);
     if (!selection.ok) throw new Error('Expected a valid selection');
     expect(await simulateValidatedPurchase('t-acme', input, selection.value, h.deps)).toMatchObject({ ok: true });

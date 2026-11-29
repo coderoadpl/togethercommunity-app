@@ -30,9 +30,11 @@ only. `scripts/storybook-page-screens.ts` maps screens to story IDs, including
 the original Start, LessonPlayer, SpaceFeed and hosted legal document IDs.
 Every mapped viewport must exist in Storybook's built index. Every committed
 PNG must be covered; a missing story, missing golden or unmapped golden fails.
-The inherited active-named DNS goldens repeat the pending DNS capture after a
-same-document navigation. Both map to the pending story to preserve that page
-state; verified DNS has separate Active stories.
+The two inherited active-named DNS goldens, which repeated the pending DNS
+capture after a same-document navigation, are retired; the pending DNS capture
+covers that page state, and verified DNS keeps separate Active stories without
+committed goldens. The orders grid (`panel-sales-grid`) takes their two slots
+as a component screen at desktop and mobile width.
 
 Settings security and team have separate desktop and mobile captures using the
 recorded owner fixture. The team story adds a synthetic pending invitation to
@@ -74,7 +76,8 @@ It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
 animation freezing. Each story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle before screenshots. Panel stories load their shell
+image decoding also settle, and data grids finish sizing their content to their
+measured rows before screenshots. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public
 sidebar icons and editor upload control before the screenshot: repeated runs of

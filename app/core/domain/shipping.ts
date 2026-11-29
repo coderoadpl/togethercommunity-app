@@ -5,6 +5,25 @@ import type { ProductPersonalization } from './personalization.js';
 import type { ProductCompliance } from './product-compliance.js';
 import { err, ok, type Result } from './result.js';
 
+const SHIPX_PHONE_PATTERN = /^[1-9]\d{8}$/;
+
+export const normalizeShipxPhone = (raw: string): string | null => {
+  const value = raw.trim();
+  if (!/^\+?[\d\s-]+$/.test(value)) return null;
+  const digits = value.replace(/\D/g, '');
+  if (value.startsWith('+') && !(digits.startsWith('48') && digits.length === 11)) return null;
+  if (digits.startsWith('00') && !(digits.startsWith('0048') && digits.length === 13)) return null;
+  const local = digits.length === 11 && digits.startsWith('48')
+    ? digits.slice(2)
+    : digits.length === 13 && digits.startsWith('0048') ? digits.slice(4) : digits;
+  return SHIPX_PHONE_PATTERN.test(local) ? local : null;
+};
+
+export const normalizeLockerPhone = (raw: string): string | null => {
+  const national = normalizeShipxPhone(raw);
+  return national === null ? null : `+48${national}`;
+};
+
 export const SHIPPING_ALLOWED_COUNTRIES = ['PL'] as const;
 
 export const SHIPPING_RATES_MAX = 5;
@@ -37,6 +56,8 @@ export const shippingCarrierSchema = z.enum(['inpost', 'other']);
 
 export type ShippingCarrier = z.infer<typeof shippingCarrierSchema>;
 
+export const rateNeedsPolishMobile = (rate: { carrier: ShippingCarrier }): boolean => rate.carrier === 'inpost';
+
 const pickupPointKindSchema = z.enum(['none', 'inpost_locker']);
 
 const deliveryEstimateDaysSchema = z
@@ -46,6 +67,8 @@ const deliveryEstimateDaysSchema = z
     path: ['max'],
   });
 
+const freeFromCentsSchema = z.number().int().positive().optional();
+
 const shippingRateIdSchema = z
   .string()
   .regex(/^[a-z0-9-]{1,40}$/, 'Rate id must be 1–40 lowercase letters, digits or hyphens');
@@ -54,6 +77,7 @@ export const shippingRateSchema = z.object({
   id: shippingRateIdSchema,
   label: z.string().trim().min(1).max(100),
   amountCents: z.number().int().nonnegative(),
+  freeFromCents: freeFromCentsSchema,
   vatRatePercent: shippingVatRateSchema.default(23),
   carrier: shippingCarrierSchema,
   pickupPoint: pickupPointKindSchema,
@@ -62,6 +86,12 @@ export const shippingRateSchema = z.object({
 });
 
 export type ShippingRate = z.output<typeof shippingRateSchema>;
+
+export const effectiveShippingCents = (
+  rate: Pick<ShippingRate, 'amountCents' | 'freeFromCents'>,
+  productsTotalCents: number,
+  productsPayableCents = productsTotalCents,
+): number => productsPayableCents > 0 && rate.freeFromCents !== undefined && productsTotalCents >= rate.freeFromCents ? 0 : rate.amountCents;
 
 export const shippingRatesSchema = z
   .array(shippingRateSchema)
@@ -74,6 +104,7 @@ export const publicShippingRateSchema = z.object({
   id: z.string(),
   label: z.string(),
   amountCents: z.number().int().nonnegative(),
+  freeFromCents: freeFromCentsSchema,
   carrier: shippingCarrierSchema,
   pickupPoint: pickupPointKindSchema,
   deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() }).optional(),
@@ -86,6 +117,7 @@ export const publicShippingRates = (rates: ShippingRate[] | null | undefined): P
     id: rate.id,
     label: rate.label,
     amountCents: rate.amountCents,
+    ...(rate.freeFromCents === undefined ? {} : { freeFromCents: rate.freeFromCents }),
     carrier: rate.carrier,
     pickupPoint: rate.pickupPoint,
     ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
@@ -125,6 +157,7 @@ const checkoutPickupPointSchema = z.object({
 export const checkoutShippingInputSchema = z.object({
   rateId: z.string().trim().min(1).max(40),
   pickupPoint: checkoutPickupPointSchema.optional(),
+  phone: z.string().trim().max(40).optional(),
 });
 
 export type CheckoutShippingInput = z.input<typeof checkoutShippingInputSchema>;
@@ -149,13 +182,17 @@ const shippingSelectionFields = {
 export const checkoutShippingSnapshotSchema = z.object({
   ...shippingSelectionFields,
   allowedCountries: z.array(z.string().length(2)).min(1),
+  phone: z.string().refine((phone) => normalizeLockerPhone(phone) === phone, 'Phone must be a canonical Polish number').optional(),
 });
 
 export type CheckoutShippingSnapshot = z.infer<typeof checkoutShippingSnapshotSchema>;
 
-export type CheckoutShippingSelection = CheckoutShippingSnapshot & { deliveryEstimateDays?: { min: number; max: number } };
+export type CheckoutShippingSelection = CheckoutShippingSnapshot & {
+  baseAmountCents?: number;
+  deliveryEstimateDays?: { min: number; max: number };
+};
 
-const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
+export const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
 
 const shippingAddressSchema = z.object({
   name: z.string().max(SHIPPING_FIELD_MAX_LENGTH.name),
@@ -170,6 +207,14 @@ export const orderShippingSchema = z.object({
   ...shippingSelectionFields,
   address: shippingAddressSchema,
   phone: z.string().max(SHIPPING_FIELD_MAX_LENGTH.phone).nullable(),
+  corrections: z.array(z.object({
+    field: z.enum(['phone', 'recipient_name', 'address', 'pickup_point']),
+    from: z.string().nullable(),
+    to: z.string(),
+    at: z.string().datetime(),
+    byUserId: z.string().min(1),
+    byEmail: z.string().nullable(),
+  })).max(50).optional(),
 });
 
 export type OrderShipping = z.infer<typeof orderShippingSchema>;
@@ -201,6 +246,7 @@ export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
   rates: ShippingRate[] | null | undefined,
   input: z.output<typeof checkoutShippingInputSchema> | undefined,
+  productsTotalCents: number,
 ): Result<CheckoutShippingSelection | null, AppError> => {
   const required = products.some(needsShipping);
   if (!required) {
@@ -215,10 +261,18 @@ export const resolveCheckoutShipping = (
   if (rate.pickupPoint !== 'none' && input.pickupPoint === undefined) {
     return err(validation('Choose a parcel locker for the selected delivery option'));
   }
+  const needsPhone = rateNeedsPolishMobile(rate);
+  const phone = needsPhone ? normalizeLockerPhone(input.phone ?? '') : null;
+  if (needsPhone && phone === null) {
+    return err(appError('locker_phone_invalid', 'InPost deliveries need a Polish mobile number (9 digits, optional +48)'));
+  }
+  const amountCents = effectiveShippingCents(rate, productsTotalCents);
   return ok({
+    ...(phone === null ? {} : { phone }),
     rateId: rate.id,
     label: rate.label,
-    amountCents: rate.amountCents,
+    amountCents,
+    ...(amountCents === rate.amountCents ? {} : { baseAmountCents: rate.amountCents }),
     vatRatePercent: rate.vatRatePercent,
     carrier: rate.carrier,
     pickupPoint: input.pickupPoint === undefined ? null : {
@@ -386,6 +440,6 @@ export const orderShippingFrom = (
       city: truncate(collected.address.city ?? '', SHIPPING_FIELD_MAX_LENGTH.city),
       country,
     },
-    phone: collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone),
+    phone: snapshot.phone ?? (collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone)),
   });
 };

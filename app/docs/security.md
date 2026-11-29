@@ -17,6 +17,34 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
+Passkey registration and sign-in accept the configured platform origin and
+origins trusted explicitly for the request. On a host one label under the base
+domain, they also accept that host's own origin at the configured scheme and
+port when an existing workspace wildcard already covers it. A wildcard does
+not make other workspace origins eligible for that ceremony. The added entry
+comes from the host of the request being served, not the `Origin` header or the
+origin the credential reports. A verified custom domain's own origin is trusted
+explicitly; no workspace origin is synthesized for that request. WebAuthn
+verifies the relying-party ID as well as the origin, so a credential for the
+shared base-domain relying party cannot be used for a custom domain's relying
+party, or the other way around.
+
+An ordinary sign-up or resend verification link carrying an account ID is
+refused if that ID does not match the account holding the address when the link
+is opened. Links already issued without an account ID remain usable until they
+expire. On a rollback to Better Auth 1.7.15, the account-ID check is not applied
+to outstanding links. They retain their original expiry: one hour from issue,
+the [library default](https://github.com/better-auth/better-auth/blob/v1.7.28/packages/better-auth/src/api/routes/email-verification.ts#L17-L27),
+which this app does not override. The library's change-of-address flow is disabled.
+
+A remembered sign-in clears any stale session-only marker. The authentication
+library's revocation routes expire the browser's session cookie when revoking
+the current session or all sessions, using the same scope and security attributes
+as when it was issued. The web account pages use the application's own
+session-management routes (`apps/server/src/internal-app.ts:1989-2013`). Those
+routes revoke the stored sessions through `adapters/auth/create-auth.ts:1103-1110`
+and do not send an expiry cookie; that behaviour is unchanged.
+
 ## Session tokens and browsers
 
 Better Auth's bearer plugin copies the session cookie value into a readable
@@ -1125,8 +1153,9 @@ scopes on every shop key.
   `core/server/authorize.ts` below every route: the Stripe configure and
   permission probe use-cases (the payment account, including the live slot;
   configuring creates the webhook signing secret and endpoint id), the ShipX
-  configure use-case (the credentials of both carrier connections and the
-  sender), the storage configure
+  configure use-case (the credentials of both carrier connections, the sender
+  and the shared `lockerSendingMethod` and `courierSendingMethod` settings),
+  the storage configure
   use-case (the object storage connection) and the generic secret write or
   delete of the invoicing credentials (`ifirma.invoiceApiKey`,
   `ifirma.username`, `ksef.token`, `ksef.contextNip`, `ksef.test.token`,
@@ -1362,8 +1391,9 @@ an `order_shipment_events` row with the staff user for every change it stores,
 and is classified `session` in `apps/server/src/request-origin-policy.ts`, so a
 cookie-authenticated request from a foreign origin is refused before the handler
 runs. `GET /api/orders/<orderId>/shipx` (`order:read`) is read-only: it returns
-the readiness and the stored shipment without calling ShipX, decrypting the
-credentials or writing anything, so a cross-site GET, which the origin guard
+the readiness, the stored shipment, `sendingMethod` and, for an unconfirmed
+InPost attempt that can be recreated, the optional `sendingMethodAfterDiscard`. It does not call ShipX, decrypt
+credentials or write anything, so a cross-site GET, which the origin guard
 does not inspect, cannot cause a carrier call or an event.
 
 The same four calls exist for shop management keys under

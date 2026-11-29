@@ -358,7 +358,8 @@ effect at once.
 Parcel-locker delivery keeps Stripe's shipping address collection: Stripe does
 not document whether `shipping_options` works without
 `shipping_address_collection`, so the buyer of a locker delivery still enters an
-address and a phone number in Stripe.
+address in Stripe. Together collects the mobile number before handoff for all
+InPost rates, including courier.
 
 ## Shipping in Stripe Checkout
 
@@ -368,14 +369,17 @@ is `{ type: 'fixed_amount', fixed_amount: { amount, currency }, display_name,
 tax_behavior: 'inclusive' }`, with `delivery_estimate` in business days when the
 option has one. The session also sets `shipping_address_collection.allowed_countries`
 to the allowed shipping countries (`PL`) and `phone_number_collection.enabled`.
-Stripe coupons discount line items, never shipping rates.
+Stripe still collects a phone for one release so rolled-back code can fulfil
+existing sessions. Other carriers continue to use the phone collected by
+Stripe. Stripe coupons discount line items, never shipping rates.
 
 The webhook reads the address from `collected_information.shipping_details`,
 falling back to the top-level `shipping_details` of events in API versions
 from `2022-08-01` to before `2025-03-31.basil` and to `shipping` of events in
-versions before `2022-08-01`. It reads the phone number from
-`customer_details.phone`, falling back to the phone of that delivery hash, and
-the fee from `shipping_cost.amount_total`, falling back to
+versions before `2022-08-01`. For the order, it prefers the canonical InPost
+phone from the checkout snapshot. Without a snapshot phone, it uses
+`customer_details.phone`, falling back to the phone of that delivery hash. It
+reads the fee from `shipping_cost.amount_total`, falling back to
 `total_details.amount_shipping` (versions before `2022-08-01` carry only a
 `shipping_rate` id). It rejects a session whose fee differs from the
 snapshot's shipping line or whose address is missing or outside the allowed
@@ -448,6 +452,16 @@ literal campaign source `none` in lists and exports; without `--source-exact`,
 `source=none&sourceMatch=exact` for the literal value. CSV and JSON exports include seven additional
 fields named after the captured URL parameters, with empty values when absent.
 
+The orders list and its exports also filter by invoice record (`invoice=with|without`)
+and by recorded billing data (`billing=requested|company|private|none`;
+requested means any recorded billing data, company means data with a NIP, and private means
+data without one), and sort by
+`sortBy=createdAt|amountCents` with `sortDirection=asc|desc` (default: newest first).
+The CLI flags are `--invoice`, `--billing`, `--invoice-requested`, `--sort-by` and `--sort-direction`. On rollback to a
+server that predates these flags, session-authenticated routes ignore the new parameters.
+Shop-key routes validate the query strictly and reject the unknown parameters; omit
+these flags when using a shop key against the older server.
+
 Click IDs are advertising identifiers stored with the order. Member erasure
 clears attribution from that member's orders and their linked checkout snapshots.
 Creators should disclose campaign
@@ -455,6 +469,32 @@ capture and storage in their privacy policies. The success page sets Meta's
 `_fbc` only after the configured consent rule passes, as described above. GA4's
 purchase event does not send UTM fields; GA4 uses its shared `_ga` session for
 attribution.
+
+## Invoice requested at checkout
+
+The hosted checkout sends `invoiceRequested: true` when the buyer opens
+**I need an invoice**, and `false` otherwise. API checkouts can send the same
+flag. If the flag is omitted, a request with `billing` counts as yes and one
+without it is unknown. Sending `false` with `billing` returns a `validation`
+error.
+
+Orders from before recording began, Stripe-hosted direct sales-link checkouts,
+and staff or integration orders that did not record a choice are unknown. A
+paid or failed renewal inherits the value from the latest order of the same
+Stripe subscription. Recorded billing data alone on an order is not proof the
+buyer asked for an invoice, and the choice does not control invoice issuance.
+
+Order lists, details and JSON exports, including the shop-key API, carry
+`invoiceRequested` (`true`, `false` or `null`). Filter lists and exports with
+`invoiceRequested=yes|no|unknown` or the CLI flag `--invoice-requested`.
+Studio shows an **Invoice requested** column (a caption under the invoice
+state below the widest screens), an **Invoice requested** quick filter, and
+the choice beside the invoice status on the order page.
+
+On rollback, older session-authenticated routes ignore the filter and older
+shop-key routes reject it; omit the flag when using a shop key against an
+older server. Orders written by the previous release keep the new column empty
+(unknown).
 
 ## Checkout appearance
 
@@ -761,30 +801,40 @@ workspace's stored rows, as before, and the payment fields of the setup
 checklist, the operator readiness answer and the masked list come from the one
 list of rows that answer loaded.
 
-**Organization source**: the provider uses the organization's key for that
-mode. `webhookReady` is true only when the key decrypts with a recognized prefix
-for the requested mode and the current endpoint row for that organization and
-mode passes its schema and decrypts. `keyPresent` continues to describe stored
-row presence, not usability. Those checks enable the corresponding readiness
-answers and checkout. An absent, unreadable or wrong-mode key, or an absent or
-unreadable endpoint, stays unconfigured even when
-the workspace retains its own key and signing secret; there is no fallback. Each mode is independent. The masked list answers a key
+**Organization source**: the payment provider uses the organization's key for
+that mode. `webhookReady` is true only when the key decrypts with a recognized
+prefix for the requested mode and the current endpoint row for that organization
+and mode passes its schema and decrypts. `keyPresent` describes stored row
+presence, not usability. Checkout and the public payment configuration report
+an inherited mode as not configured if either credential is missing or unreadable,
+or if the key is for the wrong mode. They do not fall back to the workspace's
+own key and signing secret. The onboarding step and the setup checklist read the
+live group only: they use the same checks when the live group is inherited,
+and they keep answering from the workspace's own live rows when only the test
+group is inherited. Operator readiness counts each mode independently; an
+unready inherited slot does not prevent readiness through the other slot. The
+masked list answers a key
 mode, not a configured flag: while the live group is inherited, its Stripe mode
 is the mode of the organization's key. Local simulated payments mark the
 onboarding step done only for the workspace source. A suspended organization
 changes nothing in these answers.
 
-The public checkout route looks the source up once the request's selection and
-the buyer's identity are resolved, because the mode depends on a verified staff
-test session. An inherited mode that is not ready is then refused with
+The public checkout route looks the source up once the request's selection is
+resolved and the mode is known, because the mode depends on a verified staff
+test session. A checkout without a sales link resolves the signed-in buyer
+first; a sales-link checkout checks only for a staff test session before the
+lookup. An inherited mode that is not ready is then refused with
 `Stripe is not configured for this tenant`, free orders and coupon checkouts
 included. The refusal comes before every checkout record (the consent capture,
 the staff test member that the route ensures, the checkout snapshot, a stock
 hold and a coupon checkout session) and before any call to the payment
 provider. What comes before it is unchanged and the same for every workspace:
-request accounting (rate limits), for a parcel-locker selection the pickup-point
-lookup, and the identity resolution of a signed-in buyer, which can ensure that
-user's member row or refresh a member's e-mail address. An invalid selection or
+request accounting (rate limits) and, for a parcel-locker selection, the
+pickup-point lookup. For a checkout without a sales link the identity resolution
+of a signed-in buyer, which can ensure that user's member row or refresh a
+member's e-mail address, also comes before it; on a sales-link checkout that
+resolution runs only after the source check has passed, and only when the
+buyer's e-mail is needed for the provider's terms collection. An invalid selection or
 a product out of stock is answered first, with its own error. A direct sales
 link checks its link, products and legal settings first and refuses at its
 readiness check, before any checkout record or provider call.
@@ -814,19 +864,20 @@ Known limitations until a product flow can create a source row:
   list's Stripe mode, which for an inherited live group is the mode of the
   organization's key.
 - The connection test, the permission check and Studio coupon promotions use
-  the key in force, which for an inherited group is the organization's key;
-  the connection test and the permission check need no earlier payment of the
+  the key in force, which for an inherited group is the organization's key.
+  The connection test and permission check need no earlier payment of the
   workspace to reach the organization's account.
-- Refunds, subscription cancellations (in webhook payment adjustments and in
-  member removal) and subscription adoption also use the key in force. This
-  applies to new purchases of inheriting workspaces as well as retained payment
-  objects. Old-account objects are not migrated. Adoption can list eligible,
-  unclaimed subscriptions of the shared account even when the workspace has no
-  earlier payments. Restricting adoption is separate work.
+- Refunds and subscription cancellations (in webhook payment adjustments and in
+  member removal) also use the key in force, and a subscription the provider
+  does not know counts as already cancelled. For an existing payment or
+  subscription, that key can belong to another Stripe account than the one
+  that holds the object. Old-account objects are not migrated.
+- Subscription adoption looks the subscription up with the key in force as
+  well; it does not depend on earlier payments of the workspace. Adoption can
+  list eligible, unclaimed subscriptions of the shared account.
 - Workspace registration's stale-list cleanup skips organization-tagged endpoints.
-  Direct workspace endpoint deletion remains unchanged and has no metadata guard;
-  the existing adapter contract requires a single delete request. The organization
-  flow's ownership guard does not extend to that direct workspace operation.
+  Direct workspace endpoint deletion still sends one delete request and is not
+  covered by the organization flow's ownership check.
 - The source is read on each call, so a source that changes while a checkout
   is being started is not coordinated with that checkout.
 

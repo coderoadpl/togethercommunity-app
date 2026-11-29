@@ -564,6 +564,7 @@ export const orders = pgTable(
     couponId: text('coupon_id').references(() => coupons.id, { onDelete: 'set null' }),
     discountCents: integer('discount_cents').notNull().default(0),
     billing: jsonb('billing').$type<BillingData>(),
+    invoiceRequested: boolean('invoice_requested'),
     attribution: jsonb('attribution').$type<OrderAttribution>(),
     clientReference: text('client_reference'),
     salesLinkId: text('sales_link_id'),

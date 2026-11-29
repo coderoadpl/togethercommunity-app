@@ -201,7 +201,7 @@ When it is `0`, the rollback is safe; otherwise roll forward again to read
 them. This release itself reads a row of an operation it does not know and
 treats it as described under [Unknown operation](#approval).
 
-Migration `0174_propose_integration_scope` replaces the check
+Migration `0175_propose_integration_scope` replaces the check
 `shop_management_keys_propose_scopes_check`: a propose-mode row may now hold
 `shop:integrations:write`, and may not hold `shop:fulfilment:write` or both
 `shop:integrations:read` and `shop:integrations:write`. It sets a

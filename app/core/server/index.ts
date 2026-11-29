@@ -1,4 +1,5 @@
 export * from './context.js';
+export { buildCheckoutConsentCapture, resolveCheckoutInvoiceRequest } from './checkout-consent-capture.js';
 export * from './authorize.js';
 export * from './ports.js';
 export * from './meta-capi-ports.js';

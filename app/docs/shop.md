@@ -472,10 +472,10 @@ JSON exports add the columns `shipping_rate`, `shipping_point`, `shipping_name`,
 (the storefront's `clientReference`, empty when the checkout had none),
 `personalization` (see [Personalisation](#personalisation)) and `cancel_reason`:
 `out_of_stock` for an order cancelled because its goods sold out before the
-payment arrived, empty otherwise. `cancel_reason` is the last column so the
-earlier column positions stay unchanged, and `status` keeps the payment status.
-The JSON export carries the same value as `cancelReason`. The staff JSON export
-also carries `shipping.corrections` (see
+payment arrived, empty otherwise. In CSV, `refunded_amount` and then
+`invoice_requested` follow `cancel_reason`. The `status` column still reports
+the payment status. The JSON export carries the cancellation reason as
+`cancelReason`. The staff JSON export also carries `shipping.corrections` (see
 [Correct delivery details](#correct-delivery-details)); shop-key exports omit it.
 
 ### Correct delivery details
@@ -2227,8 +2227,9 @@ refused request answers `429 rate_limited` with `Retry-After`. The order detail
 the state and amount of the order's latest staff refund while it is unsettled; `refundJobStatus` keeps meaning only the
 sold-out refund job, and the shop key order list and the order feed carry no
 staff refund state. The orders export gains a
-trailing `refunded_amount` column (CSV, minor units) and `refundedCents` (JSON):
-the staff and sold-out refunds the platform saw reach Stripe (`submitted`,
+`refunded_amount` column (CSV, minor units), followed by the trailing
+`invoice_requested` (`yes`, `no` or `unknown`). `refunded_amount` and
+`refundedCents` (JSON) report the staff and sold-out refunds the platform saw reach Stripe (`submitted`,
 `succeeded` or `unconfirmed` with a Stripe refund of their own), never inferred
 from a `refunded` status; refunds made outside the platform, disputes, refunds
 only requested (`pending`, `running`, `blocked_permission`) and refunds with no

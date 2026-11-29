@@ -29,6 +29,7 @@ import type {
   EmailIntegrationTransport,
   EmailReputationCounts,
   EmailSendListQuery,
+  EmailSendPersonContext,
   EmailSendProjection,
   TransactionalEmailTransport,
   EmailOutboxPayload,
@@ -188,6 +189,7 @@ import type {
   ListLayout,
   ListLayoutId,
   OrderBillingFilter,
+  OrderInvoiceRequestedFilter,
   OrderInvoiceFilter,
   OrderSortDirection,
   OrderSortField,
@@ -1878,6 +1880,7 @@ export interface OrderListQuery {
   search?: string;
   invoice?: OrderInvoiceFilter;
   billing?: OrderBillingFilter;
+  invoiceRequested?: OrderInvoiceRequestedFilter;
   sortBy?: OrderSortField;
   sortDirection?: OrderSortDirection;
   page: number;
@@ -1925,7 +1928,7 @@ export interface PaymentRefundRepository {
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,
@@ -2064,8 +2067,10 @@ export interface EmailSendRepository {
     tenantId: string,
     kind: EmailEventMailKind,
     id: string,
+    context?: EmailSendPersonContext,
   ): Promise<EmailSendProjection | null>;
   listByEmailAcrossKinds(tenantId: string, email: string): Promise<EmailSendProjection[]>;
+  listForMember(tenantId: string, input: { memberId: string; email: string }): Promise<EmailSendProjection[]>;
 }
 
 export interface EmailOutboxItem {

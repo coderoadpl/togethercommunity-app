@@ -1009,6 +1009,7 @@ export interface Messages {
     deliveryHeading: string;
     deliveryOptionsLabel: string;
     deliveryEstimate: (params: { min: number; max: number }) => string;
+    freeDeliveryFrom: (params: { price: string }) => string;
     lockerPhoneLabel: string;
     lockerPhoneHint: string;
     lockerPhoneInvalid: string;
@@ -1045,6 +1046,8 @@ export interface Messages {
     rateId: string;
     rateLabel: string;
     ratePrice: string;
+    rateFreeFrom: string;
+    rateFreeFromHint: string;
     rateVat: string;
     rateCarrier: string;
     ratePickupPoint: string;

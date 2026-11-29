@@ -35,6 +35,12 @@ interface RawManifest {
 }
 
 const advisoryStep = 'Sign in to the image registry';
+const advisorySteps = [
+  advisoryStep,
+  'Warm image cache: postgres',
+  'Warm image cache: mongodb',
+  'Warm image cache: job images',
+];
 
 const validManifest = (): RawManifest => ({
   gate: 'dispatch-ci',
@@ -62,7 +68,7 @@ const validManifest = (): RawManifest => ({
   postDeploy: { staging: [], production: [] },
   deletionProtectedBranches: ['staging', 'main'],
   serviceContainerStepPrefix: 'Start service container',
-  advisorySteps: [advisoryStep],
+  advisorySteps: [...advisorySteps],
 });
 
 const manifest: DispatchManifest = parseManifest(validManifest());
@@ -86,7 +92,7 @@ describe('dispatch-ci manifest', () => {
     expect(committed.postDeploy).toEqual({ staging: [], production: [] });
     expect(committed.deletionProtectedBranches).toEqual(['staging', 'main']);
     expect(committed.serviceContainerStepPrefix).toBe('Start service container');
-    expect(committed.advisorySteps).toEqual([advisoryStep]);
+    expect(committed.advisorySteps).toEqual(advisorySteps);
     expect(expectedRequiredChecks(committed)).toEqual({
       staging: ['dispatch-ci', 'ai-review', 'staging-freeze'],
       main: ['dispatch-ci', 'ai-review', 'promotion-guard'],
@@ -371,6 +377,7 @@ describe('dispatch-ci gate', () => {
   });
 
   it.each(['success', 'failure'] as const)('ignores a failed warm-up step in a successful plan when check reports %s', (check) => {
+    const { advisorySteps, serviceContainerStepPrefix } = loadManifest();
     const jobs = parseRunJobs({
       jobs: [
         {
@@ -382,14 +389,12 @@ describe('dispatch-ci gate', () => {
           steps: [{ name: 'Start service container: postgres', conclusion: check }],
         },
       ],
-    });
-    const input = {
-      planJob: 'plan', needsRaw: needs({ check }), planRaw: JSON.stringify(plan),
-      serviceContainerStepPrefix: loadManifest().serviceContainerStepPrefix,
-    };
+    }, advisorySteps);
+    const input = { planJob: 'plan', needsRaw: needs({ check }), planRaw: JSON.stringify(plan), serviceContainerStepPrefix };
 
     const verdict = decideGate({ ...input, details: { available: true, jobs } });
 
+    expect(jobs.find((entry) => entry.name === 'plan')?.failedStep).toBeNull();
     expect(verdict.green).toBe(check === 'success');
     expect(verdict).toEqual(decideGate({
       ...input, details: { available: true, jobs: jobs.filter((entry) => entry.name !== 'plan') },
@@ -506,16 +511,17 @@ describe('dispatch-ci entry point', () => {
   });
 });
 
-describe('dispatch-ci jobs API parsing', () => {
+describe.each(advisorySteps)('dispatch-ci jobs API parsing for %s', (stepName) => {
   it.each([
     ['a later failed step', ['pnpm run lint'], 'pnpm run lint'],
     ['no other failed step', [], null],
-    ['a failed step whose name starts with the advisory name', [`${advisoryStep} again`], `${advisoryStep} again`],
+    ['a failed step whose name starts with the advisory name', [`${stepName} again`], `${stepName} again`],
   ] as const)('skips the failed advisory step when there is %s', (_label, otherFailures, failedStep) => {
-    const steps = [advisoryStep, ...otherFailures].map((name) => ({ name, conclusion: 'failure' }));
+    const steps = [stepName, ...otherFailures].map((name) => ({ name, conclusion: 'failure' }));
+    const name = stepName === advisoryStep ? 'check' : manifest.planJob;
+    const payload = { jobs: [{ name, conclusion: 'failure', steps }] };
 
-    expect(parseRunJobs({ jobs: [{ name: 'check', conclusion: 'failure', steps }] }, [advisoryStep]))
-      .toEqual([{ name: 'check', conclusion: 'failure', failedStep }]);
+    expect(parseRunJobs(payload, loadManifest().advisorySteps)).toEqual([{ name, conclusion: 'failure', failedStep }]);
   });
 });
 

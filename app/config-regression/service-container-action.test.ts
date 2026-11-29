@@ -496,12 +496,32 @@ describe('registry-login composite action', () => {
     });
   });
 
-  it('calls the action only in the service container jobs', () => {
+  it('signs in immediately before cache warm-up exactly when at least one warm step will run', () => {
+    const { steps } = jobOf(manifest.planJob);
+    const warmSteps = steps.filter((step) => step.uses === actionPath && step.with?.['mode'] === 'warm');
+    const firstWarm = steps.findIndex((step) => warmSteps.includes(step));
+    const login = steps[firstWarm - 1];
+    const warmConditions = warmSteps.flatMap((step) => z.string().parse(step.if).split(' || '));
+
+    expect(firstWarm).toBeGreaterThan(0);
+    expect(steps.filter((step) => step.uses === registryAction)).toHaveLength(1);
+    expect(login).toEqual({
+      name: loginName,
+      if: expect.any(String),
+      uses: registryAction,
+      'continue-on-error': true,
+      'timeout-minutes': 2,
+      with: { 'role-arn': '${{ secrets.ECR_PUBLIC_ROLE_ARN }}' },
+    });
+    expect(z.string().parse(login?.if).split(' || ').sort()).toEqual([...new Set(warmConditions)].sort());
+  });
+
+  it('calls the action only in the plan and service container jobs', () => {
     const callers = Object.entries(ci.jobs)
       .filter(([, entry]) => entry.steps.some((step) => step.uses === registryAction))
       .map(([id]) => id);
 
-    expect(callers.sort()).toEqual(SERVICE_JOBS.map((entry) => entry.job).sort());
+    expect(callers.sort()).toEqual([manifest.planJob, ...SERVICE_JOBS.map((entry) => entry.job)].sort());
   });
 
   it.each(['success', 'failure'])('keeps the gate verdict when optional sign-in fails and check is %s', (conclusion) => {

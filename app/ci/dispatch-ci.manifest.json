@@ -62,5 +62,10 @@
   },
   "deletionProtectedBranches": ["staging", "main"],
   "serviceContainerStepPrefix": "Start service container",
-  "advisorySteps": ["Sign in to the image registry"]
+  "advisorySteps": [
+    "Sign in to the image registry",
+    "Warm image cache: postgres",
+    "Warm image cache: mongodb",
+    "Warm image cache: job images"
+  ]
 }

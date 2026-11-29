@@ -16,9 +16,10 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 22
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         working-directory: app
@@ -42,6 +43,13 @@ jobs:
           node-version: 24
       - id: plan
         run: node scripts/dispatch-ci.ts plan
+      - name: Sign in to the image registry
+        if: steps.plan.outputs.run-check == 'true' || steps.plan.outputs.run-smoke == 'true' || steps.plan.outputs.run-e2e == 'true' || steps.plan.outputs.run-telemetry-mongodb == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Warm image cache: postgres'
         if: steps.plan.outputs.run-check == 'true' || steps.plan.outputs.run-smoke == 'true' || steps.plan.outputs.run-e2e == 'true'
         continue-on-error: true

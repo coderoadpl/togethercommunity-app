@@ -16,7 +16,7 @@ const cases = [
     file: 'ci.yml',
     defaults: { contents: 'read' },
     jobs: {
-      plan: { contents: 'read' },
+      plan: { contents: 'read', 'id-token': 'write' },
       check: { contents: 'read', 'id-token': 'write' },
       'dependency-audit': { contents: 'read' },
       'telemetry-mongodb': { contents: 'read', 'id-token': 'write' },

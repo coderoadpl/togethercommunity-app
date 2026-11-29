@@ -79,6 +79,7 @@ const plannedIds = manifest.jobs.map((entry) => entry.id);
 const planOutput = (key: string): string => `needs.${manifest.planJob}.outputs.${key}`;
 const pinned = /^[^@]+@[0-9a-f]{40}$/;
 const serviceAction = './.github/actions/service-container';
+const registryAction = './.github/actions/registry-login';
 const projectCommandMarkers = [
   'pnpm run',
   'pnpm exec',
@@ -110,12 +111,12 @@ describe('dispatch-ci workflow binding', () => {
     expect(ciText).not.toMatch(/paths(-ignore)?:|branches-ignore:/);
   });
 
-  it('plans with plain node, without credentials or a dependency install', () => {
+  it('plans with plain node, without persisting checkout credentials or installing dependencies', () => {
     const plan = job(manifest.planJob);
 
     expect(needsOf(manifest.planJob)).toEqual([]);
     expect(plan.if).toBeUndefined();
-    expect(plan.permissions).toEqual({ contents: 'read' });
+    expect(plan.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
     expect(plan.defaults?.run['working-directory']).toBe('app');
     expect(plan.steps.slice(0, 3).map((step) => step.uses?.split('@')[0] ?? step.run)).toEqual([
       'actions/checkout',
@@ -130,7 +131,8 @@ describe('dispatch-ci workflow binding', () => {
   it('warms only the images used by the jobs, after the plan outputs are written', () => {
     const plan = job(manifest.planJob);
     const planStep = plan.steps.findIndex((step) => step.id === 'plan');
-    const warmSteps = plan.steps.slice(planStep + 1);
+    const afterPlan = plan.steps.slice(planStep + 1);
+    const [, ...warmSteps] = afterPlan;
     const consumers = Object.entries(ci.jobs)
       .filter(([id]) => id !== manifest.planJob)
       .flatMap(([id, entry]) => entry.steps.filter((step) => step.uses === serviceAction).map((step) => ({ id, step })));
@@ -138,9 +140,9 @@ describe('dispatch-ci workflow binding', () => {
     const imagePair = (step: z.infer<typeof stepSchema>): string => JSON.stringify([step.with?.['name'], step.with?.['image']]);
 
     expect(planStep).toBe(2);
-    expect(plan['timeout-minutes']).toBe(20);
-    const warmMinutes = warmSteps.reduce((total, step) => total + (step['timeout-minutes'] ?? 0), 0);
-    expect(plan['timeout-minutes']).toBeGreaterThanOrEqual(warmMinutes + 5);
+    expect(plan['timeout-minutes']).toBe(22);
+    const afterPlanMinutes = afterPlan.reduce((total, step) => total + (step['timeout-minutes'] ?? 0), 0);
+    expect(plan['timeout-minutes']).toBeGreaterThanOrEqual(afterPlanMinutes + 5);
     expect(warmSteps.map((step) => step.name)).toEqual([
       'Warm image cache: postgres', 'Warm image cache: mongodb', 'Warm image cache: job images',
     ]);
@@ -289,7 +291,8 @@ describe('dispatch-ci workflow binding', () => {
   it('pins every external action of the plan and gate jobs to a full commit SHA and checks version comments in composites', () => {
     for (const id of [manifest.planJob, manifest.gate]) {
       for (const step of job(id).steps) {
-        if (step.uses === undefined || (id === manifest.planJob && step.uses === serviceAction)) continue;
+        if (step.uses === undefined) continue;
+        if (id === manifest.planJob && [serviceAction, registryAction].includes(step.uses)) continue;
         expect(step.uses).toMatch(pinned);
       }
     }

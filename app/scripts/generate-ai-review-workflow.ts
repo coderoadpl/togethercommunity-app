@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const AI_REVIEW_SLOT_COUNT = 6;
+export const AI_REVIEW_SLOT_COUNT = 7;
 export const AI_REVIEW_PRE_ATTEMPT_LIST_SLOT_COUNT = 3;
 
 type Model = 'primary' | 'fallback';

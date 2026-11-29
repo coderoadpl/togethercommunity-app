@@ -200,7 +200,7 @@ describe('alert gate command', () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  function run(stateRead: string | undefined, failing: string, previousConclusion = '') {
+  function run(stateRead: string | undefined, failing: string, previousConclusion = '', stateFile = recordedStateFile) {
     const nextStateFile = join(directory, 'next.json');
     const outputFile = join(directory, 'output');
     const summaryFile = join(directory, 'summary');
@@ -211,7 +211,7 @@ describe('alert gate command', () => {
       timeout: 5_000,
       env: {
         ...(stateRead === undefined ? {} : { ALERT_GATE_STATE_READ: stateRead }),
-        ALERT_GATE_STATE_FILE: recordedStateFile,
+        ALERT_GATE_STATE_FILE: stateFile,
         ALERT_GATE_NEXT_STATE_FILE: nextStateFile,
         ALERT_GATE_MONITOR: 'prod-health.yml',
         ALERT_GATE_FAILING: failing,
@@ -247,6 +247,30 @@ describe('alert gate command', () => {
     expect(result.summary).toContain(`- reason: ${holdReason}`);
   });
 
+  it('holds when a downloaded state path cannot be read as a file', () => {
+    const result = run('downloaded', 'deep-health', '', directory);
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'false', pageable: '',
+      reason: holdReason, state_written: 'false',
+    });
+    expect(result.nextState).toBeNull();
+    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${holdReason}\n`);
+    expect(result.summary).toContain(`- reason: ${holdReason}`);
+  });
+
+  it('starts observe-only on a local read error when no status is passed', () => {
+    const result = run(undefined, 'deep-health', '', directory);
+    const reason = 'observe-only until the first green run on this environment: deep-health';
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'true', pageable: '',
+      reason, state_written: 'true',
+    });
+    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(result.stdout).toBe(`::notice::alert gate (prod-health.yml): ${reason}\n`);
+  });
+
   it.each([
     { name: 'missing file', source: undefined },
     { name: 'invalid JSON', source: 'not json' },
@@ -255,8 +279,8 @@ describe('alert gate command', () => {
     { name: 'JSON null', source: 'null' },
   ])('replaces a fetched state that is damaged ($name) and starts observe-only with a warning', ({ source }) => {
     if (source !== undefined) writeFileSync(recordedStateFile, source);
-    const reason = 'the recorded state was damaged and is replaced; '
-      + 'observe-only until the first green run on this environment: deep-health';
+    const warning = 'the recorded state was damaged and is replaced';
+    const reason = 'observe-only until the first green run on this environment: deep-health';
 
     const result = run('downloaded', 'deep-health');
 
@@ -265,8 +289,9 @@ describe('alert gate command', () => {
       reason, state_written: 'true',
     });
     expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
-    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${reason}\n`);
-    expect(result.summary).toContain(`- reason: ${reason}`);
+    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${warning}\n`
+      + `::notice::alert gate (prod-health.yml): ${reason}\n`);
+    expect(result.summary).toContain(`- reason: ${reason}\n- ${warning}\n`);
   });
 
   it.each([undefined, '', 'absent'])('starts observe-only when no state exists (status %s)', (status) => {

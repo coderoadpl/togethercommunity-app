@@ -143,16 +143,24 @@ export const parseState = (source: string): AlertGateState | null => {
   };
 };
 
-const readState = (path: string | undefined): AlertGateState | null => {
-  if (path === undefined || path === '') return null;
+type StateReadResult =
+  | { kind: 'state'; state: AlertGateState }
+  | { kind: 'damaged' }
+  | { kind: 'read-error' };
+
+const readState = (path: string | undefined): StateReadResult => {
+  if (path === undefined || path === '') return { kind: 'damaged' };
+  let source: string;
   try {
-    return parseState(readFileSync(path, 'utf8'));
-  } catch {
-    return null;
+    source = readFileSync(path, 'utf8');
+  } catch (error) {
+    return isRecord(error) && error['code'] === 'ENOENT' ? { kind: 'damaged' } : { kind: 'read-error' };
   }
+  const state = parseState(source);
+  return state === null ? { kind: 'damaged' } : { kind: 'state', state };
 };
 
-const summary = (monitor: string, decision: Omit<AlertGateDecision, 'next'>): string => [
+const summary = (monitor: string, decision: Omit<AlertGateDecision, 'next'>, damageWarning: string | null): string => [
   `### Alert gate — ${monitor}`,
   '',
   `- failing: \`${list(decision.failing)}\``,
@@ -160,16 +168,21 @@ const summary = (monitor: string, decision: Omit<AlertGateDecision, 'next'>): st
   `- paging: \`${String(decision.shouldPage)}\``,
   `- observe-only: \`${String(decision.observeOnly)}\``,
   `- reason: ${decision.reason}`,
+  ...(damageWarning === null ? [] : [`- ${damageWarning}`]),
   '',
 ].join('\n');
 
 const run = (env: NodeJS.ProcessEnv): void => {
   const stateRead = env['ALERT_GATE_STATE_READ'];
-  const hold = stateRead === 'unreadable';
-  const previous = stateRead === 'absent' || hold ? null : readState(env['ALERT_GATE_STATE_FILE']);
-  const damaged = stateRead === 'downloaded' && previous === null;
+  const recorded = stateRead === 'absent' || stateRead === 'unreadable'
+    ? null
+    : readState(env['ALERT_GATE_STATE_FILE']);
+  const hold = stateRead === 'unreadable' || (stateRead === 'downloaded' && recorded?.kind === 'read-error');
+  const damageWarning = stateRead === 'downloaded' && recorded?.kind === 'damaged'
+    ? 'the recorded state was damaged and is replaced'
+    : null;
   const failing = names(env['ALERT_GATE_FAILING']);
-  const decided = hold ? {
+  const decision = hold ? {
     shouldPage: false,
     recovered: false,
     observeOnly: false,
@@ -178,14 +191,11 @@ const run = (env: NodeJS.ProcessEnv): void => {
     reason: 'the recorded state could not be read; nothing is sent and the recorded state is kept',
     next: null,
   } : decideAlert({
-    previous,
+    previous: recorded?.kind === 'state' ? recorded.state : null,
     previousConclusion: env['ALERT_GATE_PREVIOUS_CONCLUSION']?.trim() || null,
     failing,
     checks: names(env['ALERT_GATE_CHECKS']),
   });
-  const decision = damaged
-    ? { ...decided, reason: `the recorded state was damaged and is replaced; ${decided.reason}` }
-    : decided;
   const monitor = env['ALERT_GATE_MONITOR'] ?? 'monitor';
 
   const nextStatePath = env['ALERT_GATE_NEXT_STATE_FILE'];
@@ -210,10 +220,11 @@ const run = (env: NodeJS.ProcessEnv): void => {
 
   const summaryPath = env['GITHUB_STEP_SUMMARY'];
   if (summaryPath !== undefined && summaryPath !== '') {
-    appendFileSync(summaryPath, summary(monitor, decision));
+    appendFileSync(summaryPath, summary(monitor, decision, damageWarning));
   }
 
-  process.stdout.write(`::${hold || damaged ? 'warning' : 'notice'}::alert gate (${monitor}): ${decision.reason}\n`);
+  if (damageWarning !== null) process.stdout.write(`::warning::alert gate (${monitor}): ${damageWarning}\n`);
+  process.stdout.write(`::${hold ? 'warning' : 'notice'}::alert gate (${monitor}): ${decision.reason}\n`);
 };
 
 const invokedDirectly =

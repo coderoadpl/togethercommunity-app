@@ -6,7 +6,7 @@ import {
   shippingCarrierSchema,
   trackingNumberSchema,
   type OrderListItem,
-  type ShippingCarrier,
+  type ShipOrderInput,
 } from '#core/domain/index.js';
 
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
@@ -18,7 +18,7 @@ interface OrderShipmentProps {
   canShip: boolean;
   pending: boolean;
   error: string | null;
-  onShip: (input: { carrier: ShippingCarrier; trackingNumber: string }) => void;
+  onShip: (input: Omit<ShipOrderInput, 'orderId'>) => void;
 }
 
 const Row = ({ label, children }: { label: string; children: ReactNode }) => (
@@ -54,10 +54,15 @@ export const OrderShipment = ({ order, canShip, pending, error, onShip }: OrderS
   return <OrderShipmentForm key={`${order.id}:${label?.trackingNumber ?? ''}`} order={order} pending={pending} error={error} onShip={onShip} />;
 };
 
+const presetCarrier = (order: OrderListItem): ShipOrderInput['carrier'] => {
+  const carrier = order.label?.carrier ?? order.shipping?.carrier ?? 'inpost';
+  return carrier === 'dpd' ? 'other' : carrier;
+};
+
 const OrderShipmentForm = ({ order, pending, error, onShip }: Omit<OrderShipmentProps, 'canShip'>) => {
   const t = useTranslations();
   const label = order.label;
-  const [carrier, setCarrier] = useState<ShippingCarrier>(label?.carrier ?? order.shipping?.carrier ?? 'inpost');
+  const [carrier, setCarrier] = useState<ShipOrderInput['carrier']>(presetCarrier(order));
   const [trackingNumber, setTrackingNumber] = useState(label?.trackingNumber ?? '');
   const [confirming, setConfirming] = useState(false);
   const tracking = trackingNumberSchema.safeParse(trackingNumber);

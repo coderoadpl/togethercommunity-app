@@ -133,9 +133,11 @@ merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
 `amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Only active rates are public; the public
-projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
-is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
+(`none` or `inpost_locker`) and `active`. Settings reads can also return stored
+rates with `carrier: 'dpd'` or `pickupPoint: 'dpd_pickup'`. Writes reject either
+value; replace or remove those rates before writing the list back. Public
+responses include only active non-DPD rates and omit `vatRatePercent`.
+`deliveryEstimateDays: { "min": 2, "max": 4 }` is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
 selected locker code; a typed code works without the optional map. A pickup
@@ -348,7 +350,7 @@ allow open CORS without credentialed requests:
 | Route | Cross-origin method | Purpose |
 | --- | --- | --- |
 | `/api/public/offer` or `?productRef=paperback` | `GET`, `OPTIONS` | Listed catalog, or one published product by ID/slug |
-| `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability, active rates and allowed shop origins |
+| `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability, active non-DPD rates and allowed shop origins |
 | `/api/public/sales-links/<slug>` | `GET`, `OPTIONS` | Active fixed bundle, VAT lines, total and public workspace context |
 | `/api/public/checkout/coupon` | `POST`, `OPTIONS` | Server-side coupon validation |
 | `/api/public/checkout/session` | `POST`, `OPTIONS` | Create the checkout handoff |

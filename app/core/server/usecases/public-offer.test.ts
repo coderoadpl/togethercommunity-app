@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Course, Product, ProductType, Tenant } from '#core/domain/index.js';
+import type { Course, Product, ProductType, StoredShippingRate, Tenant } from '#core/domain/index.js';
 
 import type { ConsentDefinitionRepository, ProductRepository, TenantRepository } from '../ports.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
@@ -74,6 +74,7 @@ const fakeTenants = (branding?: {
   accentLight?: string | null;
   faviconUrl: string | null;
   socialLinks?: Array<{ label: string; url: string }>;
+  shippingRates?: StoredShippingRate[];
 }): TenantRepository => ({
   findById: async () => null,
   findBySlug: async () => null,
@@ -287,6 +288,27 @@ describe('getPublicOffer', () => {
         inpostGeowidgetToken: null,
       },
     });
+  });
+
+  it('leaves stored DPD rates out of the offer while keeping InPost and other rates', async () => {
+    const base = { label: 'Delivery', amountCents: 1499, vatRatePercent: 23, active: true } as const;
+    const result = await getPublicOffer(tenant, {
+      products: fakeProducts([{ ...product('book', tenant.id, true, 'physical'), deliveryMethod: 'shipping' }]),
+      prices: noPrices,
+      lessons: noLessons,
+      courses: noCourses,
+      tenants: fakeTenants({ logoUrl: null, logoDarkUrl: null, accentColor: null, faviconUrl: null, shippingRates: [
+        { ...base, id: 'inpost-locker', carrier: 'inpost', pickupPoint: 'inpost_locker' },
+        { ...base, id: 'other-courier', carrier: 'other', pickupPoint: 'none' },
+        { ...base, id: 'dpd-courier', carrier: 'dpd', pickupPoint: 'none' },
+        { ...base, id: 'dpd-pickup', carrier: 'dpd', pickupPoint: 'dpd_pickup' },
+      ] }),
+    });
+    if (!result.ok) throw new Error('offer failed');
+    expect(result.value.shippingRates).toEqual([
+      { id: 'inpost-locker', label: 'Delivery', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' },
+      { id: 'other-courier', label: 'Delivery', amountCents: 1499, carrier: 'other', pickupPoint: 'none' },
+    ]);
   });
 
   it('exposes the personalisation setting of a product as plain seller text', async () => {

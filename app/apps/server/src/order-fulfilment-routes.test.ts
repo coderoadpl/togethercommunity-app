@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { correctedOrderShipping, err, notFound, ok, orderExportFileSchema, orderListItemSchema, type Identity, type OrderListItem } from '#core/domain/index.js';
-import type { OrderDeliveryRepository, OrderPersonalizationRepository, OrderRepository } from '#core/server/index.js';
+import type { OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderRepository } from '#core/server/index.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 
 import type { AppVars } from './app-vars.js';
@@ -36,11 +36,13 @@ const harness = (correctPersonalization: OrderPersonalizationRepository['correct
     const corrected = correctedOrderShipping(current.shipping, command);
     return corrected.ok ? ok({ order: { ...current, shipping: corrected.value } }) : corrected;
   });
+  const ship = vi.fn<OrderFulfilmentRepository['ship']>(async () => ok(order('live-order', 'live')));
   const app = new Hono<AppVars>();
   app.use('*', async (c, next) => { c.set('identity', viewer); await next(); });
   registerOrderFulfilmentRoutes(app, {
     orders: { list },
     orderDetails: { findById: async (tenantId, orderId) => stored.find((row) => row.id === orderId && row.tenantId === tenantId) ?? null },
+    orderFulfilment: { ship },
     orderDeliveries: { correctDelivery },
     orderPersonalizations: { correctPersonalization },
     members: { findById: async () => null },
@@ -53,7 +55,7 @@ const harness = (correctPersonalization: OrderPersonalizationRepository['correct
     baseDomain: 'together.test',
     singleTenantMode: false,
   });
-  return { app, list, correctDelivery };
+  return { app, list, correctDelivery, ship };
 };
 
 const orderPackingListEnvelope = z.object({ ok: z.literal(true), data: orderExportFileSchema });
@@ -87,6 +89,18 @@ describe('packing list HTTP route', () => {
     const response = await h.app.request('/api/orders/packing-list?format=csv&mode=staging');
     expect(response.status).toBe(400);
     expect(h.list).not.toHaveBeenCalled();
+  });
+});
+
+describe('order shipment HTTP route', () => {
+  it('refuses DPD as a manual carrier without writing the shipment', async () => {
+    const h = harness();
+    const response = await h.app.request('/api/orders/live-order/ship', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ carrier: 'dpd', trackingNumber: 'ABCD' }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid shipment' } });
+    expect(h.ship).not.toHaveBeenCalled();
   });
 });
 

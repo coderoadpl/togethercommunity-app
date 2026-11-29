@@ -19,7 +19,7 @@ import {
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type ShippingRate } from '#core/domain/index.js';
+import { priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -31,8 +31,8 @@ type RateDraft = {
   label: string;
   price: string;
   vatRatePercent: '5' | '8' | '23';
-  carrier: ShippingRate['carrier'];
-  pickupPoint: ShippingRate['pickupPoint'];
+  carrier: StoredShippingRate['carrier'];
+  pickupPoint: StoredShippingRate['pickupPoint'];
   estimateMin: string;
   estimateMax: string;
   active: boolean;
@@ -40,7 +40,7 @@ type RateDraft = {
 
 type ShippingDraft = { rates: RateDraft[]; token: string };
 
-const toDraft = (rate: ShippingRate): RateDraft => ({
+const toDraft = (rate: StoredShippingRate): RateDraft => ({
   id: rate.id,
   label: rate.label,
   price: (rate.amountCents / 100).toFixed(2),
@@ -158,6 +158,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       onChange={(event) => setRate(index, { carrier: event.target.value === 'other' ? 'other' : 'inpost' })}>
                       <MenuItem value="inpost">{t.shipping.carriers.inpost}</MenuItem>
                       <MenuItem value="other">{t.shipping.carriers.other}</MenuItem>
+                      {rate.carrier === 'dpd' ? <MenuItem value="dpd" disabled>{t.shipping.carriers.dpd}</MenuItem> : null}
                     </TextField>
                   </TableCell>
                   <TableCell>
@@ -165,6 +166,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       onChange={(event) => setRate(index, { pickupPoint: event.target.value === 'inpost_locker' ? 'inpost_locker' : 'none' })}>
                       <MenuItem value="none">{t.shipping.pickupPoints.none}</MenuItem>
                       <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>
+                      {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.pickupPoints.dpd_pickup}</MenuItem> : null}
                     </TextField>
                   </TableCell>
                   <TableCell>

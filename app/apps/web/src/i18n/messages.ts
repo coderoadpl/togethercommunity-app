@@ -14,6 +14,7 @@ import type {
   ShipxRejectionError,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
+  StoredShippingCarrier,
   StripeAdoptionRefusal,
   TenantAuditEventKind,
   VersionPreviewFieldName,
@@ -1026,8 +1027,8 @@ export interface Messages {
     removeRate: string;
     maxRates: string;
     noRates: string;
-    carriers: { inpost: string; other: string };
-    pickupPoints: { none: string; inpost_locker: string };
+    carriers: Record<StoredShippingCarrier, string>;
+    pickupPoints: { none: string; inpost_locker: string; dpd_pickup: string };
     geowidgetToken: string;
     geowidgetTokenHint: string;
     returnOriginsHeading: string;
@@ -1043,6 +1044,7 @@ export interface Messages {
     orderRate: string;
     orderPrice: string;
     orderPickupPoint: string;
+    orderDpdPickupPoint: string;
     orderAddress: string;
     orderPhone: string;
     toPack: string;

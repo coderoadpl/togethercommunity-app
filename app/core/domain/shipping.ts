@@ -52,13 +52,16 @@ export const requiresWorkspaceCheckout = (product: {
 
 const shippingVatRateSchema = z.union([z.literal(5), z.literal(8), z.literal(23)]);
 
-export const shippingCarrierSchema = z.enum(['inpost', 'other']);
+export const storedShippingCarrierSchema = z.enum(['inpost', 'dpd', 'other']);
+export const shippingCarrierSchema = storedShippingCarrierSchema.exclude(['dpd']);
 
+export type StoredShippingCarrier = z.infer<typeof storedShippingCarrierSchema>;
 export type ShippingCarrier = z.infer<typeof shippingCarrierSchema>;
 
-export const rateNeedsPolishMobile = (rate: { carrier: ShippingCarrier }): boolean => rate.carrier === 'inpost';
+export const rateNeedsPolishMobile = (rate: { carrier: StoredShippingCarrier }): boolean => rate.carrier === 'inpost';
 
-const pickupPointKindSchema = z.enum(['none', 'inpost_locker']);
+const storedPickupPointKindSchema = z.enum(['none', 'inpost_locker', 'dpd_pickup']);
+const pickupPointKindSchema = storedPickupPointKindSchema.exclude(['dpd_pickup']);
 
 const deliveryEstimateDaysSchema = z
   .object({ min: z.number().int().positive(), max: z.number().int().positive() })
@@ -71,23 +74,33 @@ const shippingRateIdSchema = z
   .string()
   .regex(/^[a-z0-9-]{1,40}$/, 'Rate id must be 1–40 lowercase letters, digits or hyphens');
 
-export const shippingRateSchema = z.object({
+const storedShippingRateSchema = z.object({
   id: shippingRateIdSchema,
   label: z.string().trim().min(1).max(100),
   amountCents: z.number().int().nonnegative(),
   vatRatePercent: shippingVatRateSchema.default(23),
-  carrier: shippingCarrierSchema,
-  pickupPoint: pickupPointKindSchema,
+  carrier: storedShippingCarrierSchema,
+  pickupPoint: storedPickupPointKindSchema,
   active: z.boolean(),
   deliveryEstimateDays: deliveryEstimateDaysSchema.optional(),
 });
 
+export const shippingRateSchema = storedShippingRateSchema.extend({
+  carrier: shippingCarrierSchema,
+  pickupPoint: pickupPointKindSchema,
+});
+
+export type StoredShippingRate = z.output<typeof storedShippingRateSchema>;
+
 export type ShippingRate = z.output<typeof shippingRateSchema>;
 
-export const shippingRatesSchema = z
-  .array(shippingRateSchema)
+const shippingRateList = <Rate extends z.ZodType<{ id: string }, z.ZodTypeDef, unknown>>(rate: Rate) => z
+  .array(rate)
   .max(SHIPPING_RATES_MAX, `At most ${SHIPPING_RATES_MAX} shipping rates are supported`)
   .refine((rates) => new Set(rates.map((rate) => rate.id)).size === rates.length, 'Shipping rate ids must be unique');
+
+export const storedShippingRatesSchema = shippingRateList(storedShippingRateSchema);
+export const shippingRatesSchema = shippingRateList(shippingRateSchema);
 
 export const inpostGeowidgetTokenSchema = z.string().trim().min(1).max(4000);
 
@@ -95,15 +108,17 @@ export const publicShippingRateSchema = z.object({
   id: z.string(),
   label: z.string(),
   amountCents: z.number().int().nonnegative(),
-  carrier: shippingCarrierSchema,
-  pickupPoint: pickupPointKindSchema,
+  carrier: storedShippingCarrierSchema,
+  pickupPoint: storedPickupPointKindSchema,
   deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() }).optional(),
 });
 
 export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 
-export const publicShippingRates = (rates: ShippingRate[] | null | undefined): PublicShippingRate[] =>
-  (rates ?? []).filter((rate) => rate.active).map((rate) => ({
+const checkoutOffersRate = (rate: StoredShippingRate): boolean => rate.active && rate.carrier !== 'dpd' && rate.pickupPoint !== 'dpd_pickup';
+
+export const publicShippingRates = (rates: StoredShippingRate[] | null | undefined): PublicShippingRate[] =>
+  (rates ?? []).filter(checkoutOffersRate).map((rate) => ({
     id: rate.id,
     label: rate.label,
     amountCents: rate.amountCents,
@@ -151,8 +166,10 @@ export const checkoutShippingInputSchema = z.object({
 
 export type CheckoutShippingInput = z.input<typeof checkoutShippingInputSchema>;
 
+export const storedPickupPointProviderSchema = z.enum(['inpost', 'dpd']);
+
 const storedPickupPointSchema = z.object({
-  provider: z.literal('inpost'),
+  provider: storedPickupPointProviderSchema,
   code: z.string().min(1),
   name: z.string().nullable(),
   address: z.string().nullable(),
@@ -164,7 +181,7 @@ const shippingSelectionFields = {
   label: z.string().min(1),
   amountCents: z.number().int().nonnegative(),
   vatRatePercent: shippingVatRateSchema,
-  carrier: shippingCarrierSchema,
+  carrier: storedShippingCarrierSchema,
   pickupPoint: storedPickupPointSchema.nullable(),
 };
 
@@ -230,7 +247,7 @@ export const SIMULATED_SHIPPING_DETAILS: CollectedShipping = {
 
 export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
-  rates: ShippingRate[] | null | undefined,
+  rates: StoredShippingRate[] | null | undefined,
   input: z.output<typeof checkoutShippingInputSchema> | undefined,
 ): Result<CheckoutShippingSelection | null, AppError> => {
   const required = products.some(needsShipping);
@@ -238,7 +255,7 @@ export const resolveCheckoutShipping = (
     return input === undefined ? ok(null) : err(validation('Shipping is not available for the selected products'));
   }
   if (input === undefined) return err(appError('shipping_required', 'Choose a delivery option before checkout'));
-  const rate = (rates ?? []).find((candidate) => candidate.id === input.rateId && candidate.active);
+  const rate = (rates ?? []).find((candidate) => candidate.id === input.rateId && checkoutOffersRate(candidate));
   if (rate === undefined) return err(validation('The selected delivery option is not available'));
   if (rate.pickupPoint === 'none' && input.pickupPoint !== undefined) {
     return err(validation('The selected delivery option does not use a pickup point'));
@@ -397,7 +414,7 @@ export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerL
   return { status: 'found', ...pickupPointDetails(known.point), usable: reason === null, reason };
 };
 
-export const hasActiveParcelLockerRate = (rates: ShippingRate[] | null | undefined): boolean =>
+export const hasActiveParcelLockerRate = (rates: StoredShippingRate[] | null | undefined): boolean =>
   (rates ?? []).some((rate) => rate.active && rate.pickupPoint === 'inpost_locker');
 
 export const orderShippingFrom = (

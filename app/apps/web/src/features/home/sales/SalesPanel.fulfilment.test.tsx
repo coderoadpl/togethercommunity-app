@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrderListItem } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
+import { loadStudioDataGrid } from '../../../components/ui/data-grid/load-studio-data-grid.js';
 import { en } from '../../../i18n/en.js';
 import { pl } from '../../../i18n/pl.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -84,6 +85,7 @@ describe('sales fulfilment', () => {
     const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:packing-list');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    await loadStudioDataGrid();
     await renderAt('/panel/sales', SalesPanel);
 
     const chips = await screen.findAllByTestId('sales-fulfilment-chip');
@@ -133,6 +135,19 @@ describe('order detail parcel locker verification', () => {
     expect(en.shipping.orderLockerUnverifiedHint).toContain('when this order was placed');
     expect(pl.shipping.orderLockerUnverifiedHint).not.toBe('');
     expect(pl.shipping.orderLockerUnverifiedHint).not.toBe(en.shipping.orderLockerUnverifiedHint);
+  });
+
+  it('labels a DPD pickup point without showing the InPost verification warning', async () => {
+    const dpd = { ...order('o1', 'to_pack'), shipping: {
+      ...shipping, label: 'DPD delivery', carrier: 'dpd', pickupPoint: { ...shipping.pickupPoint, provider: 'dpd', code: 'PL12345', verified: false },
+    } };
+    server.use(http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: dpd, invoice: null } })));
+    await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
+    const delivery = within(await screen.findByTestId('order-delivery'));
+    expect(delivery.getByText(en.shipping.orderDpdPickupPoint)).toBeVisible();
+    expect(delivery.getByText('PL12345')).toBeVisible();
+    expect(delivery.queryByText(en.shipping.orderPickupPoint)).not.toBeInTheDocument();
+    expect(delivery.queryByTestId('order-locker-unverified')).not.toBeInTheDocument();
   });
 
   it('shows no note for a verified locker or one stored before verification existed', async () => {

@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { allocateOrderLineGross, allocatePaidOrderLineGross, orderLineSchema } from './commerce.js';
 import { newProductSchema, productSchema } from './product.js';
 import type { ProductCompliance } from './product-compliance.js';
+import { shipxServiceFor } from './shipx.js';
 import {
   applyPickupPointLookup,
   checkoutShippingInputSchema,
@@ -17,6 +18,7 @@ import {
   orderShippingSchema,
   pickupPointCodeValid,
   publicShippingRates,
+  rateNeedsPolishMobile,
   requiresWorkspaceCheckout,
   resolveCheckoutShipping,
   SHIPPING_ALLOWED_COUNTRIES,
@@ -25,7 +27,10 @@ import {
   storableText,
   type CheckoutShippingSelection,
   type InpostPoint,
+  type ShippingCarrier,
   type ShippingRate,
+  type StoredShippingCarrier,
+  type StoredShippingRate,
 } from './shipping.js';
 
 const rate = (overrides: Partial<ShippingRate> = {}): ShippingRate => ({
@@ -324,5 +329,35 @@ describe('InPost point verdict', () => {
     expect(hasActiveParcelLockerRate([rate({ pickupPoint: 'inpost_locker', active: true })])).toBe(true);
     expect(hasActiveParcelLockerRate([rate({ pickupPoint: 'inpost_locker', active: false }), rate({ pickupPoint: 'none' })])).toBe(false);
     expect(hasActiveParcelLockerRate(null)).toBe(false);
+  });
+});
+
+describe('DPD options before the DPD writers', () => {
+  const locker = rate();
+  const dpdCourier: StoredShippingRate = { ...locker, id: 'dpd-courier', carrier: 'dpd', pickupPoint: 'none' };
+  const dpdPickup: StoredShippingRate = { ...dpdCourier, id: 'dpd-pickup', pickupPoint: 'dpd_pickup' };
+  const pickupWithOtherCarrier: StoredShippingRate = { ...dpdPickup, id: 'other-pickup', carrier: 'other' };
+  const products = [{ deliveryMethod: 'shipping' as const }];
+
+  it('refuses a DPD courier option at checkout and leaves it out of the public options', () => {
+    expect(publicShippingRates([locker, dpdCourier, dpdPickup, pickupWithOtherCarrier]).map((option) => option.id)).toEqual(['locker']);
+    for (const option of [dpdCourier, dpdPickup, pickupWithOtherCarrier]) {
+      expect(resolveCheckoutShipping(products, [option], { rateId: option.id, phone: '+44 7700 900000' }))
+        .toMatchObject({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
+    }
+    expect(resolveCheckoutShipping(products, [dpdPickup], { rateId: dpdPickup.id, pickupPoint: { provider: 'inpost', code: 'WAW01M' } }))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
+    expect(rateNeedsPolishMobile({ carrier: 'dpd' })).toBe(false);
+    expect(hasActiveParcelLockerRate([dpdPickup])).toBe(false);
+  });
+
+  it('keeps the write carrier type narrower than the stored carrier type', () => {
+    expectTypeOf<ShippingCarrier>().toEqualTypeOf<'inpost' | 'other'>();
+    expectTypeOf<StoredShippingCarrier>().toEqualTypeOf<ShippingCarrier | 'dpd'>();
+  });
+
+  it('never maps a DPD order to an InPost ShipX service', () => {
+    expect(shipxServiceFor({ carrier: 'dpd', pickupPoint: null })).toBeNull();
+    expect(shipxServiceFor({ carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL12345', name: null, address: null } })).toBeNull();
   });
 });

@@ -105,6 +105,7 @@ import type {
   DomainDnsRecord,
   TenantSecret,
   TenantSecretKey,
+  ShippingRate,
   TenantSettings,
   TermsConsent,
   AutomationIdempotencyKey,
@@ -2306,6 +2307,8 @@ export interface OnboardingStateRepository {
 /** @public */
 export type TenantLookup = { tenantId: string } | { tenantSlug: string };
 
+export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>> & { shippingRates?: ShippingRate[] };
+
 export interface TenantRepository {
   findById(tenantId: string): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
@@ -2314,7 +2317,7 @@ export interface TenantRepository {
   /** `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values. */
   changeSettings(
     tenantId: string,
-    change: (current: TenantSettings) => Promise<Result<Partial<TenantSettings>, AppError>>,
+    change: (current: TenantSettings) => Promise<Result<TenantSettingsPatch, AppError>>,
   ): Promise<Result<TenantSettings, AppError> | null>;
   createTenantWithOwnerGrant(
     input: {

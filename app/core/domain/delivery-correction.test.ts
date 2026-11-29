@@ -8,6 +8,7 @@ const shipping: OrderShipping = {
   pickupPoint: { provider: 'inpost', code: 'ABC01M', name: null, address: null },
   phone: null, address: { name: 'Example Buyer', line1: 'Example Street 1', line2: null, postalCode: '00-001', city: 'Example City', country: 'PL' },
 };
+const dpdShipping: OrderShipping = { ...shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL12345', name: 'DPD Pickup', address: 'Station Street 1' } };
 const correct = (input: Omit<DeliveryCorrectionInput, 'expected'> & { expected?: DeliveryCorrectionInput['expected'] }, current = shipping) => correctedOrderShipping(current, {
   input: deliveryCorrectionInputSchema.parse({ ...input, expected: input.expected ?? {
     ...(input.phone === undefined ? {} : { phone: current.phone }),
@@ -66,6 +67,37 @@ describe('delivery correction', () => {
     expect(correct({ orderId: 'order', address: { line1: 'Street 2', line2: null, postalCode: '12345', city: 'City' } })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'postal_code' } } });
     expect(correct({ orderId: 'order', phone: '500000000' }, { ...shipping, address: { ...shipping.address, country: 'GB' } })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'country' } } });
     expect(correct({ orderId: 'order', pickupPoint: { code: 'ABC02M' } }, { ...shipping, pickupPoint: null })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'locker_not_allowed' } } });
+  });
+  it('refuses to replace a DPD pickup point through the InPost locker correction', () => {
+    expect(correct({ orderId: 'order', pickupPoint: { code: 'ABC02M' } }, dpdShipping))
+      .toMatchObject({ ok: false, error: { code: 'validation', details: { deliveryCorrection: 'locker_not_allowed' } } });
+  });
+  it('keeps a stored DPD carrier and pickup point unchanged when only the phone or the recipient name is corrected', () => {
+    const phone = '+44 7700 900000';
+    const recipientName = 'Corrected Buyer';
+    const cases = [
+      { input: { phone }, entry: { field: 'phone', from: dpdShipping.phone, to: phone } },
+      { input: { recipientName }, entry: { field: 'recipient_name', from: dpdShipping.address.name, to: recipientName } },
+    ];
+    for (const { input, entry } of cases) {
+      const result = correct({ orderId: 'order', ...input }, dpdShipping);
+      if (!result.ok) throw new Error('Expected the DPD delivery correction to succeed');
+      expect(result.value.carrier).toBe('dpd');
+      expect(result.value.pickupPoint).toEqual(dpdShipping.pickupPoint);
+      expect(result.value.corrections).toEqual([{ ...entry, at: '2026-11-25T10:00:00.000Z', byUserId: 'staff', byEmail: 'staff@example.org' }]);
+    }
+  });
+  it('keeps the DPD carrier on a courier order when the postal address is corrected', () => {
+    const courier = { ...dpdShipping, pickupPoint: null };
+    const result = correct({ orderId: 'order', address: { line1: 'Example Street 2' } }, courier);
+    if (!result.ok) throw new Error('Expected the DPD address correction to succeed');
+    expect(result.value.carrier).toBe('dpd');
+    expect(result.value.pickupPoint).toEqual(courier.pickupPoint);
+    expect(result.value.address).toEqual({ ...courier.address, line1: 'Example Street 2' });
+    expect(result.value.corrections).toEqual([{
+      field: 'address', from: 'Example Street 1, 00-001 Example City', to: 'Example Street 2, 00-001 Example City',
+      at: '2026-11-25T10:00:00.000Z', byUserId: 'staff', byEmail: 'staff@example.org',
+    }]);
   });
   it('rejects no-op corrections and preserves the complete audit at its limit', () => {
     expect(correct({ orderId: 'order', recipientName: 'Example Buyer' })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'unchanged' } } });

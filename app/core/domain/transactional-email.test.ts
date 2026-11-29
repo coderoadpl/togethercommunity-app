@@ -715,6 +715,36 @@ describe('orderShipped', () => {
     expect(message.text).toContain('Order number: order-42\nTracking number: RR123456789PL');
   });
 
+  it('names DPD as the carrier and links its tracking page', () => {
+    const trackingUrl = 'https://tracktrace.dpd.com.pl/parcelDetails?p1=0000123456789U';
+    const input = { ...addressDelivery, shipment: { ...addressDelivery.shipment, carrier: 'dpd' as const, trackingNumber: '0000123456789U', trackingUrl } };
+    const english = orderShipped('en', input);
+    expect(english.html).toContain('Carrier: DPD');
+    expect(english.html).toContain(`href="${trackingUrl}"`);
+    expect(orderShipped('pl', input).text).toContain(`${transactionalEmailMessagesPl.orderShipped.carrier}: DPD`);
+  });
+
+  it.each([
+    ['en', transactionalEmailMessagesEn.purchase],
+    ['pl', transactionalEmailMessagesPl.purchase],
+  ] as const)('labels DPD and InPost pickup points in %s shipment emails', (language, labels) => {
+    const point = { code: 'PL12345', name: 'Station <North>', address: 'Main Street 1' };
+    const render = (pickupPoint: typeof point & { provider?: 'dpd' | 'inpost' }) => {
+      const rendered = renderEmailOutboxPayload({
+        ...addressDelivery, kind: 'order-shipped', language,
+        shipment: { ...addressDelivery.shipment, delivery: { method: 'Pickup', pickupPoint, address: null } },
+      });
+      if (!rendered.success) throw new Error('Expected a rendered shipment e-mail');
+      return rendered.data;
+    };
+    const dpd = render({ ...point, provider: 'dpd' });
+    expect(dpd.html).toContain(`${labels.dpdPickupPoint}: PL12345<br>Station &lt;North&gt;<br>Main Street 1`);
+    expect(dpd.text).toContain(`${labels.dpdPickupPoint}: PL12345\nStation <North>\nMain Street 1`);
+    expect(dpd.text).not.toContain(`${labels.pickupPoint}: PL12345`);
+    expect(render(point).text).toContain(`${labels.pickupPoint}: PL12345`);
+    expect(render({ ...point, provider: 'inpost' })).toEqual(render(point));
+  });
+
   it('adds the workspace branding and social links', () => {
     const message = orderShipped('en', {
       ...addressDelivery,

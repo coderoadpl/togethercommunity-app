@@ -101,6 +101,13 @@ describe('delivery correction UI', () => {
     await userEvent.click(screen.getByTestId('delivery-correction-save'));
     expect(h.onSave).toHaveBeenCalledExactlyOnceWith({ orderId: 'order', expected: { recipientName: 'Example Buyer', pickupPoint: 'ABC01M', address: { line1: 'Street 1' } }, recipientName: 'Corrected Buyer', pickupPoint: { code: 'ABC02M' }, address: { line1: 'Street 2' } });
   });
+  it('keeps a stored DPD pickup point out of the correction form and payload', async () => {
+    const h = dialog({ shipping: { ...shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL12345', name: null, address: null } } });
+    expect(screen.queryByLabelText('Parcel locker code')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Recipient name'), { target: { value: 'Corrected Buyer' } });
+    await userEvent.click(screen.getByTestId('delivery-correction-save'));
+    expect(h.onSave).toHaveBeenCalledExactlyOnceWith({ orderId: 'order', expected: { recipientName: 'Example Buyer' }, recipientName: 'Corrected Buyer' });
+  });
   it('validates Polish postal codes and allows a foreign courier phone', async () => {
     const h = dialog({ shipping: { ...shipping, carrier: 'other', pickupPoint: null } });
     expect(screen.queryByLabelText('Parcel locker code')).toBeNull();

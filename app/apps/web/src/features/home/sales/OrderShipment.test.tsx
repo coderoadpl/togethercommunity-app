@@ -81,6 +81,34 @@ describe('OrderShipment', () => {
     expect(screen.queryByRole('button', { name: 'Mark as shipped' })).toBeNull();
   });
 
+  it('shows a DPD shipment with its DPD tracking link', () => {
+    const shipped: OrderListItem = {
+      ...toPack,
+      fulfilmentStatus: 'shipped',
+      shipment: { carrier: 'dpd', trackingNumber: '0000123456789U', shippedAt: '2026-11-28T10:00:00.000Z', shippedBy: 'staff-1' },
+    };
+    renderWithProviders(<OrderShipment order={shipped} canShip pending={false} error={null} onShip={() => undefined} />);
+    expect(screen.getByText('DPD')).toBeVisible();
+    expect(screen.getByTestId('order-tracking-link')).toHaveAttribute('href', 'https://tracktrace.dpd.com.pl/parcelDetails?p1=0000123456789U');
+  });
+
+  it('presets Other carrier for a DPD delivery option and offers no DPD choice yet', async () => {
+    const onShip = vi.fn();
+    renderWithProviders(<OrderShipment order={{ ...toPack, shipping: { ...shipping, carrier: 'dpd', pickupPoint: null } }} canShip pending={false} error={null} onShip={onShip} />);
+    const carrier = screen.getByRole('combobox', { name: 'Carrier' });
+    expect(carrier).toHaveTextContent('Other carrier');
+    await userEvent.click(carrier);
+    const list = await screen.findByRole('listbox');
+    expect(within(list).getAllByRole('option')).toHaveLength(2);
+    expect(within(list).getByRole('option', { name: 'InPost' })).toBeVisible();
+    expect(within(list).getByRole('option', { name: 'Other carrier', selected: true })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await userEvent.type(screen.getByLabelText('Tracking number'), 'RR123456789PL');
+    await userEvent.click(screen.getByRole('button', { name: 'Mark as shipped' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Mark as shipped' }));
+    expect(onShip).toHaveBeenCalledExactlyOnceWith({ carrier: 'other', trackingNumber: 'RR123456789PL' });
+  });
+
   it('shows the tracking number without a link for other carriers and hides staff identifiers', () => {
     const shipped: OrderListItem = {
       ...toPack,

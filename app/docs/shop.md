@@ -32,8 +32,8 @@ one Checkout Session) and the InPost parcel locker map token.
 | `label` | 1–100 characters; shown to buyers, in Stripe Checkout, on the order and on the invoice |
 | `amountCents` | gross fee in the checkout currency, an integer of at least 0 |
 | `vatRatePercent` | 5, 8 or 23; defaults to 23 |
-| `carrier` | `inpost` or `other` |
-| `pickupPoint` | `none` (delivery to an address) or `inpost_locker` |
+| `carrier` | `inpost` or `other`; `dpd` is read but cannot be saved yet (see [DPD rollout](#dpd-rollout)) |
+| `pickupPoint` | `none` (delivery to an address) or `inpost_locker`; `dpd_pickup` is read but cannot be saved yet |
 | `active` | inactive options stay configured but are not offered |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
 
@@ -41,11 +41,34 @@ Options carry no currency: the fee is charged in the checkout currency. The
 allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
 (`['PL']`) in `core/domain/shipping.ts`; they are not configurable yet.
 
+### DPD rollout
+
+DPD arrives in two releases so that production can always roll back one
+release. This release reads the carrier `dpd`, the pickup point kind
+`dpd_pickup` and a stored pickup point with `provider: 'dpd'` wherever it parses
+workspace settings, checkout snapshots, orders, shipments, e-mail payloads and
+API responses, and Studio, My products and the shipment e-mail name the carrier
+**DPD**. This release writes no new DPD value from any input or from checkout.
+Workspace settings (Studio, the CLI, shop management keys and the shop
+manifest) and **Mark as shipped** (`POST /api/orders/<orderId>/ship`) still
+reject DPD input with the same validation errors as before. Checkout neither
+offers nor accepts a stored rate with carrier `dpd` or pickup point kind
+`dpd_pickup`.
+
+This release encounters stored DPD data only after a rollback from the next
+release. Studio shows stored DPD rates but will not save the list until each
+rate's carrier and pickup point kind are supported for writes, or the rate is
+removed. For a DPD courier rate with pickup point kind `none`, only the carrier
+needs to change. Studio, purchase e-mails and shipment e-mails label a stored
+DPD point **DPD Pickup point**. The delivery correction can update other
+fields without changing the point, but only InPost lockers can be replaced.
+
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
 public offer and payment configuration responses together with the active
-options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`,
-`deliveryEstimateDays`). The VAT rate and inactive options are not public.
+non-DPD options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`,
+`deliveryEstimateDays`). The VAT rate, inactive options and DPD options are
+not public.
 
 ## Checkout
 
@@ -56,10 +79,10 @@ products with purchase consent checkboxes: it keeps the Together page at
 `?checkout=together`, and `POST /api/public/sales-links/<slug>/checkout` refuses
 the link.
 
-The checkout page renders a **Delivery** section with the active options and
-their prices directly under the order summary, the variant chips and the price
-choice, before the personalisation, the invoice and discount code rows and the
-pay button. For a parcel locker option it shows, under the chosen option, a filled
+The checkout page renders a **Delivery** section with the active non-DPD
+options and their prices directly under the order summary, the variant chips
+and the price choice, before the personalisation, the invoice and discount code
+rows and the pay button. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
 [parcel locker picker](#parcel-locker-picker) with the InPost map (under the
 rule in
@@ -267,7 +290,7 @@ The server validates it again:
 |---|---|
 | a selected product ships and `shipping` is missing | `shipping_required` (HTTP 400, CLI exit 25) |
 | no selected product ships and `shipping` is present | `validation` |
-| unknown or inactive option | `validation` |
+| unknown, inactive or stored DPD option | `validation` with the message `The selected delivery option is not available` |
 | locker option without a locker, or address option with one | `validation` |
 | missing or invalid Polish mobile number for an InPost rate after schema validation | `locker_phone_invalid` (HTTP 400, CLI exit 33) |
 | locker code not matching `^[A-Z0-9]{4,12}$` after trimming and upper-casing | `validation` |
@@ -425,6 +448,19 @@ verification mark nor the correction history.
 `core/domain/shipping-rollback.test.ts` holds a literal copy of the previous
 release's shipping schemas and proves they parse what this release writes.
 
+Rollback of the DPD readers: this release writes no new DPD value from any
+input or from checkout. Existing DPD values from the next release can carry
+forward unchanged, for example when a checkout started in that release
+completes. The DPD suite in `core/domain/shipping-rollback.test.ts` checks writes
+against a literal copy of the current base release's schemas, separate from the
+copy for the earlier phone and verification rollout. It checks that the base
+preserves the checkout phone, pickup point verification mark and correction
+history, and that this release reads the DPD settings, snapshots, orders,
+shipments and e-mail payloads the next release will write. The base e-mail
+schema accepts payloads with a DPD pickup point provider and ignores the key.
+Promote the release that enables DPD writes only after this one is in
+production.
+
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
 lines only, as in Stripe, so the paid total minus the shipping fee is spread
@@ -452,17 +488,18 @@ the option, amounts, locker, postal code, city and country stay with the order.
 The delivery address in queued and sent purchase confirmation e-mails is
 pseudonymised the same way. See [Member erasure](member-erasure.md).
 
-My products shows a shipped physical purchase as "Will be shipped to" the
-locker code or, for address delivery, the city, until the order is shipped;
+My products shows "Will be shipped to" with the pickup point code or, for
+address delivery, the city, until the order is shipped;
 purchases collected in person keep "Collected in person". The fulfilment state
 is shown below that line, see [Fulfilment](#fulfilment).
 
 ## Studio
 
-The order detail page shows a **Delivery** card (option, price, locker,
-address, phone, and a **Locker not verified** warning for a pickup point stored
-with `verified: false`) and a fulfilment chip (**To pack**, **Label ready** or **Shipped**). The orders
-list has a **Fulfilment** filter under **Add filter** (all orders, `to_pack` or
+The order detail page shows a **Delivery** card (option, price, InPost locker
+or DPD Pickup point, address and phone) and a fulfilment chip (**To pack**,
+**Label ready** or **Shipped**). It shows **Locker not verified** only for an
+InPost locker stored with `verified: false`. The orders list has a **Fulfilment**
+filter under **Add filter** (all orders, `to_pack` or
 `shipped`, sent as `fulfilmentStatus`), also offered in the **Fulfilment**
 column's menu while that grid column is visible, and shows the same chips in
 that column and on the phone order cards. CSV and
@@ -517,7 +554,7 @@ correction; saving does not replace it.
 | Non-canceled shipment exists or creation is active or unresolved | `delivery_correction_shipment_exists` | 409 | 36 |
 | Member erased | `delivery_correction_member_erased` | 409 | 37 |
 | Stored details differ from `expected`; reload the order before retrying | `delivery_correction_conflict` | 409 | 38 |
-| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), the address country is outside the allowed delivery countries (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
+| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), the address country is outside the allowed delivery countries (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order or an order with a DPD pickup point (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
 
 An order that is not paid, has nothing to pack or has no delivery details is a
 `validation` error (400, exit 2).
@@ -554,8 +591,10 @@ with the label's stored tracking number when the parcel is dispatched.
 
 The tracking link is derived from the carrier and the number by
 `shipmentTrackingUrl` in `core/domain/fulfilment.ts`: InPost parcels link to
-`https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>`; `other` shows
-the number without a link. A new carrier is one entry in that map.
+`https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>` and DPD parcels
+to `https://tracktrace.dpd.com.pl/parcelDetails?p1=<trackingNumber>`, with the
+number URL-encoded in both; `other` shows the number without a link. A new
+carrier is one entry in that map.
 
 ### Shipment e-mail
 
@@ -566,7 +605,7 @@ opt-in during label creation.
 The buyer receives the `order-shipped` e-mail at the member e-mail address:
 "Order shipped — <workspace> (#<reference>)", where the reference is the first
 eight characters of the order id, upper-cased. Directly under the first sentence
-comes the tracking link (InPost), then the shipped items (product lines, not the
+comes the tracking link (InPost and DPD), then the shipped items (product lines, not the
 delivery line; a line above one unit is named "<units> × <name>"), the delivery
 option with the locker code and details or the postal address (a locker name
 that repeats its code is printed once, the country by name), and one block with
@@ -603,12 +642,13 @@ formulas; a phone number such as `+48…` therefore appears as `'+48…`.
 ### Studio and My products
 
 The order detail **Delivery** card offers **Mark as shipped** for orders to
-pack when the staff role has `order:write`: a carrier select (preset to the
-delivery option's carrier), the tracking number and a confirmation that names
-the buyer e-mail; for a test-mode order it says instead that no e-mail is sent.
-A shipped order shows the shipment date and time
+pack when the staff role has `order:write`: a carrier select, the tracking
+number and a confirmation that names the buyer e-mail; for a test-mode order
+it says instead that no e-mail is sent. The carrier select presets **Other
+carrier** for a stored DPD delivery option or label; otherwise it uses the
+recorded carrier. A shipped order shows the shipment date and time
 (Europe/Warsaw), the staff member who shipped it, the carrier and the tracking
-number with its link.
+number. **Other carrier** has no tracking link.
 
 My products shows "Being prepared for shipping" for a physical line of an order
 to pack and "Shipped on <date> · <carrier> <tracking number>" with the tracking

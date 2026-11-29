@@ -83,7 +83,7 @@ export const correctedOrderShipping = (shipping: OrderShipping, command: Deliver
     return err(appError('delivery_correction_conflict', 'Delivery details changed since they were opened'));
   }
   if (!SHIPPING_ALLOWED_COUNTRIES.some((country) => country === shipping.address.country)) return err(deliveryCorrectionRefused('country'));
-  if (input.pickupPoint !== undefined && shipping.pickupPoint === null) return err(deliveryCorrectionRefused('locker_not_allowed'));
+  if (input.pickupPoint !== undefined && shipping.pickupPoint?.provider !== 'inpost') return err(deliveryCorrectionRefused('locker_not_allowed'));
   if (input.pickupPoint !== undefined && (command.pickupPoint === null || command.pickupPoint.verified === false || command.pickupPoint.code !== input.pickupPoint.code)) return err(deliveryCorrectionRefused('locker_invalid'));
   const phone = input.phone === undefined ? shipping.phone : rateNeedsPolishMobile(shipping) ? normalizeLockerPhone(input.phone) : input.phone;
   if (input.phone !== undefined && phone === null) return err(appError('locker_phone_invalid', 'InPost deliveries need a Polish mobile number'));

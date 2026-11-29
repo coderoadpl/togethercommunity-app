@@ -20,6 +20,13 @@ describe('shipment tracking URL', () => {
       .toBe('https://inpost.pl/sledzenie-przesylek?number=AB%2012%26x');
   });
 
+  it('links DPD parcels to the DPD tracking page', () => {
+    expect(shipmentTrackingUrl({ carrier: 'dpd', trackingNumber: '0000123456789U' }))
+      .toBe('https://tracktrace.dpd.com.pl/parcelDetails?p1=0000123456789U');
+    expect(shipmentTrackingUrl({ carrier: 'dpd', trackingNumber: 'AB 12&x' }))
+      .toBe('https://tracktrace.dpd.com.pl/parcelDetails?p1=AB%2012%26x');
+  });
+
   it('returns no link for other carriers', () => {
     expect(shipmentTrackingUrl({ carrier: 'other', trackingNumber: 'RR123456789PL' })).toBeNull();
   });
@@ -36,6 +43,7 @@ describe('ship order input', () => {
   it('holds a stored shipment to the same 4 to 64 character tracking number', () => {
     const stored = { carrier: 'inpost', shippedAt: '2026-11-05T10:00:00.000Z', shippedBy: 'staff' };
     expect(orderShipmentSchema.safeParse({ ...stored, trackingNumber: 'ABCD' }).success).toBe(true);
+    expect(orderShipmentSchema.safeParse({ ...stored, carrier: 'dpd', trackingNumber: 'ABCD' }).success).toBe(true);
     expect(orderShipmentSchema.safeParse({ ...stored, trackingNumber: 'x'.repeat(64) }).success).toBe(true);
     expect(orderShipmentSchema.safeParse({ ...stored, trackingNumber: 'ABC' }).success).toBe(false);
     expect(orderShipmentSchema.safeParse({ ...stored, trackingNumber: 'x'.repeat(65) }).success).toBe(false);
@@ -43,6 +51,7 @@ describe('ship order input', () => {
 
   it('rejects unknown carriers and extra fields', () => {
     expect(shipOrderInputSchema.safeParse({ orderId: 'order', carrier: 'dhl', trackingNumber: 'ABCD' }).success).toBe(false);
+    expect(shipOrderInputSchema.safeParse({ orderId: 'order', carrier: 'dpd', trackingNumber: 'ABCD' }).success).toBe(false);
     expect(shipOrderInputSchema.safeParse({ orderId: 'order', carrier: 'inpost', trackingNumber: 'ABCD', note: 'x' }).success).toBe(false);
   });
 });
@@ -90,6 +99,12 @@ describe('member fulfilment view', () => {
       carrier: 'inpost',
       trackingNumber: 'ABCD1234',
       trackingUrl: 'https://inpost.pl/sledzenie-przesylek?number=ABCD1234',
+    });
+  });
+
+  it('encodes a DPD tracking number in the member link', () => {
+    expect(memberFulfilmentView({ fulfilmentStatus: 'shipped', shipment: { ...shipment, carrier: 'dpd', trackingNumber: 'AB 12&x' } })).toMatchObject({
+      carrier: 'dpd', trackingNumber: 'AB 12&x', trackingUrl: 'https://tracktrace.dpd.com.pl/parcelDetails?p1=AB%2012%26x',
     });
   });
 });

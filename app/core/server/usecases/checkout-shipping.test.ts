@@ -154,6 +154,21 @@ describe('checkout delivery selection', () => {
     expect(result).toMatchObject({ ok: false, error: { code } });
   });
 
+  it.each(['none', 'dpd_pickup'] as const)('refuses a stored DPD rate with pickup kind %s without starting checkout', async (pickupPoint) => {
+    const h = harness();
+    if (h.deps.tenants === undefined) throw new Error('Expected a tenant repository');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: [
+      { id: 'dpd', label: 'DPD', amountCents: 1499, vatRatePercent: 23, carrier: 'dpd', pickupPoint, active: true },
+    ] });
+    const input = { productId: accessory.id, email: 'buyer@example.org', shipping: { rateId: 'dpd', phone: '+44 7700 900000' } };
+    const refusal = { ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } };
+    expect(await validateCheckoutSelection(tenant.id, input, h.deps)).toMatchObject(refusal);
+    expect(await createCheckoutSession(tenant, 'https://alpha.example.com', input, h.deps)).toMatchObject(refusal);
+    expect(h.pickupPoints.lookups).toEqual([]);
+    expect(h.snapshots).toEqual([]);
+    expect(h.calls).toEqual([]);
+  });
+
   it('reports a sold-out shipped product as sold out before validating the delivery, and writes nothing', async () => {
     const h = harness();
     const stock = createStockRepositoryFake();

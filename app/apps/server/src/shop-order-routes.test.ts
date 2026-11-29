@@ -280,6 +280,17 @@ describe('shop order routes with a shop management key', () => {
     }
   });
 
+  it('refuses DPD as a manual carrier and leaves the order to pack', async () => {
+    const secret = await createShopKey([READ, FULFIL]);
+    const orderId = 'acme-live-courier';
+    const response = await keyed(secret, 'POST', orderPath(SHOP_ORDER_ROUTES.shipOrder.path, orderId), { carrier: 'dpd', trackingNumber: 'ABCD' });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toEqual({ code: 'validation', message: 'Invalid shipment payload' });
+    const detail = await keyed(secret, 'GET', orderPath(SHOP_ORDER_ROUTES.getOrder.path, orderId));
+    expect(envelope(shopOrderContracts.getOrder.output).parse(await detail.json()).data.order).toMatchObject({ fulfilmentStatus: 'to_pack', shipment: null });
+    expect((await database.db.select().from(orderFulfilmentEvents)).filter((event) => event.orderId === orderId)).toEqual([]);
+  });
+
   it('ships an eligible order once with a manual carrier and no ShipX configuration, as the issuing owner', async () => {
     expect((await database.db.select().from(tenantSecrets)).filter((row) => row.tenantId === 'acme')).toEqual([]);
     const secret = await createShopKey([READ, FULFIL]);

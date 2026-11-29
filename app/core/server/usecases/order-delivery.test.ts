@@ -75,6 +75,14 @@ describe('correct order delivery', () => {
     expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { pickupPoint: 'ABC01M' }, pickupPoint: { code: 'ABC02M' } }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(h.correctDelivery).not.toHaveBeenCalled();
   });
+  it('does not ask the InPost directory about a DPD pickup point', async () => {
+    if (baseOrder.shipping == null) throw new Error('Missing fixture shipping');
+    const h = harness({ shipping: { ...baseOrder.shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL12345', name: null, address: null } } });
+    expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { pickupPoint: 'PL12345' }, pickupPoint: { code: 'ABC02M' } }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'validation', details: { deliveryCorrection: 'locker_not_allowed' } } });
+    expect(h.lookup).not.toHaveBeenCalled();
+    expect(h.correctDelivery).not.toHaveBeenCalled();
+  });
   it('refuses a correction once a shipment exists', async () => {
     const h = harness();
     h.shipments.push({ status: 'offers_prepared', trackingNumber: null, boughtAt: null, operationToken: null, providerShipmentId: 'draft', createAttemptedAt: null });

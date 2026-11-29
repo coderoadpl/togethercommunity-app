@@ -45,6 +45,20 @@ const renderMyProducts = async (path = '/my/products') => {
 };
 
 describe('my products cards', () => {
+  it('names DPD for a shipped DPD parcel', async () => {
+    mockPublicOffer([]);
+    const trackingNumber = '0000123456789U';
+    const trackingUrl = `https://tracktrace.dpd.com.pl/parcelDetails?p1=${trackingNumber}`;
+    mockProducts([{
+      ...product, id: 'product-book', type: 'physical', title: 'Printed book', accessItems: [],
+      fulfilment: { status: 'shipped', shippedAt: '2026-11-28T10:00:00.000Z', carrier: 'dpd', trackingNumber, trackingUrl },
+    }]);
+    await renderMyProducts();
+    const card = within(await screen.findByTestId('my-product-product-book'));
+    expect(card.getByText(/· DPD/)).toBeVisible();
+    expect(card.getByRole('link', { name: trackingNumber })).toHaveAttribute('href', trackingUrl);
+  });
+
   it('opens the course directly when the product grants one accessible course', async () => {
     mockProducts([product]);
 

@@ -181,6 +181,18 @@ describe('shop settings routes with a shop management key', () => {
     expect(await sessionSettings()).toMatchObject(patch);
   });
 
+  it.each([
+    { carrier: 'dpd', pickupPoint: 'none' },
+    { carrier: 'other', pickupPoint: 'dpd_pickup' },
+  ])('refuses a shipping rate with carrier $carrier and pickup kind $pickupPoint without changing settings', async (fields) => {
+    const secret = await createShopKey([READ, WRITE]);
+    const before = await readSettings(secret);
+    const response = await keyed(secret, 'POST', SHOP_SETTINGS_ROUTES.updateSettings.path, { shippingRates: [{ ...courier, ...fields }] });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toEqual({ code: 'validation', message: 'Invalid shop settings payload' });
+    expect(await readSettings(secret)).toEqual(before);
+  });
+
   it('keeps omitted fields, clears a field with null and changes nothing for an empty body', async () => {
     const secret = await createShopKey([READ, WRITE]);
     const before = await readSettings(secret);

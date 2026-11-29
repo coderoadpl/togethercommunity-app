@@ -1602,11 +1602,11 @@ window.location.assign(payload.data.url);
   answers a weak `ETag`; send it back in `If-None-Match` to receive `304` with
   no body when nothing changed.
 - `POST /api/public/checkout/session` validates the product, price, delivery
-  option (`shipping.rateId` must name an active rate; physical products need
-  one) and terms acceptance, reserves one piece of tracked stock and answers
-  `{ "url": "<hosted-checkout-url>" }`. For every InPost rate, collect and send
-  the buyer's Polish mobile number as `shipping.phone`; a locker rate also
-  needs `shipping.pickupPoint`. See the [checkout contract](shop.md#checkout).
+  option (`shipping.rateId` must name an active non-DPD rate; shipped physical
+  products need one) and terms acceptance, reserves one piece of tracked stock
+  and answers `{ "url": "<hosted-checkout-url>" }`. For every InPost rate, collect
+  and send the buyer's Polish mobile number as `shipping.phone`; a locker rate
+  also needs `shipping.pickupPoint`. See the [checkout contract](shop.md#checkout).
   Send the buyer to the returned URL. A sold-out product answers
   `409 sold_out`; too many attempts answer `429` with
   `Retry-After`.

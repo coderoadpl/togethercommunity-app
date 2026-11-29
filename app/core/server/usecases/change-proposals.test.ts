@@ -396,6 +396,24 @@ describe('submitChangeProposal dry run', () => {
     expect(h.state.settings[0]?.settings).toEqual(shopSettings());
   });
 
+  it('records stored DPD rates only in the before value of a settings proposal', async () => {
+    const dpdRate = { id: 'dpd-pickup', label: 'DPD Pickup', amountCents: 1499, vatRatePercent: 23, carrier: 'dpd', pickupPoint: 'dpd_pickup', active: true } as const;
+    const settings = shopSettings({ shippingRates: [dpdRate] });
+    h.state.settings[0] = { tenantId: TENANT, settings };
+    const propose = (shippingRates: unknown[]) => submitChangeProposal(keyCtx(FULL_PROPOSER), {
+      operation: 'settings.update', input: { shippingRates },
+    }, h.submitDeps);
+    expect(await propose([dpdRate])).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid shop settings' } });
+    expect(h.store.proposals).toHaveLength(0);
+
+    const next = { id: 'courier', label: ' Courier ', amountCents: 1999, carrier: 'other', pickupPoint: 'none', active: true };
+    expect(await propose([next])).toMatchObject({ ok: true });
+    expect(h.store.proposals[0]?.effect.shippingRates).toEqual({
+      before: [dpdRate], after: [{ ...next, label: 'Courier', vatRatePercent: 23 }],
+    });
+    expect(h.state.settings[0]?.settings).toEqual(settings);
+  });
+
   it('returns the live domain error unchanged and stores nothing', async () => {
     const direct = harness();
     const asOwner: Ctx = { identity: identity() };

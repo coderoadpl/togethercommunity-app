@@ -66,7 +66,7 @@ interface StoredSettings {
   videoAutoplayDefault?: boolean;
   memberVideoAutoplayOverride?: boolean;
   defaultLanguage?: 'pl' | 'en';
-  shippingRates?: Array<{ id: string; label: string; amountCents: number; vatRatePercent: 5 | 8 | 23; carrier: 'inpost' | 'other'; pickupPoint: 'none' | 'inpost_locker'; active: boolean; deliveryEstimateDays?: { min: number; max: number } }>;
+  shippingRates?: Array<{ id: string; label: string; amountCents: number; vatRatePercent: 5 | 8 | 23; carrier: 'inpost' | 'dpd' | 'other'; pickupPoint: 'none' | 'inpost_locker' | 'dpd_pickup'; active: boolean; deliveryEstimateDays?: { min: number; max: number } }>;
   inpostGeowidgetToken?: string | null;
   checkoutReturnOrigins?: string[];
 }
@@ -1863,5 +1863,54 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(card.getByRole('button', { name: en.shipx.save }));
     expect(await card.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
     expect(configured).toEqual([]);
+  });
+});
+
+describe('SettingsPanel shipping with a stored DPD option', () => {
+  it('shows a stored DPD pickup option and saves only after its carrier and pickup point change', async () => {
+    const dpdRate = { id: 'dpd-pickup', label: 'DPD Pickup', amountCents: 1499, vatRatePercent: 23, carrier: 'dpd', pickupPoint: 'dpd_pickup', active: true } as const;
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [dpdRate] });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const section = within(await screen.findByTestId('shipping-settings'));
+    const carrier = await section.findByRole('combobox', { name: `${en.shipping.rateCarrier} 1` });
+    const pickup = section.getByRole('combobox', { name: `${en.shipping.ratePickupPoint} 1` });
+    expect(carrier).toHaveTextContent(en.shipping.carriers.dpd);
+    expect(pickup).toHaveTextContent(en.shipping.pickupPoints.dpd_pickup);
+    const save = section.getByRole('button', { name: en.common.save });
+    await userEvent.click(save);
+    expect(await section.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
+    expect(updates).toEqual([]);
+
+    await userEvent.click(carrier);
+    await userEvent.click(await screen.findByRole('option', { name: en.shipping.carriers.inpost }));
+    await userEvent.click(save);
+    expect(await section.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
+    expect(updates).toEqual([]);
+    await userEvent.click(pickup);
+    await userEvent.click(await screen.findByRole('option', { name: en.shipping.pickupPoints.inpost_locker }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates).toContainEqual({
+      shippingRates: [{ ...dpdRate, carrier: 'inpost', pickupPoint: 'inpost_locker' }], inpostGeowidgetToken: null,
+    }));
+  });
+
+  it('saves a stored DPD courier option only after its carrier changes', async () => {
+    const rate = { id: 'dpd-courier', label: 'DPD Courier', amountCents: 1499, vatRatePercent: 23, carrier: 'dpd', pickupPoint: 'none', active: true } as const;
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [rate] });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const section = within(await screen.findByTestId('shipping-settings'));
+    const carrier = await section.findByRole('combobox', { name: `${en.shipping.rateCarrier} 1` });
+    expect(carrier).toHaveTextContent(en.shipping.carriers.dpd);
+    const save = section.getByRole('button', { name: en.common.save });
+    await userEvent.click(save);
+    expect(await section.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
+    expect(updates).toEqual([]);
+
+    await userEvent.click(carrier);
+    await userEvent.click(await screen.findByRole('option', { name: en.shipping.carriers.other }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates).toContainEqual({
+      shippingRates: [{ ...rate, carrier: 'other' }], inpostGeowidgetToken: null,
+    }));
   });
 });

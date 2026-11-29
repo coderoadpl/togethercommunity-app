@@ -16,7 +16,7 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
-import type { ProductRepository, SpaceRepository, TenantRepository } from '../ports.js';
+import type { ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 
 export interface TenantSettingsProjection {
   settings: TenantSettings;
@@ -109,7 +109,7 @@ export const updateTenantSettings = async (
         return err(validation('The tenant home space must be an active publicly readable space'));
       }
     }
-    const patch: Partial<TenantSettings> = {};
+    const patch: TenantSettingsPatch = {};
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
@@ -117,7 +117,7 @@ export const updateTenantSettings = async (
     if (merged.invoiceVatMode === null) {
       return err(validation('Select a supported VAT treatment before updating settings'));
     }
-    const cleared: Partial<TenantSettings> = merged.invoiceVatMode === 'exempt'
+    const cleared: TenantSettingsPatch = merged.invoiceVatMode === 'exempt'
       ? (merged.invoiceVatRatePercent === null ? {} : { invoiceVatRatePercent: null })
       : {
           ...(merged.invoiceExemptionBasisKind === null ? {} : { invoiceExemptionBasisKind: null }),

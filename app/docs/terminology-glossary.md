@@ -38,7 +38,7 @@ add it here before using it in either dictionary.
 | Paid shipped order awaiting packing | do spakowania | to pack | Fulfilment status set when a shipped order is paid. |
 | Order handed to the carrier | wysłane | shipped | Fulfilment status after Oznacz jako wysłane / Mark as shipped; the buyer receives the tracking number. |
 | CSV of orders to pack | lista do spakowania | packing list | One row per order with the delivery details and items. |
-| Carrier parcel reference | numer przesyłki | tracking number | 4–64 characters; InPost numbers link to the InPost tracking page. |
+| Carrier parcel reference | numer przesyłki | tracking number | 4–64 characters; InPost and DPD numbers link to their carrier's tracking page. |
 | EU product safety information | bezpieczeństwo produktu (GPSR) | product safety (GPSR) | Manufacturer, model and safety warnings shown on the offer of physical products. |
 | Product offered in several colours or materials | wariant | variant | Each variant is its own product; variants share a variant group. |
 | Physical collection status | wydano | issued | Counts physical items handed to the buyer. |

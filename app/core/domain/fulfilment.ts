@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { appError, validation, type AppError } from './errors.js';
 import { stripeModeSchema } from './integration.js';
 import { err, ok, type Result } from './result.js';
-import { fulfilmentStatusSchema, shippingCarrierSchema, type FulfilmentStatus, type OrderShipping, type ShippingCarrier } from './shipping.js';
+import { fulfilmentStatusSchema, shippingCarrierSchema, storedShippingCarrierSchema, type FulfilmentStatus, type OrderShipping, type StoredShippingCarrier } from './shipping.js';
 
 const TRACKING_NUMBER_MIN_LENGTH = 4;
 const TRACKING_NUMBER_MAX_LENGTH = 64;
@@ -15,7 +15,7 @@ export const trackingNumberSchema = z
   .max(TRACKING_NUMBER_MAX_LENGTH, `Tracking number must be at most ${TRACKING_NUMBER_MAX_LENGTH} characters`);
 
 export const orderShipmentSchema = z.object({
-  carrier: shippingCarrierSchema,
+  carrier: storedShippingCarrierSchema,
   trackingNumber: z.string().min(TRACKING_NUMBER_MIN_LENGTH).max(TRACKING_NUMBER_MAX_LENGTH),
   shippedAt: z.string().datetime(),
   shippedBy: z.string().min(1),
@@ -29,8 +29,11 @@ export const shipOrderInputSchema = z.object({
   trackingNumber: trackingNumberSchema,
 }).strict();
 
-const TRACKING_URL_BY_CARRIER: Record<ShippingCarrier, ((trackingNumber: string) => string) | null> = {
+export type ShipOrderInput = z.input<typeof shipOrderInputSchema>;
+
+const TRACKING_URL_BY_CARRIER: Record<StoredShippingCarrier, ((trackingNumber: string) => string) | null> = {
   inpost: (trackingNumber) => `https://inpost.pl/sledzenie-przesylek?number=${encodeURIComponent(trackingNumber)}`,
+  dpd: (trackingNumber) => `https://tracktrace.dpd.com.pl/parcelDetails?p1=${encodeURIComponent(trackingNumber)}`,
   other: null,
 };
 
@@ -52,6 +55,7 @@ export const orderShipmentAllowed = (order: {
 export const orderDeliveryDetails = (shipping: OrderShipping) => ({
   method: shipping.label,
   pickupPoint: shipping.pickupPoint === null ? null : {
+    ...(shipping.pickupPoint.provider === 'dpd' ? { provider: shipping.pickupPoint.provider } : {}),
     code: shipping.pickupPoint.code,
     name: shipping.pickupPoint.name,
     address: shipping.pickupPoint.address,
@@ -62,7 +66,7 @@ export const orderDeliveryDetails = (shipping: OrderShipping) => ({
 export const memberFulfilmentSchema = z.object({
   status: fulfilmentStatusSchema,
   shippedAt: z.string().datetime().nullable(),
-  carrier: shippingCarrierSchema.nullable(),
+  carrier: storedShippingCarrierSchema.nullable(),
   trackingNumber: z.string().nullable(),
   trackingUrl: z.string().url().nullable(),
 });

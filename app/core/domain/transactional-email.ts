@@ -10,6 +10,7 @@ import type { OrderRefundAlert } from './order-refund-job.js';
 import { currencyFractionDigits, type StaffRefundReason } from './order-staff-refund.js';
 import { currencySchema, productTypeSchema } from './product.js';
 import { productVatRateSchema } from './product-vat.js';
+import { storedPickupPointProviderSchema, storedShippingCarrierSchema } from './shipping.js';
 import { absoluteBrandingAssetUrl, resolveTenantLogo } from './tenant.js';
 import { transactionalEmailMessagesEn } from './transactional-email.en.js';
 import type { NotificationFooterKind, TransactionalEmailMessages, WelcomeSignInProductType } from './transactional-email-messages.js';
@@ -36,7 +37,12 @@ const purchaseLineSchema = z.object({
 
 const purchaseDeliverySchema = z.object({
   method: z.string().min(1),
-  pickupPoint: z.object({ code: z.string().min(1), name: z.string().nullable(), address: z.string().nullable() }).nullable(),
+  pickupPoint: z.object({
+    provider: storedPickupPointProviderSchema.optional(),
+    code: z.string().min(1),
+    name: z.string().nullable(),
+    address: z.string().nullable(),
+  }).nullable(),
   address: z.object({
     name: z.string(),
     line1: z.string(),
@@ -75,7 +81,7 @@ export const orderShippedEmailDetailsSchema = z.object({
   orderNumber: z.string().min(1),
   items: z.array(z.string().min(1)).min(1),
   delivery: purchaseDeliverySchema,
-  carrier: z.enum(['inpost', 'other']),
+  carrier: storedShippingCarrierSchema,
   trackingNumber: z.string().min(1),
   trackingUrl: z.string().url().nullable(),
 });
@@ -234,7 +240,7 @@ const purchaseDelivery = (
   const repeatsCode = (name: string | null, code: string) =>
     name !== null && name.toUpperCase().includes(code.toUpperCase());
   const destination = point !== null
-    ? [`${labels.pickupPoint}: ${point.code}`, ...[repeatsCode(point.name, point.code) ? null : point.name, point.address].filter(present)]
+    ? [`${point.provider === 'dpd' ? labels.dpdPickupPoint : labels.pickupPoint}: ${point.code}`, ...[repeatsCode(point.name, point.code) ? null : point.name, point.address].filter(present)]
     : address === null
       ? []
       : [address.name, address.line1, address.line2, `${address.postalCode} ${address.city}`.trim(), countryName(languageOrDefault(language), address.country)].filter(present);

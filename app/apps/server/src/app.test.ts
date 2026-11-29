@@ -7382,13 +7382,15 @@ describe('public payment-config route', () => {
     } });
   });
 
-  it('exposes only active shipping rates with public fields and the parcel locker map token', async () => {
+  it('exposes active non-DPD shipping rates with public fields and the parcel locker map token', async () => {
     const base = deps();
     const app = buildApp({ ...base, tenants: { ...base.tenants, findSettings: async (tenantId) => {
       const settings = await base.tenants.findSettings(tenantId);
       return settings === null ? null : { ...settings, inpostGeowidgetToken: 'public-map-token', shippingRates: [
         { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 2 } },
         { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: false },
+        { id: 'dpd-courier', label: 'DPD Courier', amountCents: 1499, vatRatePercent: 23, carrier: 'dpd', pickupPoint: 'none', active: true },
+        { id: 'dpd-pickup', label: 'DPD Pickup', amountCents: 1499, vatRatePercent: 23, carrier: 'dpd', pickupPoint: 'dpd_pickup', active: true },
       ] };
     } } });
     const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });

@@ -1,5 +1,6 @@
 import type { OrderRefundAlert } from './order-refund-job.js';
 import type { StaffRefundReason } from './order-staff-refund.js';
+import type { StoredShippingCarrier } from './shipping.js';
 
 interface TransactionalEmailMessageContent {
   subject: string;
@@ -51,6 +52,7 @@ export interface TransactionalEmailMessages {
     qrAlt: string;
     delivery: string;
     pickupPoint: string;
+    dpdPickupPoint: string;
     personalization: string;
     personalizationCondition: string;
   };
@@ -59,7 +61,7 @@ export interface TransactionalEmailMessages {
     carrier: string;
     trackingNumber: string;
     trackLabel: string;
-    carriers: Record<'inpost', string>;
+    carriers: Record<Exclude<StoredShippingCarrier, 'other'>, string>;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;

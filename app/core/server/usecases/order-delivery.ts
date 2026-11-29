@@ -21,7 +21,7 @@ export const correctOrderDelivery = async (
   if (order.shipping == null) return err(validation('Order has no delivery details'));
   let pickupPoint: OrderShipping['pickupPoint'] = null;
   if (parsed.data.pickupPoint !== undefined) {
-    if (order.shipping.pickupPoint === null) return err(deliveryCorrectionRefused('locker_not_allowed'));
+    if (order.shipping.pickupPoint?.provider !== 'inpost') return err(deliveryCorrectionRefused('locker_not_allowed'));
     const lookup = await deps.pickupPoints?.lookup(parsed.data.pickupPoint.code);
     if (lookup === undefined || lookup.kind === 'unavailable') return err(deliveryCorrectionRefused('locker_unavailable'));
     if (lookup.kind !== 'found' || inpostPointRejection(lookup.point) !== null) return err(deliveryCorrectionRefused('locker_invalid'));

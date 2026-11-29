@@ -1,12 +1,12 @@
 # Purchase end-to-end on deployed hosts (2026-11-25)
 
-**Status: Proposed, awaiting the owner's confirmation.** Nothing in this record
-is in force until the owner confirms it; until then the pull requests that rely
-on it stay drafts.
+**Status: Confirmed by the owner on 2026-11-29.** The owner accepted both
+decisions as recommended (the owner's wording is kept in the private notes);
+the purchase smoke key is also recorded in `app/CLAUDE.md`.
 
 ## Decision 1: provider webhooks on the protected staging host
 
-The owner would confirm (the owner's wording is kept in the private notes):
+The owner confirmed on 2026-11-29 (the owner's wording is kept in the private notes):
 
 > Yes: staging receives the provider's webhooks through forwarding from CI. The
 > deployment-protection bypass value does not reach the provider.
@@ -31,7 +31,7 @@ Revoke: remove the staging purchase workflow or its repository secrets
 
 ## Decision 2: a machine credential limited to two routes
 
-The proposed production runner uses an exclusive `purchase-smoke` shop
+Confirmed by the owner on 2026-11-29. The production runner uses an exclusive `purchase-smoke` shop
 management credential for the fixture workspace. It grants exactly:
 
 - `POST /api/m2m/shop/purchase-smoke/checkouts`: start one of four fixed test

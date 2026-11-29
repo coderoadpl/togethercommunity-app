@@ -82,6 +82,12 @@ follow the same member-erasure selection as live orders.
   wording, the condition and its acceptance time stay (see
   [Personalisation](shop.md#personalisation)); an abandoned checkout snapshot
   is bound to no order and keeps its text;
+- replaces rendered subjects of the member's campaign sends with the campaign
+  name or a neutral campaign label. Sends to the member's current address use
+  the tombstone address. Sends to prior addresses keep their delivery
+  correlation. The member's rendered marketing outbox payloads are purged;
+- replaces the stored subject of a sent refund notice with its message type.
+  Refund notices that can still be dispatched keep their delivery subject;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased
@@ -133,6 +139,13 @@ the `reason` inside a `member_events.payload` and `post_reports.note` keep
 their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
+
+Delivery views apply redaction when they read sends owned by an erased member,
+linked to an erased contact, or addressed to an erasure placeholder. Lists and
+send details use the campaign name or a neutral message label. Detail events
+omit personal fields such as headers and recipient addresses. The member
+overview timeline also substitutes message types for copied email subjects.
+See [Deliverability](deliverability.md#contact-campaign-snapshots).
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the

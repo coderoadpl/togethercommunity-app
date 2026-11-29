@@ -34,6 +34,7 @@ and no session route accepts it. The shop routes look keys up only in
 | End-to-end replay with three keys (`scripts/shop-machine-replay.test.ts`) | Available |
 | Propose mode: catalogue, sales-link and settings writes become [change proposals](change-proposals.md) the owner approves or rejects, product cover and branding images and download files included | Available |
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
+| Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -77,6 +78,7 @@ access.
 | `shop:settings:write` | Change the constrained shop settings |
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
+| `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; no lesson content, no addresses and nothing about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
 
 Write scopes do not include the matching read scope. A key with
 `shop:integrations:write` carries financial and configuration power: keep it
@@ -150,10 +152,10 @@ and a route's scope check compares exact known scope names, so:
 
 Such a row does not affect the other keys of the workspace, their proposals
 and groups, or the owner's proposal views. A CLI or typed client built from a
-release before this one fails to parse the key list that holds such a key and
-the answer that revokes it; update them before deploying a release that writes
-such a scope ([Values this release does not
-know](change-proposals.md#rolling-back)). This release cannot issue such a
+release before `6befddc8`, the release that first read such a scope, fails to
+parse the key list that holds such a key and the answer that revokes it; update
+them before deploying a release that writes such a scope ([Values this release
+does not know](change-proposals.md#rolling-back)). This release cannot issue such a
 scope, so a key that carries one cannot be replaced here with the same scopes
 ([Rotate and revoke](#rotate-and-revoke)).
 
@@ -520,9 +522,10 @@ product gets one message for every reason the check refuses its list. The
 content import, the legacy importer and lesson deletion write access items
 without it ([Product access](change-proposals.md#product-access)). The access
 list of a `product.create` or `product.set-access` proposal may not repeat an
-item or an id. No shop route
-serves a course, module or lesson; a key sees their ids in the access items of
-the products it lists.
+item or an id. A key with `shop:courses:read` reads the ids, names and
+structure of the courses, modules and lessons it may name
+([Course structure routes](#course-structure-routes)); a key without that scope
+sees their ids only in the access items of the products it lists.
 
 ```bash
 pnpm --silent run cli --tenant acme shop products access <product-id> --course <course-id>
@@ -560,6 +563,96 @@ writes takes an optional third argument `{ groupId }` that sends the
 `x-proposal-group` header, and its proposed outcome then also carries the
 `group` receipt; `createProposalGroup`, `getProposalGroup` and
 `withdrawProposalGroup` reach the key's own groups.
+
+## Course structure routes
+
+A key with `shop:courses:read`, in direct or in propose mode, reads the
+structure of the workspace's courses, modules and lessons, so that it can name
+them, for example in the access items of `POST /api/m2m/shop/products` or of a
+`product.set-access` proposal. These routes return no lesson content and change
+nothing. Revoking the key does not take back what it has read.
+
+| Method and path | Scope | Answer |
+|---|---|---|
+| `GET /api/m2m/shop/courses` | `shop:courses:read` | `{ courses, nextCursor }` |
+| `GET /api/m2m/shop/courses/:id` | `shop:courses:read` | `{ course }` |
+| `GET /api/m2m/shop/modules` | `shop:courses:read` | `{ modules, nextCursor }` |
+| `GET /api/m2m/shop/lessons` | `shop:courses:read` | `{ lessons, nextCursor }` |
+| `GET /api/m2m/shop/lessons/:id` | `shop:courses:read` | `{ lesson }` |
+
+An answer carries only these fields:
+
+- a course: `id`, `name`, `description`, `publiclyVisible`, `archived` (a
+  boolean), `createdAt` and `moduleIds`, the ids of the workspace's modules
+  attached to it in display order (the course's module order first, then the
+  attached modules missing from it, in creation order); no image or sales
+  address;
+- a module: `id`, `title`, `prefix` (or `null`), `name` (the display name,
+  `<prefix> - <title>` or the title alone), `courseIds` (the courses of the
+  workspace it is attached to), `chapters` as `[{ id, name, lessonIds }]` in
+  order, with the ids of the workspace's lessons each chapter places, and
+  `createdAt`;
+- a lesson, in the list and alone: `id`, `name`, `isPreview`,
+  `durationMinutes` (or `null`), `createdAt`, `blocks`, the types of its blocks
+  in order (`video`, `embed`, `pdf`, `link` or `html`), and `attachmentCount`,
+  the number of its ready attachments.
+
+The lists hold every course, module and lesson of the workspace: private,
+archived and public courses, modules attached to no course, lessons placed in
+no chapter and lessons of paid courses. No answer carries a lesson body, a
+field of a block other than its type, an attachment name, type or size, an
+image, sales, video, document or download address, a legacy id, or anything
+about members, buyers, grants, products or progress. The contract schemas
+(`shopCourseContracts` in `core/contract`) are strict: a field they do not list
+fails the parse.
+
+A list is ordered by creation time, ties by id. `limit` takes 1 to 100 rows
+(50 by default) and `cursor` the `nextCursor` of the previous page; the last
+page answers `nextCursor: null`. A page also stops before a row that would
+take its answer over 1 MiB, keeping 4,352 bytes of that for the envelope and the
+cursor, but always holds its first row, so every page advances. A cursor is
+opaque and valid only for the list and the workspace that answered it: a
+malformed cursor, a cursor of another list or another workspace, an unknown
+query parameter or a `limit` outside its range answers `400 validation`. A
+course or lesson id of another workspace answers the same `404 not_found` as
+an id that does not exist. A key without the scope gets
+`403 shop:courses:read is not permitted` on all five routes.
+
+```bash
+curl -s -H "$KEY" "$SHOP/courses?limit=20"
+curl -s -H "$KEY" "$SHOP/courses?limit=20&cursor=<next-cursor>"
+curl -s -H "$KEY" "$SHOP/courses/<course-id>"
+curl -s -H "$KEY" "$SHOP/modules"
+curl -s -H "$KEY" "$SHOP/lessons"
+curl -s -H "$KEY" "$SHOP/lessons/<lesson-id>"
+```
+
+The typed client calls are `listCourses({ cursor, limit })`,
+`getCourse(id)`, `listModules({ cursor, limit })`,
+`listLessons({ cursor, limit })` and `getLesson(id)`; the CLI commands are
+`shop courses list|show`, `shop modules list` and `shop lessons list|show`,
+with `--cursor` and `--limit` on the lists and `--json` for the answer as it
+came:
+
+```bash
+pnpm --silent run cli --tenant acme shop courses list --limit 20
+pnpm --silent run cli --tenant acme shop courses show <course-id>
+pnpm --silent run cli --tenant acme shop modules list
+pnpm --silent run cli --tenant acme shop lessons list --cursor <next-cursor>
+pnpm --silent run cli --tenant acme shop lessons show <lesson-id>
+```
+
+The owner's `api-key shop-management create` help names what the scope shows,
+and its output repeats it after the secret of a key created with the scope.
+
+**Release order.** A release before `6befddc8` reads key scopes with a closed
+list and fails on a key that holds `shop:courses:read`: its key authentication,
+the workspace's key list and revocation fail on that row. This release may
+therefore reach production only after a release that reads a scope it does not
+know, `6befddc8` or later, is on production, and once a key with
+`shop:courses:read` exists, no release before `6befddc8`, such as the
+production release before the promotion that carried it, may be a rollback
+target. See [Rollback](#rollback).
 
 ## Product covers, gallery images and sales links
 
@@ -1360,17 +1453,17 @@ creation); a failure is `{ "ok": false, "error": { "code", "message",
 "details"? } }` with the status of its code. Parse `data` with the contract
 schemas in `core/contract` (`shopCatalogContracts`, `shopOrderContracts`,
 `shopSettingsContracts`, `shopAssetsContracts`, `shopDownloadContracts`,
-`shopIntegrationContracts`),
+`shopIntegrationContracts`, `shopCourseContracts`),
 or use `createShopManagementClient`, which does that and returns a
 `Result`. Every JSON response carries `cache-control: no-store`.
 
 | Status | `error.code` | When | CLI exit code | What the backend does |
 |---|---|---|---|---|
-| 400 | `validation` | Malformed body or query, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
+| 400 | `validation` | Malformed body or query (a course structure cursor of another list or workspace included), unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
 | 400 | `locker_phone_invalid` | Public checkout selects an InPost rate without a valid Polish mobile number | 33 | Ask the buyer for a valid `shipping.phone` |
 | 401 | `unauthorized` | Missing, unknown, revoked, expired, legacy or other-workspace key; a key whose issuer is no longer a verified owner; a cookie or `Authorization` header on the request | 3 | Stop and alert; ask a current owner for a new key |
 | 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
-| 404 | `not_found` | The product, price, order, sales link, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
+| 404 | `not_found` | The product, price, order, sales link, course, lesson, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
 | 409 | `conflict` | Stale sales-link revision, order line already issued, a ShipX sending-method override on a retry, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
 | 409 | `fulfilment_conflict` | Order already shipped, or another request is creating its InPost shipment | 27 | Re-read the order; shipped means done |
@@ -2017,23 +2110,52 @@ This release reads key rows, proposals and proposal images that hold a scope,
 a target kind, an operation or an image kind it does not know, and writes none
 of them; what it does with each is under
 [Unknown scopes](#unknown-scopes) and [Values this release does not
-know](change-proposals.md#rolling-back). A retreat from this release to the
-one before it keeps the same schema and the same keys, which that release uses
-as this one does; it needs no data step while no such value is stored. That
-release's server parses key scopes, proposal target kinds and proposal image
-kinds with closed lists, and its proposal row parser also refuses an operation
-it knows stored with a target kind other than the one that operation changes,
-in any status. Once a later release has stored such a value, that server fails
-on the reads that meet the row: a key or proposal row fails every read that
-parses it; a
-quarantined image row fails the quarantine release of its workspace that
-selects it; and its publication sweep fails only on a due publication record of
-a kind it does not know. Before retreating past this release, check that no
-key holds a scope, no proposal holds a target kind or a known operation with
-another target kind, and no quarantined image or publication record holds an
-image kind that release does not know. Its CLI and typed client check only the
-scope and target kind lists ([Values this release does not
-know](change-proposals.md#rolling-back)).
+know](change-proposals.md#rolling-back). Since `6befddc8`, the release this one
+follows, every release reads them this way.
+
+A retreat from this release to `6befddc8` needs no data step. Migration
+`0176_shop_courses_read_scope` only replaces the check
+`shop_management_keys_scopes_check` with one whose list also holds
+`shop:courses:read`; the type and non-empty conditions and every other check
+of the table stay as they were. The migration takes an `ACCESS EXCLUSIVE` lock
+on `shop_management_keys` until the migration transaction commits, so key
+authentication waits for it; it waits at most 5 seconds for that lock and
+allows each of its statements at most 15 seconds, so a blocked or slow run
+fails the deploy and changes nothing. The database keeps the widened check
+after the retreat, so that release reports `schemaFingerprintMatch: false` (the
+health monitor note below applies). `scripts/change-proposal-courses-c1-rollback-6befddc8.test.ts`
+holds literal copies of the key schema, capability mapping and creation schema
+of `6befddc8` and proves what it does with a key this release issued with
+`shop:courses:read`: it reads, lists and revokes the key with the scope kept as
+stored, the scope grants nothing in either mode, a key that holds it beside
+known scopes keeps exactly their grants, a propose-mode key keeps listing its
+own proposals, and its key creation refuses the scope. It has no
+course structure routes (`404`), and its CLI lists the scope followed by
+`(unknown to this version, grants nothing)`.
+
+A release before `6befddc8` parses key scopes, proposal target kinds and
+proposal image kinds with closed lists, and its proposal row parser also
+refuses an operation it knows stored with a target kind other than the one that
+operation changes, in any status. Once a later release has stored such a
+value, and this release stores `shop:courses:read` in every key created with
+it, that server fails on the reads that meet the row: a key or proposal row
+fails every read that parses it, key authentication, the workspace's key list
+and revocation included; a quarantined image row fails the quarantine release
+of its workspace that selects it; and its publication sweep fails only on a due
+publication record of a kind it does not know. Such a release must therefore
+not be a rollback target once a key with `shop:courses:read` exists, and this
+release may reach production only after `6befddc8` or a later release is on
+production ([Release order](#course-structure-routes)). Before retreating past
+`6befddc8`, check that no key holds a scope, no proposal holds a target kind or
+a known operation with another target kind, and no quarantined image or
+publication record holds an image kind that release does not know:
+
+```sql
+select count(*) from shop_management_keys where scopes ? 'shop:courses:read';
+```
+
+Its CLI and typed client check only the scope and target kind lists ([Values
+this release does not know](change-proposals.md#rolling-back)).
 
 Keep the schema and the migration when rolling back the binary. After a
 retreat to a release that predates migration `0159`, the shop management keys,

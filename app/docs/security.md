@@ -657,11 +657,30 @@ scopes on every shop key.
 - **Expiry.** An expiry is mandatory and at most 30 days after creation; there
   is no renewal.
 - **Scopes.** `shop:catalog:read|write`, `shop:orders:read`,
-  `shop:fulfilment:write`, `shop:settings:read|write` and
-  `shop:integrations:read|write` map to a fixed capability list. The request
+  `shop:fulfilment:write`, `shop:settings:read|write`,
+  `shop:integrations:read|write` and `shop:courses:read` map to a fixed
+  capability list. The request
   acts as the issuer's real account with the capabilities of its scopes
   intersected with the owner's, so `authorize()` stays default-deny and a key
   never exceeds its issuer.
+- **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
+  in both modes, and only the five course structure routes under
+  `/api/m2m/shop` need it. Their use-cases refuse every caller that is not a
+  shop management key, an owner, admin or member session and a view as a
+  member included, although the owner role lists the capability so that the
+  key's intersection with its issuing owner keeps it. A key never holds
+  `course:read`, which the staff course routes need. The routes answer the
+  names and structure of every course, module and lesson of the workspace,
+  unpublished, unattached and archived ones and those of paid courses
+  included: a course without its image or sales address, a module with its
+  chapters as lesson ids, and a lesson with the types of its blocks and the
+  number of its ready attachments. They answer no lesson body, no field of a
+  block other than its type, no attachment name, type or size, no address,
+  and nothing about members, buyers, grants, products, progress, legacy ids or
+  storage. Every lookup, join, count and page boundary carries the workspace,
+  an id of another workspace answers the same `404` as a missing id, and a
+  list cursor is bound to its workspace and list. Revoking a key does not take
+  back what it read.
 - **Fulfilment scope.** `shop:fulfilment:write` grants `order:write`, which
   includes creating carrier shipments (InPost ShipX), a paid action at the
   carrier charged to the workspace's carrier account. A key reaches it through
@@ -983,7 +1002,8 @@ scopes on every shop key.
   those proposals, alone or in a group, does not run it, and its dry run writes
   a list that names an archived course: a refused or accepted submission would
   otherwise tell the key whether a course exists or is archived and where a
-  module or lesson sits, which no read of the key shows. A list that fails the
+  module or lesson sits, which no read of a key without `shop:courses:read`
+  shows. A list that fails the
   check ends its proposal, or its group, `failed` at the approval; the key's
   receipt shows that outcome only after an owner chose to approve. A key that
   creates a product gets one refusal message for every reason the check or the
@@ -1007,11 +1027,11 @@ scopes on every shop key.
   so one product's exclusion never closes a module inside a course another
   item grants as a whole. Access is resolved from a product's current list on
   every request, so an applied change reaches everyone who already holds the
-  product at once. No shop route
-  serves a course, module or lesson to a key, and the receipt carries only the
-  ids the key sent. A direct-mode key that creates a product still learns
+  product at once. Only a key with `shop:courses:read` reads courses, modules
+  and lessons, and the receipt carries only the ids the key sent. A direct-mode key that creates a product still learns
   whether the list it sent passes the check as a whole, as any write does.
-  Two timing differences remain, both on ids a key cannot list: a
+  Two timing differences remain, both on ids a key without
+  `shop:courses:read` cannot list: a
   propose-mode submission still locks the course rows its list names, so it
   can wait on, or answer busy for, a course that is being edited at that
   moment, which an id naming no course never does; and a direct-mode key gets

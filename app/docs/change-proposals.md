@@ -213,9 +213,10 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
-The server of the release before this one checks the rows it reads more
-strictly than its clients do: a read fails when it parses a row that holds one
-of these values, whatever the status of that row:
+`6befddc8`, the release this one follows, reads such rows the same way. The
+server of a release before `6befddc8` checks the rows it reads more strictly
+than its clients do: a read fails when it parses a row that holds one of these
+values, whatever the status of that row:
 
 - a key with a scope it does not know;
 - a proposal with a target kind it does not know, or with an operation it knows
@@ -227,11 +228,11 @@ of these values, whatever the status of that row:
 - a publication record of a kind it does not know: its publication sweep reads
   publication records and fails only on a due record of such a kind.
 
-Before retreating from this release to the one before it, check that no key,
-proposal, quarantined image or publication record holds any of these values.
+Before retreating past `6befddc8`, check that no key, proposal, quarantined
+image or publication record holds any of these values.
 
-A CLI or a typed client built from a release before this one parses key scopes
-and target kinds with closed lists, but has no check that ties an operation to
+A CLI or a typed client built from a release before `6befddc8` parses key
+scopes and target kinds with closed lists, but has no check that ties an operation to
 its target kind. A key with a scope it does not know makes
 it fail to parse the key list that holds that key and the answer that revokes
 it; a proposal with a target kind it does not know makes it fail to parse
@@ -243,7 +244,19 @@ operation it does not know, on a target kind it knows, nor an operation it
 knows stored with another target kind it knows: that release already reads
 both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
-this release does not know.
+that release does not know.
+
+**A scope a release before `6befddc8` does not know.** This release issues
+`shop:courses:read` ([Course structure routes](shop-management-keys.md#course-structure-routes)),
+a scope no release before `6befddc8` knows, so such a release fails on every
+key created with it: its key authentication, the workspace's key list and
+revocation. This release may therefore reach production only after
+`6befddc8` or a later release is on production, and once a key with
+`shop:courses:read` exists, no release before `6befddc8`, such as the
+production release before the promotion that carried it, may be a rollback
+target. A retreat to `6befddc8` itself needs no data
+step; what that release does with such a key is under
+[Rollback](shop-management-keys.md#rollback).
 
 ## Route classes
 
@@ -2556,8 +2569,11 @@ when one of its lists does not pass the check.
 and "no longer exists" for an id that no longer exists; they do not mark an
 archived course.
 
-**What the key learns.** No shop route serves a key a course, module or lesson;
-the key sees their ids in the access items of the products it lists. A
+**What the key learns.** A key with `shop:courses:read` reads the ids, names
+and structure of the workspace's courses, modules and lessons
+([Course structure routes](shop-management-keys.md#course-structure-routes));
+a key without it sees their ids only in the access items of the products it
+lists. A
 submission is refused only for its shape, a repeated item or id, a physical
 product or a list equal to the live one, which the key reads; none of these
 depends on the courses, modules and lessons it names. The outcome of an
@@ -2649,8 +2665,6 @@ and the modules and products whose exclusions close again, with the query in
 - **Spaces of a product.** Which spaces a product opens is set on the space
   (`space:write`); no shop management key can change it, directly or as a
   proposal.
-- **Course reads.** No shop route serves a key a course, module or lesson; the
-  key sees their ids only in the access items of the products it lists.
 - **Other images.** Images other than product covers, branding and the
   product gallery (course covers, avatars) cannot be proposed.
 - **Checkout appearance images.** A propose-mode key cannot propose a new

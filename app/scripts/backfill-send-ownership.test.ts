@@ -41,6 +41,7 @@ beforeAll(async () => {
   const purchase = { kind: 'one_time', status: 'paid', amountCents: 1000, currency: 'PLN', provider: 'simulated', createdAt: at } as const;
   await db.insert(orders).values([
     { ...purchase, id: 'purchase', tenantId, memberId: 'buyer', productId: 'print' },
+    { ...purchase, id: 'successor-purchase', tenantId, memberId: 'successor', productId: 'print' },
     { ...purchase, id: 'erased-order', tenantId, memberId: 'erased', productId: 'print' },
     { ...purchase, id: 'different-order', tenantId: anotherTenant, memberId: 'buyer', productId: 'other-print' },
   ]);
@@ -64,6 +65,7 @@ beforeAll(async () => {
     { ...outbox, id: '06-cross-tenant', kind: receipt.kind, payload: { ...receipt, purchase: { orderNumber: 'different-order' } } },
     { ...outbox, id: '07-recorded-address', to: erasedAddress, kind: privatePayload.kind, payload: privatePayload, ownerRecordedAt: at },
     { ...outbox, id: '08-inconsistent-kind', kind: privatePayload.kind, payload: receipt },
+    { ...outbox, id: '09-successor-receipt', to: erasedAddress, kind: receipt.kind, payload: { ...receipt, purchase: { orderNumber: 'successor-purchase' } } },
     { ...outbox, id: 'notification:notice', kind: 'direct-message', payload: { kind: 'direct-message' } },
     { ...outbox, id: 'notification:other-notice', kind: 'direct-message', payload: { kind: 'direct-message' } },
     { ...outbox, id: 'notification:before-membership', kind: 'direct-message', payload: { kind: 'direct-message' } },
@@ -105,7 +107,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   expect(await sends.findById(tenantId, 'transactional', '07-recorded-address')).toMatchObject({ subject: privatePayload.kind, subjectRedacted: true });
   const originalOutbox = await db.query.emailOutbox.findMany();
   const originalCampaigns = await db.query.campaignSends.findMany();
-  const expected = { tenantId, transactional: { linked: 5, redacted: 3 }, marketing: { linked: 4, redacted: 4 } };
+  const expected = { tenantId, transactional: { linked: 6, redacted: 3 }, marketing: { linked: 4, redacted: 4 } };
   expect(await run(false)).toEqual({ ...expected, mode: 'dry-run' });
   expect(await db.query.emailOutbox.findMany()).toEqual(originalOutbox);
   expect(await db.query.campaignSends.findMany()).toEqual(originalCampaigns);
@@ -117,6 +119,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
     expect(byId.get(id)).toMatchObject({ ownerMemberId: 'buyer', ownerContactId: null, ownerRecordedAt: expect.any(String), redactedAt: null });
   }
   expect(byId.get('02-shipped')).toMatchObject({ ownerMemberId: 'erased', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) });
+  expect(byId.get('09-successor-receipt')).toMatchObject({ ownerMemberId: 'successor', ownerContactId: null, ownerRecordedAt: expect.any(String), redactedAt: null });
   for (const id of ['05-hmac', '05-suppressed']) {
     expect(byId.get(id)).toMatchObject({
       ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String),

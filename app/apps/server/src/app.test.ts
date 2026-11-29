@@ -13551,3 +13551,17 @@ describe('saved list layout routes', () => {
     expect(member.rows.size + staff.rows.size).toBe(0);
   });
 });
+
+it.each([API_PATHS.orderNoteAdd.replace(':orderId', 'order-1'), API_PATHS.contactNoteAdd.replace(':contactId', 'contact-1')])('requires same-origin for browser note writes at %s', async (path) => {
+  const addNote = vi.fn(async () => err(notFound()));
+  const app = scopedApp('owner', { overrides: { buyerConversations: { addNote } } });
+  const origin = 'http://acme.localhost:48730';
+  const post = (requestOrigin: string) => app.request(origin + path, {
+    method: 'POST', headers: { host: 'acme.localhost:48730', origin: requestOrigin, cookie: 'session=staff', 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerRevision: 'a'.repeat(64), body: 'Note' }),
+  });
+  expect((await post('https://other.example.test')).status).toBe(403);
+  expect(addNote).not.toHaveBeenCalled();
+  expect((await post(origin)).status).toBe(404);
+  expect(addNote).toHaveBeenCalledTimes(1);
+});

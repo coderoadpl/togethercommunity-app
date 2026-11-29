@@ -75,3 +75,29 @@ it('creates a note on each staff route, but not on the shop machine API', async 
   expect(addNote.mock.calls.map(([, target]) => target)).toEqual([{ scope: 'order', id: 'owned' }, { scope: 'contact', id: 'owned' }]);
   expect((await app.request('/api/m2m/shop/orders/owned/timeline/notes', request)).status).toBe(404);
 });
+
+it.each(['/api/orders', '/api/marketing/contacts'])('refuses invalid and unauthorized notes for %s without writing', async (parent) => {
+  const request = (body: unknown) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const { app, addNote } = harness();
+  for (const body of [{ body: 'A note' }, { ownerRevision, body: '  ' }, { ownerRevision, body: 'Bad\0note' }]) {
+    expect((await app.request(parent + '/owned/timeline/notes', request(body))).status).toBe(400);
+  }
+  expect(addNote).not.toHaveBeenCalled();
+  const buyer = harness({ ...identity, staffRole: null, memberId: 'buyer', tenantAccess: 'member' });
+  expect((await buyer.app.request(parent + '/owned/timeline/notes', request({ ownerRevision, body: 'A note' }))).status).toBe(403);
+  expect(buyer.addNote).not.toHaveBeenCalled();
+});
+
+it.each(['/api/orders', '/api/marketing/contacts'])('returns note conflicts and tenant-scoped not found from %s', async (parent) => {
+  const { app, addNote } = harness();
+  const request = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ownerRevision, body: ' Note ' }) };
+  expect((await app.request(parent + '/foreign/timeline/notes', request)).status).toBe(404);
+  const replacement = 'b'.repeat(64);
+  for (const error of [appError('owner_revision_stale', 'Owner changed', { ownerRevision: replacement }), appError('buyer_owner_erased', 'Owner erased'), appError('conflict', 'Busy')]) {
+    addNote.mockResolvedValueOnce(err(error));
+    const response = await app.request(parent + '/owned/timeline/notes', request);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, error });
+  }
+  expect(addNote.mock.lastCall).toMatchObject(['workspace', { id: 'owned' }, { body: 'Note', ownerRevision, authorEmail: identity.email }]);
+});

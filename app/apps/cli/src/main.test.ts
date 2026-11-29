@@ -37,6 +37,8 @@ interface Hoisted {
   shipOrderAnyway: ReturnType<typeof vi.fn>;
   correctOrderPersonalization: ReturnType<typeof vi.fn>;
   getOrder: ReturnType<typeof vi.fn>;
+  addContactBuyerNote: ReturnType<typeof vi.fn>;
+  addOrderBuyerNote: ReturnType<typeof vi.fn>;
   correctOrderDelivery: ReturnType<typeof vi.fn>;
   ordersPackingList: ReturnType<typeof vi.fn>;
   listPaymentEventRejections: ReturnType<typeof vi.fn>;
@@ -151,6 +153,8 @@ const h = vi.hoisted(
     shipOrderAnyway: vi.fn(),
     correctOrderPersonalization: vi.fn(),
     getOrder: vi.fn(),
+    addContactBuyerNote: vi.fn(),
+    addOrderBuyerNote: vi.fn(),
     correctOrderDelivery: vi.fn(),
     ordersPackingList: vi.fn(),
     listPaymentEventRejections: vi.fn(),
@@ -313,6 +317,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     shipOrderAnyway: h.shipOrderAnyway,
     correctOrderPersonalization: h.correctOrderPersonalization,
     getOrder: h.getOrder,
+    addContactBuyerNote: h.addContactBuyerNote,
+    addOrderBuyerNote: h.addOrderBuyerNote,
     correctOrderDelivery: h.correctOrderDelivery,
     ordersPackingList: h.ordersPackingList,
     listPaymentEventRejections: h.listPaymentEventRejections,
@@ -3235,4 +3241,14 @@ describe('owner change proposal group commands', () => {
     await run('--json', 'proposals', 'group', 'reject', 'group-1');
     expect(h.rejectChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1' });
   });
+});
+
+it.each(['order', 'contact'] as const)('registers the %s note add command with the reviewed revision', async (scope) => {
+  const send = scope === 'order' ? h.addOrderBuyerNote : h.addContactBuyerNote;
+  send.mockReset().mockResolvedValue(err(appError('owner_revision_stale', 'Buyer timeline owner changed')));
+  const revision = 'a'.repeat(64);
+  await run('--json', scope, 'note', 'add', 'parent-1', '--revision', revision, '--body', 'An internal note');
+  expect(send).toHaveBeenCalledExactlyOnceWith('parent-1', { ownerRevision: revision, body: 'An internal note' });
+  expect(soleJson()).toMatchObject({ ok: false, error: { code: 'owner_revision_stale' } });
+  expect(process.exitCode).toBe(6);
 });

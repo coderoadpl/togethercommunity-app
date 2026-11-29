@@ -27,7 +27,7 @@ export const runBuyerTimeline = async (ctx: TimelineCliContext, scope: BuyerTime
 
 export const registerBuyerTimelineCommand = (group: Command, scope: BuyerTimelineScope, context: () => Result<TimelineCliContext, AppError>) => {
   group.command('timeline <id>').description('Read the buyer timeline, newest first')
-    .option('--before <cursor>', 'continue from the previous page')
+    .option('--before <cursor>', 'use the next cursor printed by the previous page')
     .option('--limit <n>', 'entries per page, 1–100 (default 50)')
     .action(async (id: string, raw: unknown) => {
       const ctx = context();
@@ -52,9 +52,9 @@ export const runBuyerNote = async (ctx: NoteCliContext, scope: BuyerTimelineScop
 };
 
 export const registerBuyerNoteCommand = (group: Command, scope: BuyerTimelineScope, context: () => Result<NoteCliContext, AppError>) => {
-  group.command('note').description('Manage internal staff notes').command('add <id>').description('Save an internal staff note')
+  group.command('note').description('Add internal staff notes to the buyer timeline').command('add <id>').description('Save an internal staff note')
     .requiredOption('--revision <ownerRevision>', 'the owner revision from the timeline you reviewed')
-    .requiredOption('--body <text>', 'the note text')
+    .requiredOption('--body <text>', 'internal note text, 1–10,000 characters after trimming; not sent to the buyer')
     .action(async (id: string, raw: unknown) => {
       const ctx = context();
       if (!ctx.ok) { emit(ctx, group.optsWithGlobals()['json'] === true, () => ''); return; }

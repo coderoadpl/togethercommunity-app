@@ -3,6 +3,7 @@
 Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.
 Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.
 Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.
+The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.
 Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.
 
 | Route | Access | Operation | Purpose |
@@ -296,10 +297,10 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/change-proposals/groups/:id/reject` | authenticated | mutating | change proposal group reject |
 | `POST /api/change-proposals/groups/:id/approve` | authenticated | mutating | change proposal group approve |
 | `GET /api/orders/changes` | authenticated | read | order changes |
-| `GET /api/orders/:orderId/timeline` | authenticated | read | order timeline |
-| `GET /api/marketing/contacts/:contactId/timeline` | authenticated | read | contact timeline |
-| `POST /api/orders/:orderId/timeline/notes` | authenticated | mutating | order note add |
-| `POST /api/marketing/contacts/:contactId/timeline/notes` | authenticated | mutating | contact note add |
+| `GET /api/orders/:orderId/timeline` | authenticated | read | Staff session: buyer timeline (order:read) |
+| `GET /api/marketing/contacts/:contactId/timeline` | authenticated | read | Staff session: buyer timeline (order:read and marketing:contact:read) |
+| `POST /api/orders/:orderId/timeline/notes` | authenticated | mutating | Staff session: add internal note (order:write) |
+| `POST /api/marketing/contacts/:contactId/timeline/notes` | authenticated | mutating | Staff session: add internal note (order:write) |
 | `GET /api/integrations/shipx` | authenticated | read | shipx settings |
 | `POST /api/integrations/shipx/configure` | authenticated | mutating | shipx configure |
 | `GET /api/orders/:orderId/shipx` | authenticated | read | shipx shipment |

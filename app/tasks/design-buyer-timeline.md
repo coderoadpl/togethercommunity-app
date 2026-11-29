@@ -3,6 +3,10 @@
 Scope: PRD `app/tasks/prd-buyer-support.md` (branch `run-buyer-support`), US-010, US-011, US-016, US-017 and the
 storage that US-012, US-013 and US-014 write into. Base: `staging`. Paths are relative to `app/`.
 
+This implementation includes the conversation schema, read timelines, automatic order mail, internal notes,
+live erasure and a manual rollback repair. Manual e-mail, inbound handling and Unmatched, attachment upload
+and download, SMS, and scheduled retention are follow-ups.
+
 ## 1. Invariant
 
 An entry is shown only in the timeline of its durable owner, and that owner is recorded when the entry is written,
@@ -12,14 +16,15 @@ never derived later from an address, the current contact link or a clock.
 
 | kind | stored in | owner |
 |---|---|---|
-| Order-linked automatic mail (read-only reference, never copied) | `email_outbox`, matched to an order by `buyerNoticeOrderId` / `buyerRefundNoticeMatch` (`adapters/db/email-send-ownership.ts`) | `orders.member_id` of that order (not null, never updated); the recipient address plays no part |
+| Order-linked automatic mail (read-only reference, never copied) | `email_outbox`, matched to an order by `buyerOrderReference` or the stored refund and its exact outbox key | `orders.member_id` of that order (not null, never updated); the recipient address plays no part |
 | Staff note (`note`, staff-only, marked internal) | `buyer_conversation_entries` | the conversation's recorded owner (section 4) |
 | Manual e-mail (`email_out`), inbound reply (`email_in`) | `buyer_conversation_entries` | the conversation's recorded owner |
 | Attachment | `buyer_conversation_attachments`, keyed by entry | the entry's conversation |
 
-Automatic mail is the outbox kinds that `buyerNoticeOrderId` resolves today: `order-shipped`, `welcome-sign-in`
-with a purchase, `order-sold-out-refund` and the staff refund notice (`m2m-transactional` from `staff-refunds`). A
-new automatic kind joins the timeline only when its payload carries an order reference resolved the same way.
+The timeline reads `order-shipped`, `welcome-sign-in` with a purchase, and `order-sold-out-refund` through
+`buyerOrderReference` (`adapters/db/buyer-order-reference.ts`). It includes the buyer’s `m2m-transactional`
+notice from `staff-refunds` via the stored refund’s order and the exact `order-refund-issued:<refundId>`
+outbox key; staff alerts are excluded. Any new kind needs an explicit order link, never an address match.
 
 ## 3. Deliberately out
 
@@ -47,15 +52,15 @@ and never updated. An entry belongs to exactly one conversation, so an entry nev
   `member_id` at insert (null for a contact without a member); `owner_epoch` = the contact's current epoch.
 - **Current epoch of contact C**: the highest `sequence` in `marketing_directory_events` for
   `subject_kind = 'contact'`, `subject_id = C` and `type in ('contact_created', 'member_linked', 'member_unlinked',
-  'contact_erased')`. Every change of a contact's member link already appends one of these: the repository upsert
+  'contact_erased')`. Use epoch 0 when there is no matching event. Every change of a contact's member link already appends one of these: the repository upsert
   (`adapters/db/marketing-contact-repositories.ts`), the members trigger `marketing_member_directory_changed` (link
   and unlink on member e-mail change or deletion) and `eraseMarketingMemberContact` (`contact_erased`). Contact
   e-mail is not editable (`marketingContactFieldsSchema`). A re-link or an erasure therefore starts a new epoch.
-  Any future path that changes `marketing_contacts.member_id` or `email` must append one of these event types; a
-  test pins that list.
+  Any future path that changes ownership must append one of these event types. An adapter test pins the
+  accepted set; integration tests exercise links and unlinks through member changes.
 - At most one open conversation (`redacted_at is null`) per order, and per contact and epoch.
 
-Write path (note, manual e-mail, inbound reply, attachment), one transaction, in this order:
+Implemented for note writes; planned for manual e-mail, inbound replies and attachments. One transaction:
 
 1. `pg_advisory_xact_lock_shared` on the key `lockEmailEventErasure` uses (`adapters/db/email-event-erasure.ts`);
    erasure holds it exclusively, so a write and an erasure never interleave. Feedback also takes the exclusive
@@ -71,14 +76,14 @@ Write path (note, manual e-mail, inbound reply, attachment), one transaction, in
    recorded owner.
 6. Insert the entry and set `last_entry_at`.
 
-Inbound mail matched by reply token to a conversation that is redacted, or a contact conversation whose epoch is no
+When inbound mail ships, mail matched by reply token to a conversation that is redacted, or a contact conversation whose epoch is no
 longer current, goes to the Unmatched list; it is never appended there and never to another conversation.
 
 ## 5. Data model and migration
 
-Provisional migration at the next number after staging's last migration: `drizzle/0177_buyer_conversations.sql`,
-renumbered at rebase. Three `CREATE TABLE`s with FKs, CHECKs and indexes; no trigger, no function, no data change, no
-`CONCURRENTLY`, no change to any existing table, enum, CHECK or index. Every FK is composite on `tenant_id`.
+The tables migration, `drizzle/0177_buyer_conversations.sql`, ships only after the outbox index deploy has
+committed. It creates three tables with checks and indexes, composite ownership and entry FKs,
+and a single-column FK to `tenants(id)`. No existing columns, constraints or rows change.
 
 `buyer_conversations`
 - `id` text PK; `tenant_id` not null → `tenants` cascade; unique `(tenant_id, id)`.
@@ -95,7 +100,8 @@ renumbered at rebase. Three `CREATE TABLE`s with FKs, CHECKs and indexes; no tri
 - `redacted_at` timestamptz null, `redaction_reason` text null, CHECK `in ('erasure', 'retention')` and both null or
   both set.
 - Indexes: unique `(tenant_id, order_id) where scope = 'order' and redacted_at is null`; unique `(tenant_id,
-  owner_contact_id, owner_epoch) where scope = 'contact' and redacted_at is null`; `(tenant_id, owner_member_id)
+  owner_contact_id, owner_epoch) where scope = 'contact' and redacted_at is null`; `(tenant_id, order_id)` where
+  `order_id` is not null; `(tenant_id, owner_member_id)
   where owner_member_id is not null`; `(tenant_id, owner_contact_id) where owner_contact_id is not null`;
   `(last_entry_at) where redacted_at is null` for retention.
 
@@ -112,17 +118,18 @@ renumbered at rebase. Three `CREATE TABLE`s with FKs, CHECKs and indexes; no tri
 
 `buyer_conversation_attachments`
 - `id`, `tenant_id`, `entry_id` FK `(tenant_id, entry_id)` → entries cascade, `storage_key` (tenant prefix),
-  `content_type`, `size_bytes` CHECK `<= 10485760`, `file_name`, `created_at`; index `(tenant_id, entry_id)`.
+  `content_type`, `size_bytes` CHECK `between 0 and 10485760`, `file_name`, `created_at`; index `(tenant_id, entry_id)`.
 
 Drizzle definitions go in a new `adapters/db/buyer-conversation-schema.ts` re-exported from `schema.ts`; the schema
 fingerprint and `reseed-wipe-tables.ts` are updated with the migration.
 
-A separate provisional migration, `drizzle/0176_buyer_order_mail_index.sql`, adds
+The first provisional migration after staging’s last migration, `drizzle/0176_buyer_order_mail_index.sql`, adds
 `email_outbox_buyer_order_timeline_idx` on `(tenant_id, extracted_order_id, created_at, id)`, where the payload
 expression resolves to a non-null order reference. It changes no table definition or data. The plain
 `CREATE INDEX` permits reads and blocks writes to the outbox until the migration commits. On the local 1M-row
 benchmark (all rows qualify) the build took 2.40 s and occupied 64.6 MiB; deployment duration depends on row count,
-load and storage.
+load and storage. Ship the index in a separate deploy so its outbox lock is released before the tables migration
+takes its foreign-key locks. See the [deployment runbook](../docs/deployment-environments.md#buyer-timeline-index-build).
 
 ## 6. Reads, revision and pagination
 
@@ -131,14 +138,13 @@ automatic mail. Page size 50, maximum 100. Every read runs in one read-only repe
 
 - **Order page (order O, buyer M = `orders.member_id`)**: entries of the conversations with `order_id = O`; outbox
   rows with a recorded reference to O and `created_at >= O.created_at`.
-- **Contact card (contact C, current member L, current epoch E)**: entries of C's conversations with
-  `owner_epoch = E` and `owner_member_id is not distinct from L`; when L is not null, also entries of every
-  conversation with `owner_member_id = L` (L's orders and L's earlier contacts) and the automatic mail of L's orders.
-  Nothing for an erased C. Conversations of C from older epochs are not listed; the card shows one neutral line
-  that earlier conversations of this address exist and are hidden because the address owner changed.
-- **Masking**: automatic mail of an erased buyer shows the kind label only, the same rule as `subjectRedacted` in
-  `adapters/db/email-sends.ts`. A redacted conversation shows minimal records (date, channel, direction, delivery
-  state). Delivery state comes from `email_outbox.delivery_status` and the existing `email_events`.
+- **Contact C, current member L and epoch E**: show C’s current-epoch conversations whose recorded owner
+  member equals L (including null). If L exists, add L’s order conversations, L’s conversations owned by other
+  contact IDs, and automatic mail from L’s orders. Always exclude C’s older epochs, even if C links back to L.
+  `hasHiddenContactHistory: true` signals older epochs exist. An erased C returns an empty page.
+- **Masking**: for automatic mail of an erased buyer, replace the subject with the message kind and retain the
+  automatic author label, timestamp, channel, direction and send/delivery state. A redacted conversation entry
+  retains its opaque ID, timestamp, channel, direction and status but returns no author or content.
 - **Owner revision**: an opaque hash computed in the read transaction. Order: `v1|order|O|M|M erased`. Contact:
   `v1|contact|C|C erased|E|L|L erased`. A new entry is not an ownership change. The cursor carries the revision.
 - **Stale owner**: every cursor page and every mutation sends the revision it was built on; a different current
@@ -162,21 +168,19 @@ tenant erasure lock that `pseudonymize` takes first (`lockEmailEventErasure`) an
 `eraseMarketingMemberContact` returns the ids of the contacts it erased (it already selects them by member id and
 address HMAC); that is its only change. `erasedAt` is `input.deletedAt`, the time every other erasure step records.
 
-- Targets: conversations of the tenant with `redacted_at is null` and (`owner_member_id = memberId` or
-  `owner_contact_id = any(contactIds)`); order conversations are included through `owner_member_id`.
-- Sets `redacted_at`, `redaction_reason = 'erasure'`; nulls entry `author_email`, `address`, `subject`, `body_text`,
-  `failure_reason`, `message_id_header`, `provider_message_id`; deletes attachment rows and returns their storage
-  keys, which the use-case deletes after commit (the same pattern as the avatar URL `pseudonymize` returns).
-- Keeps the minimal record: kind, direction, created date, delivery state.
-- A member already erased by a release without this step (only `deleted_at` set) is masked on read by the erased
-  flag and redacted by the retention job's catch-up pass (`owner_member_id` of an erased member).
-- `docs/member-erasure.md` lists the new step.
+- Targets: unredacted conversations in the tenant owned by the erased member, or member-less conversations of
+  contacts erased with that member in the epoch closed by the erasure. Other members and epochs stay intact.
+- Sets `redacted_at` and `redaction_reason = 'erasure'`. Clears `author_user_id`, `author_email`, `address`,
+  `subject`, `body_text`, `failure_reason`, `message_id_header` and `provider_message_id`. Deletes attachment
+  rows and returns the private keys. After commit, `removeMember` attempts only validated
+  `<tenantId>/buyer-attachments/` keys; failures are logged and do not roll back or automatically retry the scrub.
+- After an erasure on an older release, order reads mask entries owned by erased buyers and erased contacts
+  return an empty timeline. The deployment owner runs the idempotent, tenant-scoped
+  [rollback repair](../docs/member-erasure.md#after-a-rollback-to-a-release-without-buyer-conversation-erasure).
 
-Retention (US-017): a scheduled job, following the pattern of `adapters/db/consent-evidence-retention.ts`, applies
-the same scrub with `redaction_reason = 'retention'` to each open conversation once `now() >=
-date_trunc('year', last_entry_at) + interval '4 years'` (content kept until the end of the calendar year three years
-after the last entry). Bounded batches, idempotent, tenant by tenant. After retention a new write opens a new
-conversation.
+Planned retention (US-017): in bounded tenant batches, scrub eligible open conversations with
+`redaction_reason = 'retention'` when `now() >= date_trunc('year', last_entry_at) + interval '4 years'`.
+A subsequent write for a non-erased owner opens a new conversation.
 
 ## 8. API, contract, Studio and CLI
 
@@ -185,21 +189,21 @@ Order of work per `app/CLAUDE.md`: domain → contract → port and use-case →
 - **Domain** `core/domain/buyer-timeline.ts`: entry, page, cursor and revision schemas; error codes
   `owner_revision_stale` (409) and `buyer_owner_erased` (409) in `core/domain/errors.ts`,
   `core/contract/http-status.ts` and the CLI exit code map.
-- **Contract** `core/contract/buyer-timeline.ts`:
-  `GET /api/orders/:orderId/timeline` (`order:read`);
-  `GET /api/marketing/contacts/:contactId/timeline` (`order:read` and `marketing:contact:read`);
-  `POST /api/orders/:orderId/timeline/notes` and `POST /api/marketing/contacts/:contactId/timeline/notes`
-  (`order:write`, body `{ ownerRevision, body }`). Query `cursor`, `limit`; responses `{ entries, nextCursor,
-  ownerRevision }`. Manual e-mail and attachment routes come with their slices.
+- **Contract** `core/contract/buyer-timeline.ts`: see the [staff API](../docs/buyer-timeline.md#staff-api) for
+  permissions, pagination and exact response envelopes. GET returns 200 with `{ entries, nextCursor,
+  ownerRevision, hasHiddenContactHistory? }` in `data`; POST returns 201 with `{ entry, ownerRevision }`. POST
+  takes `{ ownerRevision, body }` with a 1–10,000 character trimmed body and no NUL. Owner changes return
+  `owner_revision_stale` with `error.details.ownerRevision`; `buyer_owner_erased` takes precedence on a write.
 - **Ports and use-cases** `core/server/buyer-timeline-ports.ts`, `core/server/usecases/buyer-timeline.ts`.
 - **Adapter** `adapters/db/buyer-timeline.ts` (reads), `adapters/db/buyer-conversations.ts` (writes),
   `adapters/db/buyer-conversation-erasure.ts`.
 - **Server** `apps/server/src/buyer-timeline-routes.ts`, staff session only; `docs/route-table.md` and
   `docs/permission-table.md` updated.
 - **Client** `core/client/buyer-timeline.ts`.
-- **CLI** `order timeline <orderId>` and `contact timeline <contactId>` with `--before <cursor>`; `order note add
-  <orderId>` and `contact note add <contactId>` with `--body`; a stale cursor or revision exits with the conflict
-  code and tells the user to rerun without `--before`. `docs/cli.md` updated.
+- **CLI** `order timeline <orderId>` and `contact timeline <contactId>` print the owner revision. Both note
+  commands require `--revision` from the reviewed timeline and `--body`. Stale operations exit 6. For a stale
+  cursor rerun without `--before`; for a stale write review the refreshed timeline before resubmitting.
+  See the [CLI guide](../docs/cli.md#buyer-timeline).
 - **Web**: a `BuyerTimeline` section card on the order detail page (`apps/web/src/features/home/sales/
   OrderDetailPage.tsx`, route `/panel/sales/$orderId`) and on the contact card (`apps/web/src/features/home/
   marketing/ContactDetailPanel.tsx`, route `/panel/marketing/contacts/$contactId`) next to `ContactSendsSection`.
@@ -218,18 +222,18 @@ Table-driven owner and epoch cases (adapter integration, one row per case):
 | Contact without a member, conversation at epoch E; contact links to member B | hidden from C and from B; next staff write opens a new conversation at the new epoch |
 | Contact linked to A; A changes e-mail, B takes the address | C hides the old conversation; A's new contact shows it through `owner_member_id` |
 | Campaign, consent, no-order outbox rows | never listed |
-| Event type list | the epoch query and every writer of `marketing_contacts.member_id` agree (pinned list) |
+| Event type list | the query’s four accepted event types are pinned; member changes exercise link and unlink |
 
 Further tests:
 - Erasure: content, addresses and attachment rows gone, minimal record kept, `redaction_reason = 'erasure'`,
   storage keys returned; a write waiting on the shared erasure lock refuses with `buyer_owner_erased` after the
   erasure commits (two connections); a member erased without the step is masked on read and redacted by the
-  catch-up pass.
-- Retention: a conversation is scrubbed only after the year boundary; the job is idempotent; a new write opens a new
+  manual rollback repair.
+- Planned retention: a conversation is scrubbed only after the year boundary; the job is idempotent; a new write opens a new
   conversation.
 - Revision: relink, unlink and erasure change it; a stale cursor page and a stale note get 409 with the new revision.
-- Cross-tenant: every owner FK across tenants is rejected; a reply token resolves its tenant; a duplicate provider
-  message id inserts once; a route never returns another tenant's conversation.
+- Cross-tenant: composite owner and entry FKs reject cross-tenant references; routes scope reads and notes to
+  the current tenant. Inbound token resolution and provider redelivery handling are planned.
 - Permissions: `order:read` without `marketing:contact:read` cannot read the contact timeline; a shop management key
   gets no route.
 - Rollback: literal copies of release 0.49.0 (`883a763a1`) table definitions read and write orders, members,
@@ -255,11 +259,10 @@ send hiding commits, and the changes to `marketing-contact-erasure.ts` beyond re
 
 Each slice is one PR against `staging`, with the project's checks and a local review before push.
 
-1. **Storage and read-only timeline**: migration (all three tables), schema, reads for both surfaces with automatic
-   mail, revision, pagination, erasure step and `eraseMarketingMemberContact` return value, rollback test, CLI read
-   commands, web section cards. Stop if the migration needs to touch an existing table, or if the outbox plan
-   exceeds the page budget (section 6).
-2. **Staff notes**: write path with the lock order of section 4, note routes, CLI `note add`, composer. Stop if a
+1. **Storage and read-only timeline**: add three tables and one partial expression index on the outbox, then
+   reads, revision, pagination, erasure, rollback test, CLI reads and web cards. Stop if the migration would
+   rewrite existing rows, change existing columns or constraints, or exceed the outbox page budget (section 6).
+2. **Staff notes**: write path with the lock order of section 4, note routes, CLI `note add`, composer and manual rollback repair. Stop if a
    write cannot take the shared erasure lock without blocking feedback ingest beyond one staff write.
 3. **Attachments**: upload via the existing object storage under a tenant prefix, type sniffing, size limits,
    short-lived signed links, deletion after erasure commit. Stop before any public object URL.
@@ -268,6 +271,6 @@ Each slice is one PR against `staging`, with the project's checks and a local re
    0.49.0 dispatcher would reject.
 5. **Inbound e-mail**: endpoint, token and header matching, Unmatched list, sanitising, notifications. Stop before
    the production MX record and receipt rule; they need the owner's explicit OK.
-6. **Retention job** with the catch-up pass. Stop if a batch cannot be bounded per tenant.
+6. **Retention job**. Stop if a batch cannot be bounded per tenant.
 
 SMS slices follow the PRD and are designed separately.

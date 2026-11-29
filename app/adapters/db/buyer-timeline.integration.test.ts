@@ -7,8 +7,9 @@ import { createBuyerConversationRepository } from './buyer-conversations.js';
 import { lockEmailEventErasure, shareEmailEventErasureLock } from './email-event-erasure.js';
 import { BUYER_CONTACT_EPOCH_EVENTS } from './buyer-timeline-owner.js';
 import { createBuyerTimelineRepository } from './buyer-timeline.js';
+import { uniqueViolation } from './pg-errors.js';
 import { createMemberErasureRepository } from './repositories.js';
-import { buyerConversationAttachments, buyerConversationEntries, buyerConversations, emailOutbox, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, products, tenants } from './schema.js';
+import { buyerConversationAttachments, buyerConversationEntries, buyerConversations, emailEvents, emailOutbox, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, products, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const at = '2026-11-25T10:00:00.000Z';
@@ -264,7 +265,10 @@ describe('durable buyer note writes', () => {
     await db.update(members).set({ email: 'owner-a@example.test' }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'owner-a')));
     await seedMember(tenantId, 'owner-b', 'transfer@example.test');
     const ownerB = await write('Owner B note');
-    const formerRevision = requiredRevision(await timeline().forContact(tenantId, id, first));
+    await write('Another owner B note');
+    const beforeErasure = await timeline().forContact(tenantId, id, { limit: 1 });
+    const formerRevision = requiredRevision(beforeErasure);
+    expect(beforeErasure?.nextCursor).toBeTruthy();
     const source = createMemberErasureRepository(db, hmac);
     const erase = (memberId: string) => source.pseudonymize(tenantId, { memberId, deletedAt: at,
       tombstoneEmail: 'deleted-' + memberId + '@anonymized.invalid', postAuthorDisplay: 'Deleted member', severedUserId: 'deleted-' + memberId });
@@ -276,9 +280,13 @@ describe('durable buyer note writes', () => {
     expect(await stored(ownerB)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
     const erased = await timeline().forContact(tenantId, id, first);
     expect(erased?.entries).toEqual([]);
+    const stale = await createBuyerTimelineRepository(db).forContact(tenantId, id, buyerTimelineQuerySchema.parse({ cursor: beforeErasure?.nextCursor }));
+    expect(stale).toMatchObject({ ok: false, error: { code: 'owner_revision_stale', details: { ownerRevision: erased?.ownerRevision } } });
+    const countBefore = (await db.select({ id: buyerConversationEntries.id }).from(buyerConversationEntries).where(eq(buyerConversationEntries.tenantId, tenantId))).length;
     for (const revision of [formerRevision, requiredRevision(erased)]) {
       expect(await repo.addNote(tenantId, target, note(revision))).toMatchObject({ ok: false, error: { code: 'buyer_owner_erased' } });
     }
+    expect(await db.select({ id: buyerConversationEntries.id }).from(buyerConversationEntries).where(eq(buyerConversationEntries.tenantId, tenantId))).toHaveLength(countBefore);
     await erase('owner-a');
     expect(await stored(ownerA)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
     expect(await stored(oldGuest)).toMatchObject({ bodyText: 'Previous guest note' });
@@ -339,4 +347,179 @@ describe('durable buyer note writes', () => {
     }
     expect(await db.select().from(buyerConversations).where(eq(buyerConversations.tenantId, tenantId))).toEqual([]);
   });
+});
+
+it('scrubs the current guest epoch but not earlier epochs or the same member ID in another tenant', async () => {
+  const tenantId = 'timeline-guest-erasure';
+  const id = tenantId + '-contact';
+  const db = database.db;
+  await seedTenant(tenantId);
+  await seedContact(tenantId, id, human, null);
+  const target = { scope: 'contact', id } as const;
+  const repo = createBuyerConversationRepository(db);
+  const revision = requiredRevision(await timeline().forContact(tenantId, id, first));
+  const active = await repo.addNote(tenantId, target, note(revision));
+  const foreignOrder = 'foreign-timeline-buyer-order';
+  const foreignNote = await repo.addNote('foreign-timeline', { scope: 'order', id: foreignOrder }, note(requiredRevision(await timeline().forOrder('foreign-timeline', foreignOrder, first))));
+  if (!active.ok || !foreignNote.ok) throw new Error('Expected both notes');
+  await db.insert(buyerConversations).values({ id: 'former-guest-conversation', tenantId, scope: 'contact', ownerContactId: id, ownerEpoch: 0,
+    createdAt: at, lastEntryAt: at, replyToken: 'former-guest-token' });
+  await db.insert(buyerConversationEntries).values({ id: 'former-guest-note', tenantId, conversationId: 'former-guest-conversation', kind: 'note', direction: 'internal',
+    createdAt: at, bodyText: 'Earlier guest note' });
+  const guestKey = tenantId + '/buyer-attachments/active-guest';
+  const foreignKey = 'foreign-timeline/buyer-attachments/foreign-note';
+  await db.insert(buyerConversationAttachments).values([
+    { id: 'active-guest-key', tenantId, entryId: active.value.entry.id, storageKey: guestKey, contentType: 'text/plain', fileName: 'file.txt', sizeBytes: 1, createdAt: at },
+    { id: 'foreign-note-key', tenantId: 'foreign-timeline', entryId: foreignNote.value.entry.id, storageKey: foreignKey, contentType: 'text/plain', fileName: 'file.txt', sizeBytes: 1, createdAt: at },
+  ]);
+  const erasedAt = '2026-11-26T10:00:00.000Z';
+  const result = await createMemberErasureRepository(db, hmac).pseudonymize(tenantId, { memberId: 'buyer', deletedAt: erasedAt,
+    tombstoneEmail: 'deleted-buyer@anonymized.invalid', postAuthorDisplay: 'Deleted member', severedUserId: 'deleted-buyer' });
+  expect(result?.buyerAttachmentKeys).toEqual([guestKey]);
+  const stored = async (entryId: string) => (await db.select().from(buyerConversationEntries).where(eq(buyerConversationEntries.id, entryId)))[0];
+  const erasedNote = await stored(active.value.entry.id);
+  expect(erasedNote).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
+  const [conversation] = await db.select().from(buyerConversations).where(eq(buyerConversations.id, erasedNote?.conversationId ?? ''));
+  expect(conversation?.redactionReason).toBe('erasure');
+  expect(new Date(conversation?.redactedAt ?? '').toISOString()).toBe(erasedAt);
+  expect(await stored('former-guest-note')).toMatchObject({ bodyText: 'Earlier guest note' });
+  expect(await stored(foreignNote.value.entry.id)).toMatchObject({ bodyText: 'Internal note', authorUserId: 'staff' });
+  expect(await db.select({ key: buyerConversationAttachments.storageKey }).from(buyerConversationAttachments)).toEqual([{ key: foreignKey }]);
+});
+
+it('hides the earlier epoch when the same member returns to a contact', async () => {
+  const tenantId = 'timeline-owner-returns';
+  const id = tenantId + '-contact';
+  const db = database.db;
+  await seedTenant(tenantId);
+  await seedContact(tenantId, id, human, 'buyer');
+  const target = { scope: 'contact', id } as const;
+  const repo = createBuyerConversationRepository(db);
+  const initialRevision = requiredRevision(await timeline().forContact(tenantId, id, first));
+  expect(await repo.addNote(tenantId, target, { ...note(initialRevision), body: 'Earlier epoch' })).toMatchObject({ ok: true });
+  const updateEmail = (email: string) => db.update(members).set({ email }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'buyer')));
+  await updateEmail('changed@example.test');
+  const detached = requiredRevision(await timeline().forContact(tenantId, id, first));
+  expect(detached).not.toBe(initialRevision);
+  await updateEmail(human);
+  const relinked = await timeline().forContact(tenantId, id, first);
+  const revision = requiredRevision(relinked);
+  expect(revision).not.toBe(initialRevision);
+  expect(revision).not.toBe(detached);
+  expect(relinked?.hasHiddenContactHistory).toBe(true);
+  expect(relinked?.entries.some((entry) => entry.bodyText === 'Earlier epoch')).toBe(false);
+  expect(await repo.addNote(tenantId, target, { ...note(revision), body: 'Current epoch' })).toMatchObject({ ok: true });
+  await db.insert(marketingDirectoryEvents).values({ id: id + '-edit', tenantId, subjectKind: 'contact', subjectId: id, sequence: 50,
+    type: 'contact_updated', actor: 'test', payload: {}, occurredAt: at, createdAt: at });
+  const edited = await timeline().forContact(tenantId, id, first);
+  expect(edited?.ownerRevision).toBe(revision);
+  expect(edited?.entries.filter((entry) => entry.channel === 'note').map((entry) => entry.bodyText)).toEqual(['Current epoch']);
+});
+
+it.each(['owner', 'conversation'] as const)('refuses a note while its %s row is locked', async (lockedTable) => {
+  const tenantId = 'timeline-locked-' + lockedTable;
+  const id = tenantId + '-contact';
+  const db = database.db;
+  await seedTenant(tenantId);
+  await seedContact(tenantId, id, 'guest@example.test', null);
+  const target = { scope: 'contact', id } as const;
+  const repo = createBuyerConversationRepository(db);
+  const revision = requiredRevision(await timeline().forContact(tenantId, id, first));
+  expect(await repo.addNote(tenantId, target, note(revision))).toMatchObject({ ok: true });
+  const locked = latch();
+  const release = latch();
+  const transaction = db.transaction(async (tx) => {
+    if (lockedTable === 'owner') await tx.select({ id: marketingContacts.id }).from(marketingContacts)
+      .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, id))).for('update');
+    else await tx.select({ id: buyerConversations.id }).from(buyerConversations)
+      .where(and(eq(buyerConversations.tenantId, tenantId), eq(buyerConversations.ownerContactId, id))).for('update');
+    locked.resolve();
+    await release.promise;
+  });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([locked.promise, transaction]);
+    const deadline = new Promise<never>((_resolve, reject) => { timeout = setTimeout(() => reject(new Error('Note waited on the row lock')), 2000); });
+    expect(await Promise.race([repo.addNote(tenantId, target, note(revision)), deadline])).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  } finally {
+    clearTimeout(timeout);
+    release.resolve();
+    await transaction;
+  }
+  expect((await timeline().forContact(tenantId, id, first))?.entries).toHaveLength(1);
+});
+
+it('uses an order reference and creation time, and uses only terminal transactional feedback from the tenant', async () => {
+  const tenantId = 'timeline-mail-delivery';
+  const id = tenantId + '-buyer-order';
+  const contactId = tenantId + '-contact';
+  const db = database.db;
+  await seedTenant(tenantId);
+  await seedContact(tenantId, contactId, human, 'buyer');
+  const welcome = { kind: 'welcome-sign-in', language: 'en', tenantName: 'Workspace', actionUrl: 'https://shop.example.test/sign-in' } as const;
+  const refund = { kind: 'order-sold-out-refund', language: 'en', tenantName: 'Workspace', orderId: id,
+    amountCents: 1000, currency: 'PLN', productTitles: ['Printed item'], shopUrl: 'https://shop.example.test/' } as const;
+  const purchase = { orderNumber: id, lines: ['Printed item'], verificationUrl: 'https://shop.example.test/verify', qrImageUrl: 'https://shop.example.test/qr' };
+  const base = { tenantId, to: 'former@example.test', createdAt: at, nextAttemptAt: at, status: 'sent' } as const;
+  await db.insert(emailOutbox).values([
+    { ...base, id: 'purchase-mail', kind: welcome.kind, payload: { ...welcome, purchase } },
+    { ...base, id: 'refund-mail', kind: refund.kind, payload: refund },
+    { ...base, id: 'too-early-mail', createdAt: '2026-11-25T09:59:59.999999Z', kind: refund.kind, payload: refund },
+    { ...base, id: 'no-reference-mail', kind: welcome.kind, payload: welcome },
+    { ...base, id: 'unrelated-order-mail', kind: refund.kind, payload: { ...refund, orderId: tenantId + '-other-order' } },
+  ]);
+  const event = { tenantId, mailKind: 'transactional', refId: 'purchase-mail', occurredAt: at, createdAt: at } as const;
+  const later = '2026-11-25T10:01:00.000Z';
+  await db.insert(emailEvents).values([
+    { ...event, id: 'delivered', type: 'delivered' },
+    { ...event, id: 'bounced', type: 'bounced' },
+    { ...event, id: 'opened', type: 'opened', occurredAt: later },
+    { ...event, id: 'marketing-complaint', type: 'complained', mailKind: 'marketing', occurredAt: later },
+    { ...event, id: 'foreign-complaint', type: 'complained', tenantId: 'foreign-timeline', occurredAt: later },
+  ]);
+  for (const page of [await timeline().forOrder(tenantId, id, first), await timeline().forContact(tenantId, contactId, first)]) {
+    expect(entryIds(page)?.sort()).toEqual(['purchase-mail', 'refund-mail', id + '-mail']);
+    expect(page?.entries.find((entry) => entry.id === 'purchase-mail')).toMatchObject({ status: 'sent', deliveryStatus: 'bounced' });
+  }
+  await db.update(emailOutbox).set({ deliveryStatus: 'delivered' }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, 'purchase-mail')));
+  expect((await timeline().forOrder(tenantId, id, first))?.entries.find((entry) => entry.id === 'purchase-mail')).toMatchObject({ status: 'sent', deliveryStatus: 'delivered' });
+});
+
+it('paginates within the same source by microsecond then descending id', async () => {
+  const tenantId = 'timeline-microseconds';
+  const order = tenantId + '-buyer-order';
+  const db = database.db;
+  await seedTenant(tenantId);
+  await db.insert(buyerConversations).values({ id: 'microsecond-conversation', tenantId, scope: 'order', orderId: order,
+    ownerMemberId: 'buyer', ownerEpoch: 0, createdAt: at, lastEntryAt: at, replyToken: 'microsecond-token' });
+  await db.insert(buyerConversationEntries).values(['note-a', 'note-z', 'note-zz'].map((id) => ({ id, tenantId, conversationId: 'microsecond-conversation',
+    kind: 'note' as const, direction: 'internal' as const, createdAt: id === 'note-zz' ? '2026-11-25T10:00:00.000001Z' : '2026-11-25T10:00:00.000002Z' })));
+  const seen: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await timeline().forOrder(tenantId, order, { limit: 1, cursor });
+    if (page === null) throw new Error('Expected order timeline');
+    seen.push(...page.entries.map(({ id }) => id));
+    cursor = page.nextCursor ?? undefined;
+    expect(seen.length).toBeLessThanOrEqual(4);
+  } while (cursor !== undefined);
+  expect(seen).toEqual(['note-z', 'note-a', 'note-zz', order + '-mail']);
+});
+
+it('requires unique reply tokens globally and provider message IDs within a tenant', async () => {
+  const tenantId = 'timeline-message-keys';
+  const db = database.db;
+  await seedTenant(tenantId);
+  const conversation = { id: 'message-key-conversation', tenantId, scope: 'order', orderId: tenantId + '-buyer-order',
+    ownerMemberId: 'buyer', ownerEpoch: 0, createdAt: at, lastEntryAt: at, replyToken: 'global-reply-token' } as const;
+  await db.insert(buyerConversations).values(conversation);
+  await expect(db.insert(buyerConversations).values({ ...conversation, id: 'foreign-key-conversation', tenantId: 'foreign-timeline',
+    orderId: 'foreign-timeline-other-order', ownerMemberId: 'other' })).rejects.toSatisfy((error: unknown) => uniqueViolation(error, 'buyer_conversations_reply_token_key'));
+  await db.insert(buyerConversations).values({ ...conversation, id: 'foreign-key-conversation', tenantId: 'foreign-timeline',
+    orderId: 'foreign-timeline-other-order', ownerMemberId: 'other', replyToken: 'distinct-reply-token' });
+  const message = { id: 'message-key-1', tenantId, conversationId: conversation.id, providerMessageId: 'provider-shared-id',
+    kind: 'email_in', direction: 'inbound', createdAt: at } as const;
+  await db.insert(buyerConversationEntries).values(message);
+  await expect(db.insert(buyerConversationEntries).values({ ...message, id: 'message-key-2' })).rejects.toSatisfy((error: unknown) => uniqueViolation(error, 'buyer_conversation_entries_provider_uidx'));
+  await db.insert(buyerConversationEntries).values({ ...message, id: 'message-key-3', tenantId: 'foreign-timeline', conversationId: 'foreign-key-conversation' });
 });

@@ -212,13 +212,19 @@ acceptance is uncertain.
 The separate queued and unresolved acceptance counters come from indexed
 send/outbox aggregates.
 
-The contact card uses `GET /api/marketing/sends` with `contactId`. Campaign
+The contact card’s **Sent e-mails** section uses `GET /api/marketing/sends` with `contactId`. Campaign
 sends with a recorded member appear only for the currently linked member.
 Buyer notices with a recorded order are attributed to that order's buyer, and
 transactional history is scoped to the contact's current address. Sends without
 a verified member link keep the delivery status and date and use the campaign
 name or message type instead of the rendered subject. These entries are marked
 `subjectRedacted` and have no send-detail link on the contact card.
+
+The separate [Buyer timeline](buyer-timeline.md) shows internal notes and
+eligible automatic order mail by recorded order buyer or contact owner and
+epoch, not by recipient address. It can show order mail sent to a former
+address but excludes campaign, consent and other non-order mail. Neither view
+changes how e-mails are sent.
 
 Studio member history is scoped to the member's current address and confirmed
 member ownership. Campaign sends use the stored member ID and buyer notices use

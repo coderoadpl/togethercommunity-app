@@ -46,3 +46,16 @@ it.each(['contact', 'order'] as const)('sends the revision from a separate %s re
   expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/rerun.*timeline/i));
   expect(process.exitCode).toBe(6);
 });
+
+it('does not post a note without the revision from a successful read', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const read = vi.fn(async () => err(appError('forbidden', 'Timeline access denied')));
+  const post = vi.fn();
+  const api = { getOrderTimeline: read, getContactTimeline: read, addOrderBuyerNote: post, addContactBuyerNote: post };
+  await runBuyerTimeline({ json: true, api }, 'contact', 'parent', {});
+  expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Timeline access denied'));
+  log.mockClear();
+  await runBuyerNote({ json: true, api }, 'contact', 'parent', { body: 'Internal note' });
+  expect(post).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Invalid note options'));
+});

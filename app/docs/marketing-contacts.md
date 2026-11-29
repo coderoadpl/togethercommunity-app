@@ -230,7 +230,9 @@ setter uses `POST /api/marketing/campaigns/audience` and only accepts drafts.
 The send journal accepts `contactId` on list and CSV-export queries to scope
 history to the contact's current owner. Studio contact detail links sends
 attributed to that owner to their delivery timelines. Unattributed entries
-show a campaign name or message type with status and date.
+show a campaign name or message type with status and date. The separate
+[Buyer timeline](buyer-timeline.md) follows the
+recorded buyer or contact owner, not the address.
 
 ## Public signup forms
 

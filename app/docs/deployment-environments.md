@@ -174,7 +174,9 @@ write that also enqueues an outbox row in the same transaction (for example,
 checkout, shipping or refund notices) waits until the migration commits. The
 local benchmark was about 2.4 seconds per million rows for the index build
 alone. Allow time for lock acquisition, commit, and write traffic to catch up.
-The index is additive and remains after an application rollback.
+Both migrations are additive and remain after an application rollback.
+See [Member erasure](member-erasure.md#after-a-rollback-to-a-release-without-buyer-conversation-erasure)
+for the repair needed after erasures on an older release.
 
 ### Upgrade from the drizzle schema
 

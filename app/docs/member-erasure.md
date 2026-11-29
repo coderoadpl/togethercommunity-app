@@ -126,9 +126,12 @@ which cascades through the `user_id` foreign key in
 The same transaction redacts conversations owned by the erased member and any
 member-less conversation in the ownership epoch closed when an associated
 contact is erased. Other members and earlier contact epochs are not affected.
-It scrubs message and author details, keeps delivery metadata, and removes
-attachment rows. The removal use case deletes those private objects after the
-transaction commits.
+It clears staff author identifiers, addresses, subjects, bodies (including
+internal notes), failure details and message identifiers, and removes
+attachment rows. Ownership, kind, direction, timestamps and delivery metadata
+remain. After commit, the removal use case attempts to delete only validated
+`<tenantId>/buyer-attachments/` objects. Failures are logged as
+`[buyer-attachments]`; they do not undo erasure and may require manual cleanup.
 
 The transaction returns the avatar URL it cleared, and `removeMember` then
 deletes the stored `image-assets/<tenantId>/avatar/<id>.webp` object through the
@@ -278,6 +281,12 @@ erasure. The UI hides ban controls for members whose `deletedAt` is set, and
 
 ## Out of scope and known gaps
 
+An older release may tombstone a member without scrubbing conversation rows.
+The current timeline masks affected order entries and returns no entries for
+an erased contact, but rerunning member removal will not scrub those rows.
+Use the [rollback repair](#after-a-rollback-to-a-release-without-buyer-conversation-erasure).
+There is no automatic buyer conversation retention job yet.
+
 Report rows retain `post_reports.reporter_user_id` and the
 `dm_reports.reporter_user_id` / `dm_reports.reported_user_id` pair after
 erasure, matching the existing retention of `posts.author_user_id`. The
@@ -329,5 +338,7 @@ Then repeat with `--apply` under the deployment's erasure approval process.
 Both modes take the same tenant erasure lock as member removal. The command
 only reports counts and does not print note contents, identities or object
 keys. After a successful apply, a second preview should report zero affected
-rows. This database repair does not call object storage; use the private
-storage orphan report if any attachment rows were removed.
+rows. This repair does not call object storage. If the preview reports any
+attachment rows, arrange a private inventory of the affected object keys
+before applying the repair, then remove those objects separately. This release
+does not yet upload buyer attachments.

@@ -22,13 +22,20 @@ const routeNames = new Map(
   ]),
 );
 
+const timelinePurposes = new Map([
+  [API_ROUTES.orderTimeline.path, 'Staff session: buyer timeline (order:read)'],
+  [API_ROUTES.contactTimeline.path, 'Staff session: buyer timeline (order:read and marketing:contact:read)'],
+  [API_ROUTES.orderNoteAdd.path, 'Staff session: add internal note (order:write)'],
+  [API_ROUTES.contactNoteAdd.path, 'Staff session: add internal note (order:write)'],
+]);
+
 const purposeFor = (route) => {
   const publicEntry = publicRouteManifestEntry(route);
   if (publicEntry !== undefined) return publicEntry.why;
   if (route.method === API_ROUTES.tenantSettings.method && route.path === API_ROUTES.tenantSettings.path) {
     return 'staff-only tenant settings';
   }
-  return routeNames.get(`${route.method} ${route.path}`)
+  return timelinePurposes.get(route.path) ?? routeNames.get(`${route.method} ${route.path}`)
     ?? route.path
       .replaceAll(/[:*]/g, '')
       .split('/')
@@ -61,6 +68,7 @@ const document = () => [
   'Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.',
   'Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.',
   'Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.',
+  'The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.',
   'Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.',
   '',
   '| Route | Access | Operation | Purpose |',

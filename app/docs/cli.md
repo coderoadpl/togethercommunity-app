@@ -259,7 +259,7 @@ pnpm --silent run cli --tenant acme --json order refund order-id --remainder 40.
 
 Run `pnpm run cli-parity` to list every method in the `core/client` API client
 method table and whether CLI code calls it, followed by missing methods grouped
-by API area. The report exits 0 when gaps exist. See the current count and
+by API area. The report prints the current counts and exits 0 when gaps exist. See the
 inventory scope in [Architecture](architecture.md#cli-first-verification).
 
 ## Activity reports
@@ -583,13 +583,20 @@ for a value of at least twelve characters; a shorter value shows only the mask.
 
 ## Buyer timeline
 
-Staff can use `order timeline <orderId>` or `contact timeline <contactId>` to list
-entries newest first. Both accept `--limit <n>` (1–100, default 50) and
-`--before <cursor>` to continue from the previous page. The contact timeline
-requires both order and contact read access. A changed owner returns
-`owner_revision_stale` (exit 6); rerun without `--before` to start again.
+Staff can use `order timeline <orderId>` (`order:read`) or
+`contact timeline <contactId>` (`order:read` and `marketing:contact:read`) to
+list entries newest first. Both accept `--limit <n>` (1–100, default 50). Pass
+a previous page’s `next cursor` (JSON: `nextCursor`) as `--before <cursor>`.
+If the cursor is stale, rerun without `--before` to start again.
 
-To add an internal staff note, use `order note add <orderId> --body <text>` or
-`contact note add <contactId> --body <text>`. Each command reads the current owner
-revision before writing. If it changes before the write, review the latest timeline
-before running the command again. No message is sent to the buyer.
+Use `order note add <orderId> --revision <ownerRevision> --body <text>` or
+`contact note add <contactId> --revision <ownerRevision> --body <text>` to
+create an internal staff note. The workflow needs the corresponding read access and
+`order:write`. Use the owner revision printed by the timeline you reviewed
+(JSON: `ownerRevision`). The body must have 1–10,000 characters after trimming,
+with no NUL character. No message is sent to the buyer.
+
+Three conflicts use exit code 6. `owner_revision_stale` means you must reload
+and review the timeline before deliberately resubmitting. `buyer_owner_erased`
+means the note cannot be added. `conflict` means the timeline is busy: retry
+with the same revision. The CLI never retries a write automatically.

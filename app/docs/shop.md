@@ -1119,7 +1119,9 @@ is set; they never contact Furgonetka.
    Furgonetka** in the same signed-in browser session. The grant binds to the
    provider's active company. Changing one app does not reconnect the other.
    Replacing the company requires explicit selection; old shipments must not
-   be operated under a different company.
+   be operated under a different company. Disconnect clears the grant in
+   Together immediately. Together cannot confirm revocation in Furgonetka;
+   revoke the matching OAuth session there separately.
 3. Under **Checkout map key** in the production slot, use **Create map key**
    for the verified HTTPS checkout origin, or paste an existing key registered
    for that exact origin. If key creation returns a recovery state, find the

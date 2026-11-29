@@ -3,7 +3,8 @@ import { furgonetkaCompanyIdSchema, furgonetkaDefaultsSchema, furgonetkaSlotSche
 import type { OrderListItem } from './commerce.js';
 import { validation, type AppError } from './errors.js';
 import { err, ok, type Result } from './result.js';
-import { normalizeShipxPhone, storableText } from './shipping.js';
+import { normalizeShipxPhone } from './shipping.js';
+import { storableText } from './storable-text.js';
 
 export const shipmentProviderSchema = z.enum(['inpost_shipx', 'furgonetka']);
 export type ShipmentProvider = z.infer<typeof shipmentProviderSchema>;

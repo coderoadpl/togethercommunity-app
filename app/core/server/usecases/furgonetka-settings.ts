@@ -185,7 +185,7 @@ export const disconnectFurgonetka = async (ctx: Ctx, browser: Browser, slot: Fur
   if (!target.ok) return target;
   return deps.store.change(target.value.tenantId, slot, (connection) => {
     invalidate(connection, deps);
-    return ok({ value: { disconnected: true as const }, state: null });
+    return ok({ value: { disconnected: true as const, providerRevocation: 'unconfirmed' as const }, state: null });
   });
 };
 

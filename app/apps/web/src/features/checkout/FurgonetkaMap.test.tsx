@@ -100,13 +100,14 @@ describe('Furgonetka checkout picker', () => {
       apiKey: 'example-map-key', env: 'production', courierServices: ['dpd'], courierServicesFilter: ['dpd'],
       availableServiceTypes: ['parcel_machine'], countryCodesFilter: ['PL'],
     }));
-    act(() => callback?.({ code: '001 DpD-1', type: 'parcel_machine' }));
+    act(() => callback?.({ point: { code: '001 DpD-1', type: 'orlen', country_code: 'PL' } }));
+    act(() => callback?.({ point: { code: '001 DpD-1', type: 'dpd', country_code: 'DE' } }));
     expect(pointInput()).toHaveValue('');
-    act(() => callback?.({ code: '001 DpD-1', type: 'dpd', country_code: 'PL' }));
+    act(() => callback?.({ code: '001 DpD-1', type: 'legacy-alias', point: { code: '001 DpD-1', type: 'dpd', country_code: 'PL', original_point_id: 'carrier-id' }, service_type: 'parcel_machine' }));
     expect(pointInput()).toHaveValue('001 DpD-1');
     expect(close).toHaveBeenCalledExactlyOnceWith();
     await userEvent.click(screen.getByRole('radio', { name: /^ORLEN pickup/u }));
-    act(() => callback?.({ code: 'stale', type: 'dpd' }));
+    act(() => callback?.({ point: { code: 'stale', type: 'dpd', country_code: 'PL' } }));
     expect(pointInput()).toHaveValue('');
   });
 });

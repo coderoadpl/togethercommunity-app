@@ -6,8 +6,8 @@ import { useTranslations } from '../../i18n/index.js';
 import { useFullNavigationExit } from './use-full-navigation-exit.js';
 
 const SCRIPT_URL = 'https://furgonetka.pl/js/dist/map/map.js';
-const widgetPoint = z.object({ code: furgonetkaPointCodeSchema, type: z.string(), country_code: z.literal('PL').optional(), point_id: furgonetkaPointCodeSchema.optional() });
-type Point = { code: string; pointId?: string | undefined };
+const widgetSelection = z.object({ point: z.object({ code: furgonetkaPointCodeSchema, type: z.string(), country_code: z.literal('PL') }) });
+type Point = { code: string };
 type WidgetOptions = {
   apiKey: string; env: 'production'; courierServices: string[]; courierServicesFilter: string[];
   availableServiceTypes: string[]; countryCodesFilter: string[];
@@ -90,9 +90,9 @@ export const FurgonetkaMap = ({ apiKey, carrier, pointType, disabled, onPoint }:
         availableServiceTypes: pointType === 'any' ? ['parcel_machine', 'service_point'] : [pointType],
         callback: (value) => {
           if (!active) return;
-          const point = widgetPoint.safeParse(value);
-          if (!point.success || point.data.type !== carrier) return;
-          onPoint({ code: point.data.code, pointId: point.data.point_id });
+          const selection = widgetSelection.safeParse(value);
+          if (!selection.success || selection.data.point.type !== carrier) return;
+          onPoint({ code: selection.data.point.code });
           finish('idle');
         },
         closeModalCallback: () => finish('idle', false),

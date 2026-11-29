@@ -17,18 +17,18 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
   const m = t.furgonetka;
   const [replaceCompany, setReplaceCompany] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ severity: 'error' | 'success' | 'warning'; text: string } | null>(null);
   const origin = new URL(redirectUri).origin;
   const canonical = window.location.origin === origin;
-  const rerun = async (action: () => Promise<unknown>) => {
+  const rerun = async (action: () => Promise<unknown>, warning?: string) => {
     setBusy(true);
     setNotice(null);
     try {
       await action();
+      setNotice(warning === undefined ? { severity: 'success', text: t.common.saved } : { severity: 'warning', text: warning });
       await refresh();
-      setNotice({ error: false, text: t.common.saved });
     } catch (error) {
-      setNotice({ error: true, text: localizePanelError(error, t) });
+      setNotice((current) => current?.severity === 'warning' ? current : { severity: 'error', text: localizePanelError(error, t) });
     } finally {
       setBusy(false);
     }
@@ -50,7 +50,7 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
   return (
     <Stack spacing={2}>
       <Typography>{m[view.status]}</Typography>
-      {notice === null ? null : <Alert severity={notice.error ? 'error' : 'success'}>{notice.text}</Alert>}
+      {notice === null ? null : <Alert severity={notice.severity}>{notice.text}</Alert>}
       {!canEdit ? null : <>
         <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, app: { clientId: text(form, 'clientId'), clientSecret: text(form, 'clientSecret') } }))}>
           <Stack spacing={1.5}>
@@ -62,7 +62,7 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
         {canonical ? <Stack spacing={1} direction="row" useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button onClick={() => void rerun(connect)} disabled={disabled || view.status === 'not_configured'}>{m.connect}</Button>
           {view.companyId === null ? null : <FormControlLabel control={<Checkbox checked={replaceCompany} onChange={(_, checked) => setReplaceCompany(checked)} disabled={disabled} />} label={m.replaceCompany} />}
-          {view.status !== 'connected' && view.status !== 'reconnect_required' ? null : <Button onClick={() => void rerun(() => actions.furgonetka.disconnect({ slot }))} disabled={disabled}>{m.disconnect}</Button>}
+          {view.status !== 'connected' && view.status !== 'reconnect_required' ? null : <Button onClick={() => void rerun(() => actions.furgonetka.disconnect({ slot }), m.disconnectUnconfirmed)} disabled={disabled}>{m.disconnect}</Button>}
         </Stack> : <Link href={`${origin}/panel/settings#shipping`}>{m.openCanonical}</Link>}
         <Divider />
         <Typography variant="subtitle1">{m.mapHeading}</Typography>

@@ -1,10 +1,11 @@
 import { z } from 'zod';
+import { storableText } from './storable-text.js';
 import { appError, validation, type AppError } from './errors.js';
 import { orderShipmentAllowed } from './fulfilment.js';
 import type { ShipmentProvider } from './furgonetka-fulfilment.js';
 import { err, ok, type Result } from './result.js';
 import { SHIPX_STATUS_CANCELED, shipxLabelUsable } from './shipx.js';
-import { furgonetkaPointCodeSchema, normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, storableText, type OrderShipping, type FulfilmentStatus } from './shipping.js';
+import { furgonetkaPointCodeSchema, normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, type OrderShipping, type FulfilmentStatus } from './shipping.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(storableText);
 

@@ -132,6 +132,31 @@ describe('Furgonetka settings and OAuth', () => {
     expect(h.row()?.connection.grant).toBeNull();
   });
 
+  it('clears the selected grant and OAuth attempt but reports unconfirmed provider revocation', async () => {
+    const h = harness();
+    await h.connect();
+    await h.configure('production');
+    await h.finish(await h.start(false, 'production'));
+    const pending = await h.start();
+    const expected = ok({ disconnected: true, providerRevocation: 'unconfirmed' });
+    expect(await disconnectFurgonetka(ctx, browser, sandbox, h.deps)).toEqual(expected);
+    expect(h.row()).toMatchObject({ state: null, connection: { grant: null, expiresAt: null } });
+    expect((await h.finish(pending)).ok).toBe(false);
+    expect((await listFurgonetkaServices(ctx, sandbox, h.deps)).ok).toBe(false);
+    expect(h.provider.services).not.toHaveBeenCalled();
+    expect(await disconnectFurgonetka(ctx, browser, sandbox, h.deps)).toEqual(expected);
+    expect(h.row('production')?.connection.grant).not.toBeNull();
+  });
+
+  it.each(['Sender\u0000name', 'Sender\ud800name'])('rejects unstorable sender defaults before updating the connection', async (name) => {
+    const h = harness();
+    expect(await configureFurgonetka(ctx, { slot: sandbox, defaults: {
+      sender: { name, email: 'sender@example.test', phone: '+48500000001', street: 'Example Way 1', city: 'Example City', postcode: '00-002' },
+      sendingPoints: {}, parcel: { lengthCm: 10, widthCm: 10, heightCm: 10, weightKg: 1 }, labelMode: 'printed',
+    } }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.row()).toBeUndefined();
+  });
+
   it('rotates once across contenders and checks an ambiguous database commit without reusing the refresh token', async () => {
     const h = harness();
     await h.connect();

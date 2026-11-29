@@ -383,6 +383,29 @@ describe('migration runner', () => {
     });
   }, 120_000);
 
+  it('upgrades the invoice-request schema with both Furgonetka migrations', async () => {
+    const invoice = journalEntries.find((entry) => entry.tag === '0174_order_invoice_requested');
+    const fulfilment = journalEntries.find((entry) => entry.tag === '0176_furgonetka_shipment_intents');
+    if (invoice === undefined || fulfilment === undefined) throw new Error('Invoice or Furgonetka migration missing');
+    const staging = migrationFolder(invoice.idx + 1);
+    const upgraded = migrationFolder(fulfilment.idx + 1);
+    await withRestrictedDatabase('together_invoice_furgonetka_upgrade', async ({ url }) => {
+      await runMigrations({ connectionString: url, migrationsFolder: staging });
+      expect(await relationExists(url, 'furgonetka_slots')).toBe(false);
+      const before = await journalRows(url, 'public');
+      expect(await runMigrations({ connectionString: url, migrationsFolder: upgraded })).toMatchObject({ applied: 2 });
+      const after = await journalRows(url, 'public');
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(after).toHaveLength(before.length + 2);
+      expect(await relationExists(url, 'furgonetka_slots')).toBe(true);
+      expect(await relationExists(url, 'furgonetka_oauth_states')).toBe(true);
+      await withClient(url, async (client) => {
+        await client.query('select invoice_requested from orders limit 0');
+        await client.query('select furgonetka_charge from order_shipments limit 0');
+      });
+    });
+  }, 120_000);
+
   it('moves a journal kept by the previous release into public row for row', async () => {
     await withRestrictedDatabase('together_runner_upgrade', async (database) => {
       await migrateWithPreviousRelease(database.url, 'drizzle');

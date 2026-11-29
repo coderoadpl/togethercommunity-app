@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { allocateOrderLineGross, allocatePaidOrderLineGross, orderLineSchema } from './commerce.js';
 import { newProductSchema, productSchema } from './product.js';
 import type { ProductCompliance } from './product-compliance.js';
+import { storableText } from './storable-text.js';
 import {
   applyPickupPointLookup,
   checkoutShippingInputSchema,
@@ -22,7 +23,6 @@ import {
   SHIPPING_ALLOWED_COUNTRIES,
   shippingRateSchema,
   shippingRatesSchema,
-  storableText,
   type CheckoutShippingSelection,
   type InpostPoint,
   type ShippingRate,

@@ -16,6 +16,7 @@ export const furgonetkaPl: typeof furgonetkaEn = {
   disconnected: 'Brak połączenia. Połącz konto firmowe Furgonetki.',
   connected: 'Połączono z Furgonetką.', reconnect_required: 'Połącz ponownie konto firmowe Furgonetki.',
   clientId: 'Identyfikator klienta OAuth', clientSecret: 'Sekret klienta OAuth', saveApp: 'Zapisz dane aplikacji',
+  disconnectUnconfirmed: 'Rozłączono w tym obszarze roboczym. Nie potwierdzono unieważnienia sesji po stronie Furgonetki. Unieważnij tę sesję OAuth osobno w Furgonetce.',
   connect: 'Połącz z Furgonetką', disconnect: 'Rozłącz', replaceCompany: 'Zezwól na zmianę powiązanej firmy',
   openCanonical: 'Otwórz ustawienia pod zweryfikowanym adresem sklepu',
   connectFailed: 'Nie zapisano połączenia. Sprawdź konto i dane aplikacji, a potem spróbuj ponownie.',

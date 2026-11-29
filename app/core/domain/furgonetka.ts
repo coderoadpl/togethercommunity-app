@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { storableText } from './storable-text.js';
 
 export const furgonetkaSlotSchema = z.enum(['sandbox', 'production']);
 export type FurgonetkaSlot = z.infer<typeof furgonetkaSlotSchema>;
@@ -10,7 +11,7 @@ export const FURGONETKA_APP_KEYS = {
   production: { clientId: 'furgonetka.production.clientId', clientSecret: 'furgonetka.production.clientSecret' },
 } as const;
 
-const text = (max: number) => z.string().trim().min(1).max(max);
+const text = (max: number) => z.string().trim().min(1).max(max).refine(storableText);
 const credential = z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/);
 export const furgonetkaCheckoutMapSchema = z.object({ apiKey: credential });
 
@@ -37,7 +38,7 @@ export const furgonetkaDefaultsSchema = z.object({
     phone: z.string().regex(/^\+48[1-9]\d{8}$/), street: text(160), city: text(128),
     postcode: z.string().regex(/^\d{2}-\d{3}$/),
   }).strict(),
-  sendingPoints: z.record(furgonetkaCarrierCodeSchema, text(100).regex(/^[^\p{Cc}\p{Cf}]+$/u).nullable()),
+  sendingPoints: z.record(furgonetkaCarrierCodeSchema, text(100).refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value)).nullable()),
   parcel: z.object({ lengthCm: dimension, widthCm: dimension, heightCm: dimension, weightKg: dimension, contents: text(256).optional() }).strict(),
   labelMode,
   printFormat: printFormat.default('pdf_a6'),

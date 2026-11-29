@@ -394,8 +394,8 @@ const salesLinkDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropos
   clock: deps.clock,
 });
 
-const settingsDeps = (scope: ChangeProposalTransactionScope, furgonetkaCheckout: FurgonetkaServiceCheck | undefined) => ({
-  furgonetkaCheckout,
+const settingsDeps = (scope: ChangeProposalTransactionScope, verifiedFurgonetkaBindings: FurgonetkaServiceCheck | undefined) => ({
+  verifiedFurgonetkaBindings,
   tenants: scope.repositories.tenants,
   spaces: scope.repositories.spaces,
   products: scope.repositories.products,

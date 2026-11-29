@@ -37,7 +37,7 @@ const fakeWidget = `window.Furgonetka = { Map: class {
     const dialog = document.createElement('dialog');
     const choose = document.createElement('button');
     choose.textContent = 'Select fixture point';
-    choose.addEventListener('click', () => callback({ code: ${JSON.stringify(FAKE_FURGONETKA_POINT.code)}, type: 'dpd', country_code: 'PL' }));
+    choose.addEventListener('click', () => callback({ point: { code: ${JSON.stringify(FAKE_FURGONETKA_POINT.code)}, type: 'dpd', country_code: 'PL', original_point_id: null }, service_type: 'parcel_machine' }));
     dialog.append(choose);
     document.body.append(dialog);
     this.dialog = dialog;

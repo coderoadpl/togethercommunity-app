@@ -14,6 +14,7 @@ export const furgonetkaEn = {
   disconnected: 'Not connected. Connect a Furgonetka company account.',
   connected: 'Connected to Furgonetka.', reconnect_required: 'Reconnect this Furgonetka company account.',
   clientId: 'OAuth client ID', clientSecret: 'OAuth client secret', saveApp: 'Save app credentials',
+  disconnectUnconfirmed: 'Disconnected from this workspace. Furgonetka session revocation is not confirmed. Revoke the matching OAuth session in Furgonetka separately.',
   connect: 'Connect to Furgonetka', disconnect: 'Disconnect', replaceCompany: 'Allow replacing the linked company',
   openCanonical: 'Open settings on the verified workspace address',
   connectFailed: 'The connection was not saved. Check the account and app credentials, then start again.',

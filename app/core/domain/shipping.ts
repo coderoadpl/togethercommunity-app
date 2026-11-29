@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { storableText } from './storable-text.js';
 
 import { appError, validation, type AppError } from './errors.js';
 import { furgonetkaCarrierCodeSchema, furgonetkaCompanyIdSchema, type FurgonetkaSlot } from './furgonetka.js';
@@ -161,10 +162,6 @@ export const inpostGeowidgetPointSchema = z.object({
   location_description: z.string().trim().nullish(),
   address: z.object({ line1: z.string().nullish(), line2: z.string().nullish() }).nullish(),
 });
-
-const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
-
-export const storableText = (value: string): boolean => !value.includes('\u0000') && !UNPAIRED_SURROGATE.test(value);
 
 const storableOrDropped = (value: string): string | undefined => (storableText(value) ? value : undefined);
 

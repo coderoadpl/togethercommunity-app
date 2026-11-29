@@ -2,19 +2,27 @@ import { err, ok, shippingRatesSchema, validation, type AppError, type Result, t
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
 
-const bindingsOf = (rates: ShippingRate[]) => rates.flatMap((rate) => {
+const bindingsOf = (rates: readonly ShippingRate[]) => rates.flatMap((rate) => {
   const config = rate.furgonetka;
   if (!rate.active || config === undefined) return [];
   return (['sandbox', 'production'] as const).flatMap((slot) => {
     const binding = config.services[slot];
-    return binding === undefined ? [] : [{ slot, binding: { ...binding, carrierCode: config.carrierCode, carrierLabel: config.carrierLabel } }];
+    return binding === undefined ? [] : [{ rateId: rate.id, slot, binding: { ...binding, carrierCode: config.carrierCode, carrierLabel: config.carrierLabel } }];
   });
 });
 const keyOf = (slot: FurgonetkaSlot, binding: Parameters<FurgonetkaServiceCheck['service']>[2][number]) =>
   JSON.stringify([slot, binding.serviceId, binding.companyId, binding.carrierCode]);
 
-export const verifyFurgonetkaRateBindings = async (tenantId: string, rates: ShippingRate[], directory: FurgonetkaServiceCheck | undefined): Promise<Result<FurgonetkaServiceCheck, AppError>> => {
-  const requested = bindingsOf(rates);
+const rateBindingKey = (entry: ReturnType<typeof bindingsOf>[number]) => JSON.stringify([entry.rateId, keyOf(entry.slot, entry.binding)]);
+
+export const newFurgonetkaRateBindings = (rates: readonly ShippingRate[], current: readonly ShippingRate[] = []) => {
+  const existing = new Set(bindingsOf(current).map(rateBindingKey));
+  return bindingsOf(rates).filter((entry) => !existing.has(rateBindingKey(entry)));
+};
+
+export const verifyFurgonetkaRateBindings = async (
+  tenantId: string, requested: ReturnType<typeof bindingsOf>, directory: FurgonetkaServiceCheck | undefined,
+): Promise<Result<FurgonetkaServiceCheck, AppError>> => {
   const verified = new Set<string>();
   for (const slot of ['sandbox', 'production'] as const) {
     const bindings = requested.filter((entry) => entry.slot === slot).map((entry) => entry.binding);
@@ -38,5 +46,5 @@ export const preflightFurgonetkaProposals = async (
     if (!parsed.success) return err(validation('Invalid proposed delivery options'));
     rates.push(...parsed.data);
   }
-  return verifyFurgonetkaRateBindings(tenantId, rates, directory);
+  return verifyFurgonetkaRateBindings(tenantId, bindingsOf(rates), directory);
 };

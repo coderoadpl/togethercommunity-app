@@ -39,6 +39,6 @@ export const furgonetkaContracts = {
   configure: { input: configureFurgonetkaSchema, output: furgonetkaSlotViewSchema },
   services: { input: furgonetkaSlotInputSchema, output: z.array(furgonetkaServiceSchema) },
   start: { input: furgonetkaOAuthStartSchema, output: z.object({ url: z.string().url().regex(/^https?:\/\//u) }) },
-  disconnect: { input: furgonetkaSlotInputSchema, output: z.object({ disconnected: z.literal(true) }) },
+  disconnect: { input: furgonetkaSlotInputSchema, output: z.object({ disconnected: z.literal(true), providerRevocation: z.literal('unconfirmed') }) },
   mapClient: { input: furgonetkaSlotInputSchema, output: furgonetkaSlotViewSchema },
 } as const;

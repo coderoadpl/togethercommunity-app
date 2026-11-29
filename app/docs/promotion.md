@@ -131,7 +131,9 @@ for example
 Failures and cancellations are listed apart, so a red job is never read as a
 cancellation. The step names and matrix legs come from a best-effort read of
 the run's jobs API with `actions: read`; when that read fails the verdict
-stands and the gate says the step names are unavailable.
+stands and the gate says the step names are unavailable. Steps listed in the
+manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
+are never named as the failed step.
 
 To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
 sign in through GitHub OIDC before starting service containers. Set the

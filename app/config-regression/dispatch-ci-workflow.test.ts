@@ -20,6 +20,7 @@ const stepSchema = z.object({
   run: z.string().optional(),
   env: z.record(z.string()).optional(),
   with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  'continue-on-error': z.union([z.string(), z.boolean()]).optional(),
   'timeout-minutes': z.number().optional(),
 });
 
@@ -159,6 +160,18 @@ describe('dispatch-ci workflow binding', () => {
 
     expect(advisory.length).toBeGreaterThan(0);
     expect(continueOnError.sort()).toEqual(advisory.sort());
+  });
+
+  it('lists exactly the names of steps allowed to continue on error as advisory', () => {
+    const steps = Object.values(ci.jobs).flatMap((entry) => entry.steps);
+    const continueOnErrorNames = steps.filter((step) => step['continue-on-error'] === true).map((step) => step.name);
+
+    expect(new Set(continueOnErrorNames)).toEqual(new Set(manifest.advisorySteps));
+    for (const step of steps) {
+      if (step.name !== undefined && manifest.advisorySteps.includes(step.name)) {
+        expect(step['continue-on-error'], step.name).toBe(true);
+      }
+    }
   });
 
   it('starts Chrome in an e2e leg from the matrix browser flag', () => {

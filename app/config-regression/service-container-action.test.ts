@@ -395,7 +395,8 @@ describe('registry-login composite action', () => {
   it.each(['success', 'failure'])('keeps the gate verdict when optional sign-in fails and check is %s', (conclusion) => {
     const { steps } = jobOf('check');
     const serviceName = steps.find((step) => step.uses === actionPath)?.name;
-    const login = steps.find((step) => step.uses === registryAction);
+    const signInName = steps.find((step) => step.uses === registryAction)?.name;
+    if (serviceName === undefined || signInName === undefined) throw new Error('Missing service or sign-in step name');
     const plan = planDispatch(manifest, { event: 'pull_request', branch: 'staging' });
     const needs = Object.fromEntries([manifest.planJob, ...plan.jobs.map((job) => job.id)]
       .map((id) => [id, { result: id === 'check' ? conclusion : 'success' }]));
@@ -407,14 +408,16 @@ describe('registry-login composite action', () => {
       serviceContainerStepPrefix: manifest.serviceContainerStepPrefix,
     });
     const service = { name: serviceName, conclusion };
-    const jobs = (steps: object[]) => parseRunJobs({ jobs: [{ name: 'check', conclusion, steps }] });
+    const jobs = (steps: { name: string; conclusion: string }[]) =>
+      parseRunJobs({ jobs: [{ name: 'check', conclusion, steps }] }, manifest.advisorySteps);
     const withoutLogin = gate(jobs([service]));
-    const withLogin = gate(jobs([
-      { name: login?.name, outcome: 'failure', conclusion: login?.['continue-on-error'] === true ? 'success' : 'failure' },
-      service,
-    ]));
+    const withLogin = gate(jobs([{ name: signInName, conclusion: 'failure' }, service]));
 
     expect(withoutLogin.green).toBe(conclusion === 'success');
     expect(withLogin).toEqual(withoutLogin);
+    if (conclusion === 'failure') {
+      expect(withLogin.headline).toContain(`service container: step "${serviceName}"`);
+      expect(withLogin.headline).not.toContain(signInName);
+    }
   });
 });

@@ -160,6 +160,8 @@ describe('alert-gate composite action', () => {
 
     expect(previous?.run).toContain('actions/workflows/$MONITOR/runs?$query');
     expect(previous?.run).toContain('status=completed&per_page=1');
+    expect(previous?.run).toContain('actions/artifacts?name=$artifact&per_page=100');
+    expect(previous?.run).not.toContain('--paginate');
     expect(previous?.run).toContain('actions/artifacts?name=$artifact');
     expect(decide?.run).toContain('app/scripts/alert-gate.ts');
     expect(record?.uses).toContain('actions/upload-artifact@');

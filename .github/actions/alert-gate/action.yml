@@ -70,8 +70,7 @@ runs:
         archive="$directory/previous.zip"
         state_file="$directory/previous/state.json"
         if artifact_info=$(gh api "repos/$REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
-          --jq '[.artifacts[] | select(.expired == false)][0] | select(.id != null and .id != "") | [.id, (.digest | if type == "string" then . else "" end)] | @tsv' \
-          --paginate); then
+          --jq '[.artifacts[] | select(.expired == false)][0] | select(.id != null and .id != "") | [.id, (.digest | if type == "string" then . else "" end)] | @tsv'); then
           IFS=$'\t' read -r id digest <<< "$artifact_info"
           if [ -z "$id" ]; then
             state_read=absent

@@ -124,7 +124,7 @@ masked sends do not retain raw headers or recipients, and blocking suppressions 
 
 ## 6. Migration and rollback
 
-- `drizzle/0176_send_ownership.sql` adds nullable columns without defaults, four foreign keys and four partial indexes.
+- `drizzle/0179_send_ownership.sql` adds nullable columns without defaults, four foreign keys and four partial indexes.
   It does not backfill data.
 - A marker-unaware reader can parse the existing column and payload shapes and sees the neutral stored subject
   after erasure on marked campaign and sent transactional rows that store their subject. It does not implement

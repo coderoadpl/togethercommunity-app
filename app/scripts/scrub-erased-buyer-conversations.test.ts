@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
-import { buyerConversations, marketingContacts, tenants } from '#adapters/db/schema.js';
+import { buyerConversations, marketingContacts, marketingDirectoryEvents, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 
 it('exits nonzero with only a fixed message when a database write is refused', async () => {
@@ -13,7 +13,9 @@ it('exits nonzero with only a fixed message when a database write is refused', a
   const createdAt = '2026-11-25T10:00:00.000Z';
   try {
     await fixture.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt });
-    await fixture.db.insert(marketingContacts).values({ id: 'contact', tenantId, email: 'erased@example.test', emailHmac: 'erased-hmac', source: 'erasure', createdAt, updatedAt: createdAt });
+    await fixture.db.insert(marketingContacts).values({ id: 'contact', tenantId, email: 'erased@example.test', emailHmac: 'erased-hmac', source: 'manual', createdAt, updatedAt: createdAt });
+    await fixture.db.insert(marketingDirectoryEvents).values({ id: 'erased', tenantId, subjectKind: 'contact', subjectId: 'contact', sequence: 1,
+      type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: createdAt, createdAt });
     await fixture.db.insert(buyerConversations).values({ id: 'conversation', tenantId, scope: 'contact', ownerContactId: 'contact', ownerEpoch: 0, replyToken: 'reply', createdAt, lastEntryAt: createdAt });
     const readOnly = new URL(fixture.url);
     readOnly.searchParams.set('options', '-c default_transaction_read_only=on');

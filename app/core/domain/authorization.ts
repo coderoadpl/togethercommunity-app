@@ -55,6 +55,7 @@ export const CAPABILITIES = [
   'course:read',
   'course:write',
   'course:history:read',
+  'course:catalog:read',
   'lesson:play',
   'community:read',
   'community:write',
@@ -310,6 +311,11 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
 
+// Only a shop management key exercises these (its use-cases refuse every session); the owner holds them so the key's owner intersection keeps them.
+const ownerDelegatedKeyCapabilities = [
+  'course:catalog:read',
+] as const satisfies readonly Capability[];
+
 const organizationAdminCapabilities = [
   'organization:read',
   'organization:member:read',
@@ -332,7 +338,7 @@ const organizationOwnerOnlyCapabilities = [
 export const ORGANIZATION_PRINCIPALS = ['organization-owner', 'organization-admin'] as const satisfies readonly Principal[];
 
 export const ROLE_CAPABILITIES: CapabilityMatrix = {
-  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities],
+  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedKeyCapabilities],
   admin: sharedStaffCapabilities,
   member: memberSelfCapabilities,
   authenticated: [

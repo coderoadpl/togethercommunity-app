@@ -1,6 +1,6 @@
 {
-  "hash": "7a057aec369568f846e9bd0da0ed539f5d6442e52d81c43ecdbcca648f5d94c0",
-  "shortId": "7a057aec3695",
+  "hash": "e70a385ab4c5e1f46cff427e55335ca1a1e0d8cc1c2872f1c23164bb08c49ed7",
+  "shortId": "e70a385ab4c5",
   "schema": {
     "constraints": [
       {
@@ -679,6 +679,11 @@
         "table": "change_proposal_download_files"
       },
       {
+        "definition": "CHECK ((shipx_courier_sending_method = ANY (ARRAY['pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_courier_sending_method_check",
+        "table": "tenants"
+      },
+      {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "organizations_shipx_environment_check",
         "table": "organizations"
@@ -686,6 +691,11 @@
       {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "tenants_shipx_environment_check",
+        "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((shipx_locker_sending_method = ANY (ARRAY['parcel_locker'::text, 'pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_locker_sending_method_check",
         "table": "tenants"
       },
       {
@@ -4846,6 +4856,22 @@
             "generated": "",
             "identity": "",
             "name": "default_language",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "'parcel_locker'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_locker_sending_method",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "'pop'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_courier_sending_method",
             "notNull": true,
             "type": "text"
           },

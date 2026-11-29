@@ -248,7 +248,7 @@ describe('shop integration routes with a shop management key', () => {
     expect(JSON.parse(await storedSecret('acme', 's3.configuration') ?? '{}')).toEqual(storage);
   });
 
-  it('configures each ShipX slot and the sender, shows them masked and writes no other secret name', async () => {
+  it('configures the ShipX slots, sender and sending methods, shows them masked and writes no other secret name', async () => {
     const { secret } = await createShopKey([READ, WRITE]);
     const keysBefore = await storedKeys('acme');
     const sandbox = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxConfigure.path, {
@@ -256,17 +256,18 @@ describe('shop integration routes with a shop management key', () => {
     });
     expect(sandbox.status).toBe(200);
     expect(envelope(shopIntegrationContracts.shipxConfigure.output).parse(await sandbox.json()).data).toEqual({
-      sender,
+      sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop',
       sandbox: { organizationId: { maskedPreview: '••••2345', updatedAt: now }, token: { maskedPreview: '••••abcd', updatedAt: now }, configured: true },
       production: { organizationId: null, token: null, configured: false },
     });
     const production = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxConfigure.path, {
+      lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order',
       production: { organizationId: '67890', token: 'shipx-live-token-wxyz' },
     });
     expect(production.status).toBe(200);
     const view = envelope(shopIntegrationContracts.shipxConfigure.output).parse(await production.json()).data;
     expect(view).toEqual({
-      sender,
+      sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order',
       sandbox: { organizationId: { maskedPreview: '••••2345', updatedAt: now }, token: { maskedPreview: '••••abcd', updatedAt: now }, configured: true },
       production: { organizationId: { maskedPreview: '••••7890', updatedAt: now }, token: { maskedPreview: '••••wxyz', updatedAt: now }, configured: true },
     });
@@ -285,6 +286,8 @@ describe('shop integration routes with a shop management key', () => {
       { sender: { ...sender, postCode: '00950' } },
       { sandbox: { token: 'replacement', clearCredentials: true } },
       { environment: 'sandbox' },
+      { courierSendingMethod: null },
+      { courierSendingMethod: 'parcel_locker' },
       { organizationId: '11111' },
       { token: 'replacement' },
       { clearCredentials: true },

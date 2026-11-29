@@ -2,6 +2,8 @@ import {
   err,
   ok,
   SHIPX_ENVIRONMENTS,
+  shipxCourierSendingMethodSchema,
+  shipxLockerSendingMethodSchema,
   validation,
   type AppError,
   type Result,
@@ -9,9 +11,25 @@ import {
   type ShipxSender,
   type ShipxSenderSettingsView,
   type ShipxSettingsView,
+  type ShipxWorkspaceSettings,
 } from '#core/domain/index.js';
 
 import { secretInput } from './secret-input.js';
+
+export const shipxSendingMethodOptions = {
+  lockerSendingMethod: shipxLockerSendingMethodSchema.optional(),
+  courierSendingMethod: shipxCourierSendingMethodSchema.optional(),
+};
+
+type ShipxSendingMethods = Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>;
+
+export const shipxSendingMethodsPatch = (options: {
+  lockerSendingMethod?: ShipxSendingMethods['lockerSendingMethod'] | undefined;
+  courierSendingMethod?: ShipxSendingMethods['courierSendingMethod'] | undefined;
+}): Partial<ShipxSendingMethods> => ({
+  ...(options.lockerSendingMethod === undefined ? {} : { lockerSendingMethod: options.lockerSendingMethod }),
+  ...(options.courierSendingMethod === undefined ? {} : { courierSendingMethod: options.courierSendingMethod }),
+});
 
 export interface ShipxSlotOptions {
   slot?: ShipxEnvironment | undefined;
@@ -61,6 +79,8 @@ export const shipxSettingsLines = (view: ShipxSettingsView): string => [
     const connection = view[slot];
     return `${slot}: ${connection.configured ? 'connected' : 'not connected'}, organization id ${connection.organizationId?.maskedPreview ?? '(not set)'}, token ${connection.token?.maskedPreview ?? '(not set)'}`;
   }),
+  `locker sending method: ${view.lockerSendingMethod}`,
+  `courier sending method: ${view.courierSendingMethod}`,
   shipxSenderLine(view.sender),
 ].join('\n');
 

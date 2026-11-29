@@ -1,6 +1,6 @@
 {
-  "hash": "f0b2230e9db826161a55018b91d68cc9eba4ed2227cdfe6518a77ab8b9d52b3e",
-  "shortId": "f0b2230e9db8",
+  "hash": "a59f7bb08c7afa8d0016c2ad2c3a1929b6b8c2720167616f1cff51829c0472dd",
+  "shortId": "a59f7bb08c7a",
   "schema": {
     "constraints": [
       {
@@ -689,6 +689,11 @@
         "table": "change_proposal_download_files"
       },
       {
+        "definition": "CHECK ((shipx_courier_sending_method = ANY (ARRAY['pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_courier_sending_method_check",
+        "table": "tenants"
+      },
+      {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "organizations_shipx_environment_check",
         "table": "organizations"
@@ -696,6 +701,11 @@
       {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "tenants_shipx_environment_check",
+        "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((shipx_locker_sending_method = ANY (ARRAY['parcel_locker'::text, 'pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_locker_sending_method_check",
         "table": "tenants"
       },
       {
@@ -1640,6 +1650,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "staff_list_layouts_tenant_id_fkey",
+        "table": "staff_list_layouts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "stock_events_tenant_id_fkey",
         "table": "stock_events"
       },
@@ -2012,6 +2027,11 @@
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "session_user_id_user_id_fk",
         "table": "session"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "staff_list_layouts_user_id_fkey",
+        "table": "staff_list_layouts"
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
@@ -2752,6 +2772,11 @@
         "definition": "PRIMARY KEY (tenant_id, survey_id, revision)",
         "name": "survey_events_pkey",
         "table": "survey_events"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, user_id, list_id)",
+        "name": "staff_list_layouts_tenant_id_user_id_list_id_pk",
+        "table": "staff_list_layouts"
       },
       {
         "definition": "PRIMARY KEY (transaction_id)",
@@ -4855,6 +4880,22 @@
             "type": "text"
           },
           {
+            "default": "'parcel_locker'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_locker_sending_method",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "'pop'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_courier_sending_method",
+            "notNull": true,
+            "type": "text"
+          },
+          {
             "default": "'rate'::text",
             "generated": "",
             "identity": "",
@@ -5540,6 +5581,14 @@
             "name": "id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "invoice_requested",
+            "notNull": false,
+            "type": "boolean"
           },
           {
             "default": null,
@@ -10813,6 +10862,51 @@
           }
         ],
         "name": "order_feed_epoch"
+      },
+      {
+        "columns": [
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "layout",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "list_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "staff_list_layouts"
       },
       {
         "columns": [

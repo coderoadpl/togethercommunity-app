@@ -80,11 +80,15 @@ prints the hosted checkout URL; `simulate-purchase` calls the dev purchase
 endpoint for the selected tenant. A workspace with a terms or privacy URL
 refuses either request until the buyer accepts the terms: pass
 `--accept-terms` to send `termsAccepted: true`. Without the flag the request
-carries no terms field.
+carries no terms field. For single-product, sales-link, cart and simulated
+checkout, pass `--shipping-rate` for products that ship and `--shipping-phone`
+for every InPost rate, including courier. The phone must be a Polish mobile
+number; `locker_phone_invalid` exits with code 33 (HTTP 400). A locker rate
+also needs `--pickup-point`.
 
 ```bash
 pnpm --silent run cli --tenant studio checkout session --product product-id \
-  --email buyer@example.test --shipping-rate courier --accept-terms
+  --email buyer@example.test --shipping-rate courier --shipping-phone "+48 500 000 000" --accept-terms
 pnpm --silent run cli --tenant studio simulate-purchase --product product-id \
   --email buyer@example.test --accept-terms
 ```
@@ -119,6 +123,90 @@ with `images.json`:
 With a [shop management key](shop-management-keys.md#product-covers-gallery-images-and-sales-links)
 the same steps are `shop images upload <file>` and
 `shop products create|update --images-file <path>`.
+
+## Correct order delivery details
+
+`order delivery <orderId>` (also `orders delivery <orderId>`) needs an owner
+or admin session. Use `--phone`, `--recipient-name`, `--locker` or address
+flags. Give `--line1`, `--postal-code` and `--city` together. Omitting
+`--line2` leaves it unchanged; `--line2 ''` clears it. The command reads the
+order first and sends the previous values it expects to replace. If the order
+changes before the correction is saved, it exits with code 38
+(`delivery_correction_conflict`). See
+[Correct delivery details](shop.md#correct-delivery-details) for other refusals.
+
+## InPost labels and dispatch
+
+`order shipx create <orderId>` creates and pays for the label, stores the
+tracking number and leaves the order **to pack** without e-mailing the buyer.
+`order shipx create <orderId> --mark-shipped` buys the label and marks the
+order as shipped in one step.
+The shop management key command has the same opt-in:
+`shop orders shipx create <orderId> --mark-shipped`.
+
+Every new shipment explicitly sends `custom_attributes.sending_method` to
+ShipX; it never uses the carrier account default. Workspace defaults apply to
+both the sandbox and production connections:
+
+- `--locker-sending-method <parcel_locker|pop|dispatch_order>` sets the
+  method for locker shipments.
+- `--courier-sending-method <pop|dispatch_order>` sets the method for
+  courier shipments.
+
+Omitting either flag leaves that stored setting unchanged. A workspace that
+has never set these methods uses `parcel_locker` (locker drop-off) for lockers
+and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
+has to be selected. Neither flag needs `--slot`. Use them with
+`tenant shipx-set` or `shop integrations shipx configure` (scope
+`shop:integrations:write`).
+For a single new shipment, pass `--sending-method` to either create
+command. The allowed values depend on the order's service, as above. A retry
+that finishes or reconciles an existing attempt rejects `--sending-method`
+with `409 conflict`. Omit the flag to continue the existing shipment, or
+choose a method for a new shipment after a successful discard.
+
+On rollback to the previous release, new shipments are again created without
+`sending_method` until this release is restored. The InPost account default
+applies in the meantime and may be courier pickup. Stored settings stay in the
+database and apply again after rolling forward. The new CLI and typed
+shop-management client need a server of this release for the ShipX settings
+and order shipment views because those responses gained required fields. See
+[InPost ShipX setup](shop.md#inpost-shipx) for the API settings.
+
+In plain mode both create commands print one line on success, based on the
+returned order:
+
+- `shipped: <orderId> (<dispatch carrier> <dispatch tracking>)`
+- `label ready; order still to pack: <orderId> (inpost <label tracking>)`
+- `label bought, but its tracking number cannot be used for dispatch; check Manager Paczek: <orderId> (inpost <shipment tracking>)` when the order explicitly returns `label: null`.
+
+If an older server omits `label`, the CLI derives it from the returned ShipX
+shipment. If no usable label can be derived, it reports
+`label bought; order still to pack: <orderId> (inpost <shipment tracking>)`.
+
+If another request dispatched the order with the same InPost label, the
+command reports `shipped` and does not send another e-mail. If the order was
+shipped meanwhile with a different carrier or tracking number, the command
+fails with `fulfilment_conflict` (`details.state: 'manual_shipped'`, exit 27).
+If the order left the packing list while the label was being bought, the
+command fails with `conflict` (exit 6). In plain mode both errors go to stderr;
+with `--json` they are returned in the error envelope on stdout.
+
+The plain session `orders list` output has a fulfilment column immediately
+after the status column. Scripts that read columns by position must adjust.
+Plain `shop orders list` keeps its existing fulfilment column. Both show
+`label_ready` in that column for a to-pack order with a bought label. Use
+`--fulfilment to_pack` to include these orders; the stored status is still
+`to_pack`.
+
+Without the `--mark-shipped` flag, dispatch the parcel later with
+`order ship <orderId> --carrier inpost --tracking <storedTrackingNumber>`
+(or `shop orders ship` with a key). Only dispatch writes the fulfilment event
+and queues the buyer's shipment e-mail; test orders never send it. Repeating
+label creation on an already bought label makes no second carrier call or
+purchase, and `--mark-shipped` can dispatch that label once. Both actions
+require `order:write`, or `shop:fulfilment:write` for a shop key. See
+[Creating the shipment](shop.md#creating-the-shipment) for retries and leases.
 
 ## Staff refunds
 
@@ -489,10 +577,11 @@ It refuses the Stripe keys and the telemetry connection. Stripe keys use the
 dedicated organization flow below; workspace webhook secrets and endpoint ids,
 storage, video and Meta conversions credentials stay per workspace. Each
 generic-setter refusal is a `validation` error.
-Deleting a secret is a `conflict` while a workspace of the organization takes
-that key's group from the organization. Each change is recorded as `secret.set`
-or `secret.deleted` with the key name and its configuration group, never any
-character of the value. A masked preview shows the last four characters only
+Deleting a secret is a `conflict` while a workspace inherits that key's group
+from the organization. A Stripe key also requires `org stripe remove` while
+its mode has a stored organization endpoint. Each change is recorded as
+`secret.set` or `secret.deleted` with the key name and its configuration group,
+never any character of the value. A masked preview shows the last four characters only
 for a value of at least twelve characters; a shorter value shows only the mask.
 
 ### Organization Stripe configuration
@@ -514,12 +603,14 @@ and `updatedAt`; configuration returns that view for the selected mode.
 Neither response includes the key, signing secret or endpoint id.
 
 Configuration probes the submitted key before registration. The CLI shows
-`stripe_permissions_missing` on a missing permission, `configuration_changed`
-when a concurrent write changes the configuration, `provider_account_mismatch`
-when same-account proof cannot match the stored endpoint, and `config_inherited`
-when removal is refused because a workspace inherits the mode. An unavailable
-proof returns `integration_unavailable`, not an account mismatch. Reason tokens
-are printed on stderr in human mode and in `error.details.reason` in JSON mode.
+`stripe_permissions_missing` when the probe returns no checks or a check fails,
+`configuration_changed` when the endpoint snapshot changes or the slot lock
+wait expires (5 seconds by default), and `provider_account_mismatch` when an
+inherited mode has no stored endpoint or the check reports that the key cannot
+access it. Removal reports `config_inherited` when a workspace still inherits
+the mode. An unavailable proof returns `integration_unavailable`, not an
+account mismatch. The CLI prints reason tokens on stderr in human mode and in
+`error.details.reason` in JSON mode.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.

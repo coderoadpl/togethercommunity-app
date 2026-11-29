@@ -117,6 +117,16 @@ describe('organization Stripe provider operations', () => {
     expect(await api.deleteOrganizationWebhookEndpoint(input)).toEqual({ ok: false, error: { code: 'validation', message: 'Stripe rejected organization webhook cleanup' } });
   });
 
+  it('reports a refused deletion after retrieving a matching endpoint', async () => {
+    const api = harness((request) => request.method === 'GET' ? json(endpoint) : json({
+      error: { type: 'invalid_request_error', code: 'more_permissions_required', message: 'Private diagnostic' },
+    }, 403));
+    expect(await api.deleteOrganizationWebhookEndpoint(input)).toEqual({
+      ok: false, error: { code: 'validation', message: 'Stripe rejected organization webhook cleanup' },
+    });
+    expect(api.requests.map((request) => request.method)).toEqual(['GET', 'DELETE']);
+  });
+
   it('does not mistake a network failure for absence', async () => {
     const api = harness(() => { throw new Error('Connection lost'); });
     expect(await api.deleteOrganizationWebhookEndpoint(input)).toMatchObject({ ok: false });

@@ -30,6 +30,7 @@ type RateDraft = {
   id: string;
   label: string;
   price: string;
+  freeFrom: string;
   vatRatePercent: '5' | '8' | '23';
   carrier: ShippingRate['carrier'];
   pickupPoint: ShippingRate['pickupPoint'];
@@ -44,6 +45,7 @@ const toDraft = (rate: ShippingRate): RateDraft => ({
   id: rate.id,
   label: rate.label,
   price: (rate.amountCents / 100).toFixed(2),
+  freeFrom: rate.freeFromCents === undefined ? '' : (rate.freeFromCents / 100).toFixed(2),
   vatRatePercent: rate.vatRatePercent === 5 ? '5' : rate.vatRatePercent === 8 ? '8' : '23',
   carrier: rate.carrier,
   pickupPoint: rate.pickupPoint,
@@ -53,16 +55,18 @@ const toDraft = (rate: ShippingRate): RateDraft => ({
 });
 
 const emptyRate = (index: number): RateDraft => ({
-  id: `rate-${index + 1}`, label: '', price: '0.00', vatRatePercent: '23', carrier: 'inpost', pickupPoint: 'inpost_locker',
+  id: `rate-${index + 1}`, label: '', price: '0.00', freeFrom: '', vatRatePercent: '23', carrier: 'inpost', pickupPoint: 'inpost_locker',
   estimateMin: '', estimateMax: '', active: true,
 });
 
 const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.map((rate) => {
   const price = priceMajorSchema.safeParse(rate.price);
+  const freeFrom = priceMajorSchema.safeParse(rate.freeFrom);
   return {
     id: rate.id.trim(),
     label: rate.label,
     amountCents: price.success ? price.data : -1,
+    ...(rate.freeFrom.trim() === '' ? {} : { freeFromCents: freeFrom.success ? freeFrom.data : -1 }),
     vatRatePercent: Number(rate.vatRatePercent),
     carrier: rate.carrier,
     pickupPoint: rate.pickupPoint,
@@ -123,6 +127,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                 <TableCell>{t.shipping.rateId}</TableCell>
                 <TableCell>{t.shipping.rateLabel}</TableCell>
                 <TableCell>{t.shipping.ratePrice}</TableCell>
+                <TableCell>{t.shipping.rateFreeFrom}</TableCell>
                 <TableCell>{t.shipping.rateVat}</TableCell>
                 <TableCell>{t.shipping.rateCarrier}</TableCell>
                 <TableCell>{t.shipping.ratePickupPoint}</TableCell>
@@ -146,6 +151,10 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   <TableCell>
                     <TextField size="small" value={rate.price} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.ratePrice} ${index + 1}`, inputMode: 'decimal' } }}
                       onChange={(event) => setRate(index, { price: event.target.value })} />
+                  </TableCell>
+                  <TableCell>
+                    <TextField size="small" value={rate.freeFrom} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateFreeFrom} ${index + 1}`, 'aria-describedby': 'shipping-free-from-hint', inputMode: 'decimal' } }}
+                      onChange={(event) => setRate(index, { freeFrom: event.target.value })} />
                   </TableCell>
                   <TableCell>
                     <TextField select size="small" value={rate.vatRatePercent} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateVat} ${index + 1}` } }}
@@ -194,6 +203,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           </Table>
         </ResponsiveTable>
       )}
+      {value.rates.length === 0 ? null : <FormHelperText id="shipping-free-from-hint">{t.shipping.rateFreeFromHint}</FormHelperText>}
       {canEdit ? (
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center' }}>
           <Button variant="outlined" disabled={disabled || value.rates.length >= SHIPPING_RATES_MAX}

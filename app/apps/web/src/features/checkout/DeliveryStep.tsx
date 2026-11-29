@@ -6,6 +6,7 @@ import {
   FormControlLabel,
   FormHelperText,
   FormLabel,
+  InputAdornment,
   OutlinedInput,
   Radio,
   RadioGroup,
@@ -13,11 +14,11 @@ import {
   Typography,
 } from '@mui/material';
 
-import { pickupPointCodeValid, type PublicShippingRate } from '#core/domain/index.js';
+import { effectiveShippingCents, normalizeLockerPhone, pickupPointCodeValid, rateNeedsPolishMobile, type PublicShippingRate } from '#core/domain/index.js';
 
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, MapPinIcon } from '../../components/ui/account-icons.js';
 import { useTranslations } from '../../i18n/index.js';
-import { formatPrice } from '../../lib/format.js';
+import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import { CheckoutDeliveryCard, CheckoutDeliveryLabel, CheckoutDeliveryPrice, CheckoutInlineToggle, CheckoutLockerChosen, CheckoutLockerChosenCaption, CheckoutLockerName, CheckoutLockerRejection, CheckoutPriceOption, FinePrint, VisuallyHidden } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 import { LockerPicker, pointSummary } from './LockerPicker.js';
@@ -37,8 +38,10 @@ import {
   type PickedPickupPoint,
 } from './index.web.js';
 
-export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
+export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
   rates: PublicShippingRate[];
+  productsTotalCents: number;
+  productsPayableCents: number;
   state: CheckoutState;
   dispatch: (event: CheckoutEvent) => void;
   checkLocker: CheckLocker;
@@ -49,8 +52,20 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
   layout?: 'list' | 'cards';
 }) => {
   const t = useTranslations();
+  const pricedRates = rates.map((rate) => {
+    const cents = effectiveShippingCents(rate, productsTotalCents, productsPayableCents);
+    const price = rate.freeFromCents === undefined ? formatPrice(cents, currency, language) : formatOfferPrice(cents, currency, language, t.common.free);
+    const freeDeliveryHint = rate.freeFromCents === undefined || cents === 0 || productsPayableCents === 0 ? null
+      : t.shipping.freeDeliveryFrom({ price: formatPrice(rate.freeFromCents, currency, language) });
+    return { rate, price, freeDeliveryHint };
+  });
   const lockerId = useId();
+  const phoneId = useId();
+  const [phoneTouched, setPhoneTouched] = useState(false);
+  const phoneInvalid = state.lockerPhoneValidationFailed || (phoneTouched && normalizeLockerPhone(state.lockerPhone) === null);
   const selected = rates.find((rate) => rate.id === state.shippingRateId) ?? null;
+  const usesLocker = selected?.pickupPoint === 'inpost_locker';
+  const canSwitchToCourier = usesLocker && rates.some((rate) => rate.carrier !== 'inpost' && rate.pickupPoint === 'none');
   const [codeBlurred, setCodeBlurred] = useState(false);
   const codeInvalid = codeBlurred && state.pickupPointCode.trim() !== '' && !pickupPointCodeValid(state.pickupPointCode);
   const check = typedLockerCheck(state);
@@ -154,6 +169,30 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
       <Box id="checkout-pickup-point-check" role="status" aria-live="polite" data-testid="checkout-pickup-point-check" sx={{ minWidth: 0, mt: checkLine === null ? 0 : '3px' }}>{checkLine}</Box>
     </FormControl>
   );
+  const phoneField = selected !== null && rateNeedsPolishMobile(selected) ? (
+    <FormControl fullWidth error={phoneInvalid} sx={{ mt: '0.75rem' }}>
+      <FormLabel htmlFor={phoneId}>{usesLocker ? t.shipping.lockerPhoneLabel : t.shipping.courierPhoneLabel}</FormLabel>
+      <OutlinedInput
+        id={phoneId}
+        type="tel"
+        autoComplete="tel-national"
+        value={state.lockerPhone}
+        disabled={disabled}
+        required
+        startAdornment={<InputAdornment position="start">+48</InputAdornment>}
+        inputProps={{ maxLength: 40, inputMode: 'tel', 'aria-describedby': `${phoneId}-hint` + (phoneInvalid ? ` ${phoneId}-error` : ''), 'data-testid': 'checkout-locker-phone' }}
+        onChange={(event) => dispatch({ type: 'lockerPhoneChanged', phone: event.target.value })}
+        onInput={(event) => {
+          const inputType = 'inputType' in event.nativeEvent ? event.nativeEvent.inputType : undefined;
+          const value = 'value' in event.target && typeof event.target.value === 'string' ? event.target.value : '';
+          if (inputType === undefined || inputType === 'insertReplacementText' || inputType === 'insertFromPaste' || value.length - state.lockerPhone.length >= 3) setPhoneTouched(true);
+        }}
+        onBlur={() => setPhoneTouched(true)}
+      />
+      <FormHelperText id={`${phoneId}-hint`} error={false} sx={{ mx: 0 }}>{usesLocker ? t.shipping.lockerPhoneHint : t.shipping.courierPhoneHint}</FormHelperText>
+      {phoneInvalid ? <FormHelperText id={`${phoneId}-error`} role="alert" sx={{ mx: 0 }}>{canSwitchToCourier ? t.shipping.lockerPhoneInvalid : t.shipping.inpostPhoneInvalid}</FormHelperText> : null}
+    </FormControl>
+  ) : null;
   const lockerChoice = picked === null ? (
     <Button ref={opener} variant="contained" size="large" fullWidth disabled={disabled} onClick={openPicker} startIcon={<MapPinIcon />} data-testid="checkout-locker-choose" sx={{ minHeight: '2.75rem' }}>
       {t.shipping.lockerChoose}
@@ -183,7 +222,7 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
       </Button>
     </CheckoutLockerChosen>
   );
-  const lockerPicker = selected !== null && selected.pickupPoint === 'inpost_locker' ? (
+  const lockerPicker = usesLocker ? (
     <Box sx={layout === 'cards' ? { pt: '0.25rem', pb: entry.kind === 'map' && !codeShown ? 0 : '0.5rem' } : { mt: '0.2rem', mb: '0.5rem' }} data-testid="checkout-locker-picker" {...rowAction('pick')}>
       {entry.kind === 'map' ? (
         <Stack useFlexGap spacing="0.25rem" sx={{ alignItems: 'flex-start' }}>
@@ -203,6 +242,7 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
           {codeField}
         </Stack>
       )}
+      {phoneField}
     </Box>
   ) : null;
   const lockerDialog = geowidget.status === 'map' ? (
@@ -233,7 +273,7 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
             value={state.shippingRateId ?? ''}
             onChange={(event) => dispatch({ type: 'shippingRateSelected', rateId: event.target.value })}
           >
-            {rates.map((rate) => (
+            {pricedRates.map(({ rate, price, freeDeliveryHint }) => (
               <Fragment key={rate.id}>
                 {layout === 'cards' ? (
                   <CheckoutDeliveryCard variant="outlined" selected={rate.id === state.shippingRateId} data-testid={`checkout-delivery-option-${rate.id}`}>
@@ -247,11 +287,17 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
                         <CheckoutDeliveryLabel>
                           <Typography component="span" sx={{ gridArea: 'name', overflowWrap: 'anywhere' }}>{rate.label}</Typography>
                           {' '}<VisuallyHidden>—</VisuallyHidden>{' '}
-                          <CheckoutDeliveryPrice data-testid={`checkout-delivery-price-${rate.id}`}>{formatPrice(rate.amountCents, currency, language)}</CheckoutDeliveryPrice>
+                          <CheckoutDeliveryPrice data-testid={`checkout-delivery-price-${rate.id}`}>{price}</CheckoutDeliveryPrice>
                           {rate.deliveryEstimateDays === undefined ? null : (
                             <FinePrint component="span" variant="caption" color="text.secondary" sx={{ gridArea: 'estimate' }}>
                               <VisuallyHidden>,</VisuallyHidden>{' '}
                               {t.shipping.deliveryEstimate(rate.deliveryEstimateDays)}
+                            </FinePrint>
+                          )}
+                          {freeDeliveryHint === null ? null : (
+                            <FinePrint component="span" variant="caption" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>
+                              <VisuallyHidden>,</VisuallyHidden>{' '}
+                              {freeDeliveryHint}
                             </FinePrint>
                           )}
                         </CheckoutDeliveryLabel>
@@ -267,16 +313,17 @@ export const DeliveryStep = ({ rates, state, dispatch, checkLocker, currency, la
                       data-testid={`checkout-delivery-${rate.id}`}
                       label={(
                         <Stack useFlexGap spacing="0.1rem">
-                          <Typography>{`${rate.label} — ${formatPrice(rate.amountCents, currency, language)}`}</Typography>
+                          <Typography>{`${rate.label} — ${price}`}</Typography>
                           {rate.deliveryEstimateDays === undefined ? null : (
                             <FinePrint component="span" variant="caption">{t.shipping.deliveryEstimate(rate.deliveryEstimateDays)}</FinePrint>
                           )}
+                          {freeDeliveryHint === null ? null : <FinePrint component="span" variant="caption">{freeDeliveryHint}</FinePrint>}
                         </Stack>
                       )}
                     />
                   </CheckoutPriceOption>
                 )}
-                {rate.id === selected?.id ? lockerPicker : null}
+                {rate.id === selected?.id ? (lockerPicker ?? phoneField) : null}
               </Fragment>
             ))}
           </RadioGroup>

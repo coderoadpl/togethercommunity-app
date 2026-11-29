@@ -66,6 +66,11 @@ export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise
     for (const image of document.images) if (image.loading === 'lazy' && !image.complete) image.loading = 'eager';
     await Promise.all([...document.images].filter((image) => !image.complete || image.naturalWidth > 0).map((image) => image.decode()));
   });
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('.MuiDataGrid-virtualScrollerContent')].every((content) => {
+      const rowsBottom = Math.max(...[...content.querySelectorAll('.MuiDataGrid-row')].map((row) => row.getBoundingClientRect().bottom));
+      return rowsBottom === -Infinity || Math.abs(content.getBoundingClientRect().bottom - rowsBottom) <= 1;
+    }), undefined, { timeout: 20000 });
   await page.addStyleTag({
     content: `
       *, *::before, *::after {

@@ -182,6 +182,13 @@ describe('ship order', () => {
     expect(h.ship).not.toHaveBeenCalled();
   });
 
+  it('refuses to ship a paid order to pack without delivery details', async () => {
+    const h = harness(orderWith({ shipping: null }));
+    expect(await shipOrder(ctx(['order:write']), shipInput, h.deps)).toEqual(err(appError('validation', 'Order has no delivery details')));
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+  });
+
   it('skips the e-mail for test-mode orders', async () => {
     const h = harness(orderWith({ mode: 'test' }));
     expect(await shipOrder(ctx(['order:write']), shipInput, h.deps)).toMatchObject({ ok: true });

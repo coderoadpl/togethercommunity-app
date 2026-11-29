@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxShipmentSchema } from '#core/domain/index.js';
+import { DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxLockerSendingMethodSchema, shipxCourierSendingMethodSchema, shipxShipmentSchema } from '#core/domain/index.js';
 import type {
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
@@ -150,6 +150,9 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       }
       const [current] = await tx.select().from(orderShipments).where(byOrder(tenantId, input.orderId)).for('update');
       if (current === undefined) throw new Error('Order shipment row vanished while acquiring it');
+      if (input.requireNewShipment === true && (current.providerShipmentId !== null || current.createAttemptedAt !== null)) {
+        return { kind: 'shipment_already_attempted', shipment: toShipment(current) };
+      }
       const [taken] = await tx.update(orderShipments)
         .set({ operationToken: input.token, operationStartedAt: input.now })
         .where(and(byOrder(tenantId, input.orderId), operationFree(input.leaseExpiredBefore)))
@@ -242,14 +245,26 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
 };
 
 export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository => ({
-  findSender: async (tenantId) => {
-    const [row] = await db.select({ sender: tenants.shipxSender }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    if (row?.sender == null) return null;
-    const sender = shipxSenderSchema.safeParse(row.sender);
-    return sender.success ? sender.data : null;
+  findSettings: async (tenantId) => {
+    const [row] = await db.select({
+      sender: tenants.shipxSender,
+      lockerSendingMethod: tenants.shipxLockerSendingMethod,
+      courierSendingMethod: tenants.shipxCourierSendingMethod,
+    })
+      .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    const sender = shipxSenderSchema.safeParse(row?.sender);
+    return {
+      sender: sender.success ? sender.data : null,
+      lockerSendingMethod: row === undefined ? DEFAULT_SHIPX_LOCKER_SENDING_METHOD : shipxLockerSendingMethodSchema.parse(row.lockerSendingMethod),
+      courierSendingMethod: row === undefined ? DEFAULT_SHIPX_COURIER_SENDING_METHOD : shipxCourierSendingMethodSchema.parse(row.courierSendingMethod),
+    };
   },
-  saveSender: async (tenantId, sender) => {
-    await db.update(tenants).set({ shipxSender: sender }).where(eq(tenants.id, tenantId));
+  saveSettings: async (tenantId, patch) => {
+    await db.update(tenants).set({
+      shipxSender: patch.sender,
+      shipxLockerSendingMethod: patch.lockerSendingMethod,
+      shipxCourierSendingMethod: patch.courierSendingMethod,
+    }).where(eq(tenants.id, tenantId));
   },
   legacyEnvironment: async (tenantId) => {
     const [row] = await db.select({ environment: tenants.shipxEnvironment }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);

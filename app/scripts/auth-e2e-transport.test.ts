@@ -41,3 +41,27 @@ describe('auth E2E transport', () => {
     }
   });
 });
+
+it.each(['deadline', 'caller cancellation'] as const)('ends a stalled response on %s', async (mode) => {
+  const controller = new AbortController();
+  const callerReason = new Error('Caller cancelled the request');
+  const server = createServer((_request, response) => {
+    response.writeHead(200);
+    response.write('incomplete');
+    if (mode === 'caller cancellation') controller.abort(callerReason);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('Missing server port');
+    const url = `http://127.0.0.1:${address.port}`;
+    const { request } = createAuthE2eTransport(url, url, mode === 'deadline' ? 250 : 2_000);
+    const cause: unknown = mode === 'deadline' ? { name: 'TimeoutError' } : callerReason;
+    await expect(request(url, { signal: controller.signal })).rejects.toMatchObject({ code: 'ABORT_ERR', cause });
+  } finally {
+    const closed = new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    server.closeAllConnections();
+    await closed;
+  }
+});

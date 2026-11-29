@@ -36,7 +36,7 @@ const integrationFake = (workspace = 'acme') => {
   });
   const shipxConfigure = vi.fn<ApiClient['shipxConfigure']>(async (input) => {
     configureShipxInputSchema.parse(input);
-    return ok(shipxSettingsViewSchema.parse({ sender: null, sandbox: emptySlot, production: emptySlot }));
+    return ok(shipxSettingsViewSchema.parse({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: emptySlot, production: emptySlot }));
   });
   return { ...fake, endpoints, api: { ...fake.api, configureStripe, shipxConfigure } };
 };

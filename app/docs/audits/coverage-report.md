@@ -83,8 +83,10 @@ observe, so a low unit number on those files is **not** an untested path:
   `core/client/http.ts`, and the DB repositories end to end.
 - **`pnpm run e2e:auth`** (`scripts/auth-e2e.ts`): passkey / TOTP / password
   reset / magic-link auth flows against `adapters/auth/*`.
-- **`pnpm run e2e:poc`** (`scripts/poc-e2e.ts`): creator + member happy path
-  across products, courses, grants, entitlements.
+- **`pnpm run e2e:poc`** (`scripts/poc-e2e.ts`): creator and member flows across
+  products, courses, grants, and entitlements; workspace isolation for staff
+  sessions, member sessions, and shop keys; shop key scope and revocation;
+  partial and full staff refunds; and automatic sold-out refunds.
 - **`pnpm run e2e:subs`** (`scripts/subs-e2e.ts`): full subscription lifecycle
   (checkout → invoice.paid renewal → payment_failed → cancel) through the real
   Stripe-shaped webhook path.

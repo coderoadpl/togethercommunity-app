@@ -511,8 +511,11 @@ under `shipx`) are refused. Sender fields are `name`, nullable `company`,
 `email`, Polish `phone`, `street`, `buildingNumber`, `city`, and `postCode`.
 The existing route's
 validation applies. Omitted fields preserve stored settings. This manifest does
-not expose credential deletion or shipment creation. The parcel-locker token is
-public checkout configuration, not a ShipX API token; do not manage it through
+not expose credential deletion or shipment creation. The `integrations.shipx`
+block does not declare sending methods yet. Configure both workspace defaults
+separately in Studio or with the [ShipX CLI flags](cli.md#inpost-labels-and-dispatch).
+The parcel-locker token is public checkout configuration, not a ShipX API
+token; do not manage it through
 both `settings.inpostGeowidgetToken` and `integrations.parcelLocker` in the same
 effective shop. Existing vendor-script document and load conditions are unchanged.
 

@@ -1,4 +1,5 @@
 import {
+  EMAIL_SEND_SOURCE_KINDS,
   err,
   notFound,
   ok,
@@ -120,8 +121,13 @@ export const listMemberTimeline = async (
             lessonTitle: lessonTitles.get(event.payload.lessonId) ?? null,
           },
         };
+      case 'email-sent': {
+        if (member.deletedAt === null) return event;
+        const subject = event.payload.mailKind === 'marketing' ? 'marketing-campaign'
+          : EMAIL_SEND_SOURCE_KINDS.find((kind) => kind === event.payload.source) ?? 'transactional';
+        return { ...event, payload: { ...event.payload, subject, subjectRedacted: true } };
+      }
       case 'sign-in':
-      case 'email-sent':
       case 'banned':
       case 'unbanned':
         return event;

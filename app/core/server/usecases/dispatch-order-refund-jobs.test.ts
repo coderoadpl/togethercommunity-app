@@ -142,6 +142,21 @@ describe('order refund dispatcher', () => {
     expect(h.alerts[0]).toMatchObject({ to: 'owner@example.com', payload: { orderId: 'order-1', orderUrl: 'https://acme.togethercommunity.app/panel/sales/order-1', error: 'Stripe is unavailable' } });
   });
 
+  it('refunds only the paid product total when delivery was waived', async () => {
+    const h = harness({ order: cancelledOrder({
+      amountCents: 3900,
+      lines: [
+        { productId: 'printed-1', name: 'Printed book', productType: 'physical', grossCents: 3900, netCents: 3714, vatCents: 186, vatRate: 5, vatExemptionBasis: null, issuedCount: 0 },
+        { productId: 'shipping:courier', name: 'Courier', productType: 'shipping', grossCents: 0, netCents: 0, vatCents: 0, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
+      ],
+    }) });
+    await h.queue();
+
+    expect(await h.tick(createdAt)).toStrictEqual({ processedCount: 1, outcomes: { refunded: 1 } });
+    expect(h.refundCalls).toMatchObject([{ amountCents: 3900 }]);
+    expect(h.created).toMatchObject([{ amountCents: 3900, status: 'succeeded' }]);
+  });
+
   it.each(['live', 'test'] as const)('lists, refunds and re-reads a %s-mode payment with the key of that mode and workspace', async (mode) => {
     const h = harness({ order: cancelledOrder({ mode }) });
     const used: string[] = [];

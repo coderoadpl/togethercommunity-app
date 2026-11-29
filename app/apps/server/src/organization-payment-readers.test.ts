@@ -268,6 +268,13 @@ describe('checkout routes of a workspace that inherits payments', () => {
     expect(difference(after, before)).toMatchObject(started);
   });
 
+  it('starts a staff test checkout from the workspace test slot when only live payments are inherited', async () => {
+    resetCalls();
+    expect((await attempt('staff test', 'studio')).status).toBe(200);
+    expect(calls.sourceReads).toEqual(['studio:test']);
+    expect(calls.provider).toEqual(['checkout:studio:test']);
+  });
+
   it('reads no payment secret for a free order of a workspace without a source row, and one source per paid check', async () => {
     resetCalls();
     expect((await attempt('free order', 'acme')).status).toBe(200);

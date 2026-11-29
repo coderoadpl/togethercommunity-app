@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import journal from '../drizzle/meta/_journal.json' with { type: 'json' };
 import fingerprint from '../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
 
-const sql = readFileSync(new URL('../drizzle/0173_organization_stripe_endpoints.sql', import.meta.url), 'utf8');
+const sql = readFileSync(new URL('../drizzle/0176_organization_stripe_endpoints.sql', import.meta.url), 'utf8');
 
 describe('organization Stripe endpoint migration', () => {
   it('adds only the endpoint table without changing existing tables or closed sets', () => {
@@ -17,9 +17,9 @@ describe('organization Stripe endpoint migration', () => {
   });
 
   it('pins the next contiguous journal entry above the previous timestamp', () => {
-    const entry = journal.entries.find((row) => row.tag === '0173_organization_stripe_endpoints');
-    expect(entry).toEqual({ idx: 173, version: '7', when: 1795564617530, tag: '0173_organization_stripe_endpoints', breakpoints: true });
-    expect(journal.entries.find((row) => row.idx === 172)?.when).toBeLessThan(entry?.when ?? 0);
+    const entry = journal.entries.find((row) => row.tag === '0176_organization_stripe_endpoints');
+    expect(entry).toEqual({ idx: 176, version: '7', when: 1795576526000, tag: '0176_organization_stripe_endpoints', breakpoints: true });
+    expect(journal.entries.find((row) => row.idx === 175)?.when).toBeLessThan(entry?.when ?? 0);
   });
 
   it('records the encrypted current and previous envelopes in the fingerprint', () => {

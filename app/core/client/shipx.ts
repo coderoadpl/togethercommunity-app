@@ -1,8 +1,10 @@
 import type { QueryFunctionContext } from '@tanstack/query-core';
+import type { ParcelTemplate, ShipxSendingMethod } from '#core/domain/index.js';
 import { unwrap, type ApiClient } from './http.js';
 
 const shipxScopes = {
-  order: (orderId: string) => ['sales', 'shipx', orderId] as const,
+  orders: () => ['sales', 'shipx'] as const,
+  order: (orderId: string) => [...shipxScopes.orders(), orderId] as const,
   settings: () => ['shipx-settings'] as const,
 };
 
@@ -20,15 +22,21 @@ export const createShipxShipmentMutation = (api: ApiClient) => ({
   mutationFn: async (input: Parameters<ApiClient['shipxCreate']>[0]) => unwrap(await api.shipxCreate(input)),
 });
 
+interface ShipxDiscardMutationInput {
+  orderId: string;
+  parcelTemplate: ParcelTemplate | undefined;
+  sendingMethod: ShipxSendingMethod | undefined;
+}
+
 export const discardShipxAttemptMutation = (api: ApiClient) => ({
-  mutationFn: async (orderId: string) => unwrap(await api.shipxDiscard({ orderId })),
+  mutationFn: async ({ orderId }: ShipxDiscardMutationInput) => unwrap(await api.shipxDiscard({ orderId })),
 });
 
 export const downloadShipxLabelMutation = (api: ApiClient) => ({
   mutationFn: async (orderId: string) => unwrap(await api.shipxLabel({ orderId })),
 });
 
-export const shipxShipmentInvalidates = (orderId: string) => ({ queryKey: shipxScopes.order(orderId) });
+export const shipxShipmentInvalidates = (orderId?: string) => ({ queryKey: orderId === undefined ? shipxScopes.orders() : shipxScopes.order(orderId) });
 
 export const shipxSettingsQuery = (api: ApiClient) => ({
   queryKey: shipxScopes.settings(),

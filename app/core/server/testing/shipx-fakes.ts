@@ -1,4 +1,4 @@
-import { ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxSender, type ShipxShipmentRequest } from '#core/domain/index.js';
+import { DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, ok, type AppError, type Result, type ShipxEnvironment, type ShipxRemoteShipment, type ShipxWorkspaceSettings, type ShipxShipmentRequest } from '#core/domain/index.js';
 
 import type {
   ShipxClient,
@@ -92,6 +92,9 @@ export const createShipxShipmentRepositoryFake = () => {
         record(tenantId, input.orderId, shipment, { ...claim, type: 'attempt_claimed', details: { environment: input.environment } });
         return { kind: 'acquired', shipment };
       }
+      if (input.requireNewShipment === true && (existing.shipxShipmentId !== null || existing.createAttemptedAt !== null)) {
+        return { kind: 'shipment_already_attempted', shipment: existing };
+      }
       if (!free(existing, input.leaseExpiredBefore)) return { kind: 'in_progress', shipment: existing };
       const taken = { ...existing, operationToken: input.token, operationStartedAt: input.now };
       rows.set(key(tenantId, input.orderId), taken);
@@ -168,8 +171,7 @@ export const createShipxShipmentRepositoryFake = () => {
   return { repository, rows, events, key, lockedOrders };
 };
 
-interface ShipxSettingsRow {
-  sender: ShipxSender | null;
+interface ShipxSettingsRow extends Partial<ShipxWorkspaceSettings> {
   legacyEnvironment?: ShipxEnvironment;
 }
 
@@ -177,9 +179,16 @@ export const createShipxSettingsRepositoryFake = (initial: Record<string, ShipxS
   const rows = new Map(Object.entries(initial));
   const legacyReads: string[] = [];
   const repository: ShipxSettingsRepository = {
-    findSender: async (tenantId) => rows.get(tenantId)?.sender ?? null,
-    saveSender: async (tenantId, sender) => {
-      rows.set(tenantId, { ...rows.get(tenantId), sender });
+    findSettings: async (tenantId) => {
+      const row = rows.get(tenantId);
+      return {
+        sender: row?.sender ?? null,
+        lockerSendingMethod: row?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+        courierSendingMethod: row?.courierSendingMethod ?? DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+      };
+    },
+    saveSettings: async (tenantId, patch) => {
+      rows.set(tenantId, { ...rows.get(tenantId), ...patch });
     },
     legacyEnvironment: async (tenantId) => {
       legacyReads.push(tenantId);

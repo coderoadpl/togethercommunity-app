@@ -27,6 +27,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
 import {
+  EMAIL_SEND_SOURCE_KINDS,
   isRedactedAuthEmailKind,
   type GrantSource,
   type MemberCourseLearningSummary,
@@ -44,7 +45,7 @@ import { localizePanelError, useLanguage, useTranslations, type Messages } from 
 import { formatDate, formatDateTime, formatPrice, formatRelativeTime } from '../../../lib/format.js';
 import { EntryDate } from '../../../theme.js';
 import { MutationError } from '../courses/feedback.js';
-import { EmailSendSummary, sourceKindLabel } from '../marketing/EmailSendSummary.js';
+import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
 import { ViewAsMemberButton } from './ViewAsMemberButton.js';
 import { PanelBackLink } from '../PanelBackLink.js';
@@ -294,12 +295,12 @@ const timelineDetails = (event: MemberTimelineEvent, t: Messages, language: 'pl'
       });
     case 'sign-in':
       return '';
-    case 'email-sent':
-      return t.members.timelineEmail({
-        subject: isRedactedAuthEmailKind(event.payload.source)
-          ? sourceKindLabel(event.payload.source, t)
-          : event.payload.subject,
-      });
+    case 'email-sent': {
+      const { mailKind, source, subject, subjectRedacted } = event.payload;
+      const kind = EMAIL_SEND_SOURCE_KINDS.find((candidate) => candidate === subject);
+      if (subjectRedacted) return t.members.timelineEmail({ subject: kind === undefined ? sendKindLabel(mailKind, t) : sourceKindLabel(kind, t) });
+      return t.members.timelineEmail({ subject: isRedactedAuthEmailKind(source) ? sourceKindLabel(source, t) : subject });
+    }
     case 'banned':
       return t.members.timelineBan({ reason: event.payload.reason ?? '—' });
     case 'unbanned':
@@ -599,7 +600,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
           ) : (
             <Stack useFlexGap spacing="1rem">
               {emails.data.sends.map((send) => (
-                <EmailSendSummary key={`${send.kind}:${send.id}`} send={send} />
+                <EmailSendSummary key={`${send.kind}:${send.id}`} send={send} memberId={member.id} />
               ))}
             </Stack>
           )}

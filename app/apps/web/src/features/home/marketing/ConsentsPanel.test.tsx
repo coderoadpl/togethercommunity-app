@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
@@ -112,15 +112,15 @@ describe('ConsentForm', () => {
     await renderConsentForm();
 
     const key = await screen.findByLabelText(en.marketing.keyLabel);
-    await userEvent.type(key, 'Product_News');
-    await userEvent.type(screen.getByLabelText(en.marketing.wordingLabel), 'Product news');
-    await userEvent.type(screen.getByLabelText(en.marketing.documentUrlLabel), 'https://example.test/news');
+    fireEvent.change(key, { target: { value: 'Product_News' } });
+    fireEvent.change(screen.getByLabelText(en.marketing.wordingLabel), { target: { value: 'Product news' } });
+    fireEvent.change(screen.getByLabelText(en.marketing.documentUrlLabel), { target: { value: 'https://example.test/news' } });
     await userEvent.click(screen.getByRole('button', { name: en.marketing.createConsentAction }));
 
     expect(key).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText(en.marketing.keyFormatError)).toBeInTheDocument();
     expect(screen.queryByText(/validation error/i)).not.toBeInTheDocument();
-  }, 20_000);
+  });
 
   it('keeps URL mode available and explains hosted mode when no documents are published', async () => {
     server.use(

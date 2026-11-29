@@ -12,6 +12,7 @@ import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createOrderVerificationRepository } from './order-verification.js';
 import { createOrderRepository, createPaymentRefundRepository } from './repositories.js';
 import { invoices, members, products, tenants, user } from './schema.js';
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-16T12:00:00.000Z';
@@ -80,21 +81,14 @@ const listAll = async (tenantId: string, after?: string): Promise<OrderChange[]>
   }
 };
 
-const waitFor = async (condition: () => Promise<boolean>): Promise<void> => {
-  const deadline = Date.now() + 15_000;
-  while (!(await condition()) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-};
-
 const settledCursor = async (tenantId: string): Promise<string | undefined> => {
   await waitForSettledOrderChanges(database.db, tenantId);
   return (await listAll(tenantId)).at(-1)?.cursor;
 };
 
-const eventually = async (tenantId: string, after: string | undefined, expectedOrderIds: string[]): Promise<OrderChange[]> => {
+const eventually = async (signal: AbortSignal, tenantId: string, after: string | undefined, expectedOrderIds: string[]): Promise<OrderChange[]> => {
   let page: OrderChange[] = [];
-  await waitFor(async () => {
+  await waitForTestCondition(signal, async () => {
     page = await listAll(tenantId, after);
     return page.length >= expectedOrderIds.length;
   });
@@ -132,7 +126,7 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('order change log on Postgres', () => {
-  it('holds back a committed change while an earlier transaction that touched an order is still open', async () => {
+  it('holds back a committed change while an earlier transaction that touched an order is still open', async ({ signal }) => {
     const first = await createOrder('workspace');
     const second = await createOrder('workspace');
     const cursor = await settledCursor('workspace');
@@ -147,10 +141,10 @@ describe('order change log on Postgres', () => {
 
       await open.query('COMMIT');
     });
-    await eventually('workspace', cursor, [first, second]);
+    await eventually(signal, 'workspace', cursor, [first, second]);
   });
 
-  it('still returns a lower-id change that commits after a higher-id change was already read', async () => {
+  it('still returns a lower-id change that commits after a higher-id change was already read', async ({ signal }) => {
     const lowerId = await createOrder('workspace');
     const higherId = await createOrder('workspace');
     const cursor = await settledCursor('workspace');
@@ -163,7 +157,7 @@ describe('order change log on Postgres', () => {
       await touch(early, higherId);
       await early.query('COMMIT');
 
-      const read = await eventually('workspace', cursor, [higherId]);
+      const read = await eventually(signal, 'workspace', cursor, [higherId]);
       afterHigher = read.at(-1)?.cursor;
 
       await late.query('COMMIT');
@@ -176,10 +170,10 @@ describe('order change log on Postgres', () => {
     const idOf = (orderId: string) => BigInt(latest.find((row) => row.orderId === orderId)?.id ?? '0');
     expect(idOf(lowerId)).toBeLessThan(idOf(higherId));
 
-    await eventually('workspace', afterHigher, [lowerId]);
+    await eventually(signal, 'workspace', afterHigher, [lowerId]);
   });
 
-  it('records every existing order write path without touching the repository methods', async () => {
+  it('records every existing order write path without touching the repository methods', async ({ signal }) => {
     const cursor = await settledCursor('workspace');
     const physical = await createOrder('workspace', { shipping, fulfilmentStatus: 'to_pack' });
     const issued = await createOrderVerificationRepository(database.db).issueLine('workspace', { orderId: physical, productId: 'accessory', count: 1, staffUserId: 'staff', occurredAt: now });
@@ -197,11 +191,11 @@ describe('order change log on Postgres', () => {
     if (pending === null) throw new Error('Pending test order was not stored');
     expect(await createOrderRepository(database.db).completeTestCheckout('workspace', { ...pending, paidAt: now })).toMatchObject({ status: 'paid' });
 
-    const logged = await eventually('workspace', cursor, [physical, physical, physical, physical, physical, testOrder, testOrder]);
+    const logged = await eventually(signal, 'workspace', cursor, [physical, physical, physical, physical, physical, testOrder, testOrder]);
     expect(new Set(logged.map((change) => change.cursor)).size).toBe(logged.length);
   });
 
-  it('logs the order when its invoice is issued or changed', async () => {
+  it('logs the order when its invoice is issued or changed', async ({ signal }) => {
     const orderId = await createOrder('workspace');
     const cursor = await settledCursor('workspace');
     const repository = createInvoiceRepository(database.db);
@@ -213,44 +207,44 @@ describe('order change log on Postgres', () => {
       id: `${invoice.id}-${type}`, tenantId: 'workspace', invoiceId: invoice.id, orderId, type, error: null, meta: {}, occurredAt: now,
     });
     expect(await repository.create('workspace', invoice, event('requested'))).toBe(true);
-    await eventually('workspace', cursor, [orderId]);
+    await eventually(signal, 'workspace', cursor, [orderId]);
     const afterRequest = await settledCursor('workspace');
     expect(await repository.update('workspace', { ...invoice, status: 'issued', invoiceNumber: 'FV/1/2026', issuedAt: now }, event('issued')))
       .toMatchObject({ status: 'issued' });
-    await eventually('workspace', afterRequest, [orderId]);
+    await eventually(signal, 'workspace', afterRequest, [orderId]);
   });
 
-  it('keeps an invoice whose workspace differs from its order out of every feed without refusing the invoice', async () => {
+  it('keeps an invoice whose workspace differs from its order out of every feed without refusing the invoice', async ({ signal }) => {
     const orderId = await createOrder('workspace');
     const ownCursor = await settledCursor('workspace');
     const otherCursor = await settledCursor('other');
     await database.db.insert(invoices).values({ id: `foreign-${orderId}`, tenantId: 'other', orderId, status: 'issued', provider: 'simulated', createdAt: now });
     const later = await createOrder('workspace');
-    await eventually('workspace', ownCursor, [later]);
+    await eventually(signal, 'workspace', ownCursor, [later]);
     expect(await listAll('other', otherCursor)).toEqual([]);
   });
 
-  it('does not log an update that leaves the order row unchanged', async () => {
+  it('does not log an update that leaves the order row unchanged', async ({ signal }) => {
     const orderId = await createOrder('workspace');
     const cursor = await settledCursor('workspace');
     await database.db.execute(sql`UPDATE orders SET status = status, lines = lines WHERE tenant_id = 'workspace' AND id = ${orderId}`);
     const later = await createOrder('workspace');
-    await eventually('workspace', cursor, [later]);
+    await eventually(signal, 'workspace', cursor, [later]);
   });
 
-  it('keeps each workspace to its own changes', async () => {
+  it('keeps each workspace to its own changes', async ({ signal }) => {
     const ownCursor = await settledCursor('workspace');
     const otherCursor = await settledCursor('other');
     const foreign = await createOrder('other');
     const own = await createOrder('workspace');
-    await eventually('workspace', ownCursor, [own]);
-    await eventually('other', otherCursor, [foreign]);
+    await eventually(signal, 'workspace', ownCursor, [own]);
+    await eventually(signal, 'other', otherCursor, [foreign]);
   });
 
-  it('pages within the limit and continues from the returned cursor', async () => {
+  it('pages within the limit and continues from the returned cursor', async ({ signal }) => {
     const cursor = await settledCursor('workspace');
     const created = [await createOrder('workspace'), await createOrder('workspace'), await createOrder('workspace')];
-    await eventually('workspace', cursor, created);
+    await eventually(signal, 'workspace', cursor, created);
     const repository = changes(database.db);
     const firstPage = changesOf(await repository.listOrderChanges('workspace', { after: cursor, limit: 2 }));
     expect(firstPage.map((change) => change.orderId)).toEqual(created.slice(0, 2));
@@ -262,17 +256,17 @@ describe('order change log on Postgres', () => {
 });
 
 describe('order change feed epoch on Postgres', () => {
-  it('answers a cursor of another epoch with a fresh cursor at the end of the log that then returns only later changes', async () => {
+  it('answers a cursor of another epoch with a fresh cursor at the end of the log that then returns only later changes', async ({ signal }) => {
     const delivered = await createOrder('workspace');
     const tail = await settledCursor('workspace');
     const reset = resetOf(await changes(database.db).listOrderChanges('workspace', { after: withEpoch(tail, 'f'.repeat(32)), limit: 200 }));
     expect(reset).toBe(tail);
     expect(changesOf(await changes(database.db).listOrderChanges('workspace', { after: reset, limit: 200 })).map((change) => change.orderId)).not.toContain(delivered);
     const later = await createOrder('workspace');
-    await eventually('workspace', reset, [later]);
+    await eventually(signal, 'workspace', reset, [later]);
   });
 
-  it('answers a cursor the database has not reached with a fresh cursor of that workspace only and writes nothing', async () => {
+  it('answers a cursor the database has not reached with a fresh cursor of that workspace only and writes nothing', async ({ signal }) => {
     const tail = await settledCursor('workspace');
     const otherTail = await settledCursor('other');
     const before = await databaseState();
@@ -286,7 +280,7 @@ describe('order change feed epoch on Postgres', () => {
     }
     expect(await databaseState()).toEqual(before);
     const foreign = await createOrder('other');
-    await eventually('other', otherTail, [foreign]);
+    await eventually(signal, 'other', otherTail, [foreign]);
   });
 
   it('gives each workspace a fresh cursor of its own log and never one that reveals another workspace', async () => {

@@ -35,7 +35,7 @@ import { ConsentsPanel } from '../features/home/marketing/ConsentsPanel.js';
 import { DocumentsPanel } from '../features/home/marketing/DocumentsPanel.js';
 import { LayoutsPanel } from '../features/home/marketing/LayoutsPanel.js';
 import { SchedulerActivityPanel, SchedulerActivityDetailPage } from '../features/home/marketing/SchedulerActivityPanel.js';
-import { SendsPanel, SendDetailPage, validateSendsSearch } from '../features/home/marketing/SendsPanel.js';
+import { SendsPanel, SendDetailPage, validateSendDetailSearch, validateSendsSearch } from '../features/home/marketing/SendsPanel.js';
 import { ContactsPanel, ContactDetailPanel, ContactImportWizard, validateContactImportSearch, SignupFormsPanel, ListsPanel, ListCreatePanel, ListDetailPanel } from '../routes/panel.js';
 
 const PageRoot = () => <><LanguageSwitcher /><Outlet /></>;
@@ -124,7 +124,7 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => panel, path: 'marketing/activity', component: SchedulerActivityPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/activity/$runId', component: SchedulerActivityDetailPage }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/sends', component: SendsPanel, validateSearch: validateSendsSearch }),
-      createRoute({ getParentRoute: () => panel, path: 'marketing/sends/$kind/$sendId', component: SendDetailPage }),
+      createRoute({ getParentRoute: () => panel, path: 'marketing/sends/$kind/$sendId', validateSearch: validateSendDetailSearch, component: SendDetailPage }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/consents', component: ConsentsPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/documents', component: DocumentsPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/layouts', component: LayoutsPanel }),

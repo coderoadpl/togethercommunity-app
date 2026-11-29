@@ -86,7 +86,7 @@ const memberTimelineEventRegistry = defineMemberEventRegistry({
     courseTitle: z.string().nullable(),
     lessonTitle: z.string().nullable(),
   }),
-  'email-sent': memberEventRegistry['email-sent'],
+  'email-sent': memberEventRegistry['email-sent'].extend({ subjectRedacted: z.literal(true).optional() }),
 });
 
 type MemberEventFromRegistry<TRegistry extends MemberEventRegistry> = {

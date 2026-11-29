@@ -1,6 +1,7 @@
-import { and, desc, eq, ilike, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, exists, ilike, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import {
+  emailOutboxPayloadSchema,
   emailSendProjectionSchema,
   normalizeEmail,
   renderEmailOutboxPayload,
@@ -10,7 +11,8 @@ import {
 import type { EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { campaigns, campaignSends, emailEvents, emailOutbox } from './schema.js';
+import { buyerNoticeOrderId, buyerRefundNoticeMatch } from './email-send-ownership.js';
+import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders, orderStaffRefunds } from './schema.js';
 
 interface Cursor {
   createdAt: string;
@@ -44,25 +46,38 @@ const transactionalStatus = (status: EmailSendListQuery['status']): status is 'q
 const marketingStatus = (status: EmailSendListQuery['status']): status is 'pending' | 'sending' | 'sent' | 'failed' | 'skipped' =>
   status === 'pending' || status === 'sending' || status === 'sent' || status === 'failed' || status === 'skipped';
 
+const erasurePlaceholder = (recipient: SQLWrapper) =>
+  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
+
+const transactionalSubject = (payload: unknown, subjectRedacted: boolean) => {
+  if (subjectRedacted) {
+    const parsed = emailOutboxPayloadSchema.safeParse(payload);
+    return parsed.success ? { subject: parsed.data.kind, sourceKind: parsed.data.kind } : null;
+  }
+  const rendered = renderEmailOutboxPayload(payload);
+  return rendered.success ? { subject: rendered.data.subject, sourceKind: rendered.payload.kind } : null;
+};
+
 const transactionalProjection = (
   tenantId: string,
   row: typeof emailOutbox.$inferSelect,
+  subjectRedacted = false,
 ): EmailSendProjection | null => {
-  const rendered = renderEmailOutboxPayload(row.payload);
-  if (!rendered.success) return null;
+  const content = transactionalSubject(row.payload, subjectRedacted);
+  if (content === null) return null;
   return emailSendProjectionSchema.parse({
     id: row.id,
     tenantId,
     kind: 'transactional',
     recipient: row.to,
-    subject: rendered.data.subject,
-    sourceKind: rendered.payload.kind,
+    ...content,
+    ...(subjectRedacted ? { subjectRedacted } : {}),
     source: row.kind,
     sourceApp: row.sourceApp,
     status: row.status,
     skipReason: null,
     failureCode: row.lastErrorCode,
-    failureMessage: row.lastError,
+    failureMessage: subjectRedacted ? null : row.lastError,
     deliveryStatus: row.deliveryStatus,
     deliveryOccurredAt: row.deliveryOccurredAt === null ? null : new Date(row.deliveryOccurredAt).toISOString(),
     campaignId: null,
@@ -78,12 +93,16 @@ const marketingProjection = (
   tenantId: string,
   send: typeof campaignSends.$inferSelect,
   campaignName: string | null,
+  subjectRedacted: boolean,
+  currentEmailForUnattributedSend?: string,
 ): EmailSendProjection => emailSendProjectionSchema.parse({
   id: send.id,
   tenantId,
   kind: 'marketing',
-  recipient: send.email,
-  subject: send.subject,
+  recipient: currentEmailForUnattributedSend === undefined || send.email === currentEmailForUnattributedSend ? send.email : '',
+  ...(subjectRedacted || currentEmailForUnattributedSend !== undefined
+    ? { subject: campaignName || 'marketing-campaign', subjectRedacted: true }
+    : { subject: send.subject }),
   sourceKind: 'marketing-campaign',
   source: send.source,
   sourceApp: null,
@@ -103,15 +122,24 @@ const marketingProjection = (
   sentAt: send.sentAt === null ? null : new Date(send.sentAt).toISOString(),
 });
 
+type SendFilters = Omit<EmailSendListQuery, 'limit'> & { limit?: number };
+type SendSelection = { cursor?: Cursor | undefined; sendId?: string; memberId?: string };
+
+const currentMemberRecipient = (db: Db, tenantId: string, memberId: string, recipient: SQL<string>) => exists(
+  db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, tenantId),
+    eq(members.id, memberId),
+    eq(sql<string>`lower(btrim(${members.email}))`, recipient),
+  )),
+);
+
 const transactionalRows = async (
   db: Db,
   tenantId: string,
-  query: EmailSendListQuery,
-  cursor: Cursor | undefined,
-  sendId?: string,
+  query: SendFilters,
+  { cursor, sendId, memberId }: SendSelection,
 ): Promise<EmailSendProjection[]> => {
   if (query.kind === 'marketing' || (query.status !== undefined && !transactionalStatus(query.status)) || query.campaignId !== undefined) return [];
-  if (query.contactId !== undefined && query.recipient === undefined) return [];
   const filters: SQL[] = [eq(emailOutbox.tenantId, tenantId)];
   if (sendId !== undefined) filters.push(eq(emailOutbox.id, sendId));
   if (query.status !== undefined) filters.push(eq(emailOutbox.status, query.status));
@@ -125,15 +153,32 @@ const transactionalRows = async (
       and ${emailEvents.refId} = ${emailOutbox.id}
       and ${emailEvents.meta}->>'runId' = ${query.runId}
   )`);
-  if (query.recipient !== undefined) filters.push(sql`lower(btrim(${emailOutbox.to})) = ${query.recipient}`);
+  const recipient = sql<string>`lower(btrim(${emailOutbox.to}))`;
+  if (memberId !== undefined) filters.push(currentMemberRecipient(db, tenantId, memberId, recipient));
+  if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(emailOutbox.to, `%${query.search}%`));
   if (cursor !== undefined) filters.push(beforeCursor(emailOutbox.createdAt, emailOutbox.id, 'transactional', cursor));
-  const rows = await db.select().from(emailOutbox)
-    .where(and(...filters))
-    .orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id))
-    .limit(query.limit + 1);
-  return rows.flatMap((row) => {
-    const projection = transactionalProjection(tenantId, row);
+  const contactId = query.contactId;
+  const expectedOwner = contactId === undefined ? memberId : marketingContacts.memberId;
+  const erasedBuyer = sql<boolean>`${members.deletedAt} is not null or ${erasurePlaceholder(emailOutbox.to)}`;
+  const sends = db.select({
+    send: emailOutbox,
+    subjectRedacted: expectedOwner === undefined ? erasedBuyer : sql<boolean>`${erasedBuyer} or ${orders.memberId} is null`,
+  }).from(emailOutbox)
+    .leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
+    .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
+    .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, orders.memberId)));
+  const scoped = contactId === undefined ? sends : sends
+    .innerJoin(marketingContacts, and(
+      eq(marketingContacts.tenantId, tenantId),
+      eq(marketingContacts.id, contactId),
+      eq(recipient, marketingContacts.email),
+    ));
+  const ownerMatches = expectedOwner === undefined ? undefined : or(isNull(orders.memberId), eq(orders.memberId, expectedOwner));
+  const sorted = scoped.where(and(...filters, ownerMatches)).orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id));
+  const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
+  return rows.flatMap(({ send, subjectRedacted }) => {
+    const projection = transactionalProjection(tenantId, send, subjectRedacted);
     return projection === null ? [] : [projection];
   });
 };
@@ -141,9 +186,8 @@ const transactionalRows = async (
 const marketingRows = async (
   db: Db,
   tenantId: string,
-  query: EmailSendListQuery,
-  cursor: Cursor | undefined,
-  sendId?: string,
+  query: SendFilters,
+  { cursor, sendId, memberId }: SendSelection,
 ): Promise<EmailSendProjection[]> => {
   if (query.kind === 'transactional' || (query.status !== undefined && !marketingStatus(query.status))) return [];
   if (query.transport !== undefined && query.transport !== 'tenant-ses') return [];
@@ -152,59 +196,46 @@ const marketingRows = async (
   if (sendId !== undefined) filters.push(eq(campaignSends.id, sendId));
   if (query.status !== undefined) filters.push(eq(campaignSends.status, query.status));
   if (query.deliveryStatus !== undefined) filters.push(eq(campaignSends.deliveryStatus, query.deliveryStatus));
-  if (query.contactId !== undefined) filters.push(eq(campaignSends.contactId, query.contactId));
   if (query.campaignId !== undefined) filters.push(eq(campaignSends.campaignId, query.campaignId));
   if (query.runId !== undefined) filters.push(eq(campaignSends.runId, query.runId));
-  if (query.recipient !== undefined && query.contactId === undefined) filters.push(eq(campaignSends.email, query.recipient));
-  if (query.search !== undefined) filters.push(ilike(campaignSends.email, `%${normalizeEmail(query.search)}%`));
+  const contactId = query.contactId;
+  const expectedOwner = contactId === undefined ? memberId : marketingContacts.memberId;
+  const recipient = contactId === undefined ? sql<string>`${campaignSends.email}` : sql<string>`case
+    when ${campaignSends.memberId} is null then ${marketingContacts.email}
+    else ${campaignSends.email}
+  end`;
+  if (memberId !== undefined) filters.push(currentMemberRecipient(db, tenantId, memberId, recipient));
+  if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
+  if (query.search !== undefined) filters.push(ilike(recipient, `%${normalizeEmail(query.search)}%`));
   if (cursor !== undefined) filters.push(beforeCursor(campaignSends.createdAt, campaignSends.id, 'marketing', cursor));
-  const rows = await db.select({ send: campaignSends, campaignName: campaigns.name })
-    .from(campaignSends)
+  const sends = db.select({
+    send: campaignSends,
+    campaignName: campaigns.name,
+    contactEmail: contactId === undefined ? sql<string | null>`null` : marketingContacts.email,
+    subjectRedacted: sql<boolean>`
+      ${members.deletedAt} is not null
+      or ${marketingContacts.source} is not distinct from 'erasure'
+      or ${erasurePlaceholder(marketingContacts.email)}
+      or ${erasurePlaceholder(campaignSends.email)}
+    `,
+  }).from(campaignSends)
     .leftJoin(campaigns, and(
       eq(campaigns.tenantId, tenantId),
       eq(campaigns.id, campaignSends.campaignId),
     ))
-    .where(and(...filters))
-    .orderBy(desc(campaignSends.createdAt), desc(campaignSends.id))
-    .limit(query.limit + 1);
-  return rows.map(({ send, campaignName }) => marketingProjection(tenantId, send, campaignName));
-};
-
-const transactionalRowsByEmail = async (
-  db: Db,
-  tenantId: string,
-  email: string,
-): Promise<EmailSendProjection[]> => {
-  const normalized = normalizeEmail(email);
-  const rows = await db.select().from(emailOutbox)
-    .where(and(
-      eq(emailOutbox.tenantId, tenantId),
-      sql`lower(btrim(${emailOutbox.to})) = ${normalized}`,
-    ))
-    .orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id));
-  return rows.flatMap((row) => {
-    const projection = transactionalProjection(tenantId, row);
-    return projection === null ? [] : [projection];
+    .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
+    .leftJoin(marketingContacts, and(
+      eq(marketingContacts.tenantId, tenantId),
+      eq(marketingContacts.id, campaignSends.contactId),
+    ));
+  if (contactId !== undefined) filters.push(eq(marketingContacts.id, contactId));
+  const ownerMatches = expectedOwner === undefined ? undefined : or(isNull(campaignSends.memberId), eq(campaignSends.memberId, expectedOwner));
+  const sorted = sends.where(and(...filters, ownerMatches)).orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
+  const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
+  return rows.map(({ send, campaignName, contactEmail, subjectRedacted }) => {
+    const currentAddress = contactEmail ?? (memberId === undefined ? undefined : send.email);
+    return marketingProjection(tenantId, send, campaignName, subjectRedacted, send.memberId === null ? currentAddress : undefined);
   });
-};
-
-const marketingRowsByEmail = async (
-  db: Db,
-  tenantId: string,
-  email: string,
-): Promise<EmailSendProjection[]> => {
-  const rows = await db.select({ send: campaignSends, campaignName: campaigns.name })
-    .from(campaignSends)
-    .leftJoin(campaigns, and(
-      eq(campaigns.tenantId, tenantId),
-      eq(campaigns.id, campaignSends.campaignId),
-    ))
-    .where(and(
-      eq(campaignSends.tenantId, tenantId),
-      eq(campaignSends.email, normalizeEmail(email)),
-    ))
-    .orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
-  return rows.map(({ send, campaignName }) => marketingProjection(tenantId, send, campaignName));
 };
 
 const newestFirst = (left: EmailSendProjection, right: EmailSendProjection): number =>
@@ -212,12 +243,14 @@ const newestFirst = (left: EmailSendProjection, right: EmailSendProjection): num
   || `${right.kind}:${right.id}`.localeCompare(`${left.kind}:${left.id}`);
 
 export const createEmailSendRepository = (db: Db): EmailSendRepository => {
+  const listRows = async (tenantId: string, query: SendFilters, selection: SendSelection = {}) =>
+    (await Promise.all([
+      transactionalRows(db, tenantId, query, selection),
+      marketingRows(db, tenantId, query, selection),
+    ])).flat().sort(newestFirst);
   const listPage: EmailSendRepository['listPage'] = async (tenantId, query) => {
     const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
-    const rows = (await Promise.all([
-      transactionalRows(db, tenantId, query, cursor),
-      marketingRows(db, tenantId, query, cursor),
-    ])).flat().sort(newestFirst);
+    const rows = await listRows(tenantId, query, { cursor });
     const sends = rows.slice(0, query.limit);
     const lastSend = sends.at(-1);
     return {
@@ -229,16 +262,15 @@ export const createEmailSendRepository = (db: Db): EmailSendRepository => {
   };
   return {
     listPage,
-    findById: async (tenantId, kind, id) => {
+    findById: async (tenantId, kind, id, context) => {
+      const query = { kind, limit: 1, contactId: context?.contactId };
+      const selection = { sendId: id, ...(context?.memberId === undefined ? {} : { memberId: context.memberId }) };
       const rows = kind === 'transactional'
-        ? await transactionalRows(db, tenantId, { kind, limit: 1 }, undefined, id)
-        : await marketingRows(db, tenantId, { kind, limit: 1 }, undefined, id);
+        ? await transactionalRows(db, tenantId, query, selection)
+        : await marketingRows(db, tenantId, query, selection);
       return rows[0] ?? null;
     },
-    listByEmailAcrossKinds: async (tenantId, email) =>
-      (await Promise.all([
-        transactionalRowsByEmail(db, tenantId, email),
-        marketingRowsByEmail(db, tenantId, email),
-      ])).flat().sort(newestFirst),
+    listByEmailAcrossKinds: (tenantId, email) => listRows(tenantId, { recipient: normalizeEmail(email) }),
+    listForMember: (tenantId, { memberId, email }) => listRows(tenantId, { recipient: normalizeEmail(email) }, { memberId }),
   };
 };

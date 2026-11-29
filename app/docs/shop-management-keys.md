@@ -74,7 +74,7 @@ access.
 | `shop:settings:read` | Read shop settings |
 | `shop:settings:write` | Change the constrained shop settings |
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
-| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials and sender, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
+| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
 
 Write scopes do not include the matching read scope. A key with
 `shop:integrations:write` carries financial and configuration power: keep it
@@ -935,6 +935,8 @@ issuing owner's account. Invoices and refunds are not available with a shop
 management key; they stay on the staff session routes. A shop key never
 refunds; a propose-mode key never refunds: no scope grants `order:refund`, and
 the [staff refund routes](shop.md#staff-refunds) answer a key `401`.
+[Delivery correction](shop.md#correct-delivery-details) likewise needs a staff
+session. Shop-key responses, including JSON exports, omit `shipping.corrections`.
 
 | Method and path | Scope | Session counterpart |
 |---|---|---|
@@ -951,18 +953,24 @@ the [staff refund routes](shop.md#staff-refunds) answer a key `401`.
 | `POST /api/m2m/shop/orders/:orderId/shipx/discard` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/discard` |
 | `POST /api/m2m/shop/orders/:orderId/shipx/label` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/label` |
 
-The order list accepts the session filters (`status`, `productId`, `kind`,
-`couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`) and paging
-(`page` from 1, `pageSize` up to 100, default 20), and additionally `mode=live`
-or `mode=test`; any other mode answers `400 validation`. Without `mode` the
-list returns both live and test orders, as the session list does. The export
-and the packing list answer the session JSON envelope with `filename`,
-`mimeType` and `content`; the label answers the PDF bytes with the session
+The order list and export accept the session filters (`status`, `productId`,
+`kind`, `couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`,
+`invoice`, `billing`, and `invoiceRequested=yes|no|unknown`) and sorting
+(`sortBy`, `sortDirection`). Older servers reject `invoiceRequested` with
+`400 validation` because the shop-key queries are strict. Omit the filter
+when calling an older server. Both routes accept `mode=live` or `mode=test`
+and answer `400 validation` for any other mode, but only the list applies it:
+without `mode` the list returns both live and test orders, as the session list
+does, while the export always contains live orders only. The list accepts paging (`page`
+from 1, `pageSize` up to 100, default 20). The export and the packing list
+answer the session JSON envelope with `filename`, `mimeType` and `content`;
+the label answers the PDF bytes with the session
 route's `content-type`, `content-disposition: attachment` and
 `cache-control: private, no-store` headers. The export carries the session
-export's columns, including the trailing `refunded_amount` (CSV, minor units)
-and `refundedCents` (JSON): the platform-recorded staff and sold-out refunds,
-or the paid amount for a `refunded` order (see
+export's columns, including `refunded_amount` (CSV, minor units) followed by
+the trailing `invoice_requested` (`yes`, `no` or `unknown`). `refunded_amount`
+and `refundedCents` (JSON) report the platform-recorded staff and sold-out
+refunds that reached the provider, not the paid amount of a `refunded` order (see
 [Staff refunds](shop.md#staff-refunds)).
 
 Each order line in the list, detail and verify responses carries `quantity`
@@ -981,9 +989,23 @@ buyer the tracking number for a live order. `POST .../shipx` creates and pays
 a real InPost shipment for a live order when the workspace's `production`
 ShipX connection is saved, so automate it only with explicit operational
 approval; a test-mode order uses the `sandbox` connection. Its body
-may carry the optional `parcelTemplate` (`small`, `medium` or `large`) for this
-shipment; without it the parcel takes the largest product size, and any other
-value or an unknown field answers `400 validation` before anything is sent to
+may carry `parcelTemplate` (`small`, `medium` or `large`; defaults to the largest
+product size), `sendingMethod` and `markShipped` (boolean, defaults to `false`).
+For locker shipments, `sendingMethod` accepts `parcel_locker`, `pop` or
+`dispatch_order`; for courier shipments, it accepts `pop` or `dispatch_order`.
+Omit it to use the workspace setting for that service (`parcel_locker` for
+lockers and `pop` for couriers unless changed). An incompatible method on a
+request to create a new shipment returns `400 validation`. If a shipment
+already exists or an attempt is unconfirmed, a request with `sendingMethod`
+returns `409 conflict` with `details.state: 'sending_method_locked'` before
+checking whether the method fits the service. Neither response claims the
+shipment. A request with `{}` buys the label and leaves the order to pack,
+without e-mailing the buyer. Send `{ "markShipped": true }` to buy, mark as
+shipped, and e-mail the buyer for a live order in one step. The previous
+release rejects a body containing `sendingMethod` with `400 validation` but
+accepts `{ "markShipped": false }`. It buys the label without `sending_method`,
+so the carrier account default applies and may be courier pickup. Invalid
+values or unknown fields answer `400 validation` before anything is sent to
 ShipX. A request that finds another request working on the same shipment answers
 `409 fulfilment_conflict` and should be retried later. Every such call that
 reaches its handler has its key history `request` row, written before the
@@ -1057,10 +1079,18 @@ pnpm --silent run cli --tenant acme shop orders ship <order-id> --carrier other 
 pnpm --silent run cli --tenant acme shop orders issue <order-id> <product-id> [--count 2]
 pnpm --silent run cli --tenant acme shop orders shipx show <order-id>
 pnpm --silent run cli --tenant acme shop orders shipx create <order-id>
+pnpm --silent run cli --tenant acme shop orders shipx create <order-id> --sending-method pop
+pnpm --silent run cli --tenant acme shop orders shipx create <order-id> --mark-shipped
 pnpm --silent run cli --tenant acme shop orders shipx refresh <order-id>
 pnpm --silent run cli --tenant acme shop orders shipx label <order-id> --out label.pdf
 pnpm --silent run cli --tenant acme shop orders shipx discard <order-id>
 ```
+
+`shop orders shipx create` buys the label without dispatching the order
+or e-mailing the buyer. Use `--mark-shipped` to do both in one step. The CLI
+sends `markShipped` as a boolean (`false` without the flag). Use a matching
+server release for `--sending-method`; the previous release accepts
+`markShipped` but rejects `sendingMethod`.
 
 The typed client exposes the twelve calls with the session client's names:
 `listOrders`, `exportOrders`, `ordersPackingList`, `verifyOrder`, `getOrder`,
@@ -1224,11 +1254,14 @@ storing their KSeF credentials.
 - **ShipX** keeps two connections: `production` serves live orders and
   `sandbox` serves test-mode orders. `configure` changes only the parts it is
   given: the shared optional `sender` (or `null` to remove it, so InPost uses
-  the organization data), and per connection `production` or `sandbox` with
+  the organization data), the shared `lockerSendingMethod` and
+  `courierSendingMethod`, and per connection `production` or `sandbox` with
   `organizationId`, `token` or `"clearCredentials": true` (not together with
   new credentials). A connection left out keeps its credentials; the earlier
   top-level `environment`, `organizationId`, `token` and `clearCredentials`
-  answer `400 validation`. The view answers the sender and, per connection, the
+  answer `400 validation`. The previous release also answers `400 validation`
+  to bodies containing `lockerSendingMethod` or `courierSendingMethod`. The
+  view returns the sender, both sending methods and, per connection, the
   masked organization id, the masked token and `configured`. This route is the
   only way a key reaches the four ShipX secret names
   (`shipx.production.organizationId`, `shipx.production.token`,
@@ -1273,11 +1306,14 @@ pnpm --silent run cli --tenant acme shop integrations shipx configure --slot san
   --sender-json-file sender.json --organization-id 12345 --token-env SHIPX_TOKEN
 pnpm --silent run cli --tenant acme shop integrations shipx configure --slot production \
   --organization-id 67890 --token-env SHIPX_PRODUCTION_TOKEN
+pnpm --silent run cli --tenant acme shop integrations shipx configure \
+  --locker-sending-method parcel_locker --courier-sending-method pop
 ```
 
 `--slot` names the connection that `--organization-id`, `--token-env`,
 `--token-stdin` and `--clear-credentials` change, and is required with them;
-`--sender-json-file` and `--clear-sender` need no slot. The typed client exposes `listIntegrationSecrets`,
+`--sender-json-file`, `--clear-sender`, `--locker-sending-method` and
+`--courier-sending-method` need no `--slot`. The typed client exposes `listIntegrationSecrets`,
 `setIntegrationSecret`, `deleteIntegrationSecret`, `configureStripe`,
 `probeStripe`, `configureStorage`, `getShipxSettings` and `configureShipx`.
 
@@ -1296,11 +1332,12 @@ or use `createShopManagementClient`, which does that and returns a
 | Status | `error.code` | When | CLI exit code | What the backend does |
 |---|---|---|---|---|
 | 400 | `validation` | Malformed body or query, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
+| 400 | `locker_phone_invalid` | Public checkout selects an InPost rate without a valid Polish mobile number | 33 | Ask the buyer for a valid `shipping.phone` |
 | 401 | `unauthorized` | Missing, unknown, revoked, expired, legacy or other-workspace key; a key whose issuer is no longer a verified owner; a cookie or `Authorization` header on the request | 3 | Stop and alert; ask a current owner for a new key |
 | 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
 | 404 | `not_found` | The product, price, order, sales link, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
-| 409 | `conflict` | Stale sales-link revision, order line already issued, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
+| 409 | `conflict` | Stale sales-link revision, order line already issued, a ShipX sending-method override on a retry, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
 | 409 | `fulfilment_conflict` | Order already shipped, or another request is creating its InPost shipment | 27 | Re-read the order; shipped means done |
 | 409 | `sold_out` | Public checkout of a product without available stock | 26 | Show the product as sold out |
 | 412 | `integration_not_configured` | A provider the route needs is not set up | 8 | Run provisioning first |
@@ -1554,7 +1591,8 @@ repository calls a real provider.
 
 The storefront calls two anonymous routes on the workspace origin. Both answer
 any origin (`access-control-allow-origin: *`), need no key and must be called
-with credentials omitted.
+with credentials omitted. This example uses a manual `courier` rate with
+`carrier: "other"`, so it does not send a phone.
 
 ```ts
 const base = 'https://<workspace-host>';
@@ -1583,8 +1621,11 @@ window.location.assign(payload.data.url);
 - `POST /api/public/checkout/session` validates the product, price, delivery
   option (`shipping.rateId` must name an active rate; physical products need
   one) and terms acceptance, reserves one piece of tracked stock and answers
-  `{ "url": "<hosted-checkout-url>" }`. Send the buyer there. A sold-out
-  product answers `409 sold_out`; too many attempts answer `429` with
+  `{ "url": "<hosted-checkout-url>" }`. For every InPost rate, collect and send
+  the buyer's Polish mobile number as `shipping.phone`; a locker rate also
+  needs `shipping.pickupPoint`. See the [checkout contract](shop.md#checkout).
+  Send the buyer to the returned URL. A sold-out product answers
+  `409 sold_out`; too many attempts answer `429` with
   `Retry-After`.
 - An anonymous checkout is always a live checkout. Test purchases are
   available only to a signed-in staff member of the workspace who has switched
@@ -1718,7 +1759,9 @@ pnpm --silent run cli --tenant acme shop orders list --mode live
 `{"termsUrl":"https://brand.example.test/terms","privacyUrl":"https://brand.example.test/privacy","invoiceSellerName":"Example Press","invoiceSellerAddress":"<street, postal code, city>","shippingRates":[{"id":"courier","label":"Courier","amountCents":1500,"vatRatePercent":23,"carrier":"other","pickupPoint":"none","active":true}]}`.
 A workspace with legal URLs refuses a checkout without terms acceptance, so
 `checkout session` and `simulate-purchase` take `--accept-terms` to send
-`termsAccepted: true`; without the flag they send no terms field.
+`termsAccepted: true`; without the flag they send no terms field. If the
+selected rate instead uses InPost, pass `--shipping-phone` with the buyer's
+Polish mobile number.
 
 ## Deployment read-back checklist
 

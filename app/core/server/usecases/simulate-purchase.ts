@@ -18,6 +18,7 @@ import {
 
 import type { AuthPort, EmailOutboxRepository, MemberRepository, ProductRepository, PurchaseRepository, SalesLinkRepository, TenantRepository } from '../ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
+import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { validateCheckoutSelection } from './checkout.js';
@@ -57,6 +58,7 @@ export interface SimulatePurchaseInputData {
   variantSelections?: SalesLinkVariantSelection[];
   priceId?: string;
   billing?: BillingData;
+  invoiceRequested?: boolean;
   shipping?: CheckoutShippingInput;
   personalizations?: CheckoutPersonalizationRequest[];
 }
@@ -73,10 +75,13 @@ export const simulatePurchase = async (
 
 export const simulateValidatedPurchase = async (
   tenantId: string,
-  input: Pick<SimulatePurchaseInputData, 'email' | 'productId' | 'billing'>,
+  input: Pick<SimulatePurchaseInputData, 'email' | 'productId' | 'billing' | 'invoiceRequested'>,
   selection: CheckoutSelection,
   deps: SimulatePurchaseDeps,
 ): Promise<Result<SimulatePurchaseResult, AppError>> => {
+  const invoiceRequest = resolveCheckoutInvoiceRequest(input);
+  if (!invoiceRequest.ok) return invoiceRequest;
+  const invoiceRequested = invoiceRequest.value;
   await deps.authPort.initialize();
   const { product, price } = selection;
   const built = await buildCheckoutLines(tenantId, selection, deps);
@@ -102,7 +107,7 @@ export const simulateValidatedPurchase = async (
         memberId: member.value.id, productId: product.id, priceId: price?.id ?? null,
         kind: 'one_time', status: 'paid', amountCents: built.value.totalCents + (built.value.shippingCents ?? 0), currency: built.value.currency,
         provider: 'simulated', providerObjectIds: { checkoutSession },
-        billing: input.billing ?? null, salesLinkId: selection.salesLinkId ?? null, lines: built.value.lines,
+        billing: input.billing ?? null, invoiceRequested, salesLinkId: selection.salesLinkId ?? null, lines: built.value.lines,
         ...(shipping === null ? {} : { shipping: shipping.value, fulfilmentStatus: 'to_pack' as const }),
       }, { ...deps, orders: transaction.orders });
       if (hold.value !== null) {
@@ -140,6 +145,7 @@ export const simulateValidatedPurchase = async (
         providerSubscriptionId: `sim_sub_${deps.ids.nextId()}`,
         providerObjectIds: { checkoutSession: `sim_cs_${deps.ids.nextId()}` },
         billing: input.billing ?? null,
+        invoiceRequested,
       },
       deps,
     );
@@ -180,6 +186,7 @@ export const simulateValidatedPurchase = async (
         provider: 'simulated',
         providerObjectIds: { checkoutSession: `sim_cs_${deps.ids.nextId()}` },
         billing: input.billing ?? null,
+        invoiceRequested,
       },
       deps,
     );

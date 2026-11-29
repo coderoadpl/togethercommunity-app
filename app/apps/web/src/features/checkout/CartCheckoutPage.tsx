@@ -25,6 +25,7 @@ import {
   CHECKOUT_RETURN_PARAM,
   cartCurrencies,
   cartLineMaxQuantity,
+  effectiveShippingCents,
   formatCartLinesParam,
   parseCartLinesParam,
   resolveHostedCheckoutReturnUrl,
@@ -275,9 +276,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shippingRequired = readyItems.some((item) => item.product.deliveryMethod === 'shipping');
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
-  const deliveryCents = delivery.status === 'ready'
-    ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId)?.amountCents ?? 0
-    : 0;
+  const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
@@ -321,7 +320,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     language,
     ...(marketingConsentDefinitionIds.length === 0 ? {} : { marketingConsentDefinitionIds }),
     ...consent,
-    ...invoice.billing,
+    ...invoice.request,
     ...shipping,
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
@@ -329,12 +328,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const code = checkoutState.pickupPointCode;
     checkoutSession.mutate(checkoutRequest(), {
       onError: (error) => {
+        if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
+          dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
+        }
         const refusal = error instanceof ApiError ? lockerRefusal(code, error.appError.details) : null;
         if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
       },
     });
   };
-  const payableCents = (appliedCoupon?.breakdown.finalCents ?? subtotalCents) + deliveryCents;
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
@@ -413,7 +417,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     lockerHold.submit();
   };
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
-    : delivery.status === 'incomplete' && delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected
+    : delivery.status === 'incomplete' && delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
+      : delivery.status === 'incomplete' && delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected
       : null;
 
   return (
@@ -505,6 +510,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         {shippingRequired && currency !== null ? (
           <DeliveryStep
             rates={shippingRates}
+            productsTotalCents={subtotalCents}
+            productsPayableCents={productsPayableCents}
             state={checkoutState}
             dispatch={dispatchCheckout}
             checkLocker={checkLocker}

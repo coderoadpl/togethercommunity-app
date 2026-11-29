@@ -34,17 +34,20 @@ const grantSourceFor = (provider: OrderProvider): GrantSource =>
 
 export const appendOrder = async (
   tenantId: string,
-  input: Omit<Order, 'id' | 'tenantId' | 'createdAt' | 'couponId' | 'discountCents' | 'mode'> & {
+  input: Omit<Order, 'id' | 'tenantId' | 'createdAt' | 'couponId' | 'discountCents' | 'mode' | 'invoiceRequested'> & {
     mode?: 'live' | 'test';
     couponId?: string | null;
     discountCents?: number;
     billing?: BillingData | null;
+    invoiceRequested?: boolean | null;
   },
   deps: Pick<SubscriptionLifecycleDeps, 'orders' | 'ids' | 'clock'>,
 ): Promise<Order> => {
   const now = deps.clock.nowIso();
+  const { invoiceRequested, ...fields } = input;
   const order: Order = {
-    ...input,
+    ...fields,
+    ...(invoiceRequested == null ? {} : { invoiceRequested }),
     paidAt: input.status === 'paid' ? input.paidAt ?? now : null,
     mode: input.mode ?? 'live',
     couponId: input.couponId ?? null,
@@ -72,6 +75,7 @@ export interface StartSubscriptionInput {
   couponRecurringDuration?: CouponRecurringDuration;
   paidOrder?: Order;
   billing?: BillingData | null;
+  invoiceRequested?: boolean | null;
 }
 
 export const startSubscription = async (
@@ -129,6 +133,7 @@ export const startSubscription = async (
         provider: input.provider,
         providerObjectIds: input.providerObjectIds,
         billing: input.billing ?? null,
+        invoiceRequested: input.invoiceRequested ?? null,
       },
       deps,
     ));
@@ -140,6 +145,7 @@ export interface InvoiceCycleInput {
   providerObjectIds: Record<string, string>;
   paidOrder?: Order;
   billing?: BillingData | null;
+  invoiceRequested?: boolean | null;
   amountCents?: number;
   currency?: string;
   periodEnd?: string;
@@ -201,6 +207,7 @@ export const renewSubscriptionPeriod = async (
             ? subscription.couponDiscountCents
             : 0,
         billing: input.billing ?? null,
+        invoiceRequested: input.invoiceRequested ?? null,
       },
       deps,
     ));
@@ -209,7 +216,7 @@ export const renewSubscriptionPeriod = async (
 
 export const failSubscriptionPayment = async (
   tenantId: string,
-  input: Pick<InvoiceCycleInput, 'subscription' | 'providerObjectIds' | 'amountCents' | 'currency'>,
+  input: Pick<InvoiceCycleInput, 'subscription' | 'providerObjectIds' | 'amountCents' | 'currency' | 'invoiceRequested'>,
   deps: SubscriptionLifecycleDeps,
 ): Promise<{ subscription: MemberSubscription; order: Order }> => {
   const now = deps.clock.nowIso();
@@ -233,6 +240,7 @@ export const failSubscriptionPayment = async (
       currency: input.currency ?? price?.currency ?? 'PLN',
       provider: subscription.provider,
       providerObjectIds: input.providerObjectIds,
+      invoiceRequested: input.invoiceRequested ?? null,
     },
     deps,
   );

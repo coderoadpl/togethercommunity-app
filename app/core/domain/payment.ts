@@ -29,6 +29,7 @@ export const checkoutSessionInputSchema = z.object({
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
   couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
   billing: billingDataSchema.optional(),
+  invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),
   clientReference: clientReferenceSchema.optional(),
   returnUrl: checkoutReturnUrlSchema.optional(),
@@ -62,6 +63,7 @@ export type CheckoutConsentCapture = {
   ip?: string;
   userAgent?: string;
   billing?: BillingData;
+  invoiceRequested?: boolean;
 };
 
 const stripeNullableText = z.string().nullable().optional().transform((value) => value ?? null);

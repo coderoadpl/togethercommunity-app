@@ -60,6 +60,7 @@ import {
 } from './schema.js';
 import { createShopManagementKeyRepository } from './shop-management-keys.js';
 import { createStorageReferenceRepository } from './storage-references.js';
+import { withSweepTimeoutProbe } from './sweep-timeout-test-helpers.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const TENANT = 't-change-proposal-images';
@@ -1391,21 +1392,24 @@ describe('the order of the image sweep', () => {
 describe('database statements of the sweep', () => {
   it('end once a lock they wait on outlives the run budget, the discovery of workspaces included', async () => {
     const harness = endToEnd();
+    const budgetMs = 1_000;
     await database.db.insert(changeProposalImages).values({ ...image(1), releasedAt: NOW });
     const holder = new pg.Client({ connectionString: database.url });
     await holder.connect();
     try {
       await holder.query('begin');
       await holder.query('lock table change_proposal_images in access exclusive mode');
-      const started = Date.now();
-      const released = new Promise((resolve) => { setTimeout(resolve, 4_000); }).then(() => holder.query('rollback'));
-      const outcome = await sweepQuarantinedImages({ ...harness.deps, budgetMs: 1_000 });
-      const elapsed = Date.now() - started;
-      await released;
+      const { outcome, timeouts } = await withSweepTimeoutProbe(database.url,
+        (query) => query.includes('from "change_proposal_images"'),
+        (db) => sweepQuarantinedImages({ ...harness.deps, quarantinedImages: createQuarantinedImageRepository(db), budgetMs }));
+      expect(timeouts).toStrictEqual([{ statementMs: budgetMs, lockMs: budgetMs }]);
       expect(outcome).toEqual({ ok: true, value: { tenants: 0, removed: 0, failed: 0 } });
-      expect(elapsed).toBeLessThan(3_000);
     } finally {
-      await holder.end();
+      try {
+        await holder.query('rollback');
+      } finally {
+        await holder.end();
+      }
     }
     expect(await releasedRows()).toEqual(['1']);
   }, 15_000);
@@ -1418,11 +1422,17 @@ describe('the release of a sweep', () => {
     await database.db.execute(sql`create or replace function slow_image_release() returns trigger language plpgsql as $$
       begin perform pg_sleep(3); return new; end $$`);
     await database.db.execute(sql`create trigger slow_image_release before update on change_proposal_images for each row execute function slow_image_release()`);
+    const budgetMs = 500;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
     try {
-      const started = Date.now();
-      const outcome = await repository.release(TENANT, { kind: 'sweep', createdBefore: '2026-02-22T10:00:00.000Z', limit: 10 }, NOW, 500);
-      expect({ outcome, quick: Date.now() - started < 2_000 }).toEqual({ outcome: { kind: 'busy' }, quick: true });
+      const { outcome, timeouts } = await withSweepTimeoutProbe(database.url,
+        (query) => query.startsWith('update "change_proposal_images"'),
+        (db) => createQuarantinedImageRepository(db, { lockWaitMs: budgetMs })
+          .release(TENANT, { kind: 'sweep', createdBefore: '2026-02-22T10:00:00.000Z', limit: 10 }, NOW, budgetMs));
+      expect(timeouts).toStrictEqual([{ statementMs: budgetMs, lockMs: budgetMs }]);
+      expect(outcome).toEqual({ kind: 'busy' });
     } finally {
+      clock.mockRestore();
       await database.db.execute(sql`drop trigger slow_image_release on change_proposal_images`);
       await database.db.execute(sql`drop function slow_image_release()`);
     }

@@ -144,11 +144,8 @@ export const sendM2mTransactionalMessage = async (
     return err(integrationNotConfigured('Configure tenant SES, SMTP or Resend before using the transactional e-mail API'));
   }
   const recipient = normalizeEmail(parsed.data.to);
-  const suppression = await deps.suppressions.findActive(
-    tenantId.value,
-    deps.hmac.compute(tenantId.value, recipient),
-  );
-  if (suppression !== null && ['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)) {
+  const addressHmac = deps.hmac.compute(tenantId.value, recipient);
+  const rejectSuppressed = async (reason: string) => {
     await deps.events.append(tenantId.value, emailEventSchema.parse({
       id: deps.ids.nextId(),
       tenantId: tenantId.value,
@@ -156,16 +153,20 @@ export const sendM2mTransactionalMessage = async (
       refId: messageId,
       type: 'skipped',
       occurredAt: now,
-      meta: { reason: `suppressed:${suppression.reason}` },
+      meta: { reason: `suppressed:${reason}` },
       createdAt: now,
     }));
     await release();
     return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', {
-      reason: suppression.reason,
+      reason,
     }));
+  };
+  const suppression = await deps.suppressions.findActive(tenantId.value, addressHmac);
+  if (suppression !== null && ['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)) {
+    return rejectSuppressed(suppression.reason);
   }
   const queued = await deps.outbox.enqueue({
-    owner: 'by-address',
+    owner: { addressHmac },
     id: messageId,
     tenantId: tenantId.value,
     to: recipient,
@@ -181,6 +182,7 @@ export const sendM2mTransactionalMessage = async (
     tenantTransportRequired: true,
   });
   if (!queued.ok) {
+    if (queued.error.code === 'suppressed') return rejectSuppressed('erasure');
     await release();
     return queued;
   }

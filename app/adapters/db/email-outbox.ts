@@ -1,12 +1,13 @@
 import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
-import { emailEventSchema, emailOutboxPayloadSchema, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { contactForAddress, contactForMember, emailSendOwnerRedacted, memberForAuthUser, resolveAddressOwner } from './email-send-ownership.js';
+import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
 import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
@@ -154,9 +155,17 @@ export const createEmailOutboxRepository = (
   enqueue: async (input) => {
     try {
       const payload = emailOutboxPayloadSchema.parse(input.payload);
-      await db.transaction(async (tx) => {
-        const owner = input.tenantId === null ? null : input.owner === 'by-address'
-          ? await resolveAddressOwner(tx, input.tenantId, input.to)
+      return await db.transaction(async (tx) => {
+        const { tenantId, to } = input;
+        const addressHmac = 'addressHmac' in input.owner ? input.owner.addressHmac : null;
+        if (tenantId !== null && addressHmac !== null) {
+          await lockEmailEventErasure(tx, tenantId);
+          if (await createSuppressionRepository(tx).isErased(tenantId, { email: to, emailHmac: addressHmac })) {
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: 'erasure' }));
+          }
+        }
+        const owner = tenantId === null ? null : 'addressHmac' in input.owner
+          ? await resolveAddressOwner(tx, tenantId, to)
           : input.owner;
         const ownerContactId = owner === null || input.tenantId === null ? null : owner.contactId ?? (
           payload.kind === 'marketing-consent-confirmation'
@@ -203,8 +212,8 @@ export const createEmailOutboxRepository = (
             createdAt: input.now,
           }));
         }
+        return ok({ id: input.id });
       });
-      return ok({ id: input.id });
     } catch (cause) {
       return { ok: false, error: internal(`Could not enqueue email: ${safeErrorMessage(cause)}`) };
     }

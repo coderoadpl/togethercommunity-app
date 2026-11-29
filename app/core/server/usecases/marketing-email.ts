@@ -1079,9 +1079,10 @@ const enqueueMarketingMessagesExecution = async (
       ? null
       : await deps.layouts.findById(tenantId.value, input.layoutId);
     if (input.layoutId !== undefined && input.layoutId !== null && layout === null) {
+      await deps.sends.recordPreparation(tenantId.value, sendId, { unsubscribeTokenId });
       await deps.sends.update(
         tenantId.value,
-        { ...send, unsubscribeTokenId, status: 'failed' },
+        { ...send, status: 'failed' },
         [lifecycleEvent(
           deps,
           tenantId.value,
@@ -1129,9 +1130,10 @@ const enqueueMarketingMessagesExecution = async (
       layoutHtml: layout?.bodyHtml ?? null,
     }, deps);
     if (!rendered.ok) {
+      await deps.sends.recordPreparation(tenantId.value, sendId, { unsubscribeTokenId });
       await deps.sends.update(
         tenantId.value,
-        { ...send, unsubscribeTokenId, status: 'failed' },
+        { ...send, status: 'failed' },
         [lifecycleEvent(
           deps,
           tenantId.value,
@@ -1144,7 +1146,7 @@ const enqueueMarketingMessagesExecution = async (
       results.push({ to: send.email, sendId, status: 'failed', error: rendered.error });
       continue;
     }
-    await deps.sends.update(tenantId.value, { ...send, unsubscribeTokenId, subject: rendered.value.subject }, [
+    await deps.sends.recordPreparation(tenantId.value, sendId, { unsubscribeTokenId, subject: rendered.value.subject }, [
       lifecycleEvent(deps, tenantId.value, 'marketing', send.id, 'rendered', null),
     ]);
     const queuedAt = deps.clock.nowIso();

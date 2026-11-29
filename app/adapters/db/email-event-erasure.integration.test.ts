@@ -1,13 +1,15 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, emailEventSchema, memberTombstone, ok } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, capabilitiesForApiKey, emailEventSchema, memberTombstone, ok, type TenantApiKey } from '#core/domain/index.js';
 import { marketingSnsJsonValue, storedSnsEnvelopeSchema, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 import { applyVerifiedSesEvent } from '#core/server/usecases/marketing-email.js';
+import { sendM2mTransactionalMessage } from '#core/server/usecases/m2m-transactional-email.js';
+import { createMarketingSignupForm, submitMarketingSignupForm } from '#core/server/usecases/marketing-signup-forms.js';
 
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
 import { createContentHash } from '../crypto/content-hash.js';
@@ -15,6 +17,11 @@ import { createEmailHmac } from '../crypto/email-hmac.js';
 import { repairErasedEmailEvents, lockEmailEventErasure } from './email-event-erasure.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createMemberErasureRepository } from './repositories.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
+import { createEmailEventRepository } from './email-events.js';
+import { createAutomationIdempotencyRepository, createCampaignSendRepository, createConsentDefinitionRepository, createSuppressionRepository } from './marketing-repositories.js';
+import { directoryCtx, directoryValue } from './marketing-contact-test-fixture.js';
+import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
 import { deliveryCtx, deliveryWebhookCtx } from './marketing-delivery-test-fixture.js';
 import * as dbSchema from './schema.js';
 import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
@@ -515,4 +522,79 @@ it('pages only receipts that still hold a body while the delivery lock is held',
   expect(scans.length).toBeGreaterThan(0);
   for (const scan of scans) expect(scan).toContain('"marketing_sns_inbox"."raw_body" is not null');
   expect(await inboxRows(tenantId)).toEqual(before);
+});
+
+it('preserves scrubbed campaign identity and subject when settling an earlier send snapshot', async () => {
+  const tenantId = 'campaign-settle';
+  await seed(tenantId);
+  const sends = createCampaignSendRepository(database.db);
+  const snapshot = await sends.findById(tenantId, `${tenantId}-send`);
+  if (snapshot === null) throw new Error('Missing campaign send');
+  await erase(tenantId);
+  await sends.update(tenantId, { ...snapshot, deliveryStatus: 'delivered', deliveryOccurredAt: now });
+  expect(await sends.findById(tenantId, snapshot.id)).toMatchObject({
+    email: memberTombstone(`${tenantId}-member`).email, memberId: null, subject: 'marketing-campaign', deliveryStatus: 'delivered',
+  });
+});
+
+it('blocks an address erased on another connection after the transactional API pre-check', async () => {
+  const tenantId = 'm2m-enqueue-race';
+  await seed(tenantId);
+  const db = database.db;
+  const suppressions = createSuppressionRepository(db);
+  const key: TenantApiKey = { id: 'key', tenantId, name: 'orders-app', keyHash: 'hash', scopes: ['transactional'], createdAt: now, revokedAt: null, expiresAt: null };
+  const outbox = createEmailOutboxRepository(db);
+  const result = await db.transaction((tx) => sendM2mTransactionalMessage({ ...directoryCtx(tenantId), capabilities: capabilitiesForApiKey(key) }, key,
+    { to: address, subject: 'Your receipt', text: 'Test receipt', idempotencyKey: 'receipt' }, {
+      hmac, outbox: { ...outbox, enqueue: (input) => createEmailOutboxRepository(tx).enqueue(input) },
+      events: createEmailEventRepository(tx), idempotency: createAutomationIdempotencyRepository(tx),
+      suppressions: { ...suppressions, findActive: async (scope, hash) => {
+        const before = await createSuppressionRepository(tx).findActive(scope, hash);
+        expect(before).toBeNull();
+        expect(await erase(tenantId)).not.toBeNull();
+        return before;
+      } },
+      rateLimits: { claim: async () => true, release: async () => undefined }, limits: { perDay: 10, perMinute: 10 },
+      transports: { resolve: async () => ({
+        send: async () => ok({ messageId: 'provider' }), healthcheck: async () => ok({ healthy: true }),
+        test: async () => ok({ code: 'email.available', message: 'Email is available.' }),
+      }) },
+      ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now }, hash: { compute: (value) => value },
+    }));
+  expect(result).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+  expect(await db.select().from(emailOutbox).where(eq(emailOutbox.tenantId, tenantId))).toHaveLength(1);
+  expect(await rows(tenantId)).toContainEqual(expect.objectContaining({ type: 'skipped', meta: { reason: 'suppressed:erasure' } }));
+});
+
+it('holds the tenant erasure lock before a double opt-in takes the contact row lock', async () => {
+  const tenantId = 'signup-erasure-order';
+  await seed(tenantId);
+  const db = database.db;
+  const ids = { nextId: () => crypto.randomUUID() };
+  const infrastructure = { hmac, ids, clock: { nowIso: () => now }, contentHash: createContentHash() };
+  await db.insert(marketingContacts).values({ id: 'signup-contact', tenantId, memberId: `${tenantId}-member`, email: address, emailHmac: hmac.compute(tenantId, address), createdAt: now, updatedAt: now });
+  await createConsentDefinitionRepository(db).create(tenantId,
+    { id: 'newsletter', tenantId, key: 'newsletter', channel: 'email', kind: 'optional_marketing', doubleOptIn: true, documentRef: { mode: 'url', url: 'https://example.test/terms' }, status: 'active', createdAt: now, updatedAt: now },
+    { id: 'newsletter-v1', tenantId, definitionId: 'newsletter', version: 1, label: 'Newsletter consent', documentVersionRef: { mode: 'url', url: 'https://example.test/terms' }, createdAt: now, createdBy: 'owner' });
+  const transaction = createMarketingSignupTransaction(db, infrastructure);
+  const deps = { ...infrastructure, forms: createMarketingSignupFormRepository(db, infrastructure), transaction, tokens: { nextToken: () => crypto.randomUUID() }, dispatchEmail: () => undefined };
+  const { form } = directoryValue(await createMarketingSignupForm(directoryCtx(tenantId), {
+    slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter', status: 'active', successText: { en: 'Thank you', pl: 'Thank you' },
+  }, deps));
+  let secondConnectionAcquiredTenantLock: boolean | undefined;
+  let erasure: ReturnType<typeof erase> | undefined;
+  const submit = await submitMarketingSignupForm(tenantId, form.slug, { email: address, token: form.token }, {
+    ipHash: 'ip-hash', userAgent: 'Test client', language: 'en', confirmationBaseUrl: 'https://example.test/marketing/confirm',
+  }, { ...deps, transaction: { run: (scope, operation) => transaction.run(scope, (repos) => operation({
+    ...repos, contacts: { ...repos.contacts, findByEmailForUpdate: async (contactScope, email) => {
+      const contact = await repos.contacts.findByEmailForUpdate(contactScope, email);
+      const probe = await db.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${tenantId}, 814)) as acquired`);
+      secondConnectionAcquiredTenantLock = probe.rows[0]?.acquired;
+      erasure = erase(tenantId);
+      return contact;
+    } },
+  })) } });
+  expect(submit).toMatchObject({ ok: true, value: { status: 'pending' } });
+  expect(await erasure).toMatchObject({ alreadyDeleted: false });
+  expect(secondConnectionAcquiredTenantLock).toBe(false);
 });

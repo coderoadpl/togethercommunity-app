@@ -2095,7 +2095,7 @@ export interface EmailSendOwner {
 }
 
 export interface EmailOutboxEnqueueInput {
-  owner: EmailSendOwner | 'by-address';
+  owner: EmailSendOwner | { addressHmac: string };
   id: string;
   tenantId: string | null;
   to: string;
@@ -2458,6 +2458,7 @@ export interface CampaignSendRepository {
   results(tenantId: string, campaignIds: string[]): Promise<Map<string, CampaignResults>>;
   progressStats(tenantId: string, campaignIds: string[]): Promise<Map<string, { queued: number; unresolved: number }>>;
   claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<boolean>;
+  recordPreparation(tenantId: string, sendId: string, preparation: { unsubscribeTokenId: string; subject?: string }, events?: EmailEvent[]): Promise<void>;
   findById(tenantId: string, sendId: string): Promise<CampaignSend | null>;
   update(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<CampaignSend | null>;
   correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<CampaignSend | null>;

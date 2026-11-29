@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { createEmailHmac } from '../crypto/email-hmac.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createEmailOutboxRepository } from './email-outbox.js';
@@ -6,6 +7,7 @@ import { emailOutbox, marketingContacts, members, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const at = '2026-11-28T00:00:00.000Z';
+const hmac = createEmailHmac(Buffer.alloc(32, 7).toString('base64'));
 const tenantId = 'workspace-a';
 const payload = { kind: 'm2m-transactional', subject: 'Your receipt', text: 'Receipt details' } as const;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -34,7 +36,7 @@ describe('transactional send ownership at enqueue', () => {
     ['unknown@example.org', null, null],
   ])('resolves %s to the unambiguous member and the address contact', async (to, ownerMemberId, ownerContactId) => {
     const { db } = database;
-    expect(await createEmailOutboxRepository(db).enqueue({ id: to, tenantId, to, payload, now: at, owner: 'by-address' })).toEqual({ ok: true, value: { id: to } });
+    expect(await createEmailOutboxRepository(db).enqueue({ id: to, tenantId, to, payload, now: at, owner: { addressHmac: hmac.compute(tenantId, to) } })).toEqual({ ok: true, value: { id: to } });
     const [row] = await db.select().from(emailOutbox).where(eq(emailOutbox.id, to));
     expect(row).toMatchObject({ ownerMemberId, ownerContactId, ownerRecordedAt: expect.any(String), payload });
   });

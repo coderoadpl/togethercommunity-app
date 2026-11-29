@@ -450,8 +450,8 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
   },
 });
 
-const sendUpdateValues = (tenantId: string, send: CampaignSend) =>
-  campaignSendSchema.omit({ ownerMemberId: true, ownerContactId: true }).parse({ ...send, tenantId });
+const sendDeliverySchema = campaignSendSchema.pick({ status: true, skipReason: true, sesMessageId: true,
+  sentAt: true, deliveryStatus: true, deliveryOccurredAt: true, renderedBodyPurgedAt: true });
 
 export const createCampaignSendRepository = (db: Db): CampaignSendRepository => ({
   results: async (tenantId, campaignIds) => {
@@ -518,10 +518,21 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
     const [row] = await db.select().from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1).for('update');
     return row === undefined ? null : parseSend(row);
   },
+  recordPreparation: async (tenantId, sendId, preparation, events = []) => {
+    await db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const [row] = await tx.update(campaignSends).set({ unsubscribeTokenId: preparation.unsubscribeTokenId, subject: preparation.subject })
+        .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId),
+          sql`not ${emailSendOwnerRedacted(tx, campaignSends)}`)).returning({ id: campaignSends.id });
+      if (row !== undefined && events.length > 0) {
+        await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
+      }
+    });
+  },
   update: async (tenantId, send, events = []) => {
     return db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
-      const [row] = await tx.update(campaignSends).set(sendUpdateValues(tenantId, send))
+      const [row] = await tx.update(campaignSends).set(sendDeliverySchema.parse(send))
         .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id)))
         .returning({ ...getTableColumns(campaignSends), redacted: emailSendOwnerRedacted(tx, campaignSends) });
       if (row !== undefined && events.length > 0) {

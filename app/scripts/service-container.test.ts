@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   backoffDelayMs as dockerPullBackoff,
   isTransientPullFailure as dockerPullTransient,
+  pullImages,
 } from './docker-pull.js';
 import {
   backoffDelayMs,
@@ -330,6 +331,17 @@ describe('pull retry policy', () => {
     '',
   ])('classifies %j like the docker-pull script', (output) => {
     expect(isTransientPullFailure(output)).toBe(dockerPullTransient(output));
+  });
+
+  it('stops after the same number of transient failures as the docker-pull script', async () => {
+    const error = 'toomanyrequests: Rate exceeded';
+    const runner = vi.fn().mockResolvedValue({ code: 1, stdout: '', stderr: error });
+    const { deps, commands } = harness({ pull: [failed(error)] });
+
+    await expect(pullImages([spec.image], { runner, sleep: vi.fn().mockResolvedValue(undefined), random: () => 0 }))
+      .rejects.toThrow(error);
+    expect(await startServiceContainer(spec, deps)).toMatchObject({ ok: false, infrastructure: true });
+    expect(runner).toHaveBeenCalledTimes(commands().filter((command) => command === 'pull').length);
   });
 
   it('backs off like the docker-pull script', () => {

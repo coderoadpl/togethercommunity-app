@@ -167,10 +167,11 @@ Non-zero cache restore or save exits do not fail the job. The cache downloader
 has its own socket timeout and retries. Restore, image start and save share the
 calling step's six-minute limit; a stalled restore hits that limit and fails the
 job. The script copies the pull error patterns and bounded backoff from
-`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most);
-a test keeps the policies in sync. A successful save on a miss writes to the
-run's own cache scope, so `staging` and `main` each have their own entries. A
-pull request looks in its own scope before its base branch's.
+`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most).
+Tests compare the transient error classification, attempt count and backoff in
+both scripts. A successful save on a miss writes to the run's own cache scope,
+so `staging` and `main` each have their own entries. A pull request looks in its
+own scope before its base branch's.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the

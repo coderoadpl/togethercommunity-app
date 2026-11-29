@@ -77,7 +77,10 @@ map to these release tags:
    Jobs that sign in to the public image registry keep the registry ticket in
    the Docker client configuration for the rest of the job, where later steps
    in the same job, including code from a pull request branch of this repository,
-   can use it. The ticket only allows pulls of public images.
+   can use it. With the role limited as `promotion.md` requires, the ticket
+   only allows pulls of public images. Separately, `id-token: write` applies to
+   the whole job: any of its steps can request the repository's identity token,
+   before the sign-in step and whether or not that step runs.
 9. Inspect every `run` step for user-controlled shell interpolation, including
    pull-request titles/bodies, issue text, branch names, and workflow inputs.
    Trace values through environment variables and quoting to the actual shell

@@ -1,8 +1,9 @@
-// Release d5857f06, the release this one follows. Copied word for word from it, leaving out only `export` and comments, so
-// they must never follow the live schema: every declaration from shopManagementScopeSchema to checkChangeProposalReferences,
-// and firstInapplicable. The test's own: ApprovalOutcome, with a `runs` outcome the release does not have;
-// applyLockedProposalUntilTheTargetLock, whose statements are copied from that release's approval step up to its target lock,
-// the reference check of a group item included, before a callback stands in for the target lock; and parseProposal.
+// Build d5857f06, the rollback target this test checks. Literal copies of it, leaving out only `export` and comments, so they
+// must never follow the live code: every declaration from shopManagementScopeSchema to checkChangeProposalReferences, and
+// firstInapplicable. Not copies: ApprovalOutcome, with a `runs` outcome the build does not have;
+// applyLockedProposalUntilTheTargetLock, a model of that build's approval step up to its target lock, in which a callback
+// stands in for the target lock; groupApprovalUntilReplay, a model of that build's choice between ending a group stale and
+// replaying its items; and parseProposal.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -15,6 +16,7 @@ import {
   getChangeProposalGroup,
   listShopManagementKeys,
   rejectChangeProposal,
+  revokeShopManagementKey,
   shopManagementKeyCapabilities,
   submitChangeProposal,
   submitGroupedChangeProposal,
@@ -571,6 +573,26 @@ const storedRows = async (): Promise<ChangeProposal[]> => (await database.db.sel
 
 const neverLocks = (): ApprovalOutcome => { throw new Error('release d5857f06 locked a target of an operation it does not know'); };
 
+const groupApprovalUntilReplay = (
+  items: readonly ChangeProposal[],
+  afterLock: string,
+  replay: (item: ChangeProposal) => ApprovalOutcome,
+): ApprovalOutcome => {
+  const notApplicable = firstInapplicable(items);
+  if (notApplicable !== undefined) return { status: 'stale', note: changeProposalNotApplicableNote(notApplicable), at: afterLock };
+  for (const item of items) {
+    const outcome = replay(item);
+    if (outcome.status !== 'runs') return outcome;
+  }
+  return { status: 'runs' };
+};
+
+const neverReplays = (item: ChangeProposal): ApprovalOutcome => {
+  throw new Error(`release d5857f06 replayed ${item.operation} of a group it cannot apply`);
+};
+
+let mixedGroupId = '';
+
 beforeAll(async () => {
   database = await createTestDatabase(
     'together_c2a_rollback_d5857f06_test',
@@ -601,6 +623,9 @@ beforeAll(async () => {
   ] as const) {
     unwrap(await submitGroupedChangeProposal(keyCtx(), { groupId, operation, input }, deps));
   }
+  mixedGroupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Guide and course' }, deps)).id;
+  unwrap(await submitGroupedChangeProposal(keyCtx(), { groupId: mixedGroupId, operation: 'product.update', input: { id: 'product-guide', title: 'Field guide, second edition' } }, deps));
+  unwrap(await submitGroupedChangeProposal(keyCtx(), { groupId: mixedGroupId, operation: 'course.create', input: { name: 'Second course' } }, deps));
 }, 120_000);
 
 afterAll(async () => { await database?.close(); });
@@ -613,7 +638,7 @@ describe('release d5857f06 beside a key holding shop:courses:write', () => {
     expect(listed.map((key) => ({ id: key.id, scopes: key.scopes }))).toEqual([{ id: keyId, scopes: COURSE_SCOPES }]);
   });
 
-  it('gives the scope no capability under the copied mapping in either mode, so a key holding it proposes no course there', () => {
+  it('gives the scope no capability under the copied scope-to-capability mapping in either mode, so a key holding it proposes no course there', () => {
     expect(isKnownShopManagementScope('shop:courses:write')).toBe(false);
     expect(shopManagementCapabilities(['shop:courses:write'], 'direct')).toEqual([]);
     expect(shopManagementCapabilities(['shop:courses:write'], 'propose')).toEqual(['proposal:own:manage']);
@@ -627,17 +652,24 @@ describe('release d5857f06 beside a key holding shop:courses:write', () => {
       expect(createShopManagementKeyInputSchema.safeParse({ name: 'Courses', scopes: ['shop:courses:read', 'shop:courses:write'], expiresAt: EXPIRES_AT, mode }).success).toBe(false);
     }
   });
+
+  it('keeps the scope as stored on a revoked key, read with the copied key schema', async () => {
+    const revocable = unwrap(await createShopManagementKey(owner, { name: 'Course agent to revoke', scopes: COURSE_SCOPES, expiresAt: EXPIRES_AT, mode: 'propose' }, deps));
+    unwrap(await revokeShopManagementKey(owner, { id: revocable.apiKey.id }, deps));
+    const row = (await database.db.query.shopManagementKeys.findMany()).find((candidate) => candidate.id === revocable.apiKey.id);
+    expect(shopManagementKeySchema.parse(row)).toMatchObject({ scopes: COURSE_SCOPES, revokedAt: T0 });
+  });
 });
 
 describe('release d5857f06 beside course proposals', () => {
-  it('reads every stored course proposal with the copied stored schema and knows neither its operation nor its target kind', async () => {
+  it('reads every stored course proposal with the copied stored schema and knows neither its operation nor its target kind under the copied registries', async () => {
     const rows = (await storedRows()).filter((row) => row.operation.startsWith('course.'));
-    expect(rows.map((row) => [row.operation, row.target.kind]).sort()).toEqual([['course.create', 'course'], ['course.create', 'course'], ['course.update', 'course']]);
+    expect(rows.map((row) => [row.operation, row.target.kind]).sort()).toEqual([['course.create', 'course'], ['course.create', 'course'], ['course.create', 'course'], ['course.update', 'course']]);
     for (const row of rows) expect(registeredChangeProposalOperation(row.operation)).toBeNull();
     expect(knownChangeProposalTargetKind('course')).toBeNull();
   });
 
-  it('ends the approval of a single course proposal stale with the unknown-operation note before any target lock', async () => {
+  it('ends the approval of a single course proposal stale with the copied unknown-operation note in the model of the approval step, before any course or target lock', async () => {
     const rows = await storedRows();
     for (const id of singles) {
       const row = rows.find((candidate) => candidate.id === id);
@@ -648,7 +680,7 @@ describe('release d5857f06 beside course proposals', () => {
     }
   });
 
-  it('stops a group holding a course item at that item, before any lock, so none of its items applies', async () => {
+  it('stops a group holding a course item at that item in the model of the approval step, before any course or target lock, so none of its items applies', async () => {
     const items = (await storedRows()).filter((row) => row.groupId === groupId).sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
     expect(items.map((item) => item.operation)).toEqual(['course.create', 'product.create', 'product.set-access']);
     expect(firstInapplicable(items)?.id).toBe(items[0]?.id);
@@ -659,6 +691,19 @@ describe('release d5857f06 beside course proposals', () => {
       if (outcome.status !== 'runs') break;
     }
     expect(outcomes).toEqual([{ status: 'stale', note: 'This release does not know the operation "course.create", so the proposal cannot be applied; nothing was changed', at: T0 }]);
+  });
+
+  it('stops a group whose known catalogue item comes before the course item at the copied applicability decision, before replaying the earlier item', async () => {
+    const items = (await storedRows()).filter((row) => row.groupId === mixedGroupId).sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+    expect(items.map((item) => item.operation)).toEqual(['product.update', 'course.create']);
+    const [known] = items;
+    if (known === undefined) throw new Error('No known item');
+    expect(applyLockedProposalUntilTheTargetLock(known, T0, [], () => ({ status: 'runs' }))).toEqual({ status: 'runs' });
+    expect(firstInapplicable(items)?.id).toBe(items[1]?.id);
+    expect(groupApprovalUntilReplay(items, T0, neverReplays)).toEqual({
+      status: 'stale', note: 'This release does not know the operation "course.create", so the proposal cannot be applied; nothing was changed', at: T0,
+    });
+    expect((await database.db.select().from(products)).find((row) => row.id === 'product-guide')?.title).toBe('Field guide');
   });
 
   it('ends a product item that names a created course stale under the copied reference check, whose positions do not hold that path', async () => {
@@ -674,10 +719,13 @@ describe('release d5857f06 beside course proposals', () => {
     }
   });
 
-  it('leaves a pending course proposal listed in the group and rejectable through this branch\'s use-cases', async () => {
+  it('leaves pending course proposals listed in the group and both singles rejectable through this branch\'s use-cases, their rows still read by the copied stored schema', async () => {
     const shown = unwrap(await getChangeProposalGroup(owner, { id: groupId }, deps));
     expect(shown.items.map((item) => item.operation)).toEqual(['course.create', 'product.create', 'product.set-access']);
-    const [single] = singles;
-    expect(unwrap(await rejectChangeProposal(owner, { id: single ?? '', note: null }, deps))).toMatchObject({ status: 'rejected', operation: 'course.create' });
+    for (const [index, operation] of (['course.create', 'course.update'] as const).entries()) {
+      expect(unwrap(await rejectChangeProposal(owner, { id: singles[index] ?? '', note: null }, deps))).toMatchObject({ status: 'rejected', operation });
+    }
+    const rows = await storedRows();
+    expect(singles.map((id) => rows.find((row) => row.id === id)?.status)).toEqual(['rejected', 'rejected']);
   });
 });

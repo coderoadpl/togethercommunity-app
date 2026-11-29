@@ -249,9 +249,11 @@ scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 creates a [shop management key](shop-management-keys.md); it requires `shop:*`
 scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
-each write scope of such a key needs its read scope (`shop:catalog:write` with
-`shop:catalog:read`, `shop:settings:write` with `shop:settings:read`); `direct`
-is the default. `api-keys shop-management list` (the mode is its last column) and
+each catalogue or settings write scope of such a key needs its read scope
+(`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
+`shop:settings:read`), `shop:integrations:write` needs none and cannot be
+combined with `shop:integrations:read`, and `shop:fulfilment:write` is refused;
+`direct` is the default. `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
 `api-keys shop-management purge --yes` deletes every shop management key of the
@@ -300,6 +302,14 @@ mixes these forms is refused before any request. With a propose-mode key it
 prints the proposal receipt and accepts `--group <id>`, and the product may be
 a `'$proposal:<id>'`; a direct-mode key gets `forbidden` from the server and
 changes nothing ([What a product grants](shop-management-keys.md#what-a-product-grants)).
+`shop integrations shipx sender show` prints whether each carrier connection is
+configured and the InPost sender, the narrow read a propose-mode key with
+`shop:integrations:write` holds; `shop integrations shipx sender set
+--json-file <path>` (or `-` for stdin) replaces the whole sender and `--clear`
+removes it. A direct-mode key saves the sender alone, live; a propose-mode key
+prints the proposal receipt and accepts `--group <id>`
+([Integration data](change-proposals.md#integration-data)). `proposals show`
+prints a sender proposal with its generic effect.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

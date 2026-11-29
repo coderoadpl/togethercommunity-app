@@ -34,6 +34,7 @@ and no session route accepts it. The shop routes look keys up only in
 | End-to-end replay with three keys (`scripts/shop-machine-replay.test.ts`) | Available |
 | Propose mode: catalogue, sales-link and settings writes become [change proposals](change-proposals.md) the owner approves or rejects, product cover and branding images and download files included | Available |
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
+| The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -74,7 +75,7 @@ access.
 | `shop:settings:read` | Read shop settings |
 | `shop:settings:write` | Change the constrained shop settings |
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
-| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials and sender, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
+| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials and sender, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 
 Write scopes do not include the matching read scope. A key with
 `shop:integrations:write` carries financial and configuration power: keep it
@@ -163,8 +164,10 @@ A key is created in one of two modes, fixed for its lifetime:
   image in a private quarantine until an approval publishes it (below), and so
   do the [download file](#download-files) upload, completion, copy and discard
   routes, which stage a private file that reaches buyers only through an
-  approved proposal. Every other write route (order fulfilment, integrations)
-  answers `403`. Reads behave as on a direct key.
+  approved proposal. The InPost sender route stores a proposal as well
+  ([Integration data](change-proposals.md#integration-data)). Every other write
+  route (order fulfilment, the other integration routes) answers `403`. Reads
+  behave as on a direct key.
 
 ```bash
 pnpm --silent run cli api-key shop-management create Catalogue agent \
@@ -178,8 +181,12 @@ Over HTTP the creation body carries `"mode": "propose"`. On a propose-mode key
 `proposal:asset:upload` for [images awaiting approval](change-proposals.md#images)
 and staged [download files](#download-files), instead of the live write capabilities, and each needs its read scope (`shop:catalog:read`,
 `shop:settings:read`): creation without it answers `400` and the database
-refuses such a row. `shop:fulfilment:write` and `shop:integrations:write` are
-refused at creation with `400`. The key lists, reads and withdraws only its
+refuses such a row. On a propose-mode key `shop:integrations:write` grants only
+`proposal:submit:integrations` and `integration:settings:read`: the narrow
+sender read and the sender proposal, never a secret read or write. It needs no
+read scope, and it cannot be held together with `shop:integrations:read`:
+creation answers `400` and the database refuses such a row.
+`shop:fulfilment:write` is refused at creation with `400`. The key lists, reads and withdraws only its
 own proposals under `/api/m2m/shop/proposals` (CLI `shop proposals
 list|show|withdraw`); a direct-mode key is refused there with `403`. The key
 list (`GET /api/api-keys/shop-management`, CLI `api-key shop-management list`
@@ -309,7 +316,9 @@ route's handler. It records the method, the route template (for example
 `POST /api/m2m/shop/integrations/secrets` the body's `key`, the name of the
 secret and never its value, and only when it is an allow-listed name; none when
 the request names no existing resource, such as a product or sales-link
-creation, a settings change or a payment, storage or carrier configure call).
+creation, a settings change or a payment, storage or carrier configure call;
+never for `POST /api/m2m/shop/integrations/shipx/sender`, whose body holds no
+resource id, so not even a top-level `id` of it is copied).
 It records no status or outcome: what the handler then did, a change, a
 validation error or a failure, is in request telemetry only. The resource id is
 kept only when it looks like an identifier: at most 200 characters, starting
@@ -511,7 +520,7 @@ reaches another URL. Use it only from a backend.
 
 The eleven catalogue writes, `createSalesLink`, `updateSalesLink`,
 `deleteSalesLink`, `updateSettings`, `addProductDownload`,
-`replaceProductDownload` and `removeProductDownload` resolve to
+`replaceProductDownload`, `removeProductDownload` and `setShipxSender` resolve to
 `{ outcome: 'proposed', proposal }` with the
 [receipt](change-proposals.md#receipts) for a propose-mode key, and all of
 them except `setProductAccess` to `{ outcome: 'applied', ... }` with the
@@ -520,7 +529,7 @@ resource for a direct-mode key; `isProposedChange(value)` narrows the result.
 `product:access:write`, which no scope grants, so a direct-mode key gets
 `forbidden` whatever its scopes. Change what an existing product grants with a
 propose-mode key and an owner's approval, or in an owner's or admin's session. `listProposals`, `getProposal`
-and `withdrawProposal` reach the key's own proposals. Each of these eighteen
+and `withdrawProposal` reach the key's own proposals. Each of these nineteen
 writes takes an optional third argument `{ groupId }` that sends the
 `x-proposal-group` header, and its proposed outcome then also carries the
 `group` receipt; `createProposalGroup`, `getProposalGroup` and
@@ -1198,9 +1207,15 @@ The typed client exposes `getSettings`, `updateSettings` and
 | `POST /api/m2m/shop/integrations/storage/configure` | `shop:integrations:write` | `POST /api/integrations/storage/configure` |
 | `GET /api/m2m/shop/integrations/shipx` | `shop:integrations:read` | `GET /api/integrations/shipx` |
 | `POST /api/m2m/shop/integrations/shipx/configure` | `shop:integrations:write` | `POST /api/integrations/shipx/configure` |
+| `GET /api/m2m/shop/integrations/shipx/sender` | `shop:integrations:write`, propose-mode key | none |
+| `POST /api/m2m/shop/integrations/shipx/sender` | `shop:integrations:write` | none |
 
-Every route reuses the request body, validation, use-case and response of its
-session counterpart; the session routes keep answering `401` for a shop key.
+Every route with a session counterpart reuses its request body, validation,
+use-case and response; the session routes keep answering `401` for a shop key.
+The two sender routes have no session counterpart: the read answers only a
+propose-mode key, and the write saves the sender alone for a direct-mode key
+and stores a proposal for a propose-mode key
+([Integration data](change-proposals.md#integration-data)).
 No secret value is ever returned: the secret list answers the same masked
 previews, Stripe mode and webhook URL as the session route.
 
@@ -1212,8 +1227,10 @@ be empty, and a KSeF context NIP must have ten digits and a valid checksum.
 Any other key, including every `stripe.*`, `s3.*` and `shipx.*` key, the
 telemetry, video, e-mail and Meta Conversions API secrets and unknown names,
 answers `400 validation` on both set and delete and changes nothing. Stripe,
-storage and ShipX credentials go through their dedicated routes, which validate
-and probe before storing; e-mail provider setup stays on the owner session.
+storage and ShipX credentials go through their dedicated routes: the Stripe
+route registers the webhook endpoint and the storage route probes the bucket
+before storing, and the ShipX route validates its body and calls no provider;
+e-mail provider setup stays on the owner session.
 Storing KSeF credentials changes no invoicing setting: whether invoices are
 sent to KSeF automatically still follows `invoicingProvider`,
 `autoIssueInvoices` and `ksefSubmissionMode` (which defaults to `automatic`).
@@ -1246,7 +1263,19 @@ storing their KSeF credentials.
   only way a key reaches the four ShipX secret names
   (`shipx.production.organizationId`, `shipx.production.token`,
   `shipx.sandbox.organizationId`, `shipx.sandbox.token`); they are not on the
-  generic allow-list above, and the route writes no other secret.
+  generic allow-list above, and the route writes no other secret. Its body
+  may change the sender together with credentials, so it stays refused to a
+  propose-mode key.
+- **Sender** `POST /api/m2m/shop/integrations/shipx/sender` takes only
+  `{ "sender": { … } }` or `{ "sender": null }` and changes nothing else; its
+  input is stricter than the configuration body (single-line values, the phone
+  stored as nine digits). A direct-mode key saves the sender live with it, under
+  the same grant as `configure`, and gets `{ "sender": … }`; a propose-mode key
+  gets a proposal receipt. `GET` on the same path answers a propose-mode key the
+  sender and a configured flag per connection
+  ([Integration data](change-proposals.md#integration-data)). A direct-mode key
+  with `shop:integrations:write` keeps its existing behaviour on the
+  configuration routes, credentials included.
 
 A body that carries a secret (an iFirma or KSeF value, the Stripe restricted
 key, the storage `secretAccessKey`, the ShipX `token`) is built by `jq` from a
@@ -1286,13 +1315,21 @@ pnpm --silent run cli --tenant acme shop integrations shipx configure --slot san
   --sender-json-file sender.json --organization-id 12345 --token-env SHIPX_TOKEN
 pnpm --silent run cli --tenant acme shop integrations shipx configure --slot production \
   --organization-id 67890 --token-env SHIPX_PRODUCTION_TOKEN
+pnpm --silent run cli --tenant acme shop integrations shipx sender show
+pnpm --silent run cli --tenant acme shop integrations shipx sender set --json-file sender.json
+pnpm --silent run cli --tenant acme shop integrations shipx sender set --clear
 ```
 
 `--slot` names the connection that `--organization-id`, `--token-env`,
 `--token-stdin` and `--clear-credentials` change, and is required with them;
-`--sender-json-file` and `--clear-sender` need no slot. The typed client exposes `listIntegrationSecrets`,
+`--sender-json-file` and `--clear-sender` need no slot. `shipx sender show`
+reads the narrow sender view (a propose-mode key); `shipx sender set` replaces
+the whole sender from `--json-file` (or `-` for stdin) or removes it with
+`--clear`, live for a direct-mode key and as a proposal for a propose-mode key,
+which may add `--group <id>`. The typed client exposes `listIntegrationSecrets`,
 `setIntegrationSecret`, `deleteIntegrationSecret`, `configureStripe`,
-`probeStripe`, `configureStorage`, `getShipxSettings` and `configureShipx`.
+`probeStripe`, `configureStorage`, `getShipxSettings`, `configureShipx`,
+`getShipxSender` and `setShipxSender`.
 
 ## Responses and errors
 
@@ -1926,6 +1963,19 @@ with access items, and their groups, unapproved during the retreat; the
 candidate count is under Rolling back in
 [Product access](change-proposals.md#product-access). This is read from that
 release's source, not tested.
+
+A retreat from migration `0174_propose_integration_scope` needs no data step
+and no purge. The migration replaces one check on `shop_management_keys` so
+that a propose-mode row may hold `shop:integrations:write`, and it stays after
+an application rollback. The release on production when the sender proposal
+was added, `883a763a`, parses such a row and gives that scope no capability on
+a propose-mode key, so the key reads and proposes nothing of the integrations
+there; its creation still refuses new such keys. It treats a pending
+`shipx.set-sender` proposal as an unknown operation, as
+[Rolling back](change-proposals.md#rolling-back) under The credential describes and
+`scripts/change-proposal-sender-rollback-883a763a.test.ts` proves. Reverting
+the scope rule itself needs a reviewed migration that first rewrites the
+scopes of the incompatible rows, revoked keys included.
 
 A retreat to a release that predates migration `0163_change_proposals` needs
 no purge either, although that release reads `shop_management_keys` and

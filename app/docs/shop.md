@@ -689,6 +689,16 @@ and a 9-digit phone
 ([ShipX documentation: sender form](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731043)),
 Studio, the CLI and the API refuse a sender without them.
 
+A [shop management key](shop-management-keys.md) can also reach the sender
+alone, without any credential, on `POST /api/m2m/shop/integrations/shipx/sender`:
+a direct-mode key with `shop:integrations:write` saves it live, and a
+propose-mode key with that scope proposes it as `shipx.set-sender`, which only
+the owner's approval stores. That route's input is stricter (single-line
+values, the phone stored as its nine digits). An approved or saved sender is
+used for shipments created afterwards; a label already being created keeps the
+sender it read when it started
+([Integration data](change-proposals.md#integration-data)).
+
 ### Parcel size
 
 Every product has `parcelTemplate`: `small`, `medium` (the default) or `large`,

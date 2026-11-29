@@ -38,7 +38,7 @@ const NO_ADDRESS = { salesUrl: kept(null) };
 describe('courseReachSentences', () => {
   it('opens the page of a private course with its modules and only the previews nobody can open yet, never on an archived one', () => {
     const opening = update({ publiclyVisible: true }, { ...flags([false, true], [false, false]), ...NO_ADDRESS, ...placement(['lesson-a', 'lesson-b'], [{ lessonId: 'lesson-b', courseId: 'course-2' }]) });
-    expect(courseReachSentences(opening, { labels: { module: (id) => `M ${id}`, lesson: (id) => `L ${id}` } })).toEqual([
+    expect(courseReachSentences(opening, { labels: { modules: [{ id: 'module-1', title: 'M module-1' }], lessons: [{ id: 'lesson-a', title: 'L lesson-a' }, { id: 'lesson-b', title: 'L lesson-b' }] } })).toEqual([
       { kind: 'page-opens', modules: [{ id: 'module-1', title: 'M module-1' }], previewLessons: [{ id: 'lesson-a', title: 'L lesson-a' }] },
       { kind: 'previews-already-open', lessons: [{ id: 'lesson-b', title: 'L lesson-b' }] },
       { kind: 'member-access-unchanged' },

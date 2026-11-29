@@ -235,7 +235,7 @@ interface FakeCourseLock {
 
 const lessonIdsOf = (module: CourseModule): string[] => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId));
 
-export const fakeCoursePlacement = (
+const fakeCoursePlacement = (
   state: Pick<FakeCatalogState, 'courses' | 'modules' | 'lessons'>,
   tenantId: string,
   courseId: string,

@@ -262,11 +262,8 @@ export const courseReachSentenceText = (sentence: CourseReachSentence): string =
   }
 };
 
-const reachLabels = (labels: ChangeProposalOwnerView['accessLabels']): CourseReachLabels => {
-  const title = (entries: ReadonlyArray<{ id: string; title: string | null }> | undefined) => (id: string) =>
-    entries?.find((entry) => entry.id === id)?.title ?? null;
-  return { module: title(labels?.modules), lesson: title(labels?.lessons) };
-};
+const reachLabels = (labels: ChangeProposalOwnerView['accessLabels']): CourseReachLabels =>
+  ({ modules: labels?.modules ?? [], lessons: labels?.lessons ?? [] });
 
 const REACH_FIELD_LABEL: Readonly<Record<string, string>> = {
   name: 'name',
@@ -308,11 +305,10 @@ export const changeProposalCourseReachLines = (
 
 export const changeProposalGroupReachSummary = (
   items: ReadonlyArray<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'effect' | 'target'> & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>>,
-): CourseReachGroupSummary | null => courseReachGroupSummary(items, reachLabels({
-  courses: [],
+): CourseReachGroupSummary | null => courseReachGroupSummary(items, {
   modules: items.flatMap((item) => item.accessLabels?.modules ?? []),
   lessons: items.flatMap((item) => item.accessLabels?.lessons ?? []),
-}));
+});
 
 export const changeProposalGroupReachLines = (summary: CourseReachGroupSummary | null): string[] => {
   if (summary === null || summary.lessons.length === 0) return [];

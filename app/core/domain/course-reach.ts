@@ -9,7 +9,7 @@ export const CHANGE_PROPOSAL_COURSE_REACH_LIMITS = {
   lessonPlacements: 2_000,
 } as const;
 
-export const CHANGE_PROPOSAL_COURSE_REACH_CAP = 'course_reach_size';
+const CHANGE_PROPOSAL_COURSE_REACH_CAP = 'course_reach_size';
 
 export const changeProposalCourseReachTooLarge = (): AppError => appError(
   'conflict',
@@ -55,7 +55,7 @@ const placementSchema = z.object({
   previewsOpenElsewhere: keptSchema(openElsewhereSchema),
 });
 
-export interface CourseReachOpenElsewhere {
+interface CourseReachOpenElsewhere {
   lessonId: string;
   courseId: string;
 }
@@ -145,8 +145,6 @@ export type CourseReachSentence =
   | { kind: 'members-list-leaves' }
   | { kind: 'members-list-returns' };
 
-export type CourseReachSentenceKind = CourseReachSentence['kind'];
-
 const NON_ASCII = /[^\u0000-\u007F]/u;
 
 const AUTHORITY = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/u;
@@ -166,15 +164,20 @@ export const courseSalesAddress = (address: string): CourseSalesAddress => {
   return { address, host, asciiHost: ascii === null || ascii === host ? null : ascii };
 };
 
+type TitledIds = ReadonlyArray<{ id: string; title: string | null }>;
+
+/** The titles the owner view reads at view time; they name the ids and never take part in a decision. */
 export interface CourseReachLabels {
-  module(id: string): string | null;
-  lesson(id: string): string | null;
+  modules: TitledIds;
+  lessons: TitledIds;
 }
 
-const NO_LABELS: CourseReachLabels = { module: () => null, lesson: () => null };
+const NO_LABELS: CourseReachLabels = { modules: [], lessons: [] };
 
-const labelled = (ids: readonly string[], title: (id: string) => string | null): CourseReachLabel[] =>
-  ids.map((id) => ({ id, title: title(id) }));
+const titleOf = (titled: TitledIds, id: string): string | null => titled.find((entry) => entry.id === id)?.title ?? null;
+
+const labelled = (ids: readonly string[], titled: TitledIds): CourseReachLabel[] =>
+  ids.map((id) => ({ id, title: titleOf(titled, id) }));
 
 export interface CourseReachSentenceOptions {
   labels?: CourseReachLabels;
@@ -203,11 +206,11 @@ const pageSentences = (facts: CourseReachFacts, options: CourseReachSentenceOpti
   const sentences: CourseReachSentence[] = [];
   if (after) {
     if (placement.placedModuleIds === null) return null;
-    sentences.push({ kind: 'page-opens', modules: labelled(placement.placedModuleIds, labels.module), previewLessons: labelled(moving, labels.lesson) });
-    if (shared.length > 0) sentences.push({ kind: 'previews-already-open', lessons: labelled(shared, labels.lesson) });
+    sentences.push({ kind: 'page-opens', modules: labelled(placement.placedModuleIds, labels.modules), previewLessons: labelled(moving, labels.lessons) });
+    if (shared.length > 0) sentences.push({ kind: 'previews-already-open', lessons: labelled(shared, labels.lessons) });
   } else {
-    sentences.push({ kind: 'page-closes', previewLessons: labelled(moving, labels.lesson) });
-    if (shared.length > 0) sentences.push({ kind: 'previews-stay-open', lessons: labelled(shared, labels.lesson) });
+    sentences.push({ kind: 'page-closes', previewLessons: labelled(moving, labels.lessons) });
+    if (shared.length > 0) sentences.push({ kind: 'previews-stay-open', lessons: labelled(shared, labels.lessons) });
   }
   return sentences;
 };
@@ -266,7 +269,7 @@ export const changeProposalCourseReachRepeat = (
   return items.find((item) => changeProposalChangesCourseReach(item) && item.target.id === candidate.target.id)?.id ?? null;
 };
 
-export interface CourseReachGroupLesson {
+interface CourseReachGroupLesson {
   lesson: CourseReachLabel;
   openAfterGroup: boolean;
 }
@@ -315,7 +318,7 @@ export const courseReachGroupSummary = (
   const lessonIds = [...new Set([...summarized.values()].flatMap((ids) => [...ids]))].sort(codeUnitOrder);
   return {
     lessons: lessonIds.map((lessonId) => ({
-      lesson: { id: lessonId, title: labels.lesson(lessonId) },
+      lesson: { id: lessonId, title: titleOf(labels.lessons, lessonId) },
       openAfterGroup: [...placing.get(lessonId) ?? []].some((courseId) => finalPage.get(courseId) ?? true),
     })),
     summarizedLessonIds: summarized,

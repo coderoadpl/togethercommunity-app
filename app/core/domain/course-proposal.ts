@@ -11,7 +11,7 @@ const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 
 export const courseCreateProposalInputSchema = strictInput(z.object({ name: proposedCourseNameSchema }).strict());
 
-export const COURSE_SALES_URL_MAX_LENGTH = 2_000;
+const COURSE_SALES_URL_MAX_LENGTH = 2_000;
 
 const WHITESPACE = /\s/u;
 
@@ -30,7 +30,7 @@ export const courseSalesUrlPassesProposalRule = (text: string): boolean => {
   return url !== null && url.protocol === 'https:' && url.username === '' && url.password === '';
 };
 
-export const COURSE_SALES_URL_RULE_MESSAGE = `must be an https address of at most ${String(COURSE_SALES_URL_MAX_LENGTH)} characters, without spaces, control characters, a user name or a password`;
+const COURSE_SALES_URL_RULE_MESSAGE = `must be an https address of at most ${String(COURSE_SALES_URL_MAX_LENGTH)} characters, without spaces, control characters, a user name or a password`;
 
 const proposedSalesUrlSchema = z.string().refine(courseSalesUrlPassesProposalRule, COURSE_SALES_URL_RULE_MESSAGE);
 
@@ -64,7 +64,7 @@ export const courseArchiveProposalInputSchema = courseIdProposalInputSchema;
 export const courseRestoreProposalInputSchema = courseIdProposalInputSchema;
 
 /** A `course.update` that names its visibility or sales address changes who can reach the course; a name alone does not. */
-export const courseUpdateChangesReach = (input: ChangeProposalInput): boolean =>
+const courseUpdateChangesReach = (input: ChangeProposalInput): boolean =>
   Object.hasOwn(input, 'publiclyVisible') || Object.hasOwn(input, 'salesUrl');
 
 export const changeProposalChangesCourseReach = (item: { operation: string; input: ChangeProposalInput }): boolean =>

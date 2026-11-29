@@ -423,7 +423,7 @@ const redirectFixture = {
 };
 
 const shipxOrderView: ShipxOrderView = {
-  available: true, reason: null, environment: 'sandbox', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null,
+  available: true, reason: null, environment: 'sandbox', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null,
 };
 
 const originalArgv = process.argv;
@@ -483,9 +483,11 @@ beforeEach(() => {
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
   h.shipxLabel.mockReset().mockResolvedValue(ok({ filename: 'inpost-520000011395200025754311.pdf', contentType: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4') }));
   const unconnected = { organizationId: null, token: null, configured: false };
-  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, sandbox: unconnected, production: unconnected }));
+  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
   h.shipxConfigure.mockReset().mockResolvedValue(ok({
     sender: null,
+    lockerSendingMethod: 'parcel_locker',
+    courierSendingMethod: 'pop',
     sandbox: unconnected,
     production: { organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' }, token: { maskedPreview: '••••5678', updatedAt: '2026-11-08T10:00:00.000Z' }, configured: true },
   }));
@@ -2387,8 +2389,8 @@ it('distinguishes the campaign source none from missing attribution in CLI lists
 it('passes the invoice, billing and sort flags to the order list and the export', async () => {
   h.listOrders.mockReset().mockResolvedValue(ok({ orders: [], total: 0, page: 1, pageSize: 20, sources: [] }));
   h.exportOrders.mockReset().mockResolvedValue(ok({ filename: 'orders.csv', mimeType: 'text/csv', content: '' }));
-  const flags = ['--invoice', 'without', '--billing', 'company', '--sort-by', 'amountCents', '--sort-direction', 'asc'];
-  const filters = { invoice: 'without', billing: 'company', sortBy: 'amountCents', sortDirection: 'asc' };
+  const flags = ['--invoice', 'without', '--billing', 'company', '--invoice-requested', 'unknown', '--sort-by', 'amountCents', '--sort-direction', 'asc'];
+  const filters = { invoice: 'without', billing: 'company', invoiceRequested: 'unknown', sortBy: 'amountCents', sortDirection: 'asc' };
   await run('--json', 'orders', 'list', ...flags);
   expect(h.listOrders).toHaveBeenCalledExactlyOnceWith(filters);
   await run('--json', 'orders', 'export', '--format', 'csv', ...flags);
@@ -2396,6 +2398,15 @@ it('passes the invoice, billing and sort flags to the order list and the export'
   await run('--json', 'orders', 'list', '--billing', 'business');
   expect(h.listOrders).toHaveBeenCalledTimes(1);
   expect(process.exitCode).toBe(2);
+});
+
+it('omits the invoice-requested filter when the flag is not provided', async () => {
+  h.listOrders.mockReset().mockResolvedValue(ok({ orders: [], total: 0, page: 1, pageSize: 20, sources: [] }));
+  h.exportOrders.mockReset().mockResolvedValue(ok({ filename: 'orders.csv', mimeType: 'text/csv', content: '' }));
+  await run('--json', 'orders', 'list');
+  await run('--json', 'orders', 'export', '--format', 'csv');
+  expect(h.listOrders).toHaveBeenCalledExactlyOnceWith({});
+  expect(h.exportOrders).toHaveBeenCalledExactlyOnceWith({ format: 'csv' });
 });
 
 describe('shipping CLI', () => {
@@ -2422,7 +2433,7 @@ describe('shipping CLI', () => {
   });
 
   it('sets shipping rates from inline JSON and the parcel locker map token', async () => {
-    const rates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }];
+    const rates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }];
     h.updateTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: [{ ...rates[0], vatRatePercent: 23 }], inpostGeowidgetToken: 'public-token' } }));
     await run('tenant', 'settings-set', '--shipping-rates', JSON.stringify(rates), '--inpost-geowidget-token', 'public-token');
     expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ shippingRates: [{ ...rates[0], vatRatePercent: 23 }], inpostGeowidgetToken: 'public-token' });
@@ -2733,12 +2744,14 @@ describe('InPost ShipX CLI', () => {
     expect(process.exitCode).toBe(exitCode);
   });
 
-  it('passes a chosen parcel template and rejects an unknown one before calling the server', async () => {
-    await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large');
-    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', markShipped: false });
+  it('passes the chosen parcel template and sending method and rejects unknown values', async () => {
+    await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large', '--sending-method', 'pop');
+    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', sendingMethod: 'pop', markShipped: false });
     await run('order', 'shipx', 'create', 'order-number', '--mark-shipped');
     expect(h.shipxCreate).toHaveBeenLastCalledWith({ orderId: 'order-number', markShipped: true });
     h.shipxCreate.mockClear();
+    await run('--json', 'order', 'shipx', 'create', 'order-number', '--sending-method', 'branch');
+    expect(process.exitCode).toBe(2);
     await run('--json', 'order', 'shipx', 'create', 'order-number', '--parcel-template', 'huge');
     expect(h.shipxCreate).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
@@ -2800,7 +2813,21 @@ describe('InPost ShipX CLI', () => {
     expect(h.shipxConfigure).toHaveBeenCalledTimes(2);
   });
 
+  it('sets the ShipX methods without a slot, restores point drop-off and shows both values', async () => {
+    await run('--json', 'tenant', 'shipx-set', '--locker-sending-method', 'pop', '--courier-sending-method', 'dispatch_order');
+    expect(h.shipxConfigure).toHaveBeenCalledExactlyOnceWith({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
+    await run('--json', 'tenant', 'shipx-set', '--courier-sending-method', 'pop');
+    expect(h.shipxConfigure).toHaveBeenLastCalledWith({ courierSendingMethod: 'pop' });
+    await run('tenant', 'shipx');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('locker sending method: parcel_locker\ncourier sending method: pop'));
+  });
+
   it.each([
+    [['--sending-method', 'pop']],
+    [['--locker-sending-method', 'unsupported']],
+    [['--locker-sending-method', 'account-default']],
+    [['--courier-sending-method', 'parcel_locker']],
+    [['--courier-sending-method', 'account-default']],
     [['--organization-id', '1234']],
     [['--clear-credentials']],
     [['--slot', 'production']],

@@ -31,6 +31,7 @@ import {
   err,
   fulfilmentStatusSchema,
   orderBillingFilterSchema,
+  orderInvoiceRequestedFilterSchema,
   orderInvoiceFilterSchema,
   orderSortDirectionSchema,
   orderSortFieldSchema,
@@ -47,6 +48,7 @@ import {
   productVisibilitySchema,
   shippingCarrierSchema,
   shipxEnvironmentSchema,
+  shipxLockerSendingMethodSchema,
   stripeModeSchema,
   validation,
   type AccessItem,
@@ -68,7 +70,7 @@ import { imageUploadInput, productImagesFileOption } from './image-files.js';
 import { emit, orderStatusLabel } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
 import { shipxCreateLine } from './shipx-output.js';
-import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { formatProductStock } from './stock-commands.js';
 
 export const DEFAULT_SHOP_KEY_ENV = 'TOGETHER_SHOP_KEY';
@@ -148,6 +150,7 @@ const orderFiltersSchema = z.object({
   search: z.string().min(1).optional(),
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
 });
@@ -276,6 +279,7 @@ const storageConfigureSchema = keyOnlySchema.extend({
   secretAccessKeyEnv: envNameSchema,
 });
 const shipxConfigureSchema = keyOnlySchema.extend({
+  ...shipxSendingMethodOptions,
   slot: shipxEnvironmentSchema.optional(),
   senderJsonFile: z.string().min(1).optional(),
   clearSender: z.boolean().optional(),
@@ -306,6 +310,7 @@ const shipxConfigureInput = async (options: z.output<typeof shipxConfigureSchema
   return contractInput(shopIntegrationContracts.shipxConfigure.input, {
     ...(options.senderJsonFile === undefined ? {} : { sender }),
     ...(options.clearSender === true ? { sender: null } : {}),
+    ...shipxSendingMethodsPatch(options),
     ...slot.value,
   }, 'Invalid InPost ShipX settings');
 };
@@ -321,6 +326,7 @@ const orderFilters = (options: z.output<typeof orderFiltersSchema>) => ({
   ...(options.search === undefined ? {} : { search: options.search }),
   ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
   ...(options.billing === undefined ? {} : { billing: options.billing }),
+  ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
   ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
   ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
 });
@@ -332,6 +338,7 @@ const shipxOrderLines = (view: ShipxOrderView): string => [
   `available: ${String(view.available)}${view.reason === null ? '' : ` (${view.reason})`}`,
   `environment: ${view.environment}`,
   `service: ${view.service ?? '(none)'}`,
+  `sending method: ${view.sendingMethod ?? '(none)'}`,
   `parcel template: ${view.parcelTemplate}`,
   `shipment: ${view.shipment === null ? '(none)' : `${view.shipment.shipxShipmentId ?? '(not confirmed by ShipX)'} ${view.shipment.status} ${view.shipment.environment} ${view.shipment.trackingNumber ?? ''}`.trim()}`,
 ].join('\n');
@@ -726,6 +733,7 @@ export const registerShopKeyCommands = (
     .option('--search <text>', 'search by member e-mail or name')
     .option('--invoice <state>', 'with or without an invoice record')
     .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+    .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
     .option('--sort-by <field>', 'createdAt (default) or amountCents')
     .option('--sort-direction <direction>', 'desc (default) or asc');
   keyed(withOrderFilters(orders.command('list').description('List orders with filters and paging; use --mode live for fulfilment automation'))
@@ -780,8 +788,10 @@ export const registerShopKeyCommands = (
   keyed(shipx.command('show <orderId>').description('Show whether the order can use InPost ShipX and its stored shipment'))
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [orderId]) => client.shipxShipment({ orderId }), shipxOrderLines));
   keyed(shipx.command('create <orderId>').description('Create and pay the InPost label; keep the order to pack by default')
-    .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false))
-    .action(run(z.tuple([idSchema, keyOnlySchema.extend({ markShipped: z.boolean().default(false) })]), (client, [orderId, options]) => client.shipxCreate({ orderId, markShipped: options.markShipped }), shipxCreateLine));
+    .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
+    .option('--sending-method <parcel_locker|pop|dispatch_order>', 'sending method for a new shipment: parcel_locker, pop or dispatch_order for lockers; pop or dispatch_order for couriers'))
+    .action(run(z.tuple([idSchema, keyOnlySchema.extend({ markShipped: z.boolean().default(false), sendingMethod: shipxLockerSendingMethodSchema.optional() })]),
+      (client, [orderId, options]) => client.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }) }), shipxCreateLine));
   keyed(shipx.command('refresh <orderId>').description('Read the live ShipX status of a shipment not yet paid, store it and show the order'))
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [orderId]) => client.shipxRefresh({ orderId }), shipxOrderLines));
   keyed(shipx.command('discard <orderId>').description('Discard an InPost attempt that ShipX did not confirm, after checking Manager Paczek; this never cancels a shipment in ShipX'))
@@ -1010,10 +1020,12 @@ export const registerShopKeyCommands = (
       return input.ok ? client.configureStorage(input.value) : input;
     }, (data) => `stored storage configuration: ${data.diagnostic.message}`));
 
-  const shipxSettings = integrations.command('shipx').description('InPost ShipX sender and the sandbox and production connections');
-  keyed(shipxSettings.command('show').description('Show the sender and the masked credentials of both ShipX connections'))
+  const shipxSettings = integrations.command('shipx').description('InPost ShipX sending methods, sender and the sandbox and production connections');
+  keyed(shipxSettings.command('show').description('Show the sending methods, sender and masked credentials of both ShipX connections'))
     .action(run(z.tuple([keyOnlySchema]), (client) => client.getShipxSettings(), shipxSettingsLines));
-  keyed(shipxSettings.command('configure').description('Change the ShipX sender or the credentials of one connection; omitted parts keep their value')
+  keyed(shipxSettings.command('configure').description('Change the ShipX sender, sending methods or credentials; omitted parts keep their value')
+    .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
+    .option('--courier-sending-method <pop|dispatch_order>', 'how the sender hands over courier shipments')
     .option('--sender-json-file <path>', 'JSON file with the sender address, or - for stdin')
     .option('--clear-sender', 'remove the sender address; InPost then uses the organization data')
     .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')

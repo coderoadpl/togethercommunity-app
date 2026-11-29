@@ -1,4 +1,4 @@
-import type { Language, ListLayout, ListLayoutId } from '#core/domain/index.js';
+import type { EmailSendPersonContext, Language, ListLayout, ListLayoutId } from '#core/domain/index.js';
 import type { AddTenantAdminInput, RemoveTenantAdminInput } from '#core/domain/index.js';
 import type { StripeProbePermissionsInput } from '#core/domain/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
@@ -477,7 +477,8 @@ const marketingScopes = {
   identities: () => ['marketing', 'ses-identities'] as const,
   reputation: () => ['marketing', 'reputation'] as const,
   sends: (input: EmailSendsQueryInput) => ['marketing', 'sends', input] as const,
-  send: (kind: 'transactional' | 'marketing', id: string) => ['marketing', 'sends', kind, id] as const,
+  send: (kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) =>
+    context === undefined ? ['marketing', 'sends', kind, id] as const : ['marketing', 'sends', kind, id, context] as const,
   memberSends: (memberId: string) => ['marketing', 'member-sends', memberId] as const,
   sendsExport: (input: EmailSendsExportQueryInput) => ['marketing', 'sends-export', input] as const,
   schedulerRuns: (input: SchedulerRunsQueryInput) => ['marketing', 'scheduler-runs', input] as const,
@@ -572,8 +573,10 @@ export const updateMarketingSesSettingsMutation = (api: ApiClient) => defineMuta
 export const emailSendsQuery = (api: ApiClient, input: EmailSendsQueryInput) => defineQuery({
   queryKey: marketingScopes.sends(input), call: ({ signal }) => api.listEmailSends(input, signal),
 });
-export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string) => defineQuery({
-  queryKey: marketingScopes.send(kind, id), call: ({ signal }) => api.getEmailSend(kind, id, signal),
+export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) => defineQuery({
+  queryKey: marketingScopes.send(kind, id, context),
+  ...(context === undefined ? {} : { gcTime: 0, staleTime: 0, refetchOnWindowFocus: false }),
+  call: ({ signal }) => api.getEmailSend(kind, id, context, signal),
 });
 export const memberEmailSendsQuery = (api: ApiClient, memberId: string) => defineQuery({
   queryKey: marketingScopes.memberSends(memberId), call: ({ signal }) => api.listMemberEmailSends(memberId, signal),
@@ -2278,7 +2281,7 @@ export const marketingDirectoryActions = (api: ApiClient) => ({
   signupForms: (tenantId: string) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'signup-forms'] as const, call: ({ signal }) => api.listMarketingSignupForms({}, signal) }),
   createSignupForm: defineMutation({ mutationKey: ['marketing', 'directory', 'createSignupForm'], call: (input: Parameters<ApiClient['createMarketingSignupForm']>[0]) => api.createMarketingSignupForm(input) }),
   updateSignupForm: defineMutation({ mutationKey: ['marketing', 'directory', 'updateSignupForm'], call: (input: Parameters<ApiClient['updateMarketingSignupForm']>[0]) => api.updateMarketingSignupForm(input) }),
-  contactSends: (tenantId: string, input: EmailSendsQueryInput) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contact-sends', input] as const, call: ({ signal }) => api.listEmailSends(input, signal) }),
+  contactSends: (tenantId: string, memberId: string | null, input: EmailSendsQueryInput) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contact-sends', memberId, input] as const, call: ({ signal }) => api.listEmailSends(input, signal) }),
   contacts: (tenantId: string, input: Parameters<ApiClient['listMarketingContacts']>[0]) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contacts', input] as const, call: ({ signal }) => api.listMarketingContacts(input, undefined, signal) }),
   contact: (tenantId: string, input: Parameters<ApiClient['getMarketingContact']>[0]) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contact', input] as const, call: ({ signal }) => api.getMarketingContact(input, undefined, signal) }),
   lists: (tenantId: string, input: Parameters<ApiClient['listMarketingLists']>[0]) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'lists', input] as const, call: ({ signal }) => api.listMarketingLists(input, undefined, signal) }),

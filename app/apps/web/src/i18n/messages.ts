@@ -12,6 +12,7 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
+  ShipxLockerSendingMethod,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -980,6 +981,7 @@ export interface Messages {
     deliveryHeading: string;
     deliveryOptionsLabel: string;
     deliveryEstimate: (params: { min: number; max: number }) => string;
+    freeDeliveryFrom: (params: { price: string }) => string;
     lockerPhoneLabel: string;
     lockerPhoneHint: string;
     lockerPhoneInvalid: string;
@@ -1016,6 +1018,8 @@ export interface Messages {
     rateId: string;
     rateLabel: string;
     ratePrice: string;
+    rateFreeFrom: string;
+    rateFreeFromHint: string;
     rateVat: string;
     rateCarrier: string;
     ratePickupPoint: string;
@@ -1083,6 +1087,12 @@ export interface Messages {
     credentialSaved: (params: { preview: string }) => string;
     credentialMissing: string;
     clearCredentials: string;
+    lockerSendingMethodLabel: string;
+    courierSendingMethodLabel: string;
+    sendingMethodHint: string;
+    sendingMethodOverrideLabel: string;
+    sendingMethodSummary: Record<ShipxLockerSendingMethod, string>;
+    sendingMethods: Record<ShipxLockerSendingMethod, string>;
     senderHeading: string;
     senderHint: string;
     senderName: string;
@@ -1129,6 +1139,7 @@ export interface Messages {
       unconfirmedNotFound: string;
       lostLock: string;
       leaseHeld: string;
+      sendingMethodLocked: { unconfirmed: string; shipment: string };
       manualShipped: (params: { trackingNumber: string }) => string;
       orderLeftPackingList: (params: { trackingNumber: string }) => string;
       environmentMismatch: (params: { environment: string; settingsEnvironment: string }) => string;
@@ -1504,6 +1515,11 @@ export interface Messages {
     billings: Record<'company' | 'private' | 'none', string>;
     billingHints: Record<'company' | 'private' | 'none', string>;
     withBillingData: string;
+    invoiceRequestedColumn: string;
+    invoiceRequestedStates: Record<'yes' | 'no' | 'unknown', string>;
+    invoiceRequestedLabelled: (params: { value: string }) => string;
+    invoiceRequestedCaption: (params: { value: string }) => string;
+    invoiceRequestedHints: Record<'yes' | 'no' | 'unknown', string>;
   };
   coupons: {
     title: string;

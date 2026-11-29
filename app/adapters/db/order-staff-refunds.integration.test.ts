@@ -1,4 +1,5 @@
 import { and, asc, eq, like, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -53,6 +54,7 @@ import {
 } from './schema.js';
 import { expectedStaffRefundAlertPl } from '#core/domain/transactional-email.expected.pl.js';
 
+import * as schema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -481,7 +483,7 @@ describe('staff refunds against a real database', () => {
     const exportDeps = { orders: createOrderRepository(database.db), staffRefunds: h.deps.staffRefunds };
     expect(await h.deps.staffRefunds.refundedCentsByOrder('tenant-a', ['order-1'])).toStrictEqual(new Map());
     const [, line = ''] = unwrap(await exportOrders(staff('tenant-a'), { format: 'csv' }, exportDeps)).content.split('\n');
-    expect(line.split(',').at(-1)).toBe('"0"');
+    expect(line.split(',').at(-2)).toBe('"0"');
     expect(JSON.parse(unwrap(await exportOrders(staff('tenant-a'), { format: 'json' }, exportDeps)).content)).toMatchObject([{ id: 'order-1', refundedCents: 0 }]);
   });
 
@@ -1170,39 +1172,57 @@ describe('staff refunds against a real database', () => {
 
   it('makes a carrier claim wait for a staff refund holding the order and then refuses it, so ShipX is never called for an order taken off the packing list', async () => {
     const h = harness();
-    const holder = new pg.Client({ connectionString: database.url });
-    const observer = new pg.Client({ connectionString: database.url });
-    await holder.connect();
-    await observer.connect();
-    const lockWaiters = async (count: number) => {
-      for (let poll = 0; poll < 100; poll += 1) {
-        const waiting = await observer.query<{ count: number }>("SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type IN ('Lock', 'Advisory')");
-        if ((waiting.rows[0]?.count ?? 0) >= count) return true;
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-      return false;
+    const holder = new pg.Client({ connectionString: database.url, connectionTimeoutMillis: 2_000 });
+    const observer = new pg.Client({ connectionString: database.url, connectionTimeoutMillis: 2_000, query_timeout: 2_000 });
+    const refundClient = new pg.Client({ connectionString: database.url, connectionTimeoutMillis: 2_000, statement_timeout: 10_000 });
+    const claimClient = new pg.Client({ connectionString: database.url, connectionTimeoutMillis: 2_000, statement_timeout: 10_000 });
+    const running: Promise<unknown>[] = [];
+    const waitForLock = async (client: pg.Client, message: string, event?: string) => {
+      const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const pid = rows[0]?.pid;
+      expect(pid, 'Worker backend PID').toBeDefined();
+      return async () => {
+        await expect.poll(async () => {
+          const { rows: waiting } = await observer.query<{ count: number }>(
+            "SELECT count(*)::int AS count FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock' AND ($2::text IS NULL OR wait_event = $2)",
+            [pid, event ?? null],
+          );
+          return waiting[0]?.count === 1;
+        }, { timeout: 2_000, interval: 25, message }).toBe(true);
+      };
     };
     try {
+      await holder.connect();
+      await observer.connect();
+      await refundClient.connect();
+      await claimClient.connect();
+      const refundWaits = await waitForLock(refundClient, 'Refund did not reach the advisory lock', 'advisory');
+      const claimWaits = await waitForLock(claimClient, 'Shipment claim did not wait for the refund');
       await holder.query('CREATE FUNCTION pause_staff_refund_insert() RETURNS trigger AS $$ BEGIN PERFORM pg_advisory_xact_lock(4242); RETURN NEW; END $$ LANGUAGE plpgsql');
       await holder.query('CREATE TRIGGER pause_staff_refund_insert BEFORE INSERT ON order_staff_refunds FOR EACH ROW EXECUTE FUNCTION pause_staff_refund_insert()');
       await holder.query('SELECT pg_advisory_lock(4242)');
-      const requested = h.refund('order-1', { requestKey: 'req-1', expectedAmountCents: 4099 });
-      expect(await lockWaiters(1)).toBe(true);
-      const claimed = createShipxShipmentRepository(database.db).acquire('tenant-a', { ...carrierClaim, now: minutes(1) });
-      const claimWaited = await lockWaiters(2);
+      const staffRefunds = createOrderStaffRefundRepository(drizzle(refundClient, { schema }));
+      const requested = createStaffRefund(staff('tenant-a'), 'order-1', { requestKey: 'req-1', expectedAmountCents: 4099 }, { ...h.deps, staffRefunds });
+      running.push(Promise.allSettled([requested]));
+      await refundWaits();
+      const claimed = createShipxShipmentRepository(drizzle(claimClient, { schema })).acquire('tenant-a', { ...carrierClaim, now: minutes(1) });
+      running.push(Promise.allSettled([claimed]));
+      await claimWaits();
       await holder.query('SELECT pg_advisory_unlock(4242)');
 
       expect(unwrap(await requested).refund).toMatchObject({ restocked: true, removedFromPackingList: true });
       expect(await claimed).toStrictEqual({ kind: 'order_changed' });
-      expect(claimWaited).toBe(true);
       expect(await database.db.select().from(orderShipments)).toStrictEqual([]);
       expect(await fulfilmentOf('order-1')).toBeNull();
     } finally {
-      await holder.query('SELECT pg_advisory_unlock_all()');
-      await holder.query('DROP TRIGGER IF EXISTS pause_staff_refund_insert ON order_staff_refunds');
-      await holder.query('DROP FUNCTION IF EXISTS pause_staff_refund_insert()');
-      await holder.end();
-      await observer.end();
+      try {
+        if (running.length > 0) await holder.query('SELECT pg_advisory_unlock_all()');
+        await Promise.all(running);
+        await database.db.execute(sql`DROP TRIGGER IF EXISTS pause_staff_refund_insert ON order_staff_refunds`);
+        await database.db.execute(sql`DROP FUNCTION IF EXISTS pause_staff_refund_insert()`);
+      } finally {
+        await Promise.all([holder.end(), observer.end(), refundClient.end(), claimClient.end()]);
+      }
     }
   });
 
@@ -1301,8 +1321,8 @@ describe('staff refunds against a real database', () => {
     const exportDeps = { orders: createOrderRepository(database.db), staffRefunds: h.deps.staffRefunds };
 
     const [header = '', ...lines] = unwrap(await exportOrders(staff('tenant-a'), { format: 'csv' }, exportDeps)).content.split('\n');
-    expect(header.split(',').at(-1)).toBe('refunded_amount');
-    expect(lines.map((line) => line.split(',').at(-1))).toStrictEqual(['"1000"', '"0"', '"0"']);
+    expect(header.split(',').at(-2)).toBe('refunded_amount');
+    expect(lines.map((line) => line.split(',').at(-2))).toStrictEqual(['"1000"', '"0"', '"0"']);
     const json: unknown = JSON.parse(unwrap(await exportOrders(staff('tenant-a'), { format: 'json' }, exportDeps)).content);
     expect(json).toMatchObject([{ id: 'order-1', refundedCents: 1000 }, { id: 'order-2', refundedCents: 0 }, { id: 'order-3', refundedCents: 0 }]);
   });

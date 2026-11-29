@@ -1,8 +1,21 @@
 import { useState } from 'react';
-import { Alert, Button, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Button, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { shipxSenderSchema, type ConfigureShipxSlotInput, type ShipxEnvironment, type ShipxSettingsView, type ShipxSlotView } from '#core/domain/index.js';
+import {
+  DEFAULT_SHIPX_COURIER_SENDING_METHOD,
+  DEFAULT_SHIPX_LOCKER_SENDING_METHOD,
+  SHIPX_COURIER_SENDING_METHODS,
+  SHIPX_LOCKER_SENDING_METHODS,
+  shipxCourierSendingMethodSchema,
+  shipxLockerSendingMethodSchema,
+  shipxSenderSchema,
+  type ConfigureShipxSlotInput,
+  type ShipxEnvironment,
+  type ShipxSettingsView,
+  type ShipxSlotView,
+  type ShipxWorkspaceSettings,
+} from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -22,7 +35,7 @@ interface SlotDraft {
   token: string;
 }
 
-interface ShipxDraft {
+interface ShipxDraft extends Partial<Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>> {
   slots: Record<ShipxEnvironment, SlotDraft>;
   sender: SenderDraft;
 }
@@ -56,7 +69,10 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const value = draft ?? draftFrom(settings.data);
   const save = useMutation({
     ...actions.shipxConfigure,
-    onSuccess: () => queryClient.invalidateQueries(actions.shipxSettingsInvalidates()),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries(actions.shipxSettingsInvalidates()),
+      queryClient.invalidateQueries(actions.shipxShipmentInvalidates()),
+    ]),
   });
   const clearSlot = (slot: ShipxEnvironment) => save.mutate({ [slot]: { clearCredentials: true } }, {
     onSuccess: () => setDraft((current) => (current === null ? null : { ...current, slots: { ...current.slots, [slot]: emptySlot } })),
@@ -101,6 +117,8 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
         const production = slotInput(value.slots.production);
         save.mutate({
           sender: sender === null ? null : sender.data,
+          ...(value.lockerSendingMethod === undefined ? {} : { lockerSendingMethod: value.lockerSendingMethod }),
+          ...(value.courierSendingMethod === undefined ? {} : { courierSendingMethod: value.courierSendingMethod }),
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(production === undefined ? {} : { production }),
         }, { onSuccess: () => setDraft(null) });
@@ -149,6 +167,28 @@ export const ShipxSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
           </Stack>
         );
       })}
+      <TextField
+        select
+        id="shipx-locker-sending-method"
+        label={t.shipx.lockerSendingMethodLabel}
+        helperText={t.shipx.sendingMethodHint}
+        value={value.lockerSendingMethod ?? settings.data?.lockerSendingMethod ?? DEFAULT_SHIPX_LOCKER_SENDING_METHOD}
+        disabled={disabled}
+        onChange={(event) => change({ lockerSendingMethod: shipxLockerSendingMethodSchema.parse(event.target.value) })}
+      >
+        {SHIPX_LOCKER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
+      </TextField>
+      <TextField
+        select
+        id="shipx-courier-sending-method"
+        label={t.shipx.courierSendingMethodLabel}
+        helperText={t.shipx.sendingMethodHint}
+        value={value.courierSendingMethod ?? settings.data?.courierSendingMethod ?? DEFAULT_SHIPX_COURIER_SENDING_METHOD}
+        disabled={disabled}
+        onChange={(event) => change({ courierSendingMethod: shipxCourierSendingMethodSchema.parse(event.target.value) })}
+      >
+        {SHIPX_COURIER_SENDING_METHODS.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
+      </TextField>
       <Typography variant="subtitle2" component="h3">{t.shipx.senderHeading}</Typography>
       <Typography variant="body2" color="text.secondary" data-testid="shipx-sender-hint">{t.shipx.senderHint}</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }}>

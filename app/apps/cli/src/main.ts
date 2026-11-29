@@ -1,4 +1,4 @@
-import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
+import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -75,7 +75,7 @@ import {
 import { registerReportCommands } from './report-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
 import { shipxCreateLine } from './shipx-output.js';
-import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
@@ -256,9 +256,10 @@ const ordersShipOptionsSchema = z.object({
 const ordersIssueOptionsSchema = z.object({
   count: z.string().regex(/^[1-9]\d*$/, 'Count must be a positive integer').transform((value) => Number.parseInt(value, 10)).optional(),
 });
-const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional(), markShipped: z.boolean().default(false) });
+const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional(), sendingMethod: shipxLockerSendingMethodSchema.optional(), markShipped: z.boolean().default(false) });
 const ordersShipxLabelOptionsSchema = z.object({ out: z.string().min(1) });
 const tenantShipxSetOptionsSchema = z.object({
+  ...shipxSendingMethodOptions,
   slot: shipxEnvironmentSchema.optional(),
   organizationId: z.string().min(1).optional(),
   tokenEnv: z.string().min(1).optional(),
@@ -270,6 +271,7 @@ const shipxOrderLines = (view: ShipxOrderView): string => [
   `available: ${String(view.available)}${view.reason === null ? '' : ` (${view.reason})`}`,
   `environment: ${view.environment}`,
   `service: ${view.service ?? '(none)'}`,
+  `sending method: ${view.sendingMethod ?? '(none)'}`,
   `parcel template: ${view.parcelTemplate}`,
   `shipment: ${view.shipment === null ? '(none)' : `${view.shipment.shipxShipmentId ?? '(not confirmed by ShipX)'} ${view.shipment.status} ${view.shipment.environment} ${view.shipment.trackingNumber ?? ''}`.trim()}`,
 ].join('\n');
@@ -340,6 +342,7 @@ const priceAddOptionsSchema = z.object({
 const ordersListOptionsSchema = z.object({
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
   mode: stripeModeSchema.optional(),
@@ -365,6 +368,7 @@ const ordersListOptionsSchema = z.object({
 const ordersExportOptionsSchema = z.object({
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
   sourceExact: z.boolean().optional(),
@@ -1219,7 +1223,7 @@ tenant.command('settings').description('Show tenant settings').action(
   }),
 );
 
-tenant.command('shipx').description('Show the InPost ShipX settings (credentials masked)').action(
+tenant.command('shipx').description('Show the InPost ShipX sender, shared sending methods and masked credentials').action(
   withCtx(async (ctx) => {
     emit(await ctx.api.shipxSettings(), ctx.json, shipxSettingsLines);
   }),
@@ -1227,7 +1231,9 @@ tenant.command('shipx').description('Show the InPost ShipX settings (credentials
 
 tenant
   .command('shipx-set')
-  .description('Update the InPost ShipX sender or the credentials of one connection (owner)')
+  .description('Update the InPost ShipX sender, sending methods shared by both connections or credentials of one connection (owner)')
+  .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
+  .option('--courier-sending-method <pop|dispatch_order>', 'how the sender hands over courier shipments')
   .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')
   .option('--organization-id <id>', 'ShipX organization id from Manager Paczek')
   .option('--token-env <name>', 'environment variable holding the ShipX API token from Manager Paczek; stored encrypted')
@@ -1254,6 +1260,7 @@ tenant
       emit(
         await ctx.api.shipxConfigure({
           ...(sender === undefined ? {} : { sender }),
+          ...shipxSendingMethodsPatch(options),
           ...slot.value,
         }),
         ctx.json,
@@ -2038,10 +2045,11 @@ ordersShipx
   .description('Create and pay the InPost label; keep the order to pack by default')
   .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
   .option('--parcel-template <size>', 'InPost parcel size for this shipment: small, medium or large (default: the largest product template)')
+  .option('--sending-method <parcel_locker|pop|dispatch_order>', 'sending method for a new shipment: parcel_locker, pop or dispatch_order for lockers; pop or dispatch_order for couriers')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipxCreateOptionsSchema]), async (ctx, [orderId, options]) => {
       emit(
-        await ctx.api.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.parcelTemplate === undefined ? {} : { parcelTemplate: options.parcelTemplate }) }),
+        await ctx.api.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.parcelTemplate === undefined ? {} : { parcelTemplate: options.parcelTemplate }), ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }) }),
         ctx.json,
         shipxCreateLine,
       );
@@ -2101,6 +2109,7 @@ ordersCommand
   .option('--search <text>', 'search by member e-mail or name')
   .option('--invoice <state>', 'with or without an invoice record')
   .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+  .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
   .option('--sort-by <field>', 'createdAt (default) or amountCents')
   .option('--sort-direction <direction>', 'desc (default) or asc')
   .option('--page <n>')
@@ -2120,6 +2129,7 @@ ordersCommand
           ...(options.search === undefined ? {} : { search: options.search }),
           ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
           ...(options.billing === undefined ? {} : { billing: options.billing }),
+          ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
           ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
           ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
           ...(options.page === undefined ? {} : { page: options.page }),
@@ -2154,6 +2164,7 @@ ordersCommand
   .option('--search <text>', 'search by member e-mail or name')
   .option('--invoice <state>', 'with or without an invoice record')
   .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+  .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
   .option('--sort-by <field>', 'createdAt (default) or amountCents')
   .option('--sort-direction <direction>', 'desc (default) or asc')
   .option('--out <file>', 'write the export to a file instead of stdout')
@@ -2171,6 +2182,7 @@ ordersCommand
         ...(options.search === undefined ? {} : { search: options.search }),
         ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
         ...(options.billing === undefined ? {} : { billing: options.billing }),
+        ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
         ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
         ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
       });

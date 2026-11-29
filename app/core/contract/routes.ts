@@ -756,6 +756,7 @@ export const simulatePurchaseInputSchema = z.object({
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
   couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
   billing: billingDataSchema.optional(),
+  invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),
   personalizations: checkoutPersonalizationsSchema.optional(),
 });

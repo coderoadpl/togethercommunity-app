@@ -1219,6 +1219,13 @@
       "when": 1795576523900,
       "tag": "0173_staff_list_layouts",
       "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "7",
+      "when": 1795577523900,
+      "tag": "0174_propose_integration_scope",
+      "breakpoints": true
     }
   ]
 }

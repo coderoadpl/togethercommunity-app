@@ -1119,7 +1119,7 @@ export const shopManagementKeys = pgTable(
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),
     check(
       'shop_management_keys_propose_scopes_check',
-      sql`${table.mode} <> 'propose' OR NOT (${table.scopes} ?| ARRAY['shop:fulfilment:write', 'shop:integrations:write'])`,
+      sql`${table.mode} <> 'propose' OR NOT (${table.scopes} ? 'shop:fulfilment:write' OR (${table.scopes} ? 'shop:integrations:read' AND ${table.scopes} ? 'shop:integrations:write'))`,
     ),
     check(
       'shop_management_keys_propose_read_scopes_check',

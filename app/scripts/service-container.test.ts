@@ -269,6 +269,23 @@ describe('startServiceContainer', () => {
     expect(deps.sleep).not.toHaveBeenCalled();
   });
 
+  it('reports healthy after an inspect failure and a non-JSON state', async () => {
+    const { deps, calls } = harness({ inspect: [failed('no such container'), ok('not JSON'), ok(healthy)] });
+    const inspectState = ['inspect', '--format', '{{json .State}}', spec.name];
+
+    expect(await startServiceContainer(spec, deps)).toEqual({ ok: true, pullAttempts: 1 });
+    expect(calls).toEqual([
+      ['pull', spec.image],
+      ['image', 'inspect', '--format', '{{.Id}}', spec.image],
+      runArguments({ ...spec, image: imageId }),
+      inspectState,
+      inspectState,
+      inspectState,
+    ]);
+    expect(vi.mocked(deps.sleep).mock.calls).toEqual([[HEALTH_POLL_MS], [HEALTH_POLL_MS]]);
+    expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('postgres is healthy, published on localhost as 5432:5432'));
+  });
+
   it('reports an unknown state when no health poll yields a state before the deadline', async () => {
     const { deps, calls, commands } = harness({
       inspect: [failed('no such container'), ok('not JSON')],
@@ -431,14 +448,7 @@ describe('service container entry point', () => {
     '    printf "fresh image" > "$3"; : > "$STUB_LOG.saved" ;;',
     '  tag) if [ -n "$STUB_TAG_ERROR" ]; then printf "%s\\n" "$STUB_TAG_ERROR" >&2; exit 1; fi ;;',
     '  run) if [ -n "$STUB_RUN_ERROR" ]; then echo "$STUB_RUN_ERROR" >&2; echo >&2; echo "See \'docker run --help\'." >&2; exit 125; fi; echo container-id ;;',
-    '  inspect)',
-    '    if [ -n "$STUB_FIRST_INSPECT_ERROR" ] && [ ! -f "$STUB_LOG.inspect-error" ]; then',
-    '      : > "$STUB_LOG.inspect-error"; printf "%s\\n" "$STUB_FIRST_INSPECT_ERROR" >&2; exit 1',
-    '    fi',
-    '    if [ -n "$STUB_FIRST_INSPECT_OUTPUT" ] && [ ! -f "$STUB_LOG.inspect-output" ]; then',
-    '      : > "$STUB_LOG.inspect-output"; printf "%s\\n" "$STUB_FIRST_INSPECT_OUTPUT"; exit 0',
-    '    fi',
-    `    echo '${healthy}' ;;`,
+    `  inspect) echo '${healthy}' ;;`,
     'esac',
     '',
   ].join('\n');
@@ -557,24 +567,6 @@ describe('service container entry point', () => {
     expect(result.stdout).toBe('::error title=service-container::service-container: SERVICE_CONTAINER_NAME is not set\n');
     expect(calls).toEqual([]);
   });
-
-  it('reports healthy after an inspect failure and a non-JSON state', () => {
-    const { result, calls } = runEntry({
-      STUB_FIRST_INSPECT_ERROR: 'no such container',
-      STUB_FIRST_INSPECT_OUTPUT: 'not JSON',
-    });
-
-    expect(result.status).toBe(0);
-    expect(calls).toEqual([
-      `pull ${spec.image}`,
-      inspectImage(spec.image),
-      runArguments({ ...spec, image: imageId }).join(' '),
-      'inspect --format {{json .State}} postgres',
-      'inspect --format {{json .State}} postgres',
-      'inspect --format {{json .State}} postgres',
-    ]);
-    expect(result.stdout).toContain('postgres is healthy, published on localhost as 5432:5432');
-  }, 10_000);
 
   it('pulls, starts and reports a healthy container without saving when no cache directory is set', () => {
     const { result, calls, output } = runEntry({});
@@ -1186,6 +1178,7 @@ describe('service container entry point', () => {
       });
 
       expect(await startServiceContainer(spec, deps, { file, hit: true, outputFile: undefined })).toEqual({ ok: true, pullAttempts: 1 });
+      expect(deps.docker).toHaveBeenCalledWith(['load', '--input', file], 60_000);
       const dockerCalls = vi.mocked(deps.docker).mock.calls;
       const metadataCalls = dockerCalls.filter(([[command]]) => command === 'image' || command === 'tag');
       expect(metadataCalls.map(([[command, subcommand]]) => command === 'image' ? subcommand : command)).toEqual([
@@ -1204,7 +1197,7 @@ describe('service container entry point', () => {
   it.each([
     ['load', 'restored', 'The cached image for postgres was unusable (docker load)'],
     ['save', 'empty', 'postgres could not write image cache'],
-  ] as const)('kills a hung docker %s and starts by the pulled verified id', (command, cache, warningPrefix) => {
+  ] as const)('kills a hung docker %s and keeps the service healthy using the pulled verified id', (command, cache, warningPrefix) => {
     const { result, hangingPid, calls, output, imageFile } = runEntry({
       SERVICE_CONTAINER_CACHE_HIT: String(command === 'load'),
       STUB_HANG_COMMAND: command,
@@ -1218,12 +1211,14 @@ describe('service container entry point', () => {
       ...(command === 'load' ? [...archiveCheck(imageFile), ...loadCheckedArchive(imageFile)] : []),
       `pull ${spec.image}`,
       inspectImage(spec.image),
-      ...(command === 'save' ? [`save --output ${imageFile} ${imageId}`] : []),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
+      ...(command === 'save' ? [`save --output ${imageFile} ${imageId}`] : []),
     ]);
-    expect(result.stdout).toContain(`${warning}${warningPrefix}: docker ${command} timed out after 0.5 seconds`);
+    const timeoutWarning = `${warning}${warningPrefix}: docker ${command} timed out after 0.5 seconds`;
+    expect(result.stdout).toContain(timeoutWarning);
     expect(result.stdout).toContain('postgres is healthy');
+    if (command === 'save') expect(result.stdout.indexOf('postgres is healthy')).toBeLessThan(result.stdout.indexOf(timeoutWarning));
     expect(output).toBe('');
   });
 
@@ -1247,7 +1242,7 @@ describe('service container entry point', () => {
   it.each([
     ['a plain miss', { SERVICE_CONTAINER_CACHE_HIT: 'false' }, 'empty'],
     ['an archive left without a hit flag', {}, 'restored'],
-  ] as const)('pulls before any tar read and saves to an empty cache directory with %s', (_case, hitEnv, cache) => {
+  ] as const)('pulls before any tar read and saves to an empty cache directory after health with %s', (_case, hitEnv, cache) => {
     const { result, calls, output, imageFile, image, cacheEntries } = runEntry(hitEnv, cache);
 
     expect(result.status).toBe(0);
@@ -1255,16 +1250,44 @@ describe('service container entry point', () => {
       ...initialInspections,
       `pull ${spec.image}`,
       inspectImage(spec.image),
-      `save --output ${imageFile} ${imageId}`,
-      ...archiveCheck(imageFile),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
+      `save --output ${imageFile} ${imageId}`,
+      ...archiveCheck(imageFile),
     ]);
     expect(result.stdout).toContain(`service-container: postgres image id ${imageId}\n`);
     expect(result.stdout).not.toContain(warning);
     expect(output).toBe('saved=true\n');
     expect(image).toBe('fresh image');
     expect(cacheEntries).toEqual(['image.tar']);
+  });
+
+  it('does not save a verified pull when the container never becomes healthy', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
+    try {
+      const outputFile = join(directory, 'output');
+      writeFileSync(outputFile, '');
+      const { deps, calls, commands } = harness({
+        image: [...acceptedIds.map(() => failed('no such image')), ok(imageId)],
+        inspect: [ok(starting)],
+        logs: [ok('still starting\n')],
+      });
+
+      expect(await startServiceContainer(spec, deps, {
+        file: join(directory, 'cache', 'image.tar'), hit: false, outputFile,
+      })).toEqual({
+        ok: false,
+        infrastructure: false,
+        problem: 'container postgres did not become healthy within 180 s (state: running, health starting)',
+        lastMessage: 'still starting',
+      });
+      expect(deps.now()).toBe(HEALTH_WAIT_MS);
+      expect(calls).toContainEqual(runArguments({ ...spec, image: imageId }));
+      expect(commands()).not.toContain('save');
+      expect(readFileSync(outputFile, 'utf8')).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('warns and starts by the verified id without saving when the cache directory cannot be prepared', async () => {
@@ -1303,9 +1326,9 @@ describe('service container entry point', () => {
       ...initialInspections,
       `pull ${spec.image}`,
       inspectImage(spec.image),
-      ...(outputIsDirectory ? [`save --output ${imageFile} ${imageId}`, ...archiveCheck(imageFile)] : []),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
+      ...(outputIsDirectory ? [`save --output ${imageFile} ${imageId}`, ...archiveCheck(imageFile)] : []),
     ]);
     expect(result.stdout.split('\n').filter((line) => line.startsWith(warning))).toEqual([
       expect.stringContaining(`${warning}postgres could not write image cache: ${errorCode}`),
@@ -1322,10 +1345,10 @@ describe('service container entry point', () => {
       ...initialInspections,
       `pull ${spec.image}`,
       inspectImage(spec.image),
-      `save --output ${imageFile} ${imageId}`,
-      ...archiveCheck(imageFile),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
+      `save --output ${imageFile} ${imageId}`,
+      ...archiveCheck(imageFile),
     ]);
     const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
     expect(warnings).toHaveLength(1);
@@ -1345,9 +1368,9 @@ describe('service container entry point', () => {
       ...initialInspections,
       `pull ${spec.image}`,
       inspectImage(spec.image),
-      `save --output ${imageFile} ${imageId}`,
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
+      `save --output ${imageFile} ${imageId}`,
     ]);
     expect(result.stdout).toContain('docker save exited with 1:');
     expect(result.stdout).toContain(`${warning}postgres could not write image cache: ${error}`);
@@ -1401,6 +1424,20 @@ describe('service container entry point', () => {
     expect(result.stdout).toContain('::error title=Service container::Service container failure: could not pull');
     expect(result.stdout).not.toContain('CI infrastructure');
     expect(result.stdout).toContain('Last message: manifest unknown');
+  });
+
+  it('does not save a verified pull when the container fails to start', () => {
+    const { result, calls, output } = runEntry({ STUB_RUN_ERROR: 'port is already allocated' }, 'empty');
+
+    expect(result.status).toBe(1);
+    expect(calls).toEqual([
+      ...initialInspections,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+    ]);
+    expect(result.stdout).toContain('::error title=Service container::Service container failure: could not start');
+    expect(output).toBe('');
   });
 
   it('prints the whole docker run output before the annotation and names the daemon error in it', () => {

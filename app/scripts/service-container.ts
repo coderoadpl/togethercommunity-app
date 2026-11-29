@@ -53,7 +53,7 @@ export type StartResult =
 export const MAX_PULL_ATTEMPTS = 6;
 export const HEALTH_WAIT_MS = 180_000;
 export const HEALTH_POLL_MS = 2_000;
-const DOCKER_CACHE_TIMEOUT_MS = 120_000;
+const DOCKER_CACHE_TIMEOUT_MS = 60_000;
 const DOCKER_IMAGE_METADATA_TIMEOUT_MS = 30_000;
 
 export const isTransientPullFailure = (output: string): boolean =>
@@ -542,7 +542,7 @@ export const startServiceContainer = async (
   const loadedId = presentId === undefined && cache?.hit === true && acceptedIds != null
     ? await loadCachedImage(spec.name, cache, acceptedIds, deps)
     : undefined;
-  let image = presentId ?? loadedId ?? spec.image;
+  let pulledId: string | undefined;
   let pullAttempts = 0;
   if (presentId !== undefined) {
     deps.log(`service-container: ${spec.name} already present`);
@@ -553,15 +553,9 @@ export const startServiceContainer = async (
     if (!pulled.ok) return pulled;
     pullAttempts = pulled.pullAttempts;
     deps.log(`service-container: ${spec.name} pulled (attempt ${String(pullAttempts)})`);
-    if (acceptedIds !== null) {
-      const pulledId = await verifyPulledImage(spec, acceptedIds, deps);
-      if (pulledId !== undefined) {
-        image = pulledId;
-        if (cache !== undefined && !cache.hit) await saveCachedImage(spec.name, cache, pulledId, deps);
-      }
-    }
+    if (acceptedIds !== null) pulledId = await verifyPulledImage(spec, acceptedIds, deps);
   }
-  const args = runArguments({ ...spec, image });
+  const args = runArguments({ ...spec, image: presentId ?? loadedId ?? pulledId ?? spec.image });
   const started = await deps.docker(args);
   if (started.code !== 0) {
     logFailedCommand(deps, 'docker run', started);
@@ -572,7 +566,12 @@ export const startServiceContainer = async (
       lastMessage: lastMessage(started.output),
     };
   }
-  return await waitHealthy(spec, deps) ?? { ok: true, pullAttempts };
+  const healthFailure = await waitHealthy(spec, deps);
+  if (healthFailure !== null) return healthFailure;
+
+  deps.log(`${spec.name} is healthy, published on localhost as ${spec.port} (${spec.image})`);
+  if (cache !== undefined && !cache.hit && pulledId !== undefined) await saveCachedImage(spec.name, cache, pulledId, deps);
+  return { ok: true, pullAttempts };
 };
 
 const annotation = (value: string): string =>
@@ -635,7 +634,6 @@ export const main = async (env: Env, options: Pick<ServiceDeps, 'dockerCacheTime
     process.stdout.write(`${failureAnnotation(result)}\n`);
     return 1;
   }
-  process.stdout.write(`${spec.name} is healthy, published on localhost as ${spec.port} (${spec.image})\n`);
   return 0;
 };
 

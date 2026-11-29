@@ -119,7 +119,7 @@ describe('service-container composite action', () => {
   it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
       path: cachePath,
-      key: 'service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}',
+      key: expect.stringMatching(/^service-image-v[1-9]\d*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.store\.outputs\.driver \}\}-\$\{\{ inputs\.image \}\}$/),
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 

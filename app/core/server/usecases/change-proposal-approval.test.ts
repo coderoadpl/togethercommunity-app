@@ -419,6 +419,31 @@ describe('approveChangeProposal applies exactly what the owner saw', () => {
     });
   });
 
+  it.each<[string, ChangeProposal['target']]>([
+    ['a target kind this release does not know', { kind: 'course', id: 'product-mug' }],
+    ['a known target kind other than the one its operation changes', { kind: 'price', id: 'price-mug' }],
+  ])('marks a known operation stored with %s stale before any lock, says why, and applies nothing', async (_label, target) => {
+    const h = harness();
+    const savepoints = countingSavepoints(h);
+    h.store.seed(storedProposal({
+      id: 'proposal-foreign', operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' },
+      effect: { title: { before: 'Mug', after: 'Big mug' } }, target,
+    }));
+    const before = structuredClone(h.state);
+
+    const approved = await approveChangeProposal(ownerSession, { id: 'proposal-foreign' }, { ...h.deps, changeProposalTransaction: savepoints.transaction });
+
+    expect(approved).toMatchObject({ ok: true, value: { status: 'stale', operation: 'product.update', target, appliedResourceId: null } });
+    if (approved.ok) expect(changeProposalOwnerViewSchema.parse(approved.value).target).toEqual(target);
+    expect(savepoints.count()).toBe(0);
+    expect(h.state).toEqual(before);
+    expect(h.transaction.locks).toEqual([]);
+    expect(h.store.eventRows.at(-1)).toMatchObject({
+      kind: 'stale',
+      note: `This release applies the operation "product.update" only to a product target, not to a "${target.kind}" target, so the proposal cannot be applied; nothing was changed`,
+    });
+  });
+
   it('applies a product creation and records the new product as the applied resource', async () => {
     const h = harness();
     const id = await h.submit('product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0 });

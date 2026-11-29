@@ -699,6 +699,8 @@ export const pl: Messages = {
     unknownOperation: 'Zmiana nieznanego rodzaju',
     unknownOperationName: ({ operation }) => format('Nazwa techniczna: {operation}', { operation }),
     unknownOperationNotApprovable: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc tutaj możesz ją tylko odrzucić.',
+    unknownTargetKind: ({ kind }) => format('Nieznany rodzaj obiektu: {kind}', { kind }),
+    unknownTargetKindName: ({ kind }) => format('Rodzaj obiektu (nazwa techniczna): {kind}', { kind }),
     targetKind: {
       product: 'Produkt',
       price: 'Cena',
@@ -728,6 +730,7 @@ export const pl: Messages = {
     columnRemoved: 'Teraz (do usunięcia)',
     newRecordCaption: 'Powstanie z takimi danymi:',
     imageNotShown: 'Nie udało się wyświetlić tego obrazka.',
+    imageUnavailableInThisVersion: 'Ten obrazek nie jest dostępny w tej wersji aplikacji.',
     proposedImageAlt: 'Proponowany obrazek',
     proposedImageLoading: 'Wczytywanie proponowanego obrazka…',
     proposedImageFailed: 'Nie udało się wczytać proponowanego obrazka. Jeśli go już nie ma, zatwierdzenie niczego nie zmieni, a obrazek trzeba będzie przesłać i zaproponować ponownie. W przeciwnym razie spróbuj ponownie za chwilę.',

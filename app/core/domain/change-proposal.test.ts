@@ -4,6 +4,7 @@ import { capabilitiesForPrincipal, PRINCIPALS, requiresVerifiedEmail } from './a
 import {
   CHANGE_PROPOSAL_EVENT_KIND_BY_STATUS,
   CHANGE_PROPOSAL_LIMITS,
+  changeProposalApplicable,
   changeProposalCapExceeded,
   changeProposalDisplayStatus,
   changeProposalEffectWithinLimit,
@@ -12,15 +13,20 @@ import {
   changeProposalFamily,
   changeProposalKeyReceiptSchema,
   changeProposalKeyState,
+  changeProposalNotApplicableNote,
   changeProposalOperationSchema,
   changeProposalOwnerDetailSchema,
+  changeProposalOwnerPageSchema,
   changeProposalSchema,
   changeProposalStatusSchema,
   changeProposalSubmitCapability,
   changeProposalTargetKind,
+  knownChangeProposalTargetKind,
   registeredChangeProposalOperation,
+  storedChangeProposalSchema,
   toChangeProposalKeyReceipt,
   toChangeProposalOwnerDetail,
+  toChangeProposalOwnerView,
   type ChangeProposal,
 } from './change-proposal.js';
 import { accessItemIds, changeProposalAccessChange } from './change-proposal-inputs.js';
@@ -176,6 +182,36 @@ describe('change proposal shape', () => {
     }
   });
 
+  it('reads a stored target kind this release does not know, and a known operation stored with another kind, but never writes either', () => {
+    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'course.update', target: { kind: 'course', id: 'course-1' } });
+    expect(later.target).toEqual({ kind: 'course', id: 'course-1' });
+    expect(knownChangeProposalTargetKind('course')).toBeNull();
+    expect(knownChangeProposalTargetKind('sales-link')).toBe('sales-link');
+    const foreign = storedChangeProposalSchema.parse({ ...proposal(), target: { kind: 'course', id: 'course-1' } });
+    const misfiled = storedChangeProposalSchema.parse({ ...proposal(), target: { kind: 'price', id: 'price-1' } });
+    for (const row of [later, foreign, misfiled]) {
+      expect(changeProposalSchema.safeParse(row).success).toBe(false);
+      expect(changeProposalApplicable(row)).toBe(false);
+      expect(changeProposalKeyReceiptSchema.safeParse(toChangeProposalKeyReceipt(row, NOW)).success).toBe(true);
+    }
+    expect(storedChangeProposalSchema.safeParse({ ...proposal(), target: { kind: '', id: null } }).success).toBe(false);
+    expect(storedChangeProposalSchema.safeParse({ ...proposal(), target: { kind: 'course', id: null, extra: true } }).success).toBe(false);
+    expect(storedChangeProposalSchema.safeParse({ ...proposal(), groupId: 'group-1' }).success).toBe(false);
+  });
+
+  it('names why this release cannot apply a stored proposal, and says nothing of one it can apply', () => {
+    expect(changeProposalNotApplicableNote(proposal())).toBeNull();
+    expect(changeProposalApplicable(proposal())).toBe(true);
+    expect(changeProposalNotApplicableNote({ operation: 'image.attach-cover', target: { kind: 'product' } }))
+      .toBe('This release does not know the operation "image.attach-cover", so the proposal cannot be applied; nothing was changed');
+    expect(changeProposalNotApplicableNote({ operation: 'course.update', target: { kind: 'course' } }))
+      .toBe('This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed');
+    expect(changeProposalNotApplicableNote({ operation: 'product.update', target: { kind: 'course' } }))
+      .toBe('This release applies the operation "product.update" only to a product target, not to a "course" target, so the proposal cannot be applied; nothing was changed');
+    expect(changeProposalNotApplicableNote({ operation: 'price.deactivate', target: { kind: 'product' } }))
+      .toBe('This release applies the operation "price.deactivate" only to a price target, not to a "product" target, so the proposal cannot be applied; nothing was changed');
+  });
+
   it('requires an acting account or key on every event', () => {
     const event = { id: 'event-1', tenantId: 'tenant-1', proposalId: 'proposal-1', sequence: 1, kind: 'proposed', note: null, at: NOW };
     expect(changeProposalEventSchema.safeParse({ ...event, actorUserId: null, apiKeyId: null }).success).toBe(false);
@@ -270,6 +306,14 @@ describe('change proposal views', () => {
       targetLabel: 'Live title', targetPrice: facts.targetPrice, groupTitle: null, decidedByEmail: null, decidedByIsFormerTeamMember: false,
     });
     expect(detail.events).toEqual([{ sequence: 1, kind: 'proposed', actorUserId: null, apiKeyId: 'key-1', note: null, at: CREATED }]);
+  });
+
+  it('answers the owner a page and a detail that hold a target kind this release does not know', () => {
+    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'course.update', target: { kind: 'course', id: 'course-1' } });
+    const detail = toChangeProposalOwnerDetail(later, { ...facts, targetLabel: null, targetPrice: null }, [], NOW);
+    expect(changeProposalOwnerDetailSchema.parse(detail).target).toEqual({ kind: 'course', id: 'course-1' });
+    const view = toChangeProposalOwnerView(later, { ...facts, targetLabel: null, targetPrice: null }, NOW);
+    expect(changeProposalOwnerPageSchema.safeParse({ proposals: [view], nextCursor: null, hasMore: false }).success).toBe(true);
   });
 
   it('names the deciding account only on a decided proposal', () => {

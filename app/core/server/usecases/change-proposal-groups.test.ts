@@ -711,6 +711,70 @@ describe('other decisions on a group', () => {
   });
 });
 
+describe('a group holding an item this release cannot apply', () => {
+  const groupWithItemOf = async (h: Harness, operation: string, target: ChangeProposal['target']) => {
+    const groupId = await h.group();
+    const known = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    h.store.seed({
+      id: 'item-later', tenantId: TENANT, groupId, groupPosition: 2, operation, input: { id: 'course-1', title: 'Intro' },
+      effect: { title: { before: 'Old', after: 'Intro' } }, target, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
+      proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
+      decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    return { groupId, known };
+  };
+
+  it.each<[string, string, ChangeProposal['target'], string]>([
+    ['an unknown operation on an unknown target kind', 'course.update', { kind: 'course', id: 'course-1' },
+      'This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed'],
+    ['a known operation stored with an unknown target kind', 'product.update', { kind: 'course', id: 'course-1' },
+      'This release applies the operation "product.update" only to a product target, not to a "course" target, so the proposal cannot be applied; nothing was changed'],
+  ])('shows %s, ends its approval stale before any lock and applies no item', async (_label, operation, target, note) => {
+    const h = harness();
+    const { groupId, known } = await groupWithItemOf(h, operation, target);
+    const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    expect(changeProposalGroupOwnerViewSchema.parse(shown).items.map((item) => item.target)).toEqual([{ kind: 'product', id: 'product-mug' }, target]);
+    expect(changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps))).items).toHaveLength(2);
+    const live = structuredClone(h.state);
+    const runsBefore = h.transaction.calls.length;
+
+    const approved = unwrap(await h.approve(groupId));
+
+    expect(changeProposalGroupOwnerViewSchema.parse(approved).status).toBe('stale');
+    expect(h.state).toEqual(live);
+    expect(liveProduct(h, 'product-mug')?.title).toBe('Mug');
+    expect(h.transaction.calls.slice(runsBefore)).toEqual(['run']);
+    expect(approved.items.map((item) => [item.id, item.status, item.events.at(-1)?.note])).toEqual([
+      [known, 'stale', 'Not applied: item 2 (item-later) of this group could not be applied, so nothing in the group was changed'],
+      ['item-later', 'stale', note],
+    ]);
+  });
+
+  it('takes no target or course lock at approval', async () => {
+    const h = harness();
+    const { groupId } = await groupWithItemOf(h, 'course.update', { kind: 'course', id: 'course-1' });
+    const locksBefore = h.transaction.locks.length;
+    const courseLocksBefore = h.transaction.courseLocks.length;
+
+    expect(unwrap(await h.approve(groupId)).status).toBe('stale');
+
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
+  });
+
+  it('is rejected by the owner and withdrawn by its key like any other group', async () => {
+    const h = harness();
+    const { groupId } = await groupWithItemOf(h, 'course.update', { kind: 'course', id: 'course-1' });
+    expect(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Not in this version' }, h.deps)).items.map((item) => item.status))
+      .toEqual(['rejected', 'rejected']);
+
+    const withdrawing = harness();
+    const { groupId: withdrawnGroup } = await groupWithItemOf(withdrawing, 'course.update', { kind: 'course', id: 'course-1' });
+    expect(unwrap(await withdrawOwnChangeProposalGroup(keyCtx(), { id: withdrawnGroup }, withdrawing.deps)).items.map((item) => item.status))
+      .toEqual(['withdrawn', 'withdrawn']);
+  });
+});
+
 describe('reading groups', () => {
   it('gives the owner the group with its ordered items, effects and events, and lists items with their group', async () => {
     const h = harness();

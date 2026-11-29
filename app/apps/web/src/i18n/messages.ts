@@ -669,6 +669,8 @@ export interface Messages {
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
+    unknownTargetKind: (params: { kind: string }) => string;
+    unknownTargetKindName: (params: { kind: string }) => string;
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
@@ -693,6 +695,7 @@ export interface Messages {
     columnRemoved: string;
     newRecordCaption: string;
     imageNotShown: string;
+    imageUnavailableInThisVersion: string;
     proposedImageAlt: string;
     proposedImageLoading: string;
     proposedImageFailed: string;

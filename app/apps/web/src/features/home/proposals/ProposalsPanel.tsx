@@ -33,7 +33,7 @@ import {
   type StaleCause,
 } from './ProposalCards.js';
 import { groupReferences } from './proposal-display.js';
-import { Isolated, operationTitle } from './proposal-text.js';
+import { Isolated, proposalTitle } from './proposal-text.js';
 
 type ProposalTab = 'pending' | 'history';
 
@@ -242,7 +242,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
   return (
     <PanelListRow
       data-testid={`proposal-history-${proposal.id}`}
-      title={operationTitle(t, proposal.operation)}
+      title={proposalTitle(t, proposal)}
       badges={(
         <>
           <Chip

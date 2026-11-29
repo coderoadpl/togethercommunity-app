@@ -1621,6 +1621,22 @@ describe('activity report CLI parsing', () => {
     await run('--json', 'api-key', 'shop-management', 'revoke', 'shop-key');
     expect(h.revokeShopManagementKey).toHaveBeenCalledWith({ id: 'shop-key' });
   });
+  it('lists a scope this version does not know as stored, saying it grants nothing', async () => {
+    h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
+      id: 'later-key', tenantId: 'acme', name: 'Later', scopes: ['shop:catalog:read', 'shop:courses:write'], mode: 'propose', issuedByUserId: 'owner-1',
+      createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-08T00:00:00.000Z', revokedAt: null,
+    }] }));
+    await run('api-key', 'shop-management', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      'Later\tactive\texpires 1998-08-08T00:00:00.000Z\tshop:catalog:read,shop:courses:write (unknown to this version, grants nothing)\t(later-key)\tpropose',
+    );
+  });
+  it('refuses to create a key with a scope this version does not know before calling the API', async () => {
+    h.createShopManagementKey.mockReset();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Later', '--scope', 'shop:courses:write', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(h.createShopManagementKey).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
   it('refuses api-key shop-management purge without --yes before calling the API', async () => {
     h.purgeShopManagementKeys.mockReset();
     await run('--json', 'api-key', 'shop-management', 'purge');
@@ -2895,6 +2911,23 @@ describe('owner change proposal commands', () => {
     await run('--json', 'proposals', 'list', '--status', 'approved');
     expect(h.listChangeProposals).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+  it('marks a proposal of an operation or target kind this version cannot apply in the list and the detail', async () => {
+    const later = { ...ownerProposal, id: 'proposal-later', operation: 'course.update', target: { kind: 'course', id: 'course-1' } };
+    const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'course', id: 'course-2' } };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [later, misfiled, ownerProposal], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith([
+      '1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse:course-1\tCatalogue agent\t-\t(proposal-later)',
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update (unknown to this version, cannot be applied)\tcourse:course-2\tCatalogue agent\t-\t(proposal-misfiled)',
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update\tproduct:product-1\tCatalogue agent\t-\t(proposal-1)',
+    ].join('\n'));
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...later, events: [] } }));
+    await run('proposals', 'show', 'proposal-later');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed[0]).toBe('proposal proposal-later: course.update [pending] (unknown to this version, cannot be applied)');
+    expect(printed).toContain('target: course course-1');
   });
   it('shows one proposal with its before/after effect and history', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, events: [

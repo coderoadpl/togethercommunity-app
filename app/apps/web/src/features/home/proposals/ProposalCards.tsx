@@ -6,11 +6,13 @@ import { z } from 'zod';
 import { ApiError } from '#core/client/index.js';
 import {
   CHANGE_PROPOSAL_LIMITS,
+  changeProposalApplicable,
   changeProposalImageReferences,
   changeProposalRefusalOf,
   changeProposalStagedFileId,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
+  knownChangeProposalTargetKind,
   registeredChangeProposalOperation,
   type ChangeProposalEventView,
   type ChangeProposalGroupOwnerView,
@@ -33,7 +35,7 @@ import {
   type GroupReferences,
   type TargetFacts,
 } from './proposal-display.js';
-import { Isolated, operationTitle, targetPriceTerms } from './proposal-text.js';
+import { Isolated, proposalTitle, targetPriceTerms } from './proposal-text.js';
 
 type Translations = Messages['changeProposals'];
 
@@ -112,16 +114,18 @@ export const mayBeStaleForMissingAsset = (proposal: Pick<ChangeProposalOwnerView
 const isSettledStatus = (status: string): status is SettledStatus =>
   status === 'stale' || status === 'failed' || status === 'expired';
 
-const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation'>): boolean =>
-  proposal.operation === 'settings.update';
+const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): boolean =>
+  proposal.operation === 'settings.update' && proposal.target.kind === 'settings';
 
 type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation' | 'targetPrice'>;
 
 const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
-  const kind = t.targetKind[proposal.target.kind];
-  if (proposal.target.kind === 'settings') return <>{kind}</>;
+  const knownKind = knownChangeProposalTargetKind(proposal.target.kind);
+  if (knownKind === null) return <Isolated sentence={(kind) => t.unknownTargetKind({ kind })} value={proposal.target.kind} />;
+  const kind = t.targetKind[knownKind];
+  if (knownKind === 'settings') return <>{kind}</>;
   const target = proposalTarget(proposal, references);
   switch (target.kind) {
     case 'reference':
@@ -234,18 +238,21 @@ export const ProposalBody = ({
 }) => {
   const t = useTranslations().changeProposals;
   const stockNow = useStockNow(proposal, live);
-  const known = registeredChangeProposalOperation(proposal.operation) !== null;
+  const targetKind = knownChangeProposalTargetKind(proposal.target.kind);
   return (
     <Stack useFlexGap spacing="0.75rem">
-      {known ? null : (
+      {changeProposalApplicable(proposal) ? null : (
         <Stack useFlexGap spacing="0.25rem" data-testid="proposal-unknown-operation">
           <FinePrint component="p">{t.unknownOperationName({ operation: proposal.operation })}</FinePrint>
+          {registeredChangeProposalOperation(proposal.operation) === null && targetKind !== null
+            ? null
+            : <FinePrint component="p">{t.unknownTargetKindName({ kind: proposal.target.kind })}</FinePrint>}
           {live ? <Typography variant="body2">{t.unknownOperationNotApprovable}</Typography> : null}
         </Stack>
       )}
       <ProposalFieldRows
         proposal={proposal}
-        targetKind={proposal.target.kind}
+        {...(targetKind === null ? {} : { targetKind })}
         {...(references === undefined ? {} : { references })}
         stockNow={stockNow}
         labelComponent={labelComponent}
@@ -402,8 +409,8 @@ export const SingleProposalCard = ({
 }: { proposal: ChangeProposalOwnerView } & DecisionCallbacks) => {
   const { t, toast, busy, setBusy, refreshLists, refreshAfterApproval, failed, missingAsset } = useDecisionFeedback();
   const [dialog, setDialog] = useState<'approve' | 'reject' | null>(null);
-  const title = operationTitle(t.changeProposals, proposal.operation);
-  const known = registeredChangeProposalOperation(proposal.operation) !== null;
+  const title = proposalTitle(t.changeProposals, proposal);
+  const known = changeProposalApplicable(proposal);
 
   const approve = useMutation({
     ...actions.approveChangeProposal,
@@ -499,7 +506,7 @@ const GroupItem = ({
   return (
     <Stack useFlexGap spacing="0.5rem" component="li" data-testid={`proposal-group-item-${item.id}`} sx={{ listStyle: 'none' }}>
       <Typography variant="h3" component="h3">
-        {t.groupStep({ position, operation: operationTitle(t, item.operation) })}
+        {t.groupStep({ position, operation: proposalTitle(t, item) })}
       </Typography>
       <TargetLine proposal={item} references={references} />
       <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" />
@@ -588,7 +595,7 @@ export const GroupProposalCard = ({
   });
   const pending = approve.isPending || reject.isPending;
   const open = groupView?.status === 'open';
-  const approvable = open && items.length > 0 && items.every((item) => registeredChangeProposalOperation(item.operation) !== null);
+  const approvable = open && items.length > 0 && items.every(changeProposalApplicable);
   const references = groupReferences(items);
   const shownItems = items.filter((item) => shownIds.includes(item.id));
 

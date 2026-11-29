@@ -692,6 +692,8 @@ export const en: Messages = {
     unknownOperation: 'Change of an unknown kind',
     unknownOperationName: ({ operation }) => format('Technical name: {operation}', { operation }),
     unknownOperationNotApprovable: 'This version of the app cannot apply this kind of change, so it can only be rejected here.',
+    unknownTargetKind: ({ kind }) => format('Unknown kind of item: {kind}', { kind }),
+    unknownTargetKindName: ({ kind }) => format('Technical item kind: {kind}', { kind }),
     targetKind: {
       product: 'Product',
       price: 'Price',
@@ -721,6 +723,7 @@ export const en: Messages = {
     columnRemoved: 'Now (will be removed)',
     newRecordCaption: 'Will be created with:',
     imageNotShown: 'This image could not be shown.',
+    imageUnavailableInThisVersion: 'This image is not available in this version of the app.',
     proposedImageAlt: 'Proposed image',
     proposedImageLoading: 'Loading the proposed image…',
     proposedImageFailed: 'The proposed image could not be loaded. If it no longer exists, approving changes nothing and the image has to be uploaded and proposed again. Otherwise, try again in a moment.',

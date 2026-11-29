@@ -7,6 +7,7 @@ import {
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
   changeProposalImageReferences,
+  knownChangeProposalTargetKind,
   proposalImagePublicPath,
   err,
   sameProposalImage,
@@ -21,7 +22,7 @@ import {
   type ChangeProposalEvent,
   type ChangeProposalEventKind,
   type ChangeProposalGroup,
-  type ChangeProposalTarget,
+  type ChangeProposalStoredTarget,
   type ChangeProposalTargetPrice,
   type Course,
   type CourseLesson,
@@ -224,7 +225,7 @@ interface FakeCourseLock {
 const catalogRepositoriesOver = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
-  locks: ChangeProposalTarget[],
+  locks: ChangeProposalStoredTarget[],
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
 ): ChangeProposalRepositories => {
@@ -347,6 +348,7 @@ const catalogRepositoriesOver = (
     targets: {
       lock: async (tenantId, target) => {
         locks.push(target);
+        if (knownChangeProposalTargetKind(target.kind) === null) return false;
         if (target.id === null) return target.kind !== 'price';
         if (target.kind === 'price') return state.prices.some((price) => price.tenantId === tenantId && price.id === target.id);
         if (target.kind === 'sales-link') return state.salesLinks.some((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted);
@@ -922,7 +924,7 @@ export const failingSalesLinkSaves = (transaction: ChangeProposalTransaction, er
 export interface FakeChangeProposalTransaction extends ChangeProposalTransaction {
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
-  locks: ChangeProposalTarget[];
+  locks: ChangeProposalStoredTarget[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
   deferredDropped: number;
@@ -937,7 +939,7 @@ export const createChangeProposalTransactionFake = (
 ): FakeChangeProposalTransaction => {
   const calls: Array<'run' | 'dryRun'> = [];
   const dryRunGroups: Array<string | null> = [];
-  const locks: ChangeProposalTarget[] = [];
+  const locks: ChangeProposalStoredTarget[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };

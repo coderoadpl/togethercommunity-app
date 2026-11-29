@@ -120,7 +120,11 @@ it.each(['marketing', 'transactional'] as const)('stores only an address HMAC fo
   await database.db.update(emailOutbox).set({ ownerMemberId: memberId, ownerRecordedAt: now }).where(eq(emailOutbox.tenantId, tenantId));
   await erase(tenantId);
   const existing = new Set((await rows(tenantId)).map((row) => row.id));
-  expect(await apply(tenantId, feedback(tenantId, mailKind, 'complaint'))).toEqual(ok({ kind: 'applied' }));
+  const deps = inboxDeps();
+  expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), receipt(tenantId, mailKind, 'complaint'), deps))
+    .toMatchObject({ ok: true, value: { status: 'pending' } });
+  await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
   assertScrubbed((await rows(tenantId)).filter((row) => !existing.has(row.id)));
   const repository = createSuppressionRepository(database.db);
   const emailHmac = hmac.compute(tenantId, address);

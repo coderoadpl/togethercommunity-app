@@ -2,7 +2,7 @@ import { and, eq, exists, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, REDACTED_EMAIL_RECIPIENT, renderEmailOutboxPayload, type EmailOutboxPayload } from '#core/domain/index.js';
-import { exportEmailSends, getEmailSend, listMemberTimeline, sendMarketingMessages } from '#core/server/index.js';
+import { exportEmailSends, getEmailSend, listMemberEmailSends, listMemberTimeline, sendMarketingMessages } from '#core/server/index.js';
 
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createEmailEventRepository } from './email-events.js';
@@ -165,9 +165,8 @@ it('looks up buyer notices by tenant and order id through an index', async () =>
   await fixture.db.transaction(async (tx) => {
     await tx.execute(sql`set local enable_seqscan = off`);
     const plan = await tx.execute(sql`explain ${lookup}`);
-    const text = JSON.stringify(plan.rows);
-    expect(text).toMatch(/Index (Only )?Scan using orders_tenant_id_uidx/);
-    expect(text).toMatch(/Index Cond: .*tenant_id = email_outbox\.tenant_id.*id = /);
+    const text = JSON.stringify(plan);
+    expect(text).toMatch(/Index (?:Only )?Scan using orders_tenant_id_uidx[^"]*"},\{"QUERY PLAN":"\s*Index Cond: [^"]*tenant_id = email_outbox\.tenant_id[^"]*\bid = /);
   });
 });
 
@@ -195,11 +194,30 @@ it('keeps a new and a legacy consent-only send masked when its evidence expires'
   })).toBe(1);
   expect(await fixture.deps.consents.findById(tenantId, consent.id)).toBeNull();
   for (const id of ids) {
-    expect(await fixture.deps.sends.findForApi(tenantId, id, fixture.deps.hmac)).toMatchObject({ subjectRedacted: true });
-    expect(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subjectRedacted: true });
+    expect(await fixture.deps.sends.findForApi(tenantId, id, fixture.deps.hmac)).toMatchObject({ subjectRedacted: true, email: REDACTED_EMAIL_RECIPIENT });
+    expect(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subjectRedacted: true, recipient: email });
   }
+  const masked = ids.map((id) => expect.objectContaining({ id, subjectRedacted: true }));
+  expect((await fixture.deps.sends.listPage(tenantId, { limit: 30 }, fixture.deps.hmac)).sends).toEqual(expect.arrayContaining(masked));
   expect((await fixture.deps.sends.listPage(tenantId, { email, limit: 30 }, fixture.deps.hmac)).sends).toEqual([]);
-  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject(ids.map(() => ({ subjectRedacted: true })));
+  expect((await sends().listPage(tenantId, { recipient: email, limit: 25 })).sends).toEqual(expect.arrayContaining(masked));
+  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toEqual(expect.arrayContaining(masked));
+  const csv = directoryValue(await exportEmailSends(deliveryCtx(), { format: 'csv', recipient: email }, { sends: sends() })).content;
+  expect(csv.split('"api-campaign"')).toHaveLength(3);
+  expect(csv).not.toContain(subject);
+  const currentMember = 'expired-evidence-current';
+  const contactId = 'expired-evidence-contact';
+  await addMember(currentMember, email);
+  await fixture.db.insert(marketingContacts).values({ id: contactId, tenantId, memberId: currentMember, email,
+    emailHmac: fixture.deps.hmac.compute(tenantId, email), createdAt: at, updatedAt: at });
+  const legacy = { id: ids[1], subjectRedacted: true, recipient: REDACTED_EMAIL_RECIPIENT };
+  expect((await sends().listPage(tenantId, { contactId, limit: 25 })).sends).toMatchObject([legacy]);
+  expect(directoryValue(await listMemberEmailSends(deliveryCtx(), { memberId: currentMember }, {
+    members: createMemberRepository(fixture.db), sends: sends(),
+  })).sends).toMatchObject([legacy]);
+  expect(await sends().findById(tenantId, 'marketing', ids[1], { contactId })).toBeNull();
+  expect(await sends().findById(tenantId, 'marketing', ids[1], { memberId: currentMember })).toMatchObject(legacy);
+  expect(await timeline(currentMember)).toEqual([]);
 });
 
 it('sets a marker when a transactional send is enqueued for an erased recorded owner', async () => {

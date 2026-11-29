@@ -1086,7 +1086,7 @@ describe('marketing database repositories', () => {
       payload: {
         sendId: pending.id,
         mailKind: 'marketing',
-        subject: redacted ? campaign(tenantId).name : 'Campaign subject',
+        subject: redacted ? 'marketing-campaign' : 'Campaign subject',
         source: 'broadcast',
         transport: 'tenant-ses',
       },

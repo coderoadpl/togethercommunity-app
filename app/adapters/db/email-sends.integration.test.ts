@@ -88,20 +88,20 @@ describe('contact send history', () => {
     expect(page.sends.map(({ id }) => id)).toEqual(['current-send']);
     expect(page.nextCursor).not.toBeNull();
     expect((await list({ contactId: 'shared-contact', cursor: page.nextCursor, limit: 1 })).sends).toMatchObject([
-      { id: 'send-shared-contact', subject: title, subjectRedacted: true },
+      { id: 'send-shared-contact', subject: 'marketing-campaign', campaignName: null, subjectRedacted: true },
     ]);
     expect(await detail('marketing', 'send-shared-contact', 'shared-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(directoryValue(await detail('marketing', 'send-shared-contact')).send.subject).toBe(newsletterSubject);
     expect((await list({ contactId: 'shared-contact' }, 'delivery-b')).sends).toEqual([]);
   });
 
-  it('shows the campaign name and delivery metadata for sends without a member link', async () => {
+  it('shows the fixed kind and delivery metadata for sends without a member link', async () => {
     const address = 'guest@example.test';
     await addContact('guest-contact', address, null);
     await addCampaignSend('guest-contact', address, null, 'Guest update');
 
     const page = await list({ contactId: 'guest-contact' });
-    expect(page.sends.map(({ subject }) => subject)).toEqual([title]);
+    expect(page.sends.map(({ subject }) => subject)).toEqual(['marketing-campaign']);
     expect(page.sends).toMatchObject([{ subjectRedacted: true, status: 'sent', sentAt: DELIVERY_NOW }]);
     expect((await list({ recipient: address })).sends).toMatchObject([{ subject: 'Guest update' }]);
     expect((await list({ recipient: address })).sends[0]).not.toHaveProperty('subjectRedacted');
@@ -125,11 +125,11 @@ describe('contact send history', () => {
     expect((await fixture.db.select({ memberId: campaignSends.memberId }).from(campaignSends)
       .where(eq(campaignSends.id, 'send-buyer-contact')))[0]?.memberId).toBeNull();
     expect((await list({ contactId: 'buyer-contact' })).sends).toMatchObject([
-      { id: 'send-buyer-contact', subject: title, subjectRedacted: true },
+      { id: 'send-buyer-contact', subject: 'marketing-campaign', campaignName: null, subjectRedacted: true },
     ]);
-    expect(directoryValue(await detail('marketing', 'send-buyer-contact')).send).toMatchObject({ subject: title, subjectRedacted: true });
+    expect(directoryValue(await detail('marketing', 'send-buyer-contact')).send).toMatchObject({ subject: 'marketing-campaign', campaignName: null, subjectRedacted: true });
     expect(await createEmailSendRepository(fixture.db, fixture.deps.hmac).findById(tenantId, 'marketing', 'send-buyer-contact', { memberId: 'first-buyer' }))
-      .toMatchObject({ id: 'send-buyer-contact', subject: title, subjectRedacted: true });
+      .toMatchObject({ id: 'send-buyer-contact', subject: 'marketing-campaign', campaignName: null, subjectRedacted: true });
   });
 
   it('attributes buyer notices to the order buyer and uses template labels for unattributed transactional sends', async () => {
@@ -224,7 +224,7 @@ describe('recorded contact ownership', () => {
     await addMember('backfill-member', address);
     expect(await fixture.db.query.marketingContacts.findFirst({ where: and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, 'backfill-contact')) }))
       .toMatchObject({ memberId: 'backfill-member' });
-    expect((await list({ contactId: 'backfill-contact' })).sends).toMatchObject([{ id: 'send-backfill-contact', subject: title, subjectRedacted: true }]);
+    expect((await list({ contactId: 'backfill-contact' })).sends).toMatchObject([{ id: 'send-backfill-contact', subject: 'marketing-campaign', campaignName: null, subjectRedacted: true }]);
     expect(await detail('marketing', 'send-backfill-contact', 'backfill-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
@@ -234,7 +234,7 @@ describe('recorded contact ownership', () => {
     await addContact('unlinked-contact', address, 'unlinked-member');
     await addCampaignSend('unlinked-contact', address, 'unlinked-member');
     await fixture.db.update(marketingContacts).set({ memberId: null }).where(eq(marketingContacts.id, 'unlinked-contact'));
-    expect((await list({ contactId: 'unlinked-contact' })).sends).toMatchObject([{ subject: title, subjectRedacted: true }]);
+    expect((await list({ contactId: 'unlinked-contact' })).sends).toMatchObject([{ subject: 'marketing-campaign', campaignName: null, subjectRedacted: true }]);
   });
 
   it('shows member-only sends and resolves the contact when enqueuing a welcome', async () => {

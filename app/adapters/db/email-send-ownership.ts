@@ -29,7 +29,7 @@ export const buyerNoticeOrderId = (db: Db) => {
   end)`;
 };
 
-export const contactForAddress = async (db: Db, tenantId: string, address: string) => {
+const contactForAddress = async (db: Db, tenantId: string, address: string) => {
   const [row] = await db.select({ id: marketingContacts.id, memberId: marketingContacts.memberId })
     .from(marketingContacts).where(and(
       eq(marketingContacts.tenantId, tenantId),

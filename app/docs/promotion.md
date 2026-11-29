@@ -140,9 +140,10 @@ declare no `services:`; they start Postgres or MongoDB with the composite action
 its generation, runner platform, Docker storage driver and pinned reference.
 The script reuses an accepted ID already in Docker. Otherwise, it loads an
 archive only on an exact cache hit and only if it is a regular file. Each tar
-read has a 30-second deadline. Member paths must be valid, one `manifest.json`
-must describe one untagged image, and an optional `index.json` must contain no
-image names. The script compares Docker's image list before and after loading.
+read has a 30-second deadline, and `docker load` and `docker save` each have
+their own two-minute limit. Member paths must be valid, one `manifest.json` must
+describe one untagged image, and an optional `index.json` must contain no image
+names. The script compares Docker's image list before and after loading.
 If either listing fails or the load registers names, the entry is unusable. The
 script tries to remove new names and restore moved tags. A clean load must yield
 an accepted ID: the pinned digest or an ID listed for the reference and runner

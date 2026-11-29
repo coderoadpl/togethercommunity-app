@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -324,6 +325,11 @@ describe('service container entry point', () => {
   const dockerStub = [
     '#!/bin/sh',
     'echo "$*" >> "$STUB_LOG"',
+    'if [ "$1" = "$STUB_HANG_COMMAND" ]; then',
+    '  trap "" TERM',
+    '  printf "%s\\n" "$$" > "$STUB_LOG.hanging"',
+    '  exec sleep 10',
+    'fi',
     'case "$1" in',
     '  load) if [ -n "$STUB_LOAD_ERROR" ]; then echo "$STUB_LOAD_ERROR" >&2; exit 1; fi; : > "$STUB_LOG.loaded" ;;',
     '  image)',
@@ -387,7 +393,12 @@ describe('service container entry point', () => {
     '',
   ].join('\n');
 
-  const runEntry = (extra: Record<string, string>, cache?: 'empty' | 'restored' | 'directory' | 'symbolic link', imageIds?: string | null) => {
+  const runEntry = (
+    extra: Record<string, string>,
+    cache?: 'empty' | 'restored' | 'directory' | 'symbolic link',
+    imageIds?: string | null,
+    dockerCacheTimeoutMs?: number,
+  ) => {
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
     try {
       writeFileSync(join(directory, 'docker'), dockerStub, { mode: 0o755 });
@@ -423,9 +434,14 @@ describe('service container entry point', () => {
         writeFileSync(target, 'restored image');
         symlinkSync(target, imageFile);
       }
-      const result = spawnSync(process.execPath, [entry], {
+      const args = dockerCacheTimeoutMs === undefined ? [entry] : [
+        '--input-type=module', '--eval',
+        `import { main } from ${JSON.stringify(pathToFileURL(entry).href)};
+         process.exitCode = await main(process.env, { dockerCacheTimeoutMs: ${String(dockerCacheTimeoutMs)} });`,
+      ];
+      const result = spawnSync(process.execPath, args, {
         encoding: 'utf8',
-        timeout: 20_000,
+        timeout: dockerCacheTimeoutMs === undefined ? 20_000 : 5_000,
         env: {
           ...inputs,
           STUB_CACHED_ID: imageId,
@@ -442,8 +458,10 @@ describe('service container entry point', () => {
         },
       });
       if (result.error !== undefined) throw result.error;
+      const hangingPidFile = `${log}.hanging`;
       return {
         result,
+        hangingPid: existsSync(hangingPidFile) ? Number.parseInt(readFileSync(hangingPidFile, 'utf8'), 10) : undefined,
         calls: readFileSync(log, 'utf8').split('\n').filter(Boolean),
         output: readFileSync(output, 'utf8'),
         imageFile,
@@ -954,6 +972,32 @@ describe('service container entry point', () => {
       vi.unstubAllEnvs();
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    ['load', 'restored', 'The cached image for postgres was unusable (docker load)'],
+    ['save', 'empty', 'postgres could not write image cache'],
+  ] as const)('kills a hung docker %s and starts by the pulled verified id', (command, cache, warningPrefix) => {
+    const { result, hangingPid, calls, output, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: String(command === 'load'),
+      STUB_HANG_COMMAND: command,
+    }, cache, undefined, 500);
+
+    expect(result.status).toBe(0);
+    if (hangingPid === undefined) throw new Error('Docker stub did not start waiting');
+    expect(() => process.kill(hangingPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...(command === 'load' ? [...archiveCheck(imageFile), listImages, `load --input ${imageFile}`] : []),
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      ...(command === 'save' ? [`save --output ${imageFile} ${imageId}`] : []),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain(`${warning}${warningPrefix}: docker ${command} timed out after 0.5 seconds`);
+    expect(result.stdout).toContain('postgres is healthy');
+    expect(output).toBe('');
   });
 
   it('warns and pulls without saving when an exact cache hit has no archive', () => {

@@ -25,12 +25,13 @@ export interface ServiceSpec {
 }
 
 export interface ServiceDeps {
-  docker: (args: string[]) => Promise<CommandResult>;
+  docker: (args: string[], timeoutMs?: number) => Promise<CommandResult>;
   sleep: (milliseconds: number) => Promise<void>;
   now: () => number;
   random: () => number;
   log: (line: string) => void;
   archiveTimeoutMs?: number;
+  dockerCacheTimeoutMs?: number;
 }
 
 interface ImageCache {
@@ -52,6 +53,7 @@ export type StartResult =
 export const MAX_PULL_ATTEMPTS = 6;
 export const HEALTH_WAIT_MS = 180_000;
 export const HEALTH_POLL_MS = 2_000;
+const DOCKER_CACHE_TIMEOUT_MS = 120_000;
 
 export const isTransientPullFailure = (output: string): boolean =>
   /toomanyrequests|Rate exceeded|TLS handshake timeout|unexpected EOF|connection reset/i.test(output);
@@ -441,7 +443,7 @@ const loadCachedImage = async (
     unusableCache(deps, name, 'docker image ls', 'could not list images before loading the archive');
     return undefined;
   }
-  const loaded = await deps.docker(['load', '--input', cache.file]);
+  const loaded = await deps.docker(['load', '--input', cache.file], deps.dockerCacheTimeoutMs ?? DOCKER_CACHE_TIMEOUT_MS);
   if (loaded.code !== 0) {
     logFailedCommand(deps, 'docker load', loaded);
     unusableCache(deps, name, 'docker load', lastMessage(loaded.output));
@@ -476,7 +478,7 @@ const saveCachedImage = async (name: string, cache: ImageCache, id: string, deps
     const directory = dirname(cache.file);
     rmSync(directory, { recursive: true, force: true });
     mkdirSync(directory, { recursive: true });
-    const result = await deps.docker(['save', '--output', cache.file, id]);
+    const result = await deps.docker(['save', '--output', cache.file, id], deps.dockerCacheTimeoutMs ?? DOCKER_CACHE_TIMEOUT_MS);
     if (result.code !== 0) {
       logFailedCommand(deps, 'docker save', result);
       cacheWarning(deps, `${name} could not write image cache: ${lastMessage(result.output)}`);
@@ -580,22 +582,35 @@ export const failureAnnotation = (failure: StartFailure): string =>
       `Service container failure: ${failure.problem}. Last message: ${failure.lastMessage}. If this pull request changed the image reference, the container environment or the health command, check them.`,
     )}`;
 
-const runDocker = (args: string[]): Promise<CommandResult> =>
+const runDocker = (args: string[], timeoutMs?: number): Promise<CommandResult> =>
   new Promise((resolve) => {
     const child = spawn('docker', args);
     let output = '';
     let stdout = '';
+    let timeoutReason: string | undefined;
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+      timeoutReason = `docker ${args[0] ?? ''} timed out after ${String(timeoutMs / 1000)} seconds`;
+      child.kill('SIGKILL');
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeoutMs);
+    const finish = (code: number, commandOutput: string): void => {
+      clearTimeout(timer);
+      resolve(timeoutReason === undefined
+        ? { code, output: commandOutput, stdout }
+        : { code: 1, output: [commandOutput.trimEnd(), timeoutReason].filter(Boolean).join('\n'), stdout });
+    };
     child.stdout.on('data', (chunk) => {
       const text = String(chunk);
       stdout += text;
       output += text;
     });
     child.stderr.on('data', (chunk) => { output += String(chunk); });
-    child.once('error', (error) => resolve({ code: 1, output: `${output}${String(error)}`, stdout }));
-    child.once('close', (code) => resolve({ code: code ?? 1, output, stdout }));
+    child.once('error', (error) => finish(1, `${output}${String(error)}`));
+    child.once('close', (code) => finish(code ?? 1, output));
   });
 
-const main = async (env: Env): Promise<number> => {
+export const main = async (env: Env, options: Pick<ServiceDeps, 'dockerCacheTimeoutMs'> = {}): Promise<number> => {
   const spec = parseServiceSpec(env);
   const directory = env['SERVICE_CONTAINER_CACHE_DIR'];
   const cache = directory === undefined || directory === '' ? undefined : {
@@ -609,6 +624,7 @@ const main = async (env: Env): Promise<number> => {
     now: Date.now,
     random: Math.random,
     log: (line) => { process.stdout.write(`${line}\n`); },
+    ...options,
   }, cache);
   if (!result.ok) {
     process.stdout.write(`${failureAnnotation(result)}\n`);

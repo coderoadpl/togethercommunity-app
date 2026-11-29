@@ -624,7 +624,28 @@ describe('shop management client course structure calls', () => {
 
     for (const id of ['course-\ud800', 'course-\u0000', '']) {
       expect(await client.proposeCourseRename(id, { name: 'Basics' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await client.proposeCourseUpdate(id, { publiclyVisible: true })).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await client.proposeCourseArchive(id)).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await client.proposeCourseRestore(id)).toMatchObject({ ok: false, error: { code: 'validation' } });
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('sends a course update, archive and restore to their own routes with the id in the path', async () => {
+    const seen: Array<{ method: string; url: string; body: string | null }> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push({ method: init?.method ?? 'GET', url: String(input), body: typeof init?.body === 'string' ? init.body : null });
+      return new Response(JSON.stringify({ ok: false, error: { code: 'not_found', message: 'Course not found' } }), { status: 404, headers: { 'content-type': 'application/json' } });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+
+    await client.proposeCourseUpdate('course 1', { publiclyVisible: false, salesUrl: null });
+    await client.proposeCourseArchive('course 1');
+    await client.proposeCourseRestore('course 1');
+    expect(seen).toEqual([
+      { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/update', body: JSON.stringify({ publiclyVisible: false, salesUrl: null }) },
+      { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/archive', body: '{}' },
+      { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/restore', body: '{}' },
+    ]);
   });
 });

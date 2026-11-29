@@ -1662,6 +1662,34 @@ describe('shop course proposal CLI', () => {
     for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
   });
 
+  it('proposes a visibility, a sales address or its removal with or without a name, and an archive and a restore of the course in the path', async () => {
+    await run('shop', 'courses', 'update', 'course-1', '--public');
+    await run('shop', 'courses', 'update', 'course-1', '--private', '--sales-url', 'https://acme.example.test/buy', '--name', 'Field course');
+    await run('shop', 'courses', 'update', 'course-1', '--clear-sales-url');
+    await run('shop', 'courses', 'archive', 'course-1');
+    await run('shop', 'courses', 'restore', 'course-1', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { publiclyVisible: true } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { name: 'Field course', publiclyVisible: false, salesUrl: 'https://acme.example.test/buy' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { salesUrl: null } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/archive', body: {} },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/restore', body: {} },
+    ]);
+    expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
+  });
+
+  it.each([
+    ['both visibilities', ['shop', 'courses', 'update', 'course-1', '--public', '--private']],
+    ['an address and its removal', ['shop', 'courses', 'update', 'course-1', '--sales-url', 'https://acme.example.test/', '--clear-sales-url']],
+    ['an http address', ['shop', 'courses', 'update', 'course-1', '--sales-url', 'http://acme.example.test/']],
+    ['nothing to change', ['shop', 'courses', 'update', 'course-1']],
+    ['an id the server would refuse', ['shop', 'courses', 'archive', 'course\u00001']],
+  ])('refuses an update or archive with %s before any request', async (_label, args) => {
+    await run(...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+
   it('prints the receipt of a proposed course and how a later item of its group names it', async () => {
     const proposal = { ...receipt, operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, groupId: 'group-1' };
     h.fetchImpl = async (input, init) => {

@@ -1018,7 +1018,38 @@ export const registerShopKeyCommands = (
     .requiredOption('--name <name>', 'the new course name, one line'))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({ name: courseNameSchema })]), (client, [id, options], proposal) =>
       client.proposeCourseRename(id, { name: options.name }, undefined, proposal), proposedLines));
-  const modules = shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
+  const courseReachNote = 'the owner reviews who can then see the course and approves or rejects it; nothing changes before that';
+  proposableKeyed(courses.command('update <id>').description(`Propose making a course public or private, a new sales address or its removal, with or without a new name (${courseReachNote}; ${courseWriteNote})`)
+    .option('--name <name>', 'the new course name, one line')
+    .option('--public', 'make the course publicly visible: once approved, a course that is not archived gets a public page')
+    .option('--private', 'make the course private: once approved, its public page closes')
+    .option('--sales-url <url>', 'the https address the offer link of the public page sends visitors to')
+    .option('--clear-sales-url', 'remove the sales address'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({
+      name: courseNameSchema.optional(),
+      public: z.literal(true).optional(),
+      private: z.literal(true).optional(),
+      salesUrl: z.string().optional(),
+      clearSalesUrl: z.literal(true).optional(),
+    })]), (client, [id, options], proposal) => {
+      if (options.public === true && options.private === true) return err(validation('Pass at most one of --public and --private'));
+      if (options.salesUrl !== undefined && options.clearSalesUrl === true) return err(validation('Pass at most one of --sales-url and --clear-sales-url'));
+      const visibility = options.public === true ? { publiclyVisible: true } : options.private === true ? { publiclyVisible: false } : {};
+      const salesUrl = options.clearSalesUrl === true ? { salesUrl: null } : options.salesUrl === undefined ? {} : { salesUrl: options.salesUrl };
+      const input = contractInput(shopCourseContracts.updateCourse.input, {
+        ...(options.name === undefined ? {} : { name: options.name }),
+        ...visibility,
+        ...salesUrl,
+      }, 'Invalid course update');
+      return input.ok ? client.proposeCourseUpdate(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  proposableKeyed(courses.command('archive <id>').description(`Propose archiving a course: once approved, it leaves the public course list and the course lists of members, and its public page closes; refused while a product's access list names it (${courseReachNote}; ${courseWriteNote})`))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
+      client.proposeCourseArchive(id, undefined, proposal), proposedLines));
+  proposableKeyed(courses.command('restore <id>').description(`Propose restoring an archived course: once approved, members who can open one of its lessons through a product they hold see it in their course list again and, when it is publicly visible, its public page opens again (${courseReachNote}; ${courseWriteNote})`))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
+      client.proposeCourseRestore(id, undefined, proposal), proposedLines));
+  const modules =shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
   keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
       const query = catalogQuery(options);

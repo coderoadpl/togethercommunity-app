@@ -22,6 +22,18 @@ const courseRenameInput = async (c: Context<AppVars>): Promise<Result<unknown, A
     : err(validation('Invalid course rename', parsed.error.flatten()));
 };
 
+const courseUpdateInput = async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+  const parsed = shopCourseContracts.updateCourse.input.safeParse(await readJson(c.req.raw));
+  return parsed.success
+    ? ok({ id: c.req.param('id') ?? '', ...parsed.data })
+    : err(validation('Invalid course update', parsed.error.flatten()));
+};
+
+const courseIdInput = (message: string) => async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+  const parsed = shopCourseContracts.archiveCourse.input.safeParse(await readJson(c.req.raw));
+  return parsed.success ? ok({ courseId: c.req.param('id') ?? '' }) : err(validation(message, parsed.error.flatten()));
+};
+
 const refusedForDirectMode = () => respond(err(directModeRefusal()));
 
 export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
@@ -54,6 +66,21 @@ export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
   {
     ...SHOP_COURSE_ROUTES.renameCourse,
     proposeMode: { kind: 'proposal', operation: 'course.update', toInput: courseRenameInput, directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.updateCourse,
+    proposeMode: { kind: 'proposal', operation: 'course.update', toInput: courseUpdateInput, directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.archiveCourse,
+    proposeMode: { kind: 'proposal', operation: 'course.archive', toInput: courseIdInput('Invalid course archive'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.restoreCourse,
+    proposeMode: { kind: 'proposal', operation: 'course.restore', toInput: courseIdInput('Invalid course restore'), directMode: 'refuse' },
     handler: refusedForDirectMode,
   },
 ];

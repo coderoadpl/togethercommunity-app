@@ -92,7 +92,10 @@ const postedWith = (path: string, body: unknown, headers: Record<string, string>
 const posted = (key: string, path: string, body: unknown, extra: Record<string, string> = {}) =>
   postedWith(path, body, { 'x-api-key': secrets[key] ?? key, ...extra });
 
-const WRITE_ROUTES = [SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse] as const;
+const WRITE_ROUTES = [
+  SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse, SHOP_COURSE_ROUTES.updateCourse,
+  SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse,
+] as const;
 
 const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
 
@@ -506,7 +509,7 @@ describe('course write routes for a shop management key', () => {
     expect(shopCourseContracts.renameCourse.input.safeParse({ name: '  Renamed  ' })).toEqual({ success: true, data: { name: 'Renamed' } });
   });
 
-  it('refuse an owner session, a session cookie and an API key of another kind on both write routes', async () => {
+  it('refuse an owner session, a session cookie and an API key of another kind on every write route', async () => {
     for (const route of WRITE_ROUTES) {
       for (const headers of [
         { authorization: 'Bearer owner-session-token' },
@@ -548,11 +551,68 @@ describe('course write routes for a shop management key', () => {
 
   it('refuse a key without the write scope, in either mode, with 403', async () => {
     for (const key of ['direct', 'propose']) {
-      for (const path of [SHOP_COURSE_ROUTES.createCourse.path, pathOf(SHOP_COURSE_ROUTES.renameCourse)]) {
+      for (const path of [SHOP_COURSE_ROUTES.createCourse.path, ...WRITE_ROUTES.filter((route) => route.path.includes(':id')).map((route) => pathOf(route))]) {
         const response = await posted(key, path, { name: 'Proposed' });
         expect(response.status, `${key} ${path}`).toBe(403);
         expect(await errorOf(response)).toEqual({ code: 'forbidden', message: 'shop:courses:write is not permitted' });
       }
+    }
+  });
+
+  const receiptKeys = ['appliedResourceId', 'createdAt', 'decisionNote', 'expiresAt', 'failureCode', 'groupId', 'id', 'input', 'operation', 'status', 'target'];
+
+  it('store a visibility and sales address change of a course from the path and the body, answering the key only its own receipt', async () => {
+    const history = await keyEventIds();
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { publiclyVisible: false, salesUrl: 'https://acme.example.test/paid' });
+    expect(response.status).toBe(202);
+    const { proposal } = proposedSchema.parse(await response.json()).data;
+    expect(Object.keys(proposal).sort()).toEqual(receiptKeys);
+    expect(proposal).toMatchObject({
+      operation: 'course.update', status: 'pending', target: { kind: 'course', id: 'course-paid' },
+      input: { id: 'course-paid', publiclyVisible: false, salesUrl: 'https://acme.example.test/paid' }, decisionNote: null, failureCode: null,
+    });
+    const stored = (await database.db.select().from(changeProposals)).find((row) => row.id === proposal.id);
+    expect(stored?.effect).toMatchObject({
+      publiclyVisible: { before: true, after: false },
+      salesUrl: { before: null, after: 'https://acme.example.test/paid' },
+      placedModuleIds: { before: ['module-paid'], after: ['module-paid'] },
+    });
+    expect((await keyEventsAfter(history)).map(({ route, resourceId }) => ({ route, resourceId })))
+      .toEqual([{ route: SHOP_COURSE_ROUTES.updateCourse.path, resourceId: 'course-paid' }]);
+  });
+
+  it('store a restore of an archived course, and refuse an archive while a product names the course without naming the product', async () => {
+    const restored = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.restoreCourse, 'course-private'), {});
+    expect(restored.status).toBe(202);
+    expect(proposedSchema.parse(await restored.json()).data.proposal).toMatchObject({ operation: 'course.restore', target: { kind: 'course', id: 'course-private' }, input: { courseId: 'course-private' } });
+    const count = (await database.db.select().from(changeProposals)).length;
+    const refused = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.archiveCourse, 'course-paid'), {});
+    expect(refused.status).toBe(400);
+    const error = await errorOf(refused);
+    expect(error).toEqual({ code: 'validation', message: 'A product\'s access list names this course, so it cannot be archived until no product names it' });
+    expect(JSON.stringify(error)).not.toMatch(/Bundle|product-bundle/u);
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
+  });
+
+  it.each([
+    ['a description in an update', SHOP_COURSE_ROUTES.updateCourse, { description: 'New' }],
+    ['an empty update', SHOP_COURSE_ROUTES.updateCourse, {}],
+    ['an http sales address', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'http://acme.example.test/' }],
+    ['a body field on an archive', SHOP_COURSE_ROUTES.archiveCourse, { courseId: 'course-paid' }],
+    ['a body field on a restore', SHOP_COURSE_ROUTES.restoreCourse, { archived: false }],
+  ])('answer 400 to %s and store nothing', async (_label, route, body) => {
+    const count = (await database.db.select().from(changeProposals)).length;
+    const response = await posted('course-writer', pathOf(route, 'course-paid'), body);
+    expect(response.status).toBe(400);
+    expect((await errorOf(response)).code).toBe('validation');
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
+  });
+
+  it('answer a course of another workspace with the read route\'s 404 on the reach routes', async () => {
+    for (const route of [SHOP_COURSE_ROUTES.updateCourse, SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse]) {
+      const response = await posted('course-writer', pathOf(route, 'course-studio'), route === SHOP_COURSE_ROUTES.updateCourse ? { publiclyVisible: true } : {});
+      expect(response.status, route.path).toBe(404);
+      expect(await errorOf(response)).toEqual({ code: 'not_found', message: 'Course not found' });
     }
   });
 

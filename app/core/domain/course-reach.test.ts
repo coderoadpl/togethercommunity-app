@@ -142,7 +142,7 @@ describe('courseReachSentences', () => {
 
 describe('courseSalesAddress', () => {
   it('shows the host as stored and, for a host outside ASCII, the ASCII form too', () => {
-    expect(courseSalesAddress('https://bücher.example/kurs')).toEqual({ address: 'https://bücher.example/kurs', host: 'bücher.example', asciiHost: 'xn--bcher-kva.example' });
+    expect(courseSalesAddress('https://b\u00FCcher.example/kurs')).toEqual({ address: 'https://b\u00FCcher.example/kurs', host: 'b\u00FCcher.example', asciiHost: 'xn--bcher-kva.example' });
     expect(courseSalesAddress('https://xn--bcher-kva.example/kurs')).toEqual({ address: 'https://xn--bcher-kva.example/kurs', host: 'xn--bcher-kva.example', asciiHost: null });
     expect(courseSalesAddress('https://Acme.Example.Test:8443/a?b=1#c')).toEqual({ address: 'https://Acme.Example.Test:8443/a?b=1#c', host: 'Acme.Example.Test', asciiHost: null });
     expect(courseSalesAddress('not an address')).toEqual({ address: 'not an address', host: null, asciiHost: null });
@@ -152,8 +152,8 @@ describe('courseSalesAddress', () => {
 describe('courseSalesUrlPassesProposalRule', () => {
   it('passes an https address without credentials of at most 2,000 characters, and nothing else', () => {
     expect(courseSalesUrlPassesProposalRule('https://acme.example.test/buy')).toBe(true);
-    expect(courseSalesUrlPassesProposalRule('https://bücher.example/')).toBe(true);
-    for (const text of ['http://acme.example.test/', 'https://a:b@acme.example.test/', 'https://a@acme.example.test/', 'https://acme.example.test/‏x', 'ftp://acme.example.test/', `https://acme.example.test/${'a'.repeat(1_975)}`]) {
+    expect(courseSalesUrlPassesProposalRule('https://b\u00FCcher.example/')).toBe(true);
+    for (const text of ['http://acme.example.test/', 'https://a:b@acme.example.test/', 'https://a@acme.example.test/', 'https://acme.example.test/\u200Fx', 'ftp://acme.example.test/', `https://acme.example.test/${'a'.repeat(1_975)}`]) {
       expect(courseSalesUrlPassesProposalRule(text), text).toBe(false);
     }
   });
@@ -206,6 +206,6 @@ describe('reach items of a group', () => {
 
 describe('codeUnitOrder', () => {
   it('orders by UTF-16 code units, not by locale', () => {
-    expect(['b', 'B', 'a', 'ä', 'A'].sort(codeUnitOrder)).toEqual(['A', 'B', 'a', 'b', 'ä']);
+    expect(['b', 'B', 'a', '\u00E4', 'A'].sort(codeUnitOrder)).toEqual(['A', 'B', 'a', 'b', '\u00E4']);
   });
 });

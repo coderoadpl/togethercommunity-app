@@ -331,7 +331,7 @@ describe('proposing a sales address', () => {
     ['a user name and password', 'https://agent:secret@acme.example.test/buy'],
     ['a user name alone', 'https://agent@acme.example.test/buy'],
     ['an address over 2,000 characters', `https://acme.example.test/${'a'.repeat(1_975)}`],
-    ['a direction override', 'https://acme.example.test/‮buy'],
+    ['a direction override', 'https://acme.example.test/\u202Ebuy'],
     ['a space', 'https://acme.example.test/a b'],
     ['a surrounding space', ' https://acme.example.test/buy'],
     ['no address at all', 'acme.example.test/buy'],

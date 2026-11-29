@@ -3156,6 +3156,28 @@ describe('owner change proposal commands', () => {
       else expect(shown[start + 1]).toBe(line);
     }
   });
+  it('prints a course archive with its review sentences and no kept entry as a change', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'course.archive', target: { kind: 'course', id: 'course-1' }, events: [],
+      input: { courseId: 'course-1' },
+      effect: {
+        archived: { before: false, after: true }, publiclyVisible: { before: true, after: true },
+        previewLessonIds: { before: ['lesson-1'], after: ['lesson-1'] }, previewsOpenElsewhere: { before: [], after: [] },
+      },
+      accessLabels: { courses: [], modules: [], lessons: [{ id: 'lesson-1', title: 'Taste \u202e' }] } } }));
+    await run('proposals', 'show', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const start = printed.indexOf('course (now -> after approval):');
+    expect(printed.slice(start, start + 6)).toEqual([
+      'course (now -> after approval):',
+      '  archived: no -> yes',
+      'once approved:',
+      String.raw`  the course page closes: it leaves the public course list and visitors can no longer open it; these preview lessons stop being open to anyone on the internet: "Taste \u202e"`,
+      '  members no longer see it in their course lists',
+      '  it is on no course list, neither the public one nor those of members; its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline',
+    ]);
+    expect(printed).not.toContain('effect:');
+    expect(printed.join('\n')).not.toContain('previewsOpenElsewhere');
+  });
   it('names a course an earlier item of the group creates as such under names:, not as gone', async () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
       groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, effect: { name: { before: null, after: 'Field course' } } }),

@@ -244,10 +244,13 @@ describe('shop management route registration', () => {
     })).toThrow('shop:courses:write, which only a propose-mode key holds');
   });
 
-  it('registers both course write routes as proposals that refuse a direct-mode key', () => {
-    const writePaths: readonly string[] = [SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path];
+  it('registers every course write route as a proposal that refuses a direct-mode key', () => {
+    const writePaths: readonly string[] = [
+      SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path,
+      SHOP_COURSE_ROUTES.archiveCourse.path, SHOP_COURSE_ROUTES.restoreCourse.path,
+    ];
     const routes = realApp.routes.filter((route) => route.method === 'POST' && writePaths.includes(route.path));
-    expect(routes.map((route) => route.path)).toEqual([SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path]);
+    expect(routes.map((route) => route.path)).toEqual(writePaths);
   });
 
   it('exposes no refund route to a shop management key', () => {
@@ -299,8 +302,12 @@ describe('shop management key authentication over HTTP', () => {
     expect(directRefusingCalls).toEqual([]);
   });
 
-  it('refuses a direct-mode key on both course write routes, which no direct-mode key can hold the scope of', async () => {
-    for (const path of [SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path.replace(':id', 'course-1')]) {
+  it('refuses a direct-mode key on every course write route, which no direct-mode key can hold the scope of', async () => {
+    for (const path of [
+      SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path.replace(':id', 'course-1'),
+      SHOP_COURSE_ROUTES.updateCourse.path.replace(':id', 'course-1'), SHOP_COURSE_ROUTES.archiveCourse.path.replace(':id', 'course-1'),
+      SHOP_COURSE_ROUTES.restoreCourse.path.replace(':id', 'course-1'),
+    ]) {
       const response = await realApp.request(`${baseUrl}${path}`, {
         method: 'POST', headers: { host: acmeHost, 'x-api-key': 'shop-all-secret', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Taken' }),
       });

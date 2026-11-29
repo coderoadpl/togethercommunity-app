@@ -303,6 +303,8 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).not.toMatch(/nobody/u);
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for an existing course of this workspace, archived ones included');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('Nothing changes until the owner approves');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('propose making a course public or private, a new sales address for a course or its removal, and archiving or restoring a course');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('keys issued with this scope before this release can propose these too');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
   });
 });

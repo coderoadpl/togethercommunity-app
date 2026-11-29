@@ -3460,6 +3460,16 @@ const shopCourseMethods = (options: ApiClientOptions) => {
   const routes = SHOP_COURSE_ROUTES;
   const contracts = shopCourseContracts;
   const idPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
+  const courseIdRequest = async (
+    route: { method: 'POST'; path: string },
+    id: string,
+    signal?: AbortSignal,
+    proposal?: ProposalRequestOptions,
+  ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+    const courseId = shopCourseCatalogIdSchema.safeParse(id);
+    if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
+    return request(options, route.method, idPath(route.path, courseId.data), contracts.archiveCourse.output, {}, signal, proposalHeaders(proposal));
+  };
   return {
     listCourses: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
       request(options, routes.listCourses.method, withQuery(routes.listCourses.path, input), contracts.listCourses.output, undefined, signal),
@@ -3483,6 +3493,20 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
       return request(options, routes.renameCourse.method, idPath(routes.renameCourse.path, courseId.data), contracts.renameCourse.output, input, signal, proposalHeaders(proposal));
     },
+    proposeCourseUpdate: async (
+      id: string,
+      input: z.input<typeof contracts.updateCourse.input>,
+      signal?: AbortSignal,
+      proposal?: ProposalRequestOptions,
+    ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      const courseId = shopCourseCatalogIdSchema.safeParse(id);
+      if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
+      return request(options, routes.updateCourse.method, idPath(routes.updateCourse.path, courseId.data), contracts.updateCourse.output, input, signal, proposalHeaders(proposal));
+    },
+    proposeCourseArchive: (id: string, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      courseIdRequest(routes.archiveCourse, id, signal, proposal),
+    proposeCourseRestore: (id: string, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      courseIdRequest(routes.restoreCourse, id, signal, proposal),
   };
 };
 

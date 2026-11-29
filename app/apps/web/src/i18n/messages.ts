@@ -12,6 +12,7 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
+  ShipxLockerSendingMethod,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -1086,6 +1087,12 @@ export interface Messages {
     credentialSaved: (params: { preview: string }) => string;
     credentialMissing: string;
     clearCredentials: string;
+    lockerSendingMethodLabel: string;
+    courierSendingMethodLabel: string;
+    sendingMethodHint: string;
+    sendingMethodOverrideLabel: string;
+    sendingMethodSummary: Record<ShipxLockerSendingMethod, string>;
+    sendingMethods: Record<ShipxLockerSendingMethod, string>;
     senderHeading: string;
     senderHint: string;
     senderName: string;
@@ -1132,6 +1139,7 @@ export interface Messages {
       unconfirmedNotFound: string;
       lostLock: string;
       leaseHeld: string;
+      sendingMethodLocked: { unconfirmed: string; shipment: string };
       manualShipped: (params: { trackingNumber: string }) => string;
       orderLeftPackingList: (params: { trackingNumber: string }) => string;
       environmentMismatch: (params: { environment: string; settingsEnvironment: string }) => string;

@@ -68,9 +68,8 @@ export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise
   });
   await page.waitForFunction(() =>
     [...document.querySelectorAll('.MuiDataGrid-virtualScrollerContent')].every((content) => {
-      const bottom = content.getBoundingClientRect().bottom;
-      return [...content.querySelectorAll('.MuiDataGrid-row')].every((row) =>
-        row.getBoundingClientRect().bottom <= bottom + 0.5);
+      const rowsBottom = Math.max(...[...content.querySelectorAll('.MuiDataGrid-row')].map((row) => row.getBoundingClientRect().bottom));
+      return rowsBottom === -Infinity || Math.abs(content.getBoundingClientRect().bottom - rowsBottom) <= 1;
     }), undefined, { timeout: 20000 });
   await page.addStyleTag({
     content: `

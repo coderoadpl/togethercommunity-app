@@ -51,7 +51,7 @@ export const PanelProductDetailRoute = () => {
   }
   const product = products.data.products.find((entry) => entry.id === productId);
   if (!product) return <Navigate to="/panel/products" />;
-  return <ProductEditorPage product={product} />;
+  return <ProductEditorPage product={product} productsDataUpdatedAt={products.dataUpdatedAt} />;
 };
 
 export const PanelCoursesRoute = () => <CoursesListPanel />;

@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { onlineManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { useEffect, useState } from 'react';
@@ -17,10 +18,12 @@ import {
   type StaffSpace,
 } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { productTypeLabel } from './product-type.js';
+import { PanelProductDetailRoute } from '../panel-routes.js';
 import { ProductCreatePage } from './ProductCreatePage.js';
 import { ProductEditorPage } from './ProductEditorPage.js';
 import { ProductsPanel } from './ProductsPanel.js';
@@ -242,12 +245,12 @@ const renderProductsPanel = async (
 
   let showEditedProduct: (product: Product) => void = () => undefined;
   const EditedProduct = () => {
-    const [shown, setShown] = useState<Product | null>(null);
+    const [shown, setShown] = useState<{ product: Product; dataUpdatedAt: number } | null>(null);
     useEffect(() => {
-      showEditedProduct = setShown;
+      showEditedProduct = (product) => setShown((current) => ({ product, dataUpdatedAt: (current?.dataUpdatedAt ?? 0) + 1 }));
     }, []);
-    const product = shown ?? created.at(-1) ?? products[0];
-    return product === undefined ? null : <ProductEditorPage product={product} />;
+    const product = shown?.product ?? created.at(-1) ?? products[0];
+    return product === undefined ? null : <ProductEditorPage product={product} productsDataUpdatedAt={shown?.dataUpdatedAt ?? 0} />;
   };
 
   const rootRoute = createRootRoute();
@@ -258,8 +261,13 @@ const renderProductsPanel = async (
     path: '/panel/products/$productId',
     component: EditedProduct,
   });
+  const queriedDetailRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/products/queried/$productId',
+    component: PanelProductDetailRoute,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute]),
+    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute, queriedDetailRoute]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
@@ -1088,6 +1096,8 @@ describe('ProductsPanel', () => {
     };
     const renderWithGallery = (images: { url: string; alt: string }[]) =>
       renderProductsPanel([], '/panel/products/draft-1', [productWithGallery(images)]);
+    const renderWithQueriedGallery = (images: { url: string; alt: string }[]) =>
+      renderProductsPanel([], '/panel/products/queried/draft-1', [productWithGallery(images)]);
     const galleryAlt = (position: number) => screen.getByLabelText(en.productGalleryField.altFor({ position }));
     const holdRequest = () => {
       let release: () => void = () => undefined;
@@ -1195,29 +1205,60 @@ describe('ProductsPanel', () => {
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
     });
 
-    it('keeps the saved gallery when the product prop stays stale, then adopts a refreshed gallery', async () => {
+    it('adopts a successful refetch that returns the original gallery after a save', async () => {
       const user = userEvent.setup();
-      const originalImages = [galleryImage('a')];
-      const rendered = await renderWithGallery(originalImages);
+      const originalImages = [galleryImage('a', 'Original alt')];
+      const rendered = await renderWithQueriedGallery(originalImages);
       const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
-      rendered.changeEditedProductElsewhere(productWithGallery(originalImages));
-      await user.type(alt, '  Saved alt  ');
-      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      const queryKey = actions.products.queryKey;
+      const originalData = rendered.queryClient.getQueryData(queryKey);
+      const originalUpdatedAt = rendered.queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0;
+      server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [productWithGallery(originalImages)], stock: [] } })));
 
+      await user.clear(alt);
+      await user.type(alt, 'Saved alt');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
-      expect(galleryAlt(1)).toHaveValue('Saved alt');
+      expect(rendered.queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalUpdatedAt);
+      expect(rendered.queryClient.getQueryData(queryKey)).toBe(originalData);
+      expect(galleryAlt(1)).toHaveValue('Original alt');
 
       await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
       await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
       expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
       expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
-      expect(galleryAlt(1)).toHaveValue('Saved alt');
+    });
 
-      rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('b', 'Refreshed alt')]));
+    it('keeps the saved gallery while refetching is paused, then adopts a refreshed gallery', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithQueriedGallery([galleryImage('a')]);
+      const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      rendered.queryClient.setMutationDefaults(actions.updateProduct.mutationKey, { networkMode: 'always' });
+      await user.type(alt, '  Saved alt  ');
+      onlineManager.setOnline(false);
+      try {
+        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+        expect(rendered.queryClient.getQueryState(actions.products.queryKey)?.fetchStatus).toBe('paused');
+        expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
+        expect(galleryAlt(1)).toHaveValue('Saved alt');
+
+        await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+        expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
+        expect(rendered.updateInputs[1]).not.toHaveProperty('images');
+        expect(galleryAlt(1)).toHaveValue('Saved alt');
+
+        const refreshed = productWithGallery([galleryImage('b', 'Refreshed alt')]);
+        server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [refreshed], stock: [] } })));
+      } finally {
+        onlineManager.setOnline(true);
+      }
+      expect(await screen.findByRole('img', { name: 'Refreshed alt' })).toHaveAttribute('src', galleryImage('b').url);
       expect(galleryAlt(1)).toHaveValue('Refreshed alt');
-      expect(screen.getByRole('img', { name: 'Refreshed alt' })).toHaveAttribute('src', galleryImage('b').url);
     });
 
     it('preserves gallery edits made while a save is pending', async () => {

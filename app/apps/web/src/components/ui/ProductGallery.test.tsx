@@ -198,24 +198,24 @@ describe('ProductGallery', () => {
     expect(viewerImage()).toHaveAttribute('src', url);
   });
 
-  it.each(['two fingers', 'touch cancel'])('does not navigate after %s', (interruption) => {
+  it.each([
+    ['a two-finger touchstart', fireEvent.touchStart],
+    ['a two-finger touchmove', fireEvent.touchMove],
+    ['touch cancel', fireEvent.touchCancel],
+  ] as const)('does not navigate after %s', (_interruption, interrupt) => {
     render(<ProductGallery coverUrl={COVER} images={images} title={title} />);
     const trigger = screen.getAllByTestId('product-gallery-thumbnail')[0];
     if (trigger === undefined) throw new Error('Expected a thumbnail');
     fireEvent.click(trigger);
 
-    const image = viewerImage();
     const start = { identifier: 1, clientX: 100, clientY: 100 };
-    fireEvent.touchStart(image, { touches: [start] });
-    if (interruption === 'two fingers') {
-      const touches = [start, { identifier: 2, clientX: 20, clientY: 60 }];
-      fireEvent.touchStart(image, { touches });
-      fireEvent.touchMove(image, { touches });
-    } else {
-      fireEvent.touchCancel(image, { touches: [], changedTouches: [start] });
-    }
-    fireEvent.touchEnd(image, { touches: [], changedTouches: [{ identifier: 1, clientX: 20, clientY: 100 }] });
-    expect(image).toHaveAttribute('src', images[0]?.url);
+    const second = { identifier: 2, clientX: 20, clientY: 60 };
+    fireEvent.touchStart(viewerImage(), { touches: [start] });
+    interrupt(viewerImage(), interrupt === fireEvent.touchCancel
+      ? { touches: [], changedTouches: [start] }
+      : { touches: [start, second] });
+    fireEvent.touchEnd(viewerImage(), { touches: [], changedTouches: [{ identifier: 1, clientX: 20, clientY: 100 }] });
+    expect(viewerImage()).toHaveAttribute('src', images[0]?.url);
   });
 
   it('hides a broken thumbnail instead of leaving an empty frame', () => {

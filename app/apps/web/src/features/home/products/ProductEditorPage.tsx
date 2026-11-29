@@ -81,7 +81,9 @@ const galleryIssueMessage = (issues: readonly GalleryIssue[], t: ReturnType<type
 const sameImages = (left: readonly ProductImage[], right: readonly ProductImage[]): boolean =>
   left.length === right.length && left.every((image, index) => image.url === right[index]?.url && image.alt === right[index]?.alt);
 
-const ProductDetailsSection = ({ product }: { product: Product }) => {
+type ProductEditorProps = { product: Product; productsDataUpdatedAt: number };
+
+const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditorProps) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [visibilityDraft, setVisibilityDraft] = useState<ProductVisibility | null>(null);
@@ -101,9 +103,9 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const [personalizationInvalid, setPersonalizationInvalid] = useState(false);
   const [confirmedGallery, setConfirmedGallery] = useState<{
     images: readonly ProductImage[];
-    previousImages: Product['images'];
+    dataUpdatedAt: number;
   } | null>(null);
-  const usesConfirmedGallery = confirmedGallery !== null && confirmedGallery.previousImages === product.images;
+  const usesConfirmedGallery = confirmedGallery !== null && productsDataUpdatedAt <= confirmedGallery.dataUpdatedAt;
   if (confirmedGallery !== null && !usesConfirmedGallery) setConfirmedGallery(null);
   const storedImages = usesConfirmedGallery ? confirmedGallery.images : product.images ?? EMPTY_GALLERY;
   const latestStoredImages = useRef(storedImages);
@@ -118,7 +120,11 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const galleryUploading = useIsMutating({ mutationKey: actions.uploadProductImage.mutationKey }) > 0;
   const save = useMutation({
     ...actions.updateProduct,
-    onSuccess: async () => {
+    onSuccess: async ({ product: savedProduct }, { images }) => {
+      if (images !== undefined) {
+        const dataUpdatedAt = queryClient.getQueryState(actions.products.queryKey)?.dataUpdatedAt ?? productsDataUpdatedAt;
+        setConfirmedGallery({ images: savedProduct.images ?? EMPTY_GALLERY, dataUpdatedAt });
+      }
       await Promise.all([
         queryClient.invalidateQueries(actions.productsInvalidates()),
         queryClient.invalidateQueries(actions.publicOfferInvalidates()),
@@ -139,7 +145,6 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
     const parsedPersonalization = personalizationTouched && product.type !== 'membership' ? personalizationFromDraft(personalization) : null;
     setPersonalizationInvalid(parsedPersonalization?.ok === false);
     if (!parsedCompliance.ok || parsedPersonalization?.ok === false || !parsedImages.success) return;
-    const previousImages = product.images;
     const images = imagesDraft !== null && !sameImages(parsedImages.data, storedImages) ? parsedImages.data : undefined;
     save.mutate({
       id: product.id,
@@ -161,7 +166,6 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       ...(images === undefined ? {} : { images }),
     }, {
       onSuccess: () => {
-        if (images !== undefined) setConfirmedGallery({ images, previousImages });
         if (imagesDraft === null) return;
         setGallery((current) => current.imagesDraft !== null && sameImages(current.imagesDraft, imagesDraft)
           ? { ...current, imagesDraft: null }
@@ -705,7 +709,7 @@ const DownloadAssetsSection = ({ productId }: { productId: string }) => {
   );
 };
 
-export const ProductEditorPage = ({ product }: { product: Product }) => {
+export const ProductEditorPage = ({ product, productsDataUpdatedAt }: ProductEditorProps) => {
   const t = useTranslations();
   const navigate = useNavigate();
 
@@ -715,7 +719,7 @@ export const ProductEditorPage = ({ product }: { product: Product }) => {
       backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>}
       action={product.published ? undefined : <DeleteProductDraftAction product={product} onDeleted={() => void navigate({ to: '/panel/products' })} />}
     >
-      <ProductDetailsSection product={product} />
+      <ProductDetailsSection product={product} productsDataUpdatedAt={productsDataUpdatedAt} />
       <Box id="prices" sx={{ scrollMarginTop: '1rem' }}>
         <PricesSection product={product} />
       </Box>

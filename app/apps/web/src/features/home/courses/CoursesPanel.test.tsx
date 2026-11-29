@@ -11,6 +11,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import {
+  courseSchema,
   detachModuleFromCourseInputSchema,
   newCourseModuleSchema,
   updateCourseInputSchema,
@@ -276,6 +277,64 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
 
     await waitFor(() => expect(updatedInput).toEqual({ id: 'course-1', publiclyVisible: true }));
+  });
+
+  const detailsSaves = (initial: Course) => {
+    let current = initial;
+    const inputs: ReturnType<typeof updateCourseInputSchema.parse>[] = [];
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [current] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+      http.get('/api/courses/history', () => HttpResponse.json({ ok: true, data: { versions: [] } })),
+      http.post('/api/courses/update', async ({ request }) => {
+        const input = updateCourseInputSchema.parse(await request.json());
+        inputs.push(input);
+        current = courseSchema.parse({ ...current, ...input });
+        return HttpResponse.json({ ok: true, data: { course: current } });
+      }),
+    );
+    return { inputs, changeStored: (fields: Partial<Course>) => { current = { ...current, ...fields }; } };
+  };
+
+  it('sends only the fields changed since the form loaded, also after a refetch brings another description', async () => {
+    const saves = detailsSaves(course());
+    await renderCoursesPanel('/panel/courses/course-1');
+
+    const title = await screen.findByLabelText(en.courses.titleLabel);
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Renamed course');
+    saves.changeStored({ description: 'Written elsewhere' });
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+    expect(await screen.findByRole('heading', { name: 'Renamed course' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('switch', { name: en.courses.publicVisibilityLabel }));
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+
+    await waitFor(() => expect(saves.inputs).toHaveLength(2));
+    expect(saves.inputs).toEqual([
+      { id: 'course-1', name: 'Renamed course' },
+      { id: 'course-1', publiclyVisible: true },
+    ]);
+  });
+
+  it('sends a cleared address as null and leaves an untouched stored address with surrounding spaces out', async () => {
+    const saves = detailsSaves(course({ imageUrl: '  https://cdn.test/course.jpg  ', salesUrl: 'https://courses.example.org/offer' }));
+    await renderCoursesPanel('/panel/courses/course-1');
+
+    await userEvent.clear(await screen.findByLabelText(en.courses.salesUrl));
+    await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
+
+    await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1', salesUrl: null }]));
+  });
+
+  it('sends only the id when nothing changed', async () => {
+    const saves = detailsSaves(course({ imageUrl: 'https://cdn.test/course.jpg  ', salesUrl: 'https://courses.example.org/offer' }));
+    await renderCoursesPanel('/panel/courses/course-1');
+
+    await userEvent.click(await screen.findByRole('button', { name: en.courses.saveDetails }));
+
+    await waitFor(() => expect(saves.inputs).toEqual([{ id: 'course-1' }]));
   });
 
   it('adds a chapter and a content entry through the module editor', async () => {

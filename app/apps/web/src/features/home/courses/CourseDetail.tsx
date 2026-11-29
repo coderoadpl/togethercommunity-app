@@ -708,14 +708,31 @@ const orderAttachedModules = (course: Course, attached: CourseModule[]): CourseM
   });
 };
 
+interface CourseDetailsDraft {
+  name: string;
+  description: string;
+  imageUrl: string;
+  salesUrl: string;
+  publiclyVisible: boolean;
+}
+
+const courseDetailsDraft = (course: Course): CourseDetailsDraft => ({
+  name: course.name,
+  description: course.description,
+  imageUrl: course.imageUrl ?? '',
+  salesUrl: course.salesUrl ?? '',
+  publiclyVisible: course.publiclyVisible,
+});
+
 const CourseDetailsSection = ({ course }: { course: Course }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
-  const [name, setName] = useState(course.name);
-  const [description, setDescription] = useState(course.description);
-  const [imageUrl, setImageUrl] = useState(course.imageUrl ?? '');
-  const [salesUrl, setSalesUrl] = useState(course.salesUrl ?? '');
-  const [publiclyVisible, setPubliclyVisible] = useState(course.publiclyVisible);
+  const [baseline, setBaseline] = useState(() => courseDetailsDraft(course));
+  const [name, setName] = useState(baseline.name);
+  const [description, setDescription] = useState(baseline.description);
+  const [imageUrl, setImageUrl] = useState(baseline.imageUrl);
+  const [salesUrl, setSalesUrl] = useState(baseline.salesUrl);
+  const [publiclyVisible, setPubliclyVisible] = useState(baseline.publiclyVisible);
   const errorId = 'course-details-error';
   const save = useMutation({
     ...actions.updateCourse,
@@ -728,17 +745,15 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const nextName = name.trim();
-    const nextImageUrl = imageUrl.trim() === '' ? null : imageUrl.trim();
-    const nextSalesUrl = salesUrl.trim() || null;
+    const draft: CourseDetailsDraft = { name, description, imageUrl, salesUrl, publiclyVisible };
     save.mutate({
       id: course.id,
-      ...(nextName === course.name ? {} : { name: nextName }),
-      ...(description === course.description ? {} : { description }),
-      ...(nextImageUrl === course.imageUrl ? {} : { imageUrl: nextImageUrl }),
-      ...(publiclyVisible === course.publiclyVisible ? {} : { publiclyVisible }),
-      ...(nextSalesUrl === (course.salesUrl ?? null) ? {} : { salesUrl: nextSalesUrl }),
-    });
+      ...(draft.name === baseline.name ? {} : { name: draft.name.trim() }),
+      ...(draft.description === baseline.description ? {} : { description: draft.description }),
+      ...(draft.imageUrl === baseline.imageUrl ? {} : { imageUrl: draft.imageUrl.trim() || null }),
+      ...(draft.publiclyVisible === baseline.publiclyVisible ? {} : { publiclyVisible: draft.publiclyVisible }),
+      ...(draft.salesUrl === baseline.salesUrl ? {} : { salesUrl: draft.salesUrl.trim() || null }),
+    }, { onSuccess: () => setBaseline(draft) });
   };
 
   return (

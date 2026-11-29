@@ -877,9 +877,10 @@ Known limitations of an inherited mode:
   that holds the object. Old-account objects are not migrated. The switch
   below checks that a workspace with existing Stripe payment objects is
   staying on the same Stripe account.
-- Subscription adoption looks up subscriptions with the workspace's key and
-  does not depend on earlier payments of the workspace. Listing and claiming
-  are refused while the live mode is inherited (see below).
+- Subscription adoption looks subscriptions up with the key in force and does
+  not depend on earlier payments of the workspace. Listing and claiming are
+  refused while the live mode is inherited, before the provider call and again
+  after it (see below).
 - Workspace registration's stale-list cleanup skips organization-tagged endpoints.
   Direct workspace endpoint deletion still sends one delete request and is not
   covered by the organization flow's ownership check.

@@ -14,8 +14,6 @@ export const knownChangeProposalTargetKind = (kind: string): ChangeProposalTarge
   return known.success ? known.data : null;
 };
 
-const CHANGE_PROPOSAL_STORED_TARGET_KIND_MAX_LENGTH = 64;
-
 export type ChangeProposalFamily = 'catalog' | 'settings';
 
 interface ChangeProposalOperationDefinition {
@@ -255,9 +253,9 @@ const changeProposalTargetSchema = z.object({
 
 export type ChangeProposalTarget = z.output<typeof changeProposalTargetSchema>;
 
-// A later release may store a target kind this one does not know; the row still reads, and only a known operation on its own kind applies.
+// A later release may store a target kind this one does not know, and the database counts its length in characters, not in code units.
 const changeProposalStoredTargetSchema = z.object({
-  kind: z.string().min(1).max(CHANGE_PROPOSAL_STORED_TARGET_KIND_MAX_LENGTH),
+  kind: z.string().min(1),
   id: changeProposalIdentifierSchema.nullable(),
 }).strict();
 
@@ -292,17 +290,19 @@ const groupPositionNeedsGroup = (proposal: { groupId: string | null; groupPositi
   }
 };
 
-/** Every stored row reads; whether this release can apply it is `changeProposalApplicable`. */
 export const storedChangeProposalSchema = z.object(changeProposalRowShape).strict().superRefine(groupPositionNeedsGroup);
 
 export type ChangeProposal = z.output<typeof storedChangeProposalSchema>;
 
-/** What this release writes: a target kind it knows, and the one the operation declares. */
-export const changeProposalSchema = z.object({ ...changeProposalRowShape, target: changeProposalTargetSchema }).strict().superRefine((proposal, context) => {
+export const changeProposalSchema = z.object({
+  ...changeProposalRowShape,
+  operation: registeredChangeProposalOperationSchema,
+  target: changeProposalTargetSchema,
+}).strict().superRefine((proposal, context) => {
   groupPositionNeedsGroup(proposal, context);
-  const expectedKind = REGISTERED_OPERATION_DEFINITIONS.find((definition) => definition.operation === proposal.operation)?.targetKind;
-  if (expectedKind !== undefined && proposal.target.kind !== expectedKind) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['target', 'kind'], message: `${proposal.operation} targets a ${String(expectedKind)}` });
+  const expectedKind = changeProposalTargetKind(proposal.operation);
+  if (proposal.target.kind !== expectedKind) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['target', 'kind'], message: `${proposal.operation} targets a ${expectedKind}` });
   }
 });
 

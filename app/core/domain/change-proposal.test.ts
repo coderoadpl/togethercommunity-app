@@ -171,15 +171,28 @@ describe('change proposal shape', () => {
   });
 
   it('reads a stored operation this release does not know, of the stored shape, and refuses any other text', () => {
-    const later = changeProposalSchema.parse({ ...proposal(), operation: 'image.attach-cover', target: { kind: 'product', id: 'product-1' } });
+    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'image.attach-cover', target: { kind: 'product', id: 'product-1' } });
     expect(later.operation).toBe('image.attach-cover');
     expect(registeredChangeProposalOperation(later.operation)).toBeNull();
     expect(registeredChangeProposalOperation('product.update')).toBe('product.update');
     expect(registeredChangeProposalOperation('download.remove')).toBe('download.remove');
     expect(changeProposalKeyReceiptSchema.safeParse(toChangeProposalKeyReceipt(later, NOW)).success).toBe(true);
     for (const operation of ['Image.attach', 'image', 'image.attach.cover', 'image.attach-', '-image.attach', `image.${'a'.repeat(60)}`]) {
-      expect(changeProposalSchema.safeParse({ ...proposal(), operation }).success, operation).toBe(false);
+      expect(storedChangeProposalSchema.safeParse({ ...proposal(), operation }).success, operation).toBe(false);
     }
+  });
+
+  it('writes only an operation of the registry, on the target kind that operation changes', () => {
+    expect(changeProposalSchema.safeParse({ ...proposal(), operation: 'image.attach-cover' }).success).toBe(false);
+    expect(changeProposalSchema.safeParse({ ...proposal(), operation: 'download.remove' }).success).toBe(true);
+    expect(changeProposalSchema.safeParse({ ...proposal(), target: { kind: 'course', id: 'course-1' } }).success).toBe(false);
+    expect(changeProposalSchema.safeParse({ ...proposal(), operation: 'price.deactivate' }).success).toBe(false);
+  });
+
+  it('reads a stored target kind of any length the database may allow', () => {
+    const kind = '\u{1D49E}'.repeat(40);
+    expect(kind.length).toBeGreaterThan(64);
+    expect(storedChangeProposalSchema.parse({ ...proposal(), operation: 'course.update', target: { kind, id: null } }).target.kind).toBe(kind);
   });
 
   it('reads a stored target kind this release does not know, and a known operation stored with another kind, but never writes either', () => {

@@ -20,7 +20,7 @@ export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
 export const isKnownShopManagementScope = (scope: string): scope is ShopManagementScope =>
   shopManagementScopeSchema.safeParse(scope).success;
 
-// A later release may store a scope this one does not know; such a key row must still read, list and revoke, and the scope grants nothing here.
+// A later release may store a scope this one does not know; the key must still read, list and revoke.
 const storedShopManagementScopeSchema = z.string().min(1);
 
 export const shopManagementKeyModeSchema = z.enum(['direct', 'propose']);

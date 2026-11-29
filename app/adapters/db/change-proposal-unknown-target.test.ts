@@ -263,6 +263,63 @@ describe('a proposal whose target kind this release does not know', () => {
     expect(await productTitle()).toBe('Big mug');
     expect(unwrap(await getChangeProposal(ownerSession, { id: later }, deps()))).toMatchObject({ status: 'pending' });
   });
+
+  it('shares one owner page with an ordinary proposal', async () => {
+    const ordinary = await submitTitle('Big mug');
+    const later = await plant({ id: 'later-course', operation: 'course.update', targetKind: 'course', targetId: 'course-1', createdAt: '2026-03-01T09:00:00.000Z' });
+
+    const page = changeProposalOwnerPageSchema.parse(unwrap(await listChangeProposals(ownerSession, { limit: 10 }, deps())));
+
+    expect(page.hasMore).toBe(false);
+    expect(page.proposals.map((proposal) => [proposal.id, proposal.operation, proposal.target])).toEqual([
+      [ordinary, 'product.update', { kind: 'product', id: 'mug' }],
+      [later, 'course.update', { kind: 'course', id: 'course-1' }],
+    ]);
+  });
+
+  it('reads a target kind longer than 64 code units that the database counts as fewer characters', async () => {
+    const kind = '\u{1D49E}'.repeat(33);
+    expect(kind.length).toBe(66);
+    const rejected = await plant({ id: 'wide-rejected', operation: 'course.update', targetKind: kind, targetId: 'course-1' });
+    const withdrawn = await plant({ id: 'wide-withdrawn', operation: 'course.update', targetKind: kind, targetId: 'course-2', createdAt: '2026-02-28T11:00:00.000Z' });
+
+    const page = changeProposalOwnerPageSchema.parse(unwrap(await listChangeProposals(ownerSession, {}, deps())));
+    expect(page.proposals.map((proposal) => proposal.target.kind)).toEqual([kind, kind]);
+    expect(changeProposalOwnerDetailSchema.parse(unwrap(await getChangeProposal(ownerSession, { id: rejected }, deps()))).target.kind).toBe(kind);
+    expect(changeProposalKeyReceiptSchema.parse(unwrap(await getOwnChangeProposal(keyCtx, { id: rejected }, deps()))).target.kind).toBe(kind);
+    expect(unwrap(await rejectChangeProposal(ownerSession, { id: rejected }, deps()))).toMatchObject({ status: 'rejected', target: { kind } });
+    expect(unwrap(await withdrawOwnChangeProposal(keyCtx, { id: withdrawn }, deps()))).toMatchObject({ status: 'withdrawn', target: { kind } });
+  });
+});
+
+describe('the writers of this release', () => {
+  const draft = (id: string, operation: string, kind: string, overrides: { groupId?: string; groupPosition?: number } = {}) => ({
+    id, tenantId: TENANT, groupId: overrides.groupId ?? null, groupPosition: overrides.groupPosition ?? null, operation,
+    input: { id: 'mug', title: 'Never stored' }, effect: { title: { before: 'Mug', after: 'Never stored' } }, target: { kind, id: 'mug' },
+    status: 'pending' as const, proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent', proposedByIssuerUserId: ISSUER,
+    createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null, decisionNote: null,
+    appliedResourceId: null, failureCode: null, failureMessage: null,
+  });
+
+  const refused: Array<[string, string, string]> = [
+    ['an operation this release does not know', 'course.update', 'product'],
+    ['a target kind this release does not know', 'product.update', 'course'],
+    ['a known target kind other than the one the operation changes', 'product.update', 'price'],
+  ];
+
+  it.each(refused)('refuse a single proposal of %s, which the database would store', async (_label, operation, kind) => {
+    const event = { id: 'refused-event', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
+    await expect(createChangeProposalRepository(database.db).create(TENANT, draft('refused-single', operation, kind), event, NOW)).rejects.toThrow();
+    expect(await database.db.select().from(changeProposals)).toEqual([]);
+  });
+
+  it.each(refused)('refuse a group item of %s, which the database would store', async (_label, operation, kind) => {
+    await database.db.insert(changeProposalGroups).values({ id: 'group-writer', tenantId: TENANT, title: 'Writer group', proposedByKeyId: KEY_ID, createdAt: NOW });
+    const event = { id: 'refused-item-event', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
+    const item = draft('refused-item', operation, kind, { groupId: 'group-writer', groupPosition: 1 });
+    await expect(createChangeProposalGroupRepository(database.db).addItem(TENANT, item, event, { nowIso: () => NOW })).rejects.toThrow();
+    expect(await database.db.select().from(changeProposals)).toEqual([]);
+  });
 });
 
 describe('a group that holds an item of a target kind this release does not know', () => {
@@ -277,7 +334,11 @@ describe('a group that holds an item of a target kind this release does not know
     const { groupId, known, later } = await plantGroup();
     expect(changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, deps()))).items.map((item) => item.target.kind))
       .toEqual(['product', 'course']);
-    expect(changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx, { id: groupId }, deps()))).items).toHaveLength(2);
+    expect(changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx, { id: groupId }, deps()))).items
+      .map((item) => [item.id, item.operation, item.target])).toEqual([
+      [known, 'product.update', { kind: 'product', id: 'mug' }],
+      [later, 'course.update', { kind: 'course', id: 'course-1' }],
+    ]);
     expect(unwrap(await listChangeProposals(ownerSession, { groupId }, deps())).proposals.map((proposal) => proposal.id)).toEqual([known, later]);
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { pending: 2, pendingGroups: 1, hasProposals: true } });
 

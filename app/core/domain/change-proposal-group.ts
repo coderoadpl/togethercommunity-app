@@ -128,7 +128,7 @@ export const groupedChangeProposalDecisionRefused = (proposal: Pick<ChangePropos
 export const changeProposalGroupItemNote = (offending: Pick<ChangeProposal, 'id' | 'groupPosition'>): string =>
   `Not applied: item ${String(offending.groupPosition ?? 0)} (${offending.id}) of this group could not be applied, so nothing in the group was changed`;
 
-export type ChangeProposalReferenceKind = 'product' | 'price' | 'sales-link';
+export type ChangeProposalReferenceKind = 'product' | 'price' | 'sales-link' | 'course';
 
 const CHANGE_PROPOSAL_REFERENCE_PREFIX = '$proposal:';
 
@@ -146,46 +146,62 @@ const referencedProposalId = (value: string): string | null => {
   return referenceIdPattern.test(id) ? id : null;
 };
 
-interface ReferencePosition {
-  field: string;
-  list: boolean;
+/** `*` stands for every index of an array. */
+export interface ChangeProposalReferencePath {
+  path: readonly string[];
   kind: ChangeProposalReferenceKind;
 }
 
-const productId = (field: string): ReferencePosition => ({ field, list: false, kind: 'product' });
+const at = (kind: ChangeProposalReferenceKind, ...path: string[]): ChangeProposalReferencePath => ({ path, kind });
 
-const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, readonly ReferencePosition[]>> = {
-  'product.create': [],
+const productId = (field: string): ChangeProposalReferencePath => at('product', field);
+
+const ACCESS_ITEM_COURSES = at('course', 'accessItems', '*', 'courseId');
+
+const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, readonly ChangeProposalReferencePath[]>> = {
+  'product.create': [ACCESS_ITEM_COURSES],
   'product.update': [productId('id')],
   'product.publish': [productId('id')],
   'product.unpublish': [productId('id')],
   'product.delete-draft': [productId('productId')],
   'price.create': [productId('productId')],
-  'price.deactivate': [{ field: 'id', list: false, kind: 'price' }],
+  'price.deactivate': [at('price', 'id')],
   'stock.enable': [productId('productId')],
   'stock.adjust': [productId('productId')],
   'stock.set-threshold': [productId('productId')],
-  'sales-link.create': [{ field: 'productIds', list: true, kind: 'product' }],
-  'sales-link.update': [{ field: 'id', list: false, kind: 'sales-link' }, { field: 'productIds', list: true, kind: 'product' }],
-  'sales-link.delete': [{ field: 'id', list: false, kind: 'sales-link' }],
+  'sales-link.create': [at('product', 'productIds', '*')],
+  'sales-link.update': [at('sales-link', 'id'), at('product', 'productIds', '*')],
+  'sales-link.delete': [at('sales-link', 'id')],
   'settings.update': [],
-  'product.set-access': [productId('id')],
+  'product.set-access': [productId('id'), ACCESS_ITEM_COURSES],
   'shipx.set-sender': [],
   'download.add': [productId('productId')],
   'download.replace': [productId('productId')],
   'download.remove': [productId('productId')],
+  'course.create': [],
+  'course.update': [at('course', 'id')],
 };
 
 const CREATED_KIND: Readonly<Partial<Record<RegisteredChangeProposalOperation, ChangeProposalReferenceKind>>> = {
   'product.create': 'product',
   'price.create': 'price',
   'sales-link.create': 'sales-link',
+  'course.create': 'course',
 };
 
 export const changeProposalCreatedKind = (operation: string): ChangeProposalReferenceKind | null => {
   const known = registeredChangeProposalOperation(operation);
   return known === null ? null : CREATED_KIND[known] ?? null;
 };
+
+/** Where the stored snapshots of an operation's target hold an id that an earlier item of a group may have created. */
+export const CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS = {
+  product: [ACCESS_ITEM_COURSES],
+  productDeletion: [ACCESS_ITEM_COURSES, at('price', 'prices', '*', 'id')],
+  price: [productId('productId')],
+  salesLink: [at('product', 'productIds', '*')],
+  productAccess: [ACCESS_ITEM_COURSES],
+} as const satisfies Record<string, readonly ChangeProposalReferencePath[]>;
 
 interface ReferenceUse {
   proposalId: string;
@@ -201,15 +217,19 @@ const pathKey = (path: InputPath): string => JSON.stringify(path);
 
 const pathLabel = (path: InputPath): string => path.map(String).join('.');
 
-const positionPaths = (operation: RegisteredChangeProposalOperation, input: Record<string, unknown>): Map<string, ChangeProposalReferenceKind> => {
+const concretePaths = (value: unknown, pattern: readonly string[], prefix: InputPath = []): InputPath[] => {
+  const [head, ...rest] = pattern;
+  if (head === undefined) return [prefix];
+  if (head === '*') {
+    return Array.isArray(value) ? value.flatMap((entry, index) => concretePaths(entry, rest, [...prefix, index])) : [];
+  }
+  return isRecord(value) && Object.hasOwn(value, head) ? concretePaths(value[head], rest, [...prefix, head]) : [];
+};
+
+const typedPaths = (positions: readonly ChangeProposalReferencePath[], value: unknown): Map<string, ChangeProposalReferenceKind> => {
   const paths = new Map<string, ChangeProposalReferenceKind>();
-  for (const position of REFERENCE_POSITIONS[operation]) {
-    const value = input[position.field];
-    if (!position.list) {
-      paths.set(pathKey([position.field]), position.kind);
-      continue;
-    }
-    if (Array.isArray(value)) value.forEach((_entry, index) => paths.set(pathKey([position.field, index]), position.kind));
+  for (const position of positions) {
+    for (const path of concretePaths(value, position.path)) paths.set(pathKey(path), position.kind);
   }
   return paths;
 };
@@ -232,14 +252,14 @@ const referenceRefused = (message: string): Result<never, AppError> => err(valid
 
 const referenceUses = (operation: RegisteredChangeProposalOperation, input: unknown): Result<ReferenceUse[], AppError> => {
   if (!isRecord(input)) return ok([]);
-  const positions = positionPaths(operation, input);
+  const positions = typedPaths(REFERENCE_POSITIONS[operation], input);
   const found: Array<{ path: InputPath; value: string }> = [];
   referenceLikeStrings(input, [], found);
   const uses: ReferenceUse[] = [];
   for (const { path, value } of found) {
     const kind = positions.get(pathKey(path));
     if (kind === undefined) {
-      return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price or sales link`);
+      return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link or course`);
     }
     const proposalId = referencedProposalId(value);
     if (proposalId === null) return referenceRefused(`"${pathLabel(path)}" is not a valid proposal reference; write ${CHANGE_PROPOSAL_REFERENCE_PREFIX}<proposal id>`);
@@ -268,44 +288,65 @@ export const checkChangeProposalReferences = (
   return ok(undefined);
 };
 
+/** A proposal outside a group has no earlier item to name, so a value that looks like a reference is never stored there. */
+export const checkUngroupedChangeProposalReferences = (input: unknown): Result<void, AppError> => {
+  const found: Array<{ path: InputPath; value: string }> = [];
+  referenceLikeStrings(input, [], found);
+  const [first] = found;
+  return first === undefined
+    ? ok(undefined)
+    : referenceRefused(`"${pathLabel(first.path)}" starts with ${REFERENCE_LIKE_PREFIX}: a proposal reference stands only in an item of a group, and no value of a proposal outside a group may look like one`);
+};
+
+type JsonValue = ChangeProposalInput[string];
+
+const replaceAt = (value: JsonValue, path: InputPath, replace: (text: string) => string): JsonValue => {
+  const [head, ...rest] = path;
+  if (head === undefined) return typeof value === 'string' ? replace(value) : value;
+  if (Array.isArray(value) && typeof head === 'number') {
+    return value.map((entry, index) => index === head ? replaceAt(entry, rest, replace) : entry);
+  }
+  if (value !== null && typeof value === 'object' && !Array.isArray(value) && typeof head === 'string' && Object.hasOwn(value, head)) {
+    const entry = value[head];
+    return entry === undefined ? value : { ...value, [head]: replaceAt(entry, rest, replace) };
+  }
+  return value;
+};
+
+const replaceInInput = (input: ChangeProposalInput, path: InputPath, replace: (text: string) => string): ChangeProposalInput => {
+  const [head, ...rest] = path;
+  if (typeof head !== 'string') return input;
+  const entry = input[head];
+  return entry === undefined ? input : { ...input, [head]: replaceAt(entry, rest, replace) };
+};
+
+export const mapChangeProposalReferencePaths = (
+  value: ChangeProposalInput,
+  positions: readonly ChangeProposalReferencePath[],
+  replace: (text: string, kind: ChangeProposalReferenceKind) => string,
+): ChangeProposalInput => {
+  let mapped = value;
+  for (const position of positions) {
+    for (const path of concretePaths(mapped, position.path)) mapped = replaceInInput(mapped, path, (text) => replace(text, position.kind));
+  }
+  return mapped;
+};
+
 export const resolveChangeProposalReferences = (
   operation: RegisteredChangeProposalOperation,
   input: ChangeProposalInput,
   createdIdOf: (proposalId: string) => string | null,
 ): ChangeProposalInput | null => {
   let unresolved = false;
-  const resolve = (value: string): string => {
+  const resolved = mapChangeProposalReferencePaths(input, REFERENCE_POSITIONS[operation], (value) => {
     const proposalId = referencedProposalId(value);
     if (proposalId === null) return value;
-    const resolved = createdIdOf(proposalId);
-    if (resolved === null) unresolved = true;
-    return resolved ?? value;
-  };
-  const resolved: ChangeProposalInput = { ...input };
-  for (const position of REFERENCE_POSITIONS[operation]) {
-    const value = input[position.field];
-    if (typeof value === 'string' && !position.list) resolved[position.field] = resolve(value);
-    if (Array.isArray(value) && position.list) resolved[position.field] = value.map((entry) => typeof entry === 'string' ? resolve(entry) : entry);
-  }
+    const created = createdIdOf(proposalId);
+    if (created === null) unresolved = true;
+    return created ?? value;
+  });
   return unresolved ? null : resolved;
 };
-
-type JsonValue = ChangeProposalInput[string];
-
-const mapJsonStrings = (value: JsonValue, replace: (text: string) => string): JsonValue => {
-  if (typeof value === 'string') return replace(value);
-  if (Array.isArray(value)) return value.map((entry) => mapJsonStrings(entry, replace));
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, mapJsonStrings(entry, replace)]));
-  }
-  return value;
-};
-
-export const mapChangeProposalSnapshotStrings = (
-  snapshot: ChangeProposalInput,
-  replace: (text: string) => string,
-): ChangeProposalInput =>
-  Object.fromEntries(Object.entries(snapshot).map(([key, value]) => [key, mapJsonStrings(value, replace)]));
 
 const groupProposerSchema = z.object({
   keyId: z.string(),

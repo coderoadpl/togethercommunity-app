@@ -36,6 +36,7 @@ export * from './change-proposal-group-digest.js';
 export * from './change-proposal-image.js';
 export * from './change-proposal-download.js';
 export * from './change-proposal-refusals.js';
+export * from './course-proposal.js';
 export * from './strict-input.js';
 export * from './import.js';
 export * from './course.js';

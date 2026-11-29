@@ -31,6 +31,7 @@ import {
   type ChangeProposal,
 } from './change-proposal.js';
 import { accessItemIds, changeProposalAccessChange } from './change-proposal-inputs.js';
+import { changeProposalCourseReview, courseCreateProposalInputSchema, courseUpdateProposalInputSchema } from './course-proposal.js';
 
 const CREATED = '2026-01-01T00:00:00.000Z';
 const NOW = '2026-01-02T00:00:00.000Z';
@@ -60,7 +61,7 @@ const proposal = (overrides: Partial<ChangeProposal> = {}): ChangeProposal => ch
 });
 
 describe('change proposal operations', () => {
-  it('lists the catalogue, sales-link, settings, product access and integration operations', () => {
+  it('lists the catalogue, sales-link, settings, product access, integration and course operations', () => {
     expect(changeProposalOperationSchema.options).toEqual([
       'product.create',
       'product.update',
@@ -78,12 +79,15 @@ describe('change proposal operations', () => {
       'settings.update',
       'product.set-access',
       'shipx.set-sender',
+      'course.create',
+      'course.update',
     ]);
   });
 
   it('submits every operation under its family\'s proposal capability', () => {
     const familyOf = (operation: string) => {
       if (operation === 'settings.update') return 'settings';
+      if (operation.startsWith('course.')) return 'courses';
       return operation === 'shipx.set-sender' ? 'integrations' : 'catalog';
     };
     for (const operation of changeProposalOperationSchema.options) {
@@ -97,11 +101,14 @@ describe('change proposal operations', () => {
       catalog: { submit: 'proposal:submit:catalog', read: 'product:read' },
       settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
       integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
+      courses: { submit: 'proposal:submit:courses', read: 'course:catalog:read' },
     });
-    for (const capability of ['proposal:submit:integrations', 'integration:settings:read'] as const) {
+    for (const capability of ['proposal:submit:integrations', 'integration:settings:read', 'proposal:submit:courses', 'course:catalog:read'] as const) {
       expect(PRINCIPALS.filter((principal) => capabilitiesForPrincipal(principal).includes(capability))).toEqual(['owner']);
     }
     expect(changeProposalTargetKind('shipx.set-sender')).toBe('settings');
+    expect(changeProposalTargetKind('course.create')).toBe('course');
+    expect(changeProposalTargetKind('course.update')).toBe('course');
   });
 
   it('targets the price only when deactivating it, and the sales link or the settings for their operations', () => {
@@ -202,22 +209,22 @@ describe('change proposal shape', () => {
   it('writes only an operation of the registry, on the target kind that operation changes', () => {
     expect(changeProposalSchema.safeParse({ ...proposal(), operation: 'image.attach-cover' }).success).toBe(false);
     expect(changeProposalSchema.safeParse({ ...proposal(), operation: 'download.remove' }).success).toBe(true);
-    expect(changeProposalSchema.safeParse({ ...proposal(), target: { kind: 'course', id: 'course-1' } }).success).toBe(false);
+    expect(changeProposalSchema.safeParse({ ...proposal(), target: { kind: 'space', id: 'space-1' } }).success).toBe(false);
     expect(changeProposalSchema.safeParse({ ...proposal(), operation: 'price.deactivate' }).success).toBe(false);
   });
 
   it('reads a stored target kind of any length the database may allow', () => {
     const kind = '\u{1D49E}'.repeat(40);
     expect(kind.length).toBeGreaterThan(64);
-    expect(storedChangeProposalSchema.parse({ ...proposal(), operation: 'course.update', target: { kind, id: null } }).target.kind).toBe(kind);
+    expect(storedChangeProposalSchema.parse({ ...proposal(), operation: 'space.update', target: { kind, id: null } }).target.kind).toBe(kind);
   });
 
   it('reads a stored target kind this release does not know, and a known operation stored with another kind, but never writes either', () => {
-    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'course.update', target: { kind: 'course', id: 'course-1' } });
-    expect(later.target).toEqual({ kind: 'course', id: 'course-1' });
-    expect(knownChangeProposalTargetKind('course')).toBeNull();
+    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'space.update', target: { kind: 'space', id: 'space-1' } });
+    expect(later.target).toEqual({ kind: 'space', id: 'space-1' });
+    expect(knownChangeProposalTargetKind('space')).toBeNull();
     expect(knownChangeProposalTargetKind('sales-link')).toBe('sales-link');
-    const foreign = storedChangeProposalSchema.parse({ ...proposal(), target: { kind: 'course', id: 'course-1' } });
+    const foreign = storedChangeProposalSchema.parse({ ...proposal(), target: { kind: 'space', id: 'space-1' } });
     const misfiled = storedChangeProposalSchema.parse({ ...proposal(), target: { kind: 'price', id: 'price-1' } });
     for (const row of [later, foreign, misfiled]) {
       expect(changeProposalSchema.safeParse(row).success).toBe(false);
@@ -225,7 +232,7 @@ describe('change proposal shape', () => {
       expect(changeProposalKeyReceiptSchema.safeParse(toChangeProposalKeyReceipt(row, NOW)).success).toBe(true);
     }
     expect(storedChangeProposalSchema.safeParse({ ...proposal(), target: { kind: '', id: null } }).success).toBe(false);
-    expect(storedChangeProposalSchema.safeParse({ ...proposal(), target: { kind: 'course', id: null, extra: true } }).success).toBe(false);
+    expect(storedChangeProposalSchema.safeParse({ ...proposal(), target: { kind: 'space', id: null, extra: true } }).success).toBe(false);
     expect(storedChangeProposalSchema.safeParse({ ...proposal(), groupId: 'group-1' }).success).toBe(false);
   });
 
@@ -234,10 +241,10 @@ describe('change proposal shape', () => {
     expect(changeProposalApplicable(proposal())).toBe(true);
     expect(changeProposalNotApplicableNote({ operation: 'image.attach-cover', target: { kind: 'product' } }))
       .toBe('This release does not know the operation "image.attach-cover", so the proposal cannot be applied; nothing was changed');
-    expect(changeProposalNotApplicableNote({ operation: 'course.update', target: { kind: 'course' } }))
-      .toBe('This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed');
-    expect(changeProposalNotApplicableNote({ operation: 'product.update', target: { kind: 'course' } }))
-      .toBe('This release applies the operation "product.update" only to a product target, not to a "course" target, so the proposal cannot be applied; nothing was changed');
+    expect(changeProposalNotApplicableNote({ operation: 'space.update', target: { kind: 'space' } }))
+      .toBe('This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed');
+    expect(changeProposalNotApplicableNote({ operation: 'product.update', target: { kind: 'space' } }))
+      .toBe('This release applies the operation "product.update" only to a product target, not to a "space" target, so the proposal cannot be applied; nothing was changed');
     expect(changeProposalNotApplicableNote({ operation: 'price.deactivate', target: { kind: 'product' } }))
       .toBe('This release applies the operation "price.deactivate" only to a price target, not to a "product" target, so the proposal cannot be applied; nothing was changed');
   });
@@ -292,7 +299,25 @@ describe('change proposal views', () => {
     targetPrice: { kind: 'recurring' as const, interval: 'month' as const, intervalCount: 1, amountCents: 1900, currency: 'EUR' },
     proposedFiles: [],
     accessLabels: null,
+    targetCourse: null,
   };
+
+  it('adds whether the target course is publicly visible only to a view that reads one, so other views keep their shape', () => {
+    expect(toChangeProposalOwnerDetail(proposal(), facts, [], NOW)).not.toHaveProperty('targetCourse');
+    const rename = changeProposalSchema.parse({
+      ...proposal(), operation: 'course.update', input: { id: 'course-1', name: 'Basics' },
+      effect: { name: { before: 'Intro', after: 'Basics' } }, target: { kind: 'course', id: 'course-1' },
+    });
+    const view = toChangeProposalOwnerDetail(rename, { ...facts, targetCourse: { publiclyVisible: true, archived: false } }, [], NOW);
+    expect(view.targetCourse).toEqual({ publiclyVisible: true, archived: false });
+    expect(changeProposalOwnerDetailSchema.safeParse(view).success).toBe(true);
+    expect(changeProposalCourseReview(view)).toEqual({ operation: 'course.update', nameBefore: 'Intro', nameAfter: 'Basics', publiclyVisible: true });
+    expect(changeProposalCourseReview({ ...view, targetCourse: undefined })).toMatchObject({ publiclyVisible: null });
+    const create = { ...view, operation: 'course.create', effect: { exists: { before: false, after: true }, name: { before: null, after: 'Intro' } } };
+    expect(changeProposalCourseReview(create)).toEqual({ operation: 'course.create', name: 'Intro' });
+    expect(changeProposalCourseReview({ ...view, effect: {} })).toBeNull();
+    expect(changeProposalCourseReview(proposal())).toBeNull();
+  });
 
   it('adds the proposed files only to a view of a proposal that attaches one, so other views keep their shape', () => {
     expect(toChangeProposalOwnerDetail(proposal(), facts, [], NOW)).not.toHaveProperty('proposedFiles');
@@ -339,9 +364,9 @@ describe('change proposal views', () => {
   });
 
   it('answers the owner a page and a detail that hold a target kind this release does not know', () => {
-    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'course.update', target: { kind: 'course', id: 'course-1' } });
+    const later = storedChangeProposalSchema.parse({ ...proposal(), operation: 'space.update', target: { kind: 'space', id: 'space-1' } });
     const detail = toChangeProposalOwnerDetail(later, { ...facts, targetLabel: null, targetPrice: null }, [], NOW);
-    expect(changeProposalOwnerDetailSchema.parse(detail).target).toEqual({ kind: 'course', id: 'course-1' });
+    expect(changeProposalOwnerDetailSchema.parse(detail).target).toEqual({ kind: 'space', id: 'space-1' });
     const view = toChangeProposalOwnerView(later, { ...facts, targetLabel: null, targetPrice: null }, NOW);
     expect(changeProposalOwnerPageSchema.safeParse({ proposals: [view], nextCursor: null, hasMore: false }).success).toBe(true);
   });
@@ -363,5 +388,41 @@ describe('change proposal views', () => {
     expect(changeProposalKeyState({ revokedAt: CREATED, expiresAt: '2027-01-01T00:00:00.000Z' }, NOW)).toBe('revoked');
     expect(changeProposalKeyState({ revokedAt: null, expiresAt: CREATED }, NOW)).toBe('expired');
     expect(changeProposalKeyState({ revokedAt: null, expiresAt: '2027-01-01T00:00:00.000Z' }, NOW)).toBe('active');
+  });
+});
+
+describe('course proposal inputs', () => {
+  it('takes only a single-line name for a new course and refuses every other field', () => {
+    expect(courseCreateProposalInputSchema.parse({ name: '  Intro course ' })).toEqual({ name: 'Intro course' });
+    for (const input of [
+      { name: 'Intro', publiclyVisible: true },
+      { name: 'Intro', description: 'Text' },
+      { name: 'Intro', salesUrl: 'https://acme.example.test' },
+      { name: 'Intro', imageUrl: '/image.png' },
+      { name: '' },
+      { name: '   ' },
+      { name: 'Intro\ncourse' },
+      { name: 'Intro\u202ecourse' },
+      { name: 'Intro\u2028course' },
+      { name: 'Intro\u0007' },
+      { name: 'Intro\ud800' },
+      {},
+    ]) {
+      expect(courseCreateProposalInputSchema.safeParse(input).success, JSON.stringify(input)).toBe(false);
+    }
+  });
+
+  it('takes only the id and the new name of a course rename', () => {
+    expect(courseUpdateProposalInputSchema.parse({ id: 'course-1', name: ' Basics ' })).toEqual({ id: 'course-1', name: 'Basics' });
+    for (const input of [
+      { id: 'course-1' },
+      { name: 'Basics' },
+      { id: '', name: 'Basics' },
+      { id: 'course-1', name: 'Basics', publiclyVisible: false },
+      { id: 'course-1', name: 'Basics', moduleOrder: [] },
+      { id: 'course-1', name: 'Basics\r' },
+    ]) {
+      expect(courseUpdateProposalInputSchema.safeParse(input).success, JSON.stringify(input)).toBe(false);
+    }
   });
 });

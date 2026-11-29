@@ -129,6 +129,7 @@ export const CAPABILITIES = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
   'proposal:submit:integrations',
+  'proposal:submit:courses',
   'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
@@ -310,6 +311,7 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
   'proposal:submit:integrations',
+  'proposal:submit:courses',
   'proposal:asset:upload',
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];

@@ -14,6 +14,7 @@ export const shopManagementScopeSchema = z.enum([
   'shop:integrations:read',
   'shop:integrations:write',
   'shop:courses:read',
+  'shop:courses:write',
 ]);
 
 export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
@@ -37,12 +38,20 @@ const SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE = [
   ['shop:integrations:read', 'shop:integrations:write'],
 ] as const satisfies ReadonlyArray<readonly [ShopManagementScope, ShopManagementScope]>;
 
+export const SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE = [
+  'shop:courses:write',
+] as const satisfies readonly ShopManagementScope[];
+
 const scopeRefusedInProposeMode = (scope: ShopManagementScope): boolean =>
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE.some((refused) => refused === scope);
+
+export const shopManagementScopeRefusedInDirectMode = (scope: string): boolean =>
+  SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE.some((refused) => refused === scope);
 
 const readScopeRequiredInProposeMode: Partial<Record<ShopManagementScope, ShopManagementScope>> = {
   'shop:catalog:write': 'shop:catalog:read',
   'shop:settings:write': 'shop:settings:read',
+  'shop:courses:write': 'shop:courses:read',
 };
 
 export const SHOP_MANAGEMENT_KEY_MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -92,7 +101,18 @@ export const createShopManagementKeyInputSchema = z.object({
   expiresAt: z.string().datetime(),
   mode: shopManagementKeyModeSchema.default('direct'),
 }).strict().superRefine((input, context) => {
-  if (input.mode !== 'propose') return;
+  if (input.mode === 'direct') {
+    input.scopes.forEach((scope, index) => {
+      if (shopManagementScopeRefusedInDirectMode(scope)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['scopes', index],
+          message: `${scope} cannot be granted to a direct-mode key`,
+        });
+      }
+    });
+    return;
+  }
   input.scopes.forEach((scope, index) => {
     if (scopeRefusedInProposeMode(scope)) {
       context.addIssue({
@@ -133,6 +153,7 @@ const capabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Ca
   'shop:integrations:read': ['tenant:secret:read'],
   'shop:integrations:write': ['tenant:secret:write'],
   'shop:courses:read': ['course:catalog:read'],
+  'shop:courses:write': [],
 };
 
 const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Capability[]> = {
@@ -145,9 +166,12 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:integrations:read': ['tenant:secret:read'],
   'shop:integrations:write': ['proposal:submit:integrations', 'integration:settings:read'],
   'shop:courses:read': ['course:catalog:read'],
+  'shop:courses:write': ['proposal:submit:courses'],
 };
 
 export const SHOP_COURSES_READ_DISCLOSURE = 'shop:courses:read shows the names and structure of every course, module and lesson of this workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers.';
+
+export const SHOP_COURSES_WRITE_DISCLOSURE = 'shop:courses:write lets a propose-mode key propose a new course by its name, which is created private, not archived and without modules, and a new name for an existing course of this workspace, archived ones included; nothing changes until the owner approves, and the scope cannot be granted to a direct-mode key.';
 
 const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {
   direct: capabilitiesByShopManagementScope,

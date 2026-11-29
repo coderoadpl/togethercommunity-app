@@ -6,8 +6,10 @@ import {
   changeProposalGroupExpiresAt,
   changeProposalGroupStatus,
   changeProposalReference,
+  CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS,
   checkChangeProposalReferences,
-  mapChangeProposalSnapshotStrings,
+  checkUngroupedChangeProposalReferences,
+  mapChangeProposalReferencePaths,
   resolveChangeProposalReferences,
 } from './change-proposal-group.js';
 
@@ -17,6 +19,8 @@ const earlier = [
   { id: 'item-price', operation: 'price.create' },
   { id: 'item-link', operation: 'sales-link.create' },
   { id: 'item-update', operation: 'product.update' },
+  { id: 'item-course', operation: 'course.create' },
+  { id: 'item-rename', operation: 'course.update' },
 ];
 
 describe('proposal references', () => {
@@ -25,6 +29,8 @@ describe('proposal references', () => {
     expect(changeProposalCreatedKind('product.create')).toBe('product');
     expect(changeProposalCreatedKind('price.create')).toBe('price');
     expect(changeProposalCreatedKind('sales-link.create')).toBe('sales-link');
+    expect(changeProposalCreatedKind('course.create')).toBe('course');
+    expect(changeProposalCreatedKind('course.update')).toBeNull();
     expect(changeProposalCreatedKind('product.update')).toBeNull();
     expect(changeProposalCreatedKind('image.attach-cover')).toBeNull();
   });
@@ -34,6 +40,9 @@ describe('proposal references', () => {
     ['price.deactivate', { id: '$proposal:item-price' }],
     ['sales-link.update', { id: '$proposal:item-link', productIds: ['live', '$proposal:item-product'] }],
     ['stock.enable', { productId: 'live-product' }],
+    ['product.create', { title: 'Guide', accessItems: [{ level: 'course', courseId: 'live' }, { level: 'course', courseId: '$proposal:item-course' }] }],
+    ['product.set-access', { id: '$proposal:item-product', accessItems: [{ level: 'modules', courseId: '$proposal:item-course', moduleIds: ['m'] }] }],
+    ['course.update', { id: '$proposal:item-course', name: 'Basics' }],
   ] as const)('accepts %s with references in its id positions only', (operation, input) => {
     expect(checkChangeProposalReferences(operation, input, earlier)).toEqual({ ok: true, value: undefined });
   });
@@ -49,6 +58,13 @@ describe('proposal references', () => {
     ['a reference to an item that creates nothing', 'product.publish', { id: '$proposal:item-update' }, /does not create a product/u],
     ['a product reference to a price', 'stock.adjust', { productId: '$proposal:item-price' }, /does not create a product/u],
     ['a price reference to a product', 'price.deactivate', { id: '$proposal:item-product' }, /does not create a price/u],
+    ['a course reference to a product', 'product.set-access', { id: 'live', accessItems: [{ level: 'course', courseId: '$proposal:item-product' }] }, /does not create a course/u],
+    ['a product reference to a course', 'product.set-access', { id: '$proposal:item-course', accessItems: [] }, /does not create a product/u],
+    ['a course reference to a rename', 'course.update', { id: '$proposal:item-rename', name: 'Basics' }, /does not create a course/u],
+    ['a reference in a course name', 'course.create', { name: '$proposal:item-course' }, /"name" cannot hold/u],
+    ['a reference in a renamed course name', 'course.update', { id: 'live', name: '$proposal:item-course' }, /"name" cannot hold/u],
+    ['a course reference in a module list', 'product.create', { accessItems: [{ level: 'modules', courseId: 'live', moduleIds: ['$proposal:item-course'] }] }, /"accessItems.0.moduleIds.0" cannot hold/u],
+    ['a course reference outside the group', 'course.update', { id: '$proposal:item-elsewhere', name: 'Basics' }, /names no earlier proposal/u],
   ] as const)('refuses %s', (_label, operation, input, message) => {
     const checked = checkChangeProposalReferences(operation, input, earlier);
     expect(checked).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -65,9 +81,48 @@ describe('proposal references', () => {
     expect(resolveChangeProposalReferences('price.create', { productId: '$proposal:item-other' }, idOf)).toBeNull();
   });
 
-  it('maps every string of a snapshot', () => {
-    expect(mapChangeProposalSnapshotStrings({ a: 'x', b: ['x', 1, null, { c: 'x' }], d: true }, (text) => text === 'x' ? 'y' : text))
-      .toEqual({ a: 'y', b: ['y', 1, null, { c: 'y' }], d: true });
+  it('resolves a course reference in every access item that names it, and in a rename', () => {
+    const created = new Map([['item-course', 'course-9'], ['item-product', 'product-7']]);
+    const idOf = (proposalId: string) => created.get(proposalId) ?? null;
+    expect(resolveChangeProposalReferences('product.set-access', {
+      id: '$proposal:item-product',
+      accessItems: [{ level: 'course', courseId: '$proposal:item-course' }, { level: 'lessons', courseId: 'live', lessonIds: ['$proposal:item-course'] }],
+    }, idOf)).toEqual({
+      id: 'product-7',
+      accessItems: [{ level: 'course', courseId: 'course-9' }, { level: 'lessons', courseId: 'live', lessonIds: ['$proposal:item-course'] }],
+    });
+    expect(resolveChangeProposalReferences('course.update', { id: '$proposal:item-course', name: '$proposal:item-course' }, idOf))
+      .toEqual({ id: 'course-9', name: '$proposal:item-course' });
+    expect(resolveChangeProposalReferences('product.create', { accessItems: [{ level: 'course', courseId: '$proposal:item-gone' }] }, idOf)).toBeNull();
+  });
+
+  it('maps only the strings at the typed paths of a snapshot, and only to the kind each path expects', () => {
+    const reference = new Map([['course-9', { kind: 'course', reference: '$proposal:item-course' }], ['price-3', { kind: 'price', reference: '$proposal:item-price' }]]);
+    const replace = (text: string, kind: string) => {
+      const found = reference.get(text);
+      return found?.kind === kind ? found.reference : text;
+    };
+    expect(mapChangeProposalReferencePaths({
+      title: 'course-9',
+      accessItems: [{ level: 'course', courseId: 'course-9' }, { level: 'course', courseId: 'price-3' }],
+      prices: [{ id: 'price-3', currency: 'course-9' }],
+    }, CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.productDeletion, replace)).toEqual({
+      title: 'course-9',
+      accessItems: [{ level: 'course', courseId: '$proposal:item-course' }, { level: 'course', courseId: 'price-3' }],
+      prices: [{ id: '$proposal:item-price', currency: 'course-9' }],
+    });
+    expect(mapChangeProposalReferencePaths({ exists: false }, CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product, replace)).toEqual({ exists: false });
+  });
+
+  it('refuses any value that looks like a reference in a proposal outside a group', () => {
+    expect(checkUngroupedChangeProposalReferences({ id: 'live', name: 'Basics' })).toEqual({ ok: true, value: undefined });
+    for (const input of [
+      { id: '$proposal:item-course', name: 'Basics' },
+      { name: '$proposal' },
+      { accessItems: [{ level: 'course', courseId: '$proposal:item-course' }] },
+    ]) {
+      expect(checkUngroupedChangeProposalReferences(input)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
   });
 });
 

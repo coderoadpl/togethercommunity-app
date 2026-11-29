@@ -6,6 +6,8 @@ import {
   isKnownShopManagementScope,
   issuableShopManagementKeySchema,
   SHOP_COURSES_READ_DISCLOSURE,
+  SHOP_COURSES_WRITE_DISCLOSURE,
+  SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE,
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE,
   shopManagementCapabilities,
   shopManagementKeySchema,
@@ -130,15 +132,15 @@ describe('shopManagementKeySchema', () => {
   });
 
   it('reads a scope this release does not know as stored, and never issues one', () => {
-    const later = shopManagementKeySchema.parse({ ...stored, scopes: ['shop:orders:read', 'shop:courses:write', 'marketing'] });
-    expect(later.scopes).toEqual(['shop:orders:read', 'shop:courses:write', 'marketing']);
-    expect(toShopManagementKeyPublic(later).scopes).toEqual(['shop:orders:read', 'shop:courses:write', 'marketing']);
-    expect(isKnownShopManagementScope('shop:courses:write')).toBe(false);
+    const later = shopManagementKeySchema.parse({ ...stored, scopes: ['shop:orders:read', 'shop:spaces:write', 'marketing'] });
+    expect(later.scopes).toEqual(['shop:orders:read', 'shop:spaces:write', 'marketing']);
+    expect(toShopManagementKeyPublic(later).scopes).toEqual(['shop:orders:read', 'shop:spaces:write', 'marketing']);
+    expect(isKnownShopManagementScope('shop:spaces:write')).toBe(false);
     expect(isKnownShopManagementScope('shop:orders:read')).toBe(true);
     expect(issuableShopManagementKeySchema.safeParse(later).success).toBe(false);
     expect(issuableShopManagementKeySchema.safeParse({ ...stored, scopes: ['marketing'] }).success).toBe(false);
     expect(issuableShopManagementKeySchema.safeParse(stored).success).toBe(true);
-    expect(createShopManagementKeyInputSchema.safeParse({ name: 'Later', scopes: ['shop:courses:write'], expiresAt: EXPIRY }).success).toBe(false);
+    expect(createShopManagementKeyInputSchema.safeParse({ name: 'Later', scopes: ['shop:spaces:write'], expiresAt: EXPIRY }).success).toBe(false);
   });
 
   it('publishes the mode without the key hash', () => {
@@ -163,6 +165,7 @@ describe('shop management capabilities', () => {
     expect(shop('shop:integrations:read')).toEqual(['tenant:secret:read']);
     expect(shop('shop:integrations:write')).toEqual(['tenant:secret:write']);
     expect(shop('shop:courses:read')).toEqual(['course:catalog:read']);
+    expect(shop('shop:courses:write')).toEqual([]);
   });
 
   it('never grants the staff course capabilities through any shop scope', () => {
@@ -258,8 +261,51 @@ describe('the course structure read scope', () => {
   });
 });
 
+describe('the course write scope', () => {
+  const create = (scopes: string[], mode: 'direct' | 'propose' | undefined) =>
+    createShopManagementKeyInputSchema.safeParse({ name: 'Courses', scopes, expiresAt: EXPIRY, ...(mode === undefined ? {} : { mode }) });
+
+  it('is refused for a direct-mode key, the default mode included, alone and beside its read scope', () => {
+    expect(SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE).toEqual(['shop:courses:write']);
+    for (const mode of ['direct', undefined] as const) {
+      for (const scopes of [['shop:courses:write'], ['shop:courses:read', 'shop:courses:write'], ['shop:catalog:read', 'shop:courses:read', 'shop:courses:write']]) {
+        const parsed = create(scopes, mode);
+        expect(parsed.success, `${String(mode)} ${scopes.join(',')}`).toBe(false);
+        expect(parsed.error?.issues.map((issue) => issue.message)).toEqual(['shop:courses:write cannot be granted to a direct-mode key']);
+      }
+    }
+  });
+
+  it('needs the course read scope on a propose-mode key', () => {
+    const alone = create(['shop:courses:write'], 'propose');
+    expect(alone.success).toBe(false);
+    expect(alone.error?.issues.map((issue) => issue.message)).toEqual(['shop:courses:write on a propose-mode key needs shop:courses:read as well']);
+    expect(create(['shop:catalog:read', 'shop:courses:write'], 'propose').success).toBe(false);
+    expect(create(['shop:courses:read', 'shop:courses:write'], 'propose').success).toBe(true);
+    expect(create(['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read', 'shop:courses:write'], 'propose').success).toBe(true);
+  });
+
+  it('grants nothing in direct mode and only course proposals in propose mode', () => {
+    expect(shopManagementCapabilities(['shop:courses:write'], 'direct')).toEqual([]);
+    expect(shopManagementCapabilities(['shop:courses:write'], 'propose')).toEqual(['proposal:submit:courses', 'proposal:own:manage']);
+    expect(shopManagementCapabilities(['shop:courses:read', 'shop:courses:write'], 'propose'))
+      .toEqual(['course:catalog:read', 'proposal:submit:courses', 'proposal:own:manage']);
+    expect(shopManagementCapabilities(['shop:courses:read', 'shop:courses:write'], 'direct')).toEqual(['course:catalog:read']);
+    expect(capabilitiesForPrincipal('owner')).toContain('proposal:submit:courses');
+    for (const principal of ['admin', 'member'] as const) expect(capabilitiesForPrincipal(principal)).not.toContain('proposal:submit:courses');
+  });
+
+  it('states what a key with it can propose', () => {
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('propose a new course by its name');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('created private, not archived and without modules');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for an existing course of this workspace, archived ones included');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('nothing changes until the owner approves');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
+  });
+});
+
 describe('a scope this release does not know', () => {
-  const unknown = ['shop:courses:write', 'shop:catalog', 'shop:catalog:read:all', 'SHOP:CATALOG:READ', 'constructor', '__proto__'];
+  const unknown = ['shop:spaces:write', 'shop:catalog', 'shop:catalog:read:all', 'SHOP:CATALOG:READ', 'constructor', '__proto__'];
 
   it('grants nothing in direct mode and only the own-proposal management of propose mode', () => {
     expect(shopManagementCapabilities(unknown, 'direct')).toEqual([]);

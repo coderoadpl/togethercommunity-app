@@ -5,7 +5,7 @@ import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import { appError, type AppError } from './errors.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 
-const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings']);
+const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course']);
 
 export type ChangeProposalTargetKind = z.output<typeof changeProposalTargetKindSchema>;
 
@@ -14,7 +14,7 @@ export const knownChangeProposalTargetKind = (kind: string): ChangeProposalTarge
   return known.success ? known.data : null;
 };
 
-export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations';
+export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations' | 'courses';
 
 interface ChangeProposalOperationDefinition {
   operation: string;
@@ -39,6 +39,8 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'settings.update', family: 'settings', targetKind: 'settings' },
   { operation: 'product.set-access', family: 'catalog', targetKind: 'product' },
   { operation: 'shipx.set-sender', family: 'integrations', targetKind: 'settings' },
+  { operation: 'course.create', family: 'courses', targetKind: 'course' },
+  { operation: 'course.update', family: 'courses', targetKind: 'course' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
@@ -109,6 +111,7 @@ export const CHANGE_PROPOSAL_FAMILY_CAPABILITIES: Readonly<Record<ChangeProposal
   catalog: { submit: 'proposal:submit:catalog', read: 'product:read' },
   settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
   integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
+  courses: { submit: 'proposal:submit:courses', read: 'course:catalog:read' },
 };
 
 export const changeProposalFamily = (operation: RegisteredChangeProposalOperation): ChangeProposalFamily =>
@@ -415,6 +418,10 @@ const changeProposalAccessLabelsSchema = z.object({
 
 export type ChangeProposalAccessLabels = z.output<typeof changeProposalAccessLabelsSchema>;
 
+const changeProposalTargetCourseSchema = z.object({ publiclyVisible: z.boolean(), archived: z.boolean() }).strict();
+
+export type ChangeProposalTargetCourse = z.output<typeof changeProposalTargetCourseSchema>;
+
 export const changeProposalOwnerViewSchema = z.object({
   id: z.string(),
   groupId: z.string().nullable(),
@@ -444,6 +451,7 @@ export const changeProposalOwnerViewSchema = z.object({
   failureMessage: z.string().nullable(),
   proposedFiles: z.array(changeProposalProposedFileSchema).optional(),
   accessLabels: changeProposalAccessLabelsSchema.optional(),
+  targetCourse: changeProposalTargetCourseSchema.optional(),
 }).strict();
 
 export type ChangeProposalOwnerView = z.output<typeof changeProposalOwnerViewSchema>;
@@ -544,6 +552,7 @@ export interface ChangeProposalOwnerFacts {
   targetPrice: ChangeProposalTargetPrice | null;
   proposedFiles: ChangeProposalProposedFile[];
   accessLabels: ChangeProposalAccessLabels | null;
+  targetCourse: ChangeProposalTargetCourse | null;
 }
 
 export const toChangeProposalOwnerView = (
@@ -581,6 +590,7 @@ export const toChangeProposalOwnerView = (
   failureMessage: proposal.failureMessage,
   ...(facts.proposedFiles.length === 0 ? {} : { proposedFiles: facts.proposedFiles }),
   ...(facts.accessLabels === null ? {} : { accessLabels: facts.accessLabels }),
+  ...(facts.targetCourse === null ? {} : { targetCourse: facts.targetCourse }),
 });
 
 export const toChangeProposalOwnerDetail = (

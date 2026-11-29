@@ -222,10 +222,21 @@ describe('dispatch-ci workflow binding', () => {
     expect(condition).not.toContain('always()');
   });
 
-  it('pins every action of the plan and gate jobs to a full commit SHA', () => {
+  it('pins every action of the plan and gate jobs to a full commit SHA and checks version comments in composites', () => {
     for (const id of [manifest.planJob, manifest.gate]) {
       for (const step of job(id).steps) {
         if (step.uses !== undefined) expect(step.uses).toMatch(pinned);
+      }
+    }
+
+    const actionsDir = join(workflowsDir, '..', 'actions');
+    const actionFiles = readdirSync(actionsDir, { encoding: 'utf8', recursive: true })
+      .filter((file) => /(?:^|\/)action\.ya?ml$/.test(file));
+    for (const file of actionFiles) {
+      const text = readFileSync(join(actionsDir, file), 'utf8');
+      for (const [, reference] of text.matchAll(/^[ \t]*(?:- +)?uses: *(.*)$/gm)) {
+        if (reference?.startsWith('./') === true) continue;
+        expect(reference, file).toMatch(/^[^@\s]+@[0-9a-f]{40} +# v\d+\.\d+\.\d+$/);
       }
     }
   });

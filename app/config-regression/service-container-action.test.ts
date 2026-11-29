@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { loadManifest } from '../scripts/dispatch-ci.js';
+import { decideGate, loadManifest, parseRunJobs, planDispatch } from '../scripts/dispatch-ci.js';
 
 const githubDir = join(import.meta.dirname, '..', '..', '.github');
 const read = (...segments: string[]): string => readFileSync(join(githubDir, ...segments), 'utf8');
@@ -25,7 +25,10 @@ const workflowSchema = z.object({
   jobs: z.record(z.object({
     services: z.unknown().optional(),
     env: z.record(z.string()).optional(),
-    steps: z.array(stepSchema),
+    steps: z.array(stepSchema.extend({
+      'continue-on-error': z.boolean().optional(),
+      'timeout-minutes': z.number().optional(),
+    }).passthrough()),
   }).passthrough()),
 });
 
@@ -247,5 +250,142 @@ describe('service-container composite action', () => {
     for (const input of ['name', 'image', 'port', 'health-cmd']) {
       expect(action.inputs[input]?.required).toBe(true);
     }
+  });
+});
+
+describe('registry-login composite action', () => {
+  const registryAction = './.github/actions/registry-login';
+  const loginName = 'Sign in to the image registry';
+  const text = () => read('actions', 'registry-login', 'action.yml');
+  const registrySchema = actionSchema.extend({ outputs: z.never().optional() });
+  const loginAction = () => registrySchema.parse(parse(text()));
+  const shellStep = (index: number): string => {
+    const script = loginAction().runs.steps[index]?.run;
+    if (script === undefined) throw new Error(`Missing registry-login script at step ${index + 1}`);
+    return script;
+  };
+  const runBash = (script: string, cwd: string, path: string) => {
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { PATH: path },
+    });
+    if (result.error !== undefined) throw result.error;
+    return result;
+  };
+
+  it('uses the pinned AWS action only when configured and pipes the password with no shell interpolation', () => {
+    const pin = 'aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd';
+    const configured = "${{ inputs.role-arn != '' }}";
+    const registry = loginAction();
+
+    expect(text()).toContain(`uses: ${pin} # v6.3.0\n`);
+    expect(registry.inputs).toEqual({ 'role-arn': { required: false, default: '' } });
+    expect(registry.runs.steps).toEqual([
+      {
+        if: configured,
+        uses: pin,
+        with: {
+          'role-to-assume': '${{ inputs.role-arn }}',
+          'aws-region': 'us-east-1',
+          'role-session-name': 'ci-registry-login',
+          'mask-aws-account-id': true,
+          'role-duration-seconds': 900,
+        },
+      },
+      {
+        if: configured,
+        shell: 'bash',
+        run: 'aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws\n'
+          + "printf '%s\\n' 'registry-login: signed in to public.ecr.aws'\n",
+      },
+      {
+        if: "${{ inputs.role-arn == '' }}",
+        shell: 'bash',
+        run: "printf '%s\\n' 'registry-login: not configured, pulling anonymously'",
+      },
+    ]);
+  });
+
+  it('only logs the anonymous fallback when unconfigured', () => {
+    const result = runBash(shellStep(2), tmpdir(), '');
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('registry-login: not configured, pulling anonymously\n');
+    expect(result.stderr).toBe('');
+  });
+
+  it.each([true, false])('hands Docker only stdin and propagates AWS failures (AWS success: %s)', (awsSucceeds) => {
+    const script = shellStep(1);
+    const directory = mkdtempSync(join(tmpdir(), 'registry-login-step-'));
+    try {
+      const password = 'stub-registry-password';
+      const aws = awsSucceeds ? `printf '%s\\n' '${password}'` : 'exit 7';
+      writeFileSync(join(directory, 'aws'), `#!/bin/bash\n${aws}\n`, { mode: 0o700 });
+      writeFileSync(join(directory, 'docker'), '#!/bin/bash\nprintf \'%s\\n\' "$@" > args\ncat > stdin\n', { mode: 0o700 });
+
+      const result = runBash(script, directory, `${directory}:/usr/bin:/bin`);
+
+      expect(readFileSync(join(directory, 'args'), 'utf8').trimEnd().split('\n')).toEqual([
+        'login', '--username', 'AWS', '--password-stdin', 'public.ecr.aws',
+      ]);
+      expect(readFileSync(join(directory, 'stdin'), 'utf8')).toBe(awsSucceeds ? `${password}\n` : '');
+      expect(result.status).toBe(awsSucceeds ? 0 : 7);
+      expect(result.stdout).toBe(awsSucceeds ? 'registry-login: signed in to public.ecr.aws\n' : '');
+      expect(result.stderr).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(SERVICE_JOBS)('makes sign-in optional and bounded immediately before $service starts in $job', ({ job, service }) => {
+    const { steps } = jobOf(job);
+    const start = steps.findIndex((step) => step.name === `${manifest.serviceContainerStepPrefix}: ${service}`);
+    const login = steps[start - 1];
+
+    expect(steps.filter((step) => step.uses === registryAction)).toHaveLength(1);
+    expect(login?.name?.startsWith(manifest.serviceContainerStepPrefix)).toBe(false);
+    expect(login).toEqual({
+      name: loginName,
+      uses: registryAction,
+      'continue-on-error': true,
+      'timeout-minutes': 2,
+      with: { 'role-arn': '${{ vars.ECR_PUBLIC_ROLE_ARN }}' },
+    });
+  });
+
+  it('calls the action only in the service container jobs', () => {
+    const callers = Object.entries(ci.jobs)
+      .filter(([, entry]) => entry.steps.some((step) => step.uses === registryAction))
+      .map(([id]) => id);
+
+    expect(callers.sort()).toEqual(SERVICE_JOBS.map((entry) => entry.job).sort());
+  });
+
+  it.each(['success', 'failure'])('keeps the gate verdict when optional sign-in fails and check is %s', (conclusion) => {
+    const { steps } = jobOf('check');
+    const serviceName = steps.find((step) => step.uses === actionPath)?.name;
+    const login = steps.find((step) => step.uses === registryAction);
+    const plan = planDispatch(manifest, { event: 'pull_request', branch: 'staging' });
+    const needs = Object.fromEntries([manifest.planJob, ...plan.jobs.map((job) => job.id)]
+      .map((id) => [id, { result: id === 'check' ? conclusion : 'success' }]));
+    const gate = (jobs: ReturnType<typeof parseRunJobs>) => decideGate({
+      planJob: manifest.planJob,
+      planRaw: JSON.stringify(plan),
+      needsRaw: JSON.stringify(needs),
+      details: { available: true, jobs },
+      serviceContainerStepPrefix: manifest.serviceContainerStepPrefix,
+    });
+    const service = { name: serviceName, conclusion };
+    const jobs = (steps: object[]) => parseRunJobs({ jobs: [{ name: 'check', conclusion, steps }] });
+    const withoutLogin = gate(jobs([service]));
+    const withLogin = gate(jobs([
+      { name: login?.name, outcome: 'failure', conclusion: login?.['continue-on-error'] === true ? 'success' : 'failure' },
+      service,
+    ]));
+
+    expect(withoutLogin.green).toBe(conclusion === 'success');
+    expect(withLogin).toEqual(withoutLogin);
   });
 });

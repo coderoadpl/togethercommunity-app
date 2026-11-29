@@ -460,7 +460,8 @@ describe('service container entry point', () => {
     '  save)',
     '    if [ -n "$STUB_SAVE_ERROR" ]; then echo "$STUB_SAVE_ERROR" >&2; exit 1; fi',
     '    if [ -n "$(ls -A -- "${3%/*}")" ]; then echo "cache directory was not empty" >&2; exit 1; fi',
-    '    printf "fresh image" > "$3"; : > "$STUB_LOG.saved" ;;',
+    '    if [ "$4" = "$STUB_SECOND_PULLED_ID" ]; then printf "second fresh image" > "$3"; else printf "fresh image" > "$3"; fi',
+    '    : > "$STUB_LOG.saved" ;;',
     '  tag) if [ -n "$STUB_TAG_ERROR" ]; then printf "%s\\n" "$STUB_TAG_ERROR" >&2; exit 1; fi ;;',
     '  run) if [ -n "$STUB_RUN_ERROR" ]; then echo "$STUB_RUN_ERROR" >&2; echo >&2; echo "See \'docker run --help\'." >&2; exit 125; fi; echo container-id ;;',
     `  inspect) echo '${healthy}' ;;`,
@@ -486,7 +487,7 @@ describe('service container entry point', () => {
     '',
   ].join('\n');
 
-  type JobCacheFixture = 'stray-entries' | 'blocked-parent';
+  type JobCacheFixture = 'stray-entries' | 'blocked-parent' | 'linked-index';
   type JobCommand = { command: 'job-images-plan' | 'job-images-load'; manifest: string | null; missingDocker?: boolean; fixture?: JobCacheFixture };
 
   const runEntry = (
@@ -541,10 +542,11 @@ describe('service container entry point', () => {
         writeFileSync(target, 'restored image');
         symlinkSync(target, imageFile);
       }
-      if (job?.fixture === 'stray-entries') {
+      if (job?.fixture === 'stray-entries' || job?.fixture === 'linked-index') {
         mkdirSync(outsideDir);
         mkdirSync(cacheDir);
-        writeFileSync(strayFile, 'stray file');
+        if (job.fixture === 'stray-entries') writeFileSync(strayFile, 'stray file');
+        else writeFileSync(join(outsideDir, 'image.tar'), 'restored image');
         symlinkSync(outsideDir, join(cacheDir, '0'), 'dir');
       }
       const args = dockerCacheTimeoutMs === undefined ? [entry] : [
@@ -1572,6 +1574,9 @@ describe('service container entry point', () => {
       expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
       expect(result.stdout).not.toContain('already present');
       expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
+      expect(warnings(result.stdout)).toEqual([
+        `${jobWarning}The cached image for ${spec.image} was unusable (archive): image.tar is missing. Raise the cache generation for the job-images-v… keys in .github/actions/service-container/action.yml to retire the entry.`,
+      ]);
       expect(output).toBe('');
     });
 
@@ -1597,6 +1602,18 @@ describe('service container entry point', () => {
       expect(result.stdout).toMatch(/::stop-commands::([a-f0-9]{32})\ntar exited with 1:\n::error::invalid archive\n::\1::/);
       expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
       expect(output).toBe('');
+    });
+
+    it('warns and pulls without reading an exact hit in a linked index directory', () => {
+      const { result, calls, output, image } = load({}, { hit: true, fixture: 'linked-index' });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(warnings(result.stdout)).toEqual([
+        expect.stringContaining(`${jobWarning}The cached image for ${spec.image} was unusable (archive): the index directory is a symbolic link.`),
+      ]);
+      expect(output).toBe('');
+      expect(image).toBe('restored image');
     });
 
     it('ignores a nonexact restore, then pulls, verifies, saves by id and checks the archive', () => {
@@ -1697,7 +1714,7 @@ describe('service container entry point', () => {
         [spec.image]: { amd64: [platformDigest, imageId] },
         [unlistedReference]: { amd64: [unlistedId] },
       });
-      const { result, calls, output, imageFile, cacheEntries } = load({
+      const { result, calls, output, imageFile, image, cacheEntries } = load({
         STUB_SECOND_REFERENCE: unlistedReference, STUB_SECOND_PULLED_ID: unlistedId,
       }, { arch: 'x64', images: [spec.image, unlistedReference], imageIds });
       const cacheDir = dirname(dirname(imageFile));
@@ -1712,6 +1729,7 @@ describe('service container entry point', () => {
         `save --output ${secondArchive} ${unlistedId}`, ...archiveCheck(secondArchive),
       ]);
       expect(cacheEntries.sort()).toEqual(['0', '1']);
+      expect(image).toBe('fresh image');
       expect(warnings(result.stdout)).toEqual([]);
       expect(output).toBe('saved=true\n');
     });

@@ -149,8 +149,9 @@ A successful save writes to the run's own cache scope; a pull request looks in
 its scope before its base branch's.
 
 Both paths reuse accepted IDs already in Docker. Otherwise, they read and load
-only regular-file archives from exact cache hits. The archive must have valid
-member paths, one manifest describing one untagged image, and no image names in
+only regular-file archives from exact cache hits, with a real index directory
+for each job image. The archive must have valid member paths, one manifest
+describing one untagged image, and no image names in
 its optional OCI index. The script compares named references and IDs from
 Docker's stdout before and after an attempted load. A failed or malformed
 listing, failed load or new or moved name makes the entry unusable. The script

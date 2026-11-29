@@ -699,6 +699,17 @@ const resetJobImagesDirectory = (directory: string, deps: ServiceDeps): boolean 
   }
 };
 
+const jobArchiveDirectoryProblem = (file: string): string | undefined => {
+  try {
+    const stats = lstatSync(dirname(file), { throwIfNoEntry: false });
+    if (stats === undefined) return 'image.tar is missing';
+    if (stats.isDirectory()) return undefined;
+    return stats.isSymbolicLink() ? 'the index directory is a symbolic link' : 'the index path is not a directory';
+  } catch (cause) {
+    return `could not check the index directory: ${errorMessage(cause)}`;
+  }
+};
+
 const prepareJobImage = async (image: string, cache: ImageCache & { writable: boolean }, deps: ServiceDeps): Promise<boolean> => {
   const acceptedIds = acceptedJobImageIds(image, deps);
   if (acceptedIds === undefined) return false;
@@ -709,9 +720,14 @@ const prepareJobImage = async (image: string, cache: ImageCache & { writable: bo
     return false;
   }
   const diagnostics: CacheDiagnostics = { warn: jobImageWarning, keyFamily: 'job-images-v…' };
-  if (cache.hit && (await loadCachedImage(image, cache, acceptedIds, deps, diagnostics)) !== undefined) {
-    deps.log(`${label} from cache`);
-    return false;
+  if (cache.hit) {
+    const problem = jobArchiveDirectoryProblem(cache.file);
+    if (problem !== undefined) {
+      unusableCache(deps, diagnostics, image, 'archive', problem);
+    } else if (await loadCachedImage(image, cache, acceptedIds, deps, diagnostics) !== undefined) {
+      deps.log(`${label} from cache`);
+      return false;
+    }
   }
 
   const result = await pullImage(image, deps, 2);

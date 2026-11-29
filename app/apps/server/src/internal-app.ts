@@ -451,6 +451,7 @@ import {
   setTenantSecret,
   simulateValidatedPurchase,
   captureCheckoutSelection,
+  priceShippedCheckout,
   simulateSubscriptionCycle,
   simulateSubscriptionFailure,
   startSesIdentityVerification,
@@ -1053,8 +1054,6 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];
-      const totalCents = selection.value.productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0)
-        ?? selection.value.price?.amountCents ?? selection.value.product.priceCents;
 
       const consent = await validateTermsConsent(
         tenant.value.tenant.id,
@@ -1087,18 +1086,22 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ) {
         result = err(internal('Coupon checkout is not configured'));
       } else {
-        const price = selection.value.price;
-        const validated = await validateCouponForCheckout(
+        const priced = await priceShippedCheckout(tenant.value.tenant.id, parsed.data, selection.value, deps);
+        if (!priced.ok) return respond(priced);
+        const { selection: checkout } = priced.value;
+        const { price, product, productPrices, salesLinkId } = checkout;
+        const products = checkout.products ?? [product];
+        const validated = priced.value.coupon ?? await validateCouponForCheckout(
           tenant.value.tenant.id,
           {
             code: parsed.data.couponCode,
             email: parsed.data.email,
-            productId: selection.value.product.id,
-            ...(selection.value.productPrices === undefined ? {} : { productIds: selectedProducts.map((product) => product.id), products: selection.value.productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
+            productId: product.id,
+            ...(productPrices === undefined ? {} : { productIds: products.map((item) => item.id), products: productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
             priceId: price?.id ?? null,
             priceKind: price?.kind ?? 'one_time',
-            amountCents: totalCents,
-            currency: selection.value.productPrices?.[0]?.currency ?? price?.currency ?? selection.value.product.currency,
+            amountCents: productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0) ?? price?.amountCents ?? product.priceCents,
+            currency: productPrices?.[0]?.currency ?? price?.currency ?? product.currency,
           },
           {
             coupons: deps.coupons,
@@ -1110,9 +1113,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!validated.ok) {
           result = validated;
         } else {
-          const captured = await captureCheckoutSelection(tenant.value.tenant.id, selection.value, deps);
+          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
           if (!captured.ok) return respond(captured);
-          const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products: selectedProducts, lines: captured.value.lines }, deps);
+          const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);
           try {
             const couponSessionId = deps.ids.nextId();
@@ -1134,7 +1137,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
               couponId: validated.value.coupon.id,
               providerSessionId: objectId,
               memberEmail: parsed.data.email,
-              productId: selection.value.product.id,
+              productId: product.id,
               priceId: price?.id ?? null,
               originalCents: validated.value.breakdown.originalCents,
               discountCents: validated.value.breakdown.discountCents,
@@ -1159,13 +1162,13 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
                 }),
                 metadata: {
                   tenantId: tenant.value.tenant.id,
-                  productId: selection.value.product.id,
+                  productId: product.id,
                   priceId: price?.id ?? null,
                   memberEmail: parsed.data.email,
                   language,
                   couponCheckoutSessionId: couponSessionId,
                   checkoutConsentCaptureId: captureId,
-                  ...(selection.value.salesLinkId === undefined ? {} : { salesLinkId: selection.value.salesLinkId, productIds: selectedProducts.map((product) => product.id).join(',') }),
+                  ...(salesLinkId === undefined ? {} : { salesLinkId, productIds: products.map((item) => item.id).join(',') }),
                   ...(captured.value.checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId: captured.value.checkoutSnapshotId }),
                 },
               },
@@ -2709,6 +2712,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await getTenantSetupReadiness(ctxOf(c), {
       tenants: deps.tenants,
       tenantSecrets: deps.tenantSecrets,
+      paymentSource: deps.paymentSource,
       spaces: deps.spaces,
       sesSettings: deps.marketing?.sesSettings ?? null,
     });

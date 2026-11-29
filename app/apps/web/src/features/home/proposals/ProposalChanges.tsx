@@ -71,6 +71,8 @@ const ValueText = ({ value }: { value: DisplayValue }) => {
       return <>{formatDateTime(value.iso, language)}</>;
     case 'image':
       return <bdi>{value.path}</bdi>;
+    case 'unavailable-image':
+      return <>{`${proposals.imageUnavailableInThisVersion} `}<bdi>{value.path}</bdi></>;
     case 'reference':
       return <ReferenceText reference={value} />;
     case 'file':
@@ -152,6 +154,13 @@ const ProposalValue = ({ value, initiallyExpanded = false }: { value: DisplayVal
       return value.awaitingApproval === null
         ? <FieldDiffImage key={value.path} url={value.path} failedNote={t.imageNotShown} caption={contentAddressCaption(value.path)} />
         : <ProposedImage image={value.awaitingApproval} path={value.path} />;
+    case 'unavailable-image':
+      return (
+        <Stack useFlexGap spacing="0.25rem" data-testid="proposal-image-unavailable">
+          <FinePrint component="p">{t.imageUnavailableInThisVersion}</FinePrint>
+          <FieldDiffText breakAnywhere><bdi>{value.path}</bdi></FieldDiffText>
+        </Stack>
+      );
     case 'list':
       return <FieldDiffList items={value.items.map((item, index) => ({ key: String(index), content: <ListItemValue value={item} /> }))} />;
     case 'record':

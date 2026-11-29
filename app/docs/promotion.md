@@ -135,7 +135,32 @@ for example
 Failures and cancellations are listed apart, so a red job is never read as a
 cancellation. The step names and matrix legs come from a best-effort read of
 the run's jobs API with `actions: read`; when that read fails the verdict
-stands and the gate says the step names are unavailable.
+stands and the gate says the step names are unavailable. Steps listed in the
+manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
+are never named as the failed step.
+
+To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
+sign in through GitHub OIDC before starting service containers. Set the
+`ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
+identifier, not a credential; it is stored as a secret only so that the AWS
+account number is masked in the public run logs; the `registry-login` action
+registers the account number itself as a masked value as well. Only `check`, `smoke`, `e2e`,
+and `telemetry-mongodb` have `id-token: write` in `ci.yml`. Any step of those
+jobs, including code from a pull request branch of this repository, can
+request that identity and so use the role's one ability: signed-in pulls of
+public images, which AWS bills to the role's account above its free allowance.
+Removing the secret turns the sign-in step off; the role stays usable by this
+repository's workflow runs until it is deleted in AWS. The AWS role must
+trust only this repository and grant only the actions needed to request a
+registry sign-in ticket: `ecr-public:GetAuthorizationToken` and
+`sts:GetServiceBearerToken`. The sign-in calls AWS in `us-east-1` because the
+public registry issues sign-in tickets only there; the role and the identity
+provider are account-wide IAM entries, so nothing regional is created. The short-lived role credentials are passed to
+the sign-in step alone and never exported to the job environment, so the
+steps that follow see no `AWS_*` variable; they only find the registry ticket
+in the Docker client configuration. Pull requests from forks and unconfigured
+repositories pull anonymously. A failed sign-in never fails the job; CI
+continues with anonymous pulls.
 
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
@@ -153,9 +178,13 @@ An unusable entry, including an exact hit with no archive, warns and falls back
 to a pinned pull. The pull path logs the reported ID when metadata is usable.
 If verification fails, the script warns and runs the pinned reference. It saves
 only on a miss, by verified ID, and checks the new archive before upload.
-Raise the generation in both cache keys in
-`.github/actions/service-container/action.yml` to retire a bad entry.
-Restore, image start and save all run within the calling step's six-minute
+To retire an entry, raise the generation for the affected pair of restore
+and save keys in `.github/actions/service-container/action.yml`. The service
+image keys (`service-image-v2-…`) and job image keys (`job-images-v1-…`)
+have independent generations.
+Service image restore, start and save, and job image planning, restore,
+loading and save all run within the calling step's six-minute limit. Job
+image planning has its own 20-second limit and loading has a two-minute
 limit. The cache downloader has its own socket timeout and retries; a restore
 that still stalls fails the step at the six-minute limit. Pulls use the error
 patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
@@ -174,6 +203,17 @@ environment and the health command if the pull request changed them. The gate
 shows any failure of that step as
 `failed: check (service container: step "Start service container: postgres")`;
 the verdict stays red.
+
+`app/ci/job-images.json` lists additional images by CI job. The service container
+action restores them separately and applies the same archive checks. It
+accepts only the platform manifest and image config IDs listed for that
+reference and runner architecture in `app/ci/service-images.json`, not the
+reference digest itself. Job image errors are non-fatal: the Caddyfile test
+runs the verified local image when present and otherwise pulls the pinned
+reference with its own retries. To change the Caddy pin, update
+`app/docker-compose.yml`. Add the new reference and both IDs for each
+architecture to `app/ci/service-images.json`, then replace the reference in
+`app/ci/job-images.json`.
 
 The `check` job runs each sub-gate of `pnpm run check` as its own step named
 after the command, so the gate can name the failing one. `pnpm run check`

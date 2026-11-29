@@ -48,7 +48,7 @@ const deliveryStory = (state: 'to_pack' | 'label_ready' | 'shipped'): Story => {
     createAttemptedAt: null, boughtAt: '2026-06-02T09:00:00.000Z', labelFetchedAt: null,
     createdAt: '2026-06-02T09:00:00.000Z', updatedAt: '2026-06-02T09:00:00.000Z',
   };
-  const shipx = { available: state !== 'shipped', reason: state === 'shipped' ? 'not_to_pack' : null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment };
+  const shipx = { available: state !== 'shipped', reason: state === 'shipped' ? 'not_to_pack' : null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: shipment === null ? 'parcel_locker' : null, parcelTemplate: 'medium', shipment };
   return {
     parameters: { fixture: { ...fixture, calls: { ...fixture.calls,
       'getOrder:["order-studio-active-js"]': { ok: true, value: { ...recorded, order: {

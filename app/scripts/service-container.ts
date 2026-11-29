@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -545,7 +545,18 @@ const acceptedJobImageIds = (image: string, deps: ServiceDeps): ReadonlySet<stri
   return undefined;
 };
 
-const prepareJobImage = async (image: string, cache: ImageCache, deps: ServiceDeps): Promise<boolean> => {
+const resetJobImagesDirectory = (directory: string, deps: ServiceDeps): boolean => {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+    mkdirSync(directory, { recursive: true });
+    return true;
+  } catch (cause) {
+    jobImageWarning(deps, `Could not reset the job images directory: ${errorMessage(cause)}. Job images will not be saved.`);
+    return false;
+  }
+};
+
+const prepareJobImage = async (image: string, cache: ImageCache & { writable: boolean }, deps: ServiceDeps): Promise<boolean> => {
   const acceptedIds = acceptedJobImageIds(image, deps);
   if (acceptedIds === undefined) return false;
 
@@ -567,7 +578,7 @@ const prepareJobImage = async (image: string, cache: ImageCache, deps: ServiceDe
   const id = await verifyPulledImage(image, acceptedIds, deps, label, jobImageWarning);
   if (id === undefined) return false;
   deps.log(`${label} pulled`);
-  return !cache.hit && await saveCachedImage(image, cache, id, deps, jobImageWarning);
+  return cache.writable && await saveCachedImage(image, cache, id, deps, jobImageWarning);
 };
 
 const loadJobImages = async (env: Env, deps: ServiceDeps): Promise<void> => {
@@ -575,16 +586,17 @@ const loadJobImages = async (env: Env, deps: ServiceDeps): Promise<void> => {
   if (images.length === 0) return;
   const directory = required(env, 'SERVICE_CONTAINER_JOB_IMAGES_DIR');
   const hit = env['SERVICE_CONTAINER_JOB_IMAGES_HIT'] === 'true';
+  const writable = !hit && resetJobImagesDirectory(directory, deps);
   let saved = 0;
   for (const [index, image] of images.entries()) {
-    const cache = { file: join(directory, String(index), 'image.tar'), hit, outputFile: undefined };
+    const cache = { file: join(directory, String(index), 'image.tar'), hit, writable, outputFile: undefined };
     try {
       if (await prepareJobImage(image, cache, deps)) saved += 1;
     } catch (cause) {
       jobImageWarning(deps, `Could not prepare ${image}: ${errorMessage(cause)}. The job will pull it itself.`);
     }
   }
-  if (!hit && saved === images.length) writeJobOutput(env, 'saved=true\n');
+  if (writable && saved === images.length) writeJobOutput(env, 'saved=true\n');
 };
 
 const runJobImages = async (command: 'job-images-plan' | 'job-images-load', env: Env, deps: ServiceDeps): Promise<void> => {

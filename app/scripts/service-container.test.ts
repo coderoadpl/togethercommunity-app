@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -364,11 +364,13 @@ describe('service container entry point', () => {
     '',
   ].join('\n');
 
+  type JobCacheFixture = 'stray-entries' | 'blocked-parent';
+
   const runEntry = (
     extra: Record<string, string>,
     cache?: 'empty' | 'restored',
     imageIds?: string | null,
-    job?: { command: 'job-images-plan' | 'job-images-load'; manifest: string | null; missingDocker?: boolean },
+    job?: { command: 'job-images-plan' | 'job-images-load'; manifest: string | null; missingDocker?: boolean; fixture?: JobCacheFixture },
   ) => {
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
     try {
@@ -392,7 +394,10 @@ describe('service container entry point', () => {
       }
       const log = join(directory, 'calls.log');
       const output = join(directory, 'output');
-      const cacheDir = join(directory, 'cache');
+      const cacheParent = job?.fixture === 'blocked-parent' ? join(directory, 'blocked') : directory;
+      const cacheDir = join(cacheParent, 'cache');
+      const outsideDir = join(directory, 'outside');
+      const strayFile = join(cacheDir, 'stray');
       const imageFile = job === undefined ? join(cacheDir, 'image.tar') : join(cacheDir, '0', 'image.tar');
       writeFileSync(log, '');
       writeFileSync(output, '');
@@ -400,6 +405,13 @@ describe('service container entry point', () => {
         mkdirSync(job === undefined ? cacheDir : join(cacheDir, '0'), { recursive: true });
         writeFileSync(imageFile, 'restored image');
       }
+      if (job?.fixture === 'stray-entries') {
+        mkdirSync(outsideDir);
+        mkdirSync(cacheDir);
+        writeFileSync(strayFile, 'stray file');
+        symlinkSync(outsideDir, join(cacheDir, '0'), 'dir');
+      }
+      if (job?.fixture === 'blocked-parent') writeFileSync(cacheParent, 'not a directory');
       const result = spawnSync(process.execPath, job === undefined ? [entry] : [entry, job.command], {
         encoding: 'utf8',
         timeout: 20_000,
@@ -426,6 +438,7 @@ describe('service container entry point', () => {
         output: readFileSync(output, 'utf8'),
         imageFile,
         image: existsSync(imageFile) ? readFileSync(imageFile, 'utf8') : undefined,
+        ...(job?.fixture === 'stray-entries' ? { outsideEntries: readdirSync(outsideDir), strayExists: existsSync(strayFile) } : {}),
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -829,10 +842,14 @@ describe('service container entry point', () => {
     const plan = (value: string | null, extra: Record<string, string> = {}) =>
       runEntry(extra, undefined, undefined, { command: 'job-images-plan', manifest: value });
     const load = (extra: Record<string, string> = {}, options: {
-      hit?: boolean; restored?: boolean; images?: string[]; imageIds?: string | null; missingDocker?: boolean;
+      hit?: boolean; restored?: boolean; images?: string[]; imageIds?: string | null; missingDocker?: boolean; fixture?: JobCacheFixture;
     } = {}) => runEntry({ SERVICE_CONTAINER_JOB_IMAGES_HIT: String(options.hit === true), ...extra },
-      options.restored === true ? 'restored' : 'empty', options.imageIds,
-      { command: 'job-images-load', manifest: manifest(options.images ?? [spec.image]), ...(options.missingDocker === true ? { missingDocker: true } : {}) });
+      options.restored === true ? 'restored' : 'empty', options.imageIds, {
+        command: 'job-images-load',
+        manifest: manifest(options.images ?? [spec.image]),
+        ...(options.missingDocker === true ? { missingDocker: true } : {}),
+        ...(options.fixture === undefined ? {} : { fixture: options.fixture }),
+      });
     const keyFor = (images: string[]) => createHash('sha256').update(images.join('\n')).digest('hex').slice(0, 16);
     const platformIds = process.arch === 'x64' || process.arch === 'arm64' ? [platformDigest, imageId] : [pinnedDigest];
     const jobInspections = platformIds.map(inspectImage);
@@ -916,6 +933,28 @@ describe('service container entry point', () => {
       expect(warnings(result.stdout)).toEqual([]);
       expect(image).toBe('fresh image');
       expect(output).toBe('saved=true\n');
+    });
+
+    it('removes stray entries and replaces a linked index directory on a miss', () => {
+      const { result, output, image, outsideEntries, strayExists } = load({}, { fixture: 'stray-entries' });
+
+      expect(result.status).toBe(0);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(strayExists).toBe(false);
+      expect(outsideEntries).toEqual([]);
+      expect(image).toBe('fresh image');
+      expect(output).toBe('saved=true\n');
+    });
+
+    it('still pulls and verifies without saving when the cache parent is a file', () => {
+      const { result, calls, output, image } = load({}, { fixture: 'blocked-parent' });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${jobWarning}Could not reset the job images directory`)]);
+      expect(image).toBeUndefined();
+      expect(output).toBe('');
     });
 
     it('gives up after exactly two throttled pulls and leaves the job to pull the image itself', () => {

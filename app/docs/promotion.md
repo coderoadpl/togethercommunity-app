@@ -149,7 +149,9 @@ Removing the secret turns the sign-in step off; the role stays usable by this
 repository's workflow runs until it is deleted in AWS. The AWS role must
 trust only this repository and grant only the actions needed to request a
 registry sign-in ticket: `ecr-public:GetAuthorizationToken` and
-`sts:GetServiceBearerToken`. The short-lived role credentials are passed to
+`sts:GetServiceBearerToken`. The sign-in calls AWS in `us-east-1` because the
+public registry issues sign-in tickets only there; the role and the identity
+provider are account-wide IAM entries, so nothing regional is created. The short-lived role credentials are passed to
 the sign-in step alone and never exported to the job environment, so the
 steps that follow see no `AWS_*` variable; they only find the registry ticket
 in the Docker client configuration. Pull requests from forks and unconfigured

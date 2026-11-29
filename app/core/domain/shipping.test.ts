@@ -200,18 +200,18 @@ describe('checkout shipping resolution', () => {
     const available = kind === 'missing' ? [] : [rate({ active: false })];
     expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], available, {
       rateId: 'locker', phone: '+48500000000', pickupPoint: { provider: 'inpost', code: 'ABC01M' },
-    })).toEqual({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
+    }, 4900)).toEqual({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
   });
 
   it('requires a pickup point for a locker rate', () => {
-    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, { rateId: 'locker', phone: '+48500000000' }))
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, { rateId: 'locker', phone: '+48500000000' }, 4900))
       .toEqual({ ok: false, error: { code: 'validation', message: 'Choose a parcel locker for the selected delivery option' } });
   });
 
   it('rejects a pickup point for a courier rate', () => {
     expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, {
       rateId: 'courier', pickupPoint: { provider: 'inpost', code: 'ABC01M' },
-    })).toEqual({ ok: false, error: { code: 'validation', message: 'The selected delivery option does not use a pickup point' } });
+    }, 4900)).toEqual({ ok: false, error: { code: 'validation', message: 'The selected delivery option does not use a pickup point' } });
   });
 
   it('reports a missing delivery selection with its own error code', () => {

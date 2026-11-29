@@ -153,6 +153,11 @@ assigns no owner and survives deletion of the consent row. Erasure does not
 rewrite queued, sending or failed transactional subjects or change their
 attempt count or dispatch status. It cancels pending marketing mail.
 
+Before starting the 0.50.0 dispatcher during a rollback, pause email dispatch
+and let in-flight claims expire. If 0.50.0 completes a transactional send that
+was marked while it was in flight, it leaves the original subject in storage
+instead of replacing it with the message-kind label.
+
 Studio, export and machine reads substitute a fixed message-kind label when a
 marker is set, a recorded owner is erased, or there is durable erasure evidence
 on an owner-less send. Person-scoped send responses replace the recipient with a

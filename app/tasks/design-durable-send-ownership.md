@@ -84,7 +84,8 @@ the stored recipient: only a send to that member's current address is tombstoned
 `sendRedaction` and `finishSendRedaction` give the workspace log, detail, CSV, person projections and machine reads
 the same erasure decision. Completion hashes pending owner-less addresses in one batch; the M2M filtered marketing
 query uses the filter HMAC in SQL before pagination instead. Late SES feedback also uses the suppression
-repository's address proof for ownerless sends, including the retained HMAC of an erased contact. A live
+repository's address proof for owner-less sends. The retained HMAC of an erased contact matched by address
+is proof for feedback correlation only; Studio, M2M and CSV reads and the backfill do not use it. A live
 recorded owner takes precedence over address proof. When a send is masked for feedback, blocking suppressions
 store the address HMAC without a plaintext address or raw metadata.
 
@@ -120,7 +121,8 @@ store the address HMAC without a plaintext address or raw metadata.
   `campaign_sends` with non-null `member_id` / `contact_id`. The rendered kind is `direct-message` for `dm-message`,
   `thread-reply` for `dm-report`, and unchanged for the other supported kinds. Transactional backfill never records
   a contact. Only rows without a recorded timestamp can be linked. An unmarked legacy row can receive a marker
-  from a linked erased owner, HMAC proof or erased-member marketing consent, even in the same run that links it.
+  from a linked erased owner or erased-member marketing consent, even in the same run that links it. Address HMAC
+  proof alone does not mark a row when the same pass confirms a live member from the send's source link.
   Recorded address-only marketing rows with an erased-member consent link can be marked without changing ownership.
   Backfill neutralises stored subjects when adding a marker and repairs already-marked rows with an original subject
   without overwriting their marker. The `redacted` count includes both operations. `--apply` holds the tenant erasure
@@ -128,7 +130,7 @@ store the address HMAC without a plaintext address or raw metadata.
 
 ## 6. Migration and rollback
 
-- `drizzle/0176_send_ownership.sql` (provisional: the next number after staging's last migration) adds nullable columns without defaults, four foreign keys and four partial indexes.
+- `drizzle/0176_send_ownership.sql` adds nullable columns without defaults, four foreign keys and four partial indexes.
   It does not backfill data.
 - A marker-unaware reader can parse the existing column and payload shapes and sees the neutral stored subject
   after erasure on marked campaign and sent transactional rows that store their subject. It does not implement

@@ -1,7 +1,6 @@
 import { and, asc, eq } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -1088,7 +1087,7 @@ describe('a sender proposal over the database', () => {
   const storedText = async (tenantId = TENANT): Promise<string | null> => {
     const client = await connectedClient();
     try {
-      return z.string().nullable().parse((await client.query('select shipx_sender::text as text from tenants where id = $1', [tenantId])).rows[0]?.text ?? null);
+      return (await client.query<{ text: string | null }>('select shipx_sender::text as text from tenants where id = $1', [tenantId])).rows[0]?.text ?? null;
     } finally {
       await client.end();
     }

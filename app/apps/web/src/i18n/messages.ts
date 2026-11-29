@@ -23,7 +23,7 @@ import type {
 
 export type MessageParams = Record<string, string | number>;
 
-export interface SenderSentenceParams {
+interface SenderSentenceParams {
   name: string;
   company: string | null;
   email: string;

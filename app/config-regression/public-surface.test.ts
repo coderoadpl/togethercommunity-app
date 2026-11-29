@@ -28,6 +28,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'submitSurvey',
   'authLinkBaseUrl',
   'buildCheckoutConsentCapture',
+  'checkoutPaymentSource',
   'cleanUpFailedCheckout',
   'describeInstance',
   'ensureMember',

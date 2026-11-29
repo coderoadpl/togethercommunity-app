@@ -55,12 +55,18 @@ once). The artifact is kept for the repository's artifact retention period.
 
 If the artifact list confirms there is no unexpired state, the gate starts in
 observe-only. If the state is read, the gate uses it and records the next state.
-If the state is unreadable, the gate holds: it warns in the log and summary,
-sends neither a failure nor a recovery SMS, and does not replace the artifact.
-While the state cannot be read, a failing monitor pages nobody. If an armed
-monitor still has checks that are failing and cleared to page, it pages on the
-first run that can read the state again when that set differs from the recorded
-set. A hold loses nothing that was recorded before.
+If the state cannot be fetched (the artifact list, the download or the unpacking
+fails), the gate holds: it warns in the log and summary, sends neither a failure
+nor a recovery SMS, and does not replace the artifact. While the state cannot be
+fetched, a failing monitor pages nobody. If an armed monitor still has checks
+that are failing and cleared to page, it pages on the first run that can read
+the state again when that set differs from the recorded set. A hold loses
+nothing that was recorded before.
+
+A state that was fetched but is damaged (no `state.json` in the artifact, or
+content that is not a JSON object) cannot be waited out, so the gate warns,
+replaces it and starts again in observe-only until the next green run; a page
+that was outstanding gets no `RECOVERED` message.
 
 A run that was skipped or died before its checks also leaves the recorded failing
 set untouched — an intervening skipped run cannot turn a still-unchanged failure

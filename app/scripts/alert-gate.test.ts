@@ -231,16 +231,12 @@ describe('alert gate command', () => {
   }
 
   it.each([
-    { name: 'unreadable status', status: 'unreadable', source: JSON.stringify(state()) },
-    { name: 'missing file', status: 'downloaded', source: undefined },
-    { name: 'invalid JSON', status: 'downloaded', source: 'not json' },
-    { name: 'JSON scalar', status: 'downloaded', source: '42' },
-    { name: 'JSON array', status: 'downloaded', source: '[]' },
-    { name: 'JSON null', status: 'downloaded', source: 'null' },
-  ])('holds on $name', ({ status, source }) => {
+    { name: 'a recorded state that could not be fetched', source: JSON.stringify(state()) },
+    { name: 'no file at all', source: undefined },
+  ])('holds on $name', ({ source }) => {
     if (source !== undefined) writeFileSync(recordedStateFile, source);
 
-    const result = run(status, 'deep-health');
+    const result = run('unreadable', 'deep-health');
 
     expect(result.outputs).toEqual({
       should_page: 'false', recovered: 'false', observe_only: 'false', pageable: '',
@@ -249,6 +245,28 @@ describe('alert gate command', () => {
     expect(result.nextState).toBeNull();
     expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${holdReason}\n`);
     expect(result.summary).toContain(`- reason: ${holdReason}`);
+  });
+
+  it.each([
+    { name: 'missing file', source: undefined },
+    { name: 'invalid JSON', source: 'not json' },
+    { name: 'JSON scalar', source: '42' },
+    { name: 'JSON array', source: '[]' },
+    { name: 'JSON null', source: 'null' },
+  ])('replaces a fetched state that is damaged ($name) and starts observe-only with a warning', ({ source }) => {
+    if (source !== undefined) writeFileSync(recordedStateFile, source);
+    const reason = 'the recorded state was damaged and is replaced; '
+      + 'observe-only until the first green run on this environment: deep-health';
+
+    const result = run('downloaded', 'deep-health');
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'true', pageable: '',
+      reason, state_written: 'true',
+    });
+    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${reason}\n`);
+    expect(result.summary).toContain(`- reason: ${reason}`);
   });
 
   it.each([undefined, '', 'absent'])('starts observe-only when no state exists (status %s)', (status) => {

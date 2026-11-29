@@ -254,7 +254,10 @@ the sandbox run records the actual behaviour.
   a connection be saved, exactly as the ShipX slot keys did.
 - Slice 1 never originates a DPD record: stored DPD options (which exist only
   after slice 2 stored them and was rolled back) are neither offered nor
-  accepted at checkout, so the rollback guarantee does not depend on the data.
+  accepted at checkout. Rolling back from slice 2 to slice 1 is therefore always
+  safe. Once slice 2 has stored DPD values, slice 1 may still carry them forward
+  unchanged (a checkout started under slice 2 completes into an order), so rolling
+  back further, past slice 1, needs a check that no DPD value is stored.
 
 ### 7.5 GDPR
 

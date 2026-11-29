@@ -456,10 +456,13 @@ against a literal copy of the current base release's schemas, separate from the
 copy for the earlier phone and verification rollout. It checks that the base
 preserves the checkout phone, pickup point verification mark and correction
 history, and that this release reads the DPD settings, snapshots, orders,
-shipments and e-mail payloads the next release will write. The base e-mail
-schema accepts payloads with a DPD pickup point provider and ignores the key.
-Promote the release that enables DPD writes only after this one is in
-production.
+shipments and e-mail payloads the next release will write. The base schema of
+an e-mail's delivery block ignores the DPD pickup point provider key; a whole
+shipment e-mail for a DPD order still names the carrier `dpd`, which the base
+does not read. Promote the release that enables DPD writes only after this one
+is in production. Rolling back from that release to this one is always safe;
+once it has stored DPD values, rolling back further, past this release, needs a
+check that no DPD value is stored.
 
 Every consumer that grants or revokes access, issues physical lines, lists My
 products or enrols products skips the shipping line. Coupons discount product
@@ -607,7 +610,8 @@ The buyer receives the `order-shipped` e-mail at the member e-mail address:
 eight characters of the order id, upper-cased. Directly under the first sentence
 comes the tracking link (InPost and DPD), then the shipped items (product lines, not the
 delivery line; a line above one unit is named "<units> × <name>"), the delivery
-option with the locker code and details or the postal address (a locker name
+option with the pickup point code (labelled as a parcel locker or a DPD Pickup
+point) and details or the postal address (a locker name
 that repeats its code is printed once, the country by name), and one block with
 the full order number, the carrier (left out for `other`) and the tracking
 number. The language follows the member's
@@ -645,8 +649,8 @@ The order detail **Delivery** card offers **Mark as shipped** for orders to
 pack when the staff role has `order:write`: a carrier select, the tracking
 number and a confirmation that names the buyer e-mail; for a test-mode order
 it says instead that no e-mail is sent. The carrier select presets **Other
-carrier** for a stored DPD delivery option or label; otherwise it uses the
-recorded carrier. A shipped order shows the shipment date and time
+carrier** for a stored DPD delivery option; otherwise it uses the carrier of
+the InPost label or of the delivery option. A shipped order shows the shipment date and time
 (Europe/Warsaw), the staff member who shipped it, the carrier and the tracking
 number. **Other carrier** has no tracking link.
 

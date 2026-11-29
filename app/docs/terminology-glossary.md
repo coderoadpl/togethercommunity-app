@@ -35,6 +35,7 @@ add it here before using it in either dictionary.
 | Sending products by parcel | wysyłka | shipping | Studio settings section and the orders filter and column heading Wysyłka / Fulfilment. |
 | Workspace-configured delivery choice | sposób dostawy | delivery option | Has a name shown to buyers, a price and a VAT rate; at most five. |
 | InPost parcel locker | paczkomat | parcel locker | Identified by a 4–12 character code, for example WAW01M. |
+| DPD collection point | Punkt DPD Pickup | DPD Pickup point | Stored with provider dpd; never called a parcel locker. |
 | Paid shipped order awaiting packing | do spakowania | to pack | Fulfilment status set when a shipped order is paid. |
 | Order handed to the carrier | wysłane | shipped | Fulfilment status after Oznacz jako wysłane / Mark as shipped; the buyer receives the tracking number. |
 | CSV of orders to pack | lista do spakowania | packing list | One row per order with the delivery details and items. |

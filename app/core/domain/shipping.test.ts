@@ -349,6 +349,7 @@ describe('DPD options before the DPD writers', () => {
       .toMatchObject({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
     expect(rateNeedsPolishMobile({ carrier: 'dpd' })).toBe(false);
     expect(hasActiveParcelLockerRate([dpdPickup])).toBe(false);
+    expect(hasActiveParcelLockerRate([{ ...dpdCourier, pickupPoint: 'inpost_locker' }])).toBe(false);
   });
 
   it('keeps the write carrier type narrower than the stored carrier type', () => {

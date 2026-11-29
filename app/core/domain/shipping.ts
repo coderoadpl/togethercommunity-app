@@ -415,7 +415,7 @@ export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerL
 };
 
 export const hasActiveParcelLockerRate = (rates: StoredShippingRate[] | null | undefined): boolean =>
-  (rates ?? []).some((rate) => rate.active && rate.pickupPoint === 'inpost_locker');
+  (rates ?? []).some((rate) => checkoutOffersRate(rate) && rate.pickupPoint === 'inpost_locker');
 
 export const orderShippingFrom = (
   snapshot: CheckoutShippingSnapshot,

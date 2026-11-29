@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -21,7 +23,9 @@ const stepSchema = z.object({
 const actionSchema = z.object({
   inputs: z.record(z.object({ required: z.boolean().optional(), default: z.string().optional() })),
   outputs: z.record(z.object({ value: z.string() })),
-  runs: z.object({ steps: z.array(stepSchema.extend({ run: z.string().optional() })) }),
+  runs: z.object({
+    steps: z.array(stepSchema.extend({ run: z.string().optional(), env: z.record(z.string()).optional() })),
+  }),
 });
 
 const workflowSchema = z.object({
@@ -50,6 +54,60 @@ const monitors = MONITORS.map(({ workflow, environment }) => {
   };
 });
 
+const ghStub = `#!/bin/bash
+case "$2" in
+  */runs"?"*) printf '%s\\n' success ;;
+  */artifacts"?"*)
+    case "$STATE_READ_CASE" in
+      list-fails) exit 1 ;;
+      list-empty) exit 0 ;;
+      *) printf '%s\\n' 123 ;;
+    esac ;;
+  */artifacts/123/zip)
+    if [ "$STATE_READ_CASE" = 'download-fails' ]; then exit 1; fi
+    printf '%s\\n' zip ;;
+  *) exit 2 ;;
+esac
+`;
+
+const unzipStub = `#!/bin/bash
+if [ "$STATE_READ_CASE" = 'unzip-fails' ]; then exit 1; fi
+printf '%s\\n' '{}' > "$5/state.json"
+`;
+
+function readRecordedState(readCase: string) {
+  const script = action.runs.steps.find((step) => step.id === 'previous')?.run;
+  if (script === undefined) throw new Error('Alert gate read step is missing');
+  const directory = mkdtempSync(join(tmpdir(), 'alert-gate-action-'));
+  try {
+    const bin = join(directory, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'gh'), ghStub, { mode: 0o755 });
+    writeFileSync(join(bin, 'unzip'), unzipStub, { mode: 0o755 });
+    const output = join(directory, 'github-output');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: directory,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        REPOSITORY: 'owner/repo',
+        MONITOR: 'prod-health.yml',
+        ENVIRONMENT: 'production',
+        BRANCH: '',
+        RUNNER_TEMP: directory,
+        GITHUB_OUTPUT: output,
+        STATE_READ_CASE: readCase,
+      },
+    });
+    if (result.error !== undefined) throw result.error;
+    return { status: result.status, stderr: result.stderr, outputs: readFileSync(output, 'utf8') };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 describe('alert-gate composite action', () => {
   it('decides from the previous completed run and the failing set, and records the next state', () => {
     const [previous, decide, record] = action.runs.steps.slice(1);
@@ -62,6 +120,27 @@ describe('alert-gate composite action', () => {
     expect(record?.with?.['overwrite']).toBe(true);
     expect(Object.keys(action.outputs))
       .toEqual(['should_page', 'recovered', 'observe_only', 'pageable', 'reason']);
+  });
+
+  it.each([
+    { readCase: 'list-fails', expected: 'unreadable' },
+    { readCase: 'list-empty', expected: 'absent' },
+    { readCase: 'download-fails', expected: 'unreadable' },
+    { readCase: 'unzip-fails', expected: 'unreadable' },
+    { readCase: 'all-succeed', expected: 'downloaded' },
+  ])('reports $expected when $readCase', ({ readCase, expected }) => {
+    const result = readRecordedState(readCase);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.outputs).toMatch(/^conclusion=success$/m);
+    expect(result.outputs.split('\n')).toContain(`state_read=${expected}`);
+  });
+
+  it('passes the state read outcome to the decision and uploads only a written state', () => {
+    const [, decide, record] = action.runs.steps.slice(1);
+
+    expect(decide?.env?.['ALERT_GATE_STATE_READ']).toBe('${{ steps.previous.outputs.state_read }}');
+    expect(record?.if).toBe("steps.decide.outputs.state_written == 'true'");
   });
 
   it('keys its recorded state by monitor and environment', () => {

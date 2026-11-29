@@ -122,7 +122,7 @@ const names = (value: string | undefined): string[] =>
   (value ?? '').split(',').map((name) => name.trim()).filter((name) => name.length > 0);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];
@@ -152,7 +152,7 @@ const readState = (path: string | undefined): AlertGateState | null => {
   }
 };
 
-const summary = (monitor: string, decision: AlertGateDecision): string => [
+const summary = (monitor: string, decision: Omit<AlertGateDecision, 'next'>): string => [
   `### Alert gate — ${monitor}`,
   '',
   `- failing: \`${list(decision.failing)}\``,
@@ -164,13 +164,34 @@ const summary = (monitor: string, decision: AlertGateDecision): string => [
 ].join('\n');
 
 const run = (env: NodeJS.ProcessEnv): void => {
-  const decision = decideAlert({
-    previous: readState(env['ALERT_GATE_STATE_FILE']),
+  const stateRead = env['ALERT_GATE_STATE_READ'];
+  const previous = stateRead === 'absent' || stateRead === 'unreadable'
+    ? null
+    : readState(env['ALERT_GATE_STATE_FILE']);
+  const hold = stateRead === 'unreadable' || (stateRead === 'downloaded' && previous === null);
+  const failing = names(env['ALERT_GATE_FAILING']);
+  const decision = hold ? {
+    shouldPage: false,
+    recovered: false,
+    observeOnly: false,
+    failing: unique(failing),
+    pageable: [],
+    reason: 'the recorded state could not be read; nothing is sent and the recorded state is kept',
+    next: null,
+  } : decideAlert({
+    previous,
     previousConclusion: env['ALERT_GATE_PREVIOUS_CONCLUSION']?.trim() || null,
-    failing: names(env['ALERT_GATE_FAILING']),
+    failing,
     checks: names(env['ALERT_GATE_CHECKS']),
   });
   const monitor = env['ALERT_GATE_MONITOR'] ?? 'monitor';
+
+  const nextStatePath = env['ALERT_GATE_NEXT_STATE_FILE'];
+  let stateWritten = false;
+  if (decision.next !== null && nextStatePath !== undefined && nextStatePath !== '') {
+    writeFileSync(nextStatePath, `${JSON.stringify(decision.next, null, 2)}\n`);
+    stateWritten = true;
+  }
 
   const outputPath = env['GITHUB_OUTPUT'];
   if (outputPath !== undefined && outputPath !== '') {
@@ -180,13 +201,9 @@ const run = (env: NodeJS.ProcessEnv): void => {
       `observe_only=${String(decision.observeOnly)}`,
       `pageable=${decision.pageable.join(',')}`,
       `reason=${decision.reason}`,
+      `state_written=${String(stateWritten)}`,
       '',
     ].join('\n'));
-  }
-
-  const nextStatePath = env['ALERT_GATE_NEXT_STATE_FILE'];
-  if (nextStatePath !== undefined && nextStatePath !== '') {
-    writeFileSync(nextStatePath, `${JSON.stringify(decision.next, null, 2)}\n`);
   }
 
   const summaryPath = env['GITHUB_STEP_SUMMARY'];
@@ -194,7 +211,7 @@ const run = (env: NodeJS.ProcessEnv): void => {
     appendFileSync(summaryPath, summary(monitor, decision));
   }
 
-  process.stdout.write(`::notice::alert gate (${monitor}): ${decision.reason}\n`);
+  process.stdout.write(`::${hold ? 'warning' : 'notice'}::alert gate (${monitor}): ${decision.reason}\n`);
 };
 
 const invokedDirectly =

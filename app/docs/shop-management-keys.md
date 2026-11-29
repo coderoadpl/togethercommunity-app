@@ -59,7 +59,9 @@ are open to any origin.
 
 ## Scopes
 
-A shop management key carries one or more of these scopes and nothing else.
+A shop management key issued by this release carries one or more of these
+scopes and nothing else; a stored key may carry a scope a later release added
+([Unknown scopes](#unknown-scopes)).
 Shop scopes cannot be combined with `report:read`, `enrollment`, `marketing`,
 `transactional`, `subscriptions:*` or `import:*` on one key, and a legacy key
 cannot carry a shop scope. An existing unscoped legacy key never gains shop
@@ -121,6 +123,39 @@ settings, video hosting, the billing portal, the home space, member messaging
 or autoplay settings, the sign-in notice, the team, domains, redirects or the
 telemetry store; those stay with the owner's session, which keeps every
 settings write it has.
+
+### Unknown scopes
+
+Creation accepts only the scopes in the table above (`400` otherwise; the
+CLI's `--scope` option refuses any other value before calling the server), and
+the database refuses any other scope on a write. A key row read with a scope
+this release does not know, as a release that writes such a scope would leave
+it after rolling back, is still read, listed and revoked like any other: the
+scope is kept as stored and returned as it is in the key list and in the
+answer that revokes the key. In its text output `api-key shop-management list`
+prints it followed by `(unknown to this version, grants nothing)`, with any
+control, direction or line separator character and any backslash shown as an
+escape (`\u001b`, `\\`); with `--json` it prints the scope as stored. Such a
+scope grants no capability in either mode and never stands for a known one,
+and a route's scope check compares exact known scope names, so:
+
+- a request of a key whose scopes are all unknown that passes authentication
+  and the rate limits answers `403 <scope> is not permitted` on every shop
+  route that needs a scope; a propose-mode one keeps the routes that manage its
+  own proposals and groups, which need no scope (listing, reading and
+  withdrawing its proposals, opening an empty group, reading and withdrawing
+  its groups);
+- a key with known and unknown scopes keeps exactly what its known scopes
+  grant.
+
+Such a row does not affect the other keys of the workspace, their proposals
+and groups, or the owner's proposal views. A CLI or typed client built from a
+release before this one fails to parse the key list that holds such a key and
+the answer that revokes it; update them before deploying a release that writes
+such a scope ([Values this release does not
+know](change-proposals.md#rolling-back)). This release cannot issue such a
+scope, so a key that carries one cannot be replaced here with the same scopes
+([Rotate and revoke](#rotate-and-revoke)).
 
 ## Who can create one
 
@@ -1450,7 +1485,11 @@ as a member cannot create a shop management key.
 
 ## Rotate and revoke
 
-1. Create a replacement key with the same scopes (Bootstrap above).
+1. Create a replacement key with the same scopes and mode (Bootstrap above).
+   A key that carries a scope this release does not know
+   ([Unknown scopes](#unknown-scopes)) cannot be re-created with it here:
+   create the replacement with its known scopes when they are enough for its
+   job, and otherwise issue it on a release that knows that scope.
 2. Deploy it to the shop backend and verify one read succeeds with it, for
    example `GET /api/m2m/shop/products` for a catalog key or
    `GET /api/m2m/shop/orders?mode=live&pageSize=1` for a warehouse key.
@@ -1829,14 +1868,15 @@ deleted keys, stays.
 
 ## Rollback
 
-A retreat to the previous release needs no purge and no data step. Migration
-`0159_shop_management_keys` only adds the tables `shop_management_keys`,
-`shop_management_key_rate_limit_buckets` and `shop_management_key_events`; it
-does not change `tenant_api_keys` or any other existing table. The previous
-release reads `tenant_api_keys` exactly as before, and nothing in it reads the
-three new tables, so its key list, import audit and API-key authentication
-answer as they did before this release, whatever shop management keys exist.
-After the retreat, the previous release's `/api/health` answer reports
+A retreat to a release that predates migration `0159_shop_management_keys`
+needs no purge and no data step. The migration only adds the tables
+`shop_management_keys`, `shop_management_key_rate_limit_buckets` and
+`shop_management_key_events`; it does not change `tenant_api_keys` or any other
+existing table. Such a release reads `tenant_api_keys` exactly as before, and
+nothing in it reads the three new tables, so its key list, import audit and
+API-key authentication answer as they did before shop management keys,
+whatever shop management keys exist. After the retreat, that release's
+`/api/health` answer reports
 `schemaFingerprintMatch: false`: the live schema, which keeps the three tables
 of the kept migration, no longer matches the schema fingerprint that release
 was built with. This is expected while the newer schema remains. The order,
@@ -1964,8 +2004,9 @@ is revoked or purged during the retreat leaves its proposals pending, for the
 owner to reject after rolling forward.
 
 The hourly production health monitor (`.github/workflows/prod-health.yml`)
-treats `schemaFingerprintMatch: false` as a failed `health` check: every run
-during the retreat fails, and its deep health probe is skipped. It pages
+treats `schemaFingerprintMatch: false` as a failed `health` check: during a
+retreat to a release built with another schema every run fails, and its deep
+health probe is skipped. It pages
 through the alert gate (`.github/actions/alert-gate`), which sends an SMS only
 on a state change, so it alerts once: the first run after the retreat sends one
 SMS when the previous run was green, and every following run fails with the
@@ -1973,10 +2014,32 @@ same failing set and sends none. Expect that one alert and do not treat it as a
 new incident. When this release returns and the fingerprint matches again, the
 next green run sends one `RECOVERED` SMS.
 
-Keep the schema and the migration when rolling back the binary. The shop
-management keys, their buckets and their history stay in place, unused by the
-previous release, for a later return to this release; a key that has not
-expired by then works again.
+This release reads key rows, proposals and proposal images that hold a scope,
+a target kind, an operation or an image kind it does not know, and writes none
+of them; what it does with each is under
+[Unknown scopes](#unknown-scopes) and [Values this release does not
+know](change-proposals.md#rolling-back). A retreat from this release to the
+one before it keeps the same schema and the same keys, which that release uses
+as this one does; it needs no data step while no such value is stored. That
+release's server parses key scopes, proposal target kinds and proposal image
+kinds with closed lists, and its proposal row parser also refuses an operation
+it knows stored with a target kind other than the one that operation changes,
+in any status. Once a later release has stored such a value, that server fails
+on the reads that meet the row: a key or proposal row fails every read that
+parses it; a
+quarantined image row fails the quarantine release of its workspace that
+selects it; and its publication sweep fails only on a due publication record of
+a kind it does not know. Before retreating past this release, check that no
+key holds a scope, no proposal holds a target kind or a known operation with
+another target kind, and no quarantined image or publication record holds an
+image kind that release does not know. Its CLI and typed client check only the
+scope and target kind lists ([Values this release does not
+know](change-proposals.md#rolling-back)).
+
+Keep the schema and the migration when rolling back the binary. After a
+retreat to a release that predates migration `0159`, the shop management keys,
+their buckets and their history stay in place, unused by that release, for a
+later return; a key that has not expired by then works again.
 
 The off switch (`SHOP_MANAGEMENT_KEYS=disabled`) and the purge remain owner
 controls, not rollback steps: the switch stops every shop route on a

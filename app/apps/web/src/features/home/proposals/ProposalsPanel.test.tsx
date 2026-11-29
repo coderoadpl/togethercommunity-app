@@ -279,10 +279,152 @@ describe('ProposalsPanel', () => {
 
     const card = await screen.findByTestId('proposal-card-proposal-future');
     expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
-    expect(within(card).getByText(t.unknownOperationName({ operation: 'coupon.create' }))).toBeInTheDocument();
+    const technical = within(card).getByTestId('proposal-unknown-operation');
+    expect(technical).toHaveTextContent(t.unknownOperationName({ operation: 'coupon.create' }));
+    expect(technical).toHaveTextContent(t.unknownTargetKindName({ kind: 'settings' }));
+    expect(within(technical).getAllByText(/^(coupon\.create|settings)$/u).map((value) => value.tagName)).toEqual(['BDI', 'BDI']);
     expect(within(card).getByText(t.unknownOperationNotApprovable)).toBeInTheDocument();
     expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
     expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
+  });
+
+  it('shows a target kind the page does not know as text and offers only reject', async () => {
+    usePending([{ ...settingsProposal, id: 'proposal-course', operation: 'course.update', target: { kind: 'course', id: 'course-1' } }]);
+
+    renderPanel();
+
+    const card = await screen.findByTestId('proposal-card-proposal-course');
+    expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(normalized(t.unknownTargetKind({ kind: 'course' })));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownOperationName({ operation: 'course.update' }));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownTargetKindName({ kind: 'course' }));
+    expect(within(card).getByText(t.unknownOperationNotApprovable)).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
+    expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
+  });
+
+  it('offers only reject for a known operation stored with a target kind it does not change', async () => {
+    usePending([{ ...settingsProposal, id: 'proposal-misfiled', target: { kind: 'product', id: 'product-1' } }]);
+
+    renderPanel();
+
+    const card = await screen.findByTestId('proposal-card-proposal-misfiled');
+    expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownOperationName({ operation: settingsProposal.operation }));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownTargetKindName({ kind: 'product' }));
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(t.targetKind.product);
+    expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
+    expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
+  });
+
+  it('offers only the rejection of a whole group that holds an item it cannot apply, and says so on that item', async () => {
+    const archived = <T extends { groupPosition: number | null; operation: string }>(item: T): T =>
+      (item.groupPosition === 4 ? { ...item, operation: 'product.archive' } : item);
+    usePending(pendingChangeProposals.filter((proposal) => proposal.groupId !== null).map(archived), { ...changeProposalGroup, items: changeProposalGroup.items.map(archived) });
+
+    renderPanel();
+
+    const group = await screen.findByTestId(`proposal-group-card-${CHANGE_PROPOSAL_GROUP_ID}`);
+    const step = await within(group).findByTestId('proposal-group-item-proposal-field-guide-publish');
+    expect(within(step).getByRole('heading', { level: 3 })).toHaveTextContent(t.groupStep({ position: 4, operation: t.unknownOperation }));
+    const technical = within(step).getByTestId('proposal-unknown-operation');
+    expect(technical).toHaveTextContent(t.unknownOperationName({ operation: 'product.archive' }));
+    expect(technical).toHaveTextContent(t.unknownTargetKindName({ kind: 'product' }));
+    expect(technical).toHaveTextContent(t.unknownOperationNotApprovableInGroup);
+    expect(technical).not.toHaveTextContent(t.unknownOperationNotApprovable);
+    expect(within(group).getByTestId('proposal-group-approve')).toBeDisabled();
+    expect(within(group).getByTestId('proposal-group-reject')).toBeEnabled();
+  });
+
+  it('titles a history row of a known operation stored with another target kind as a change of an unknown kind', async () => {
+    usePending([]);
+    const misfiled = settledView({ ...settingsProposal, id: 'proposal-history-misfiled', target: { kind: 'product', id: 'product-1' } }, { status: 'rejected' });
+    server.use(http.get('/api/change-proposals', ({ request }) => HttpResponse.json({
+      ok: true,
+      data: { proposals: new URL(request.url).searchParams.get('status') === 'decided' ? [misfiled] : [], nextCursor: null, hasMore: false },
+    })));
+
+    renderPanel();
+
+    await userEvent.click(await screen.findByRole('tab', { name: t.tabHistory }));
+    const row = await screen.findByTestId(`proposal-history-${misfiled.id}`);
+    expect(row).toHaveTextContent(t.unknownOperation);
+    expect(row).not.toHaveTextContent(t.operation['settings.update']);
+  });
+
+  it('explains a stale history row this version cannot apply by the version, and the stale rows beside it without blaming the shop', async () => {
+    const misfiledNote = 'This release applies the operation "settings.update" only to a settings target, not to a "product" target, so the proposal cannot be applied; nothing was changed';
+    const sibling = settledView({ ...settingsProposal, id: 'proposal-history-sibling', groupId: 'group-version', groupPosition: 1 }, { status: 'stale' });
+    const misfiled = settledView({
+      ...settingsProposal, id: 'proposal-history-misfiled', groupId: 'group-version', groupPosition: 2, target: { kind: 'product', id: 'product-1' },
+    }, { status: 'stale' });
+    const unrecorded = settledView({ ...settingsProposal, id: 'proposal-history-unrecorded', target: { kind: 'course', id: 'course-1' } }, { status: 'stale' });
+    const notes: Record<string, string | null> = {
+      [sibling.id]: `Not applied: item 2 (${misfiled.id}) of this group could not be applied, so nothing in the group was changed`,
+      [misfiled.id]: misfiledNote,
+      [unrecorded.id]: null,
+    };
+    usePending([]);
+    server.use(
+      http.get('/api/change-proposals', ({ request }) => HttpResponse.json({
+        ok: true,
+        data: { proposals: new URL(request.url).searchParams.get('status') === 'decided' ? [sibling, misfiled, unrecorded] : [], nextCursor: null, hasMore: false },
+      })),
+      http.get('/api/change-proposals/:id', ({ params }) => {
+        const proposal = [sibling, misfiled, unrecorded].find((entry) => entry.id === params['id']) ?? unrecorded;
+        return HttpResponse.json({
+          ok: true,
+          data: { proposal: { ...proposal, events: [{ sequence: 1, kind: 'stale', actorUserId: 'owner', apiKeyId: null, note: notes[proposal.id] ?? null, at: '2026-11-20T12:00:00.000Z' }] } },
+        });
+      }),
+    );
+
+    renderPanel();
+
+    await userEvent.click(await screen.findByRole('tab', { name: t.tabHistory }));
+    const misfiledRow = await screen.findByTestId(`proposal-history-${misfiled.id}`);
+    expect(await within(misfiledRow).findByText(t.outcomeStaleNotApplicable)).toBeInTheDocument();
+    expect(within(misfiledRow).getByTestId('proposal-history-status')).toHaveTextContent(t.statusStaleNotApplicable);
+    const siblingRow = screen.getByTestId(`proposal-history-${sibling.id}`);
+    expect(within(siblingRow).getByTestId('proposal-history-status')).toHaveTextContent(t.statusStaleUndetermined);
+    expect(siblingRow).toHaveTextContent(t.outcomeStaleUndetermined);
+    const unrecordedRow = screen.getByTestId(`proposal-history-${unrecorded.id}`);
+    await waitFor(() => expect(unrecordedRow).toHaveTextContent(t.outcomeStaleUndetermined));
+    expect(within(unrecordedRow).getByTestId('proposal-history-status')).toHaveTextContent(t.statusStaleUndetermined);
+
+    for (const row of [misfiledRow, siblingRow, unrecordedRow]) await userEvent.click(within(row).getByTestId('proposal-history-toggle'));
+    expect(await within(misfiledRow).findByTestId('proposal-timeline')).toHaveTextContent(t.eventStaleNotApplicable);
+    expect(await within(siblingRow).findByTestId('proposal-timeline')).toHaveTextContent(t.eventStaleUndetermined);
+    expect(await within(unrecordedRow).findByTestId('proposal-timeline')).toHaveTextContent(t.eventStaleUndetermined);
+    for (const row of [misfiledRow, siblingRow, unrecordedRow]) {
+      expect(row).not.toHaveTextContent(t.status.stale);
+      expect(row).not.toHaveTextContent(t.event.stale);
+      expect(row).not.toHaveTextContent(t.outcomeStale);
+      expect(row).not.toHaveTextContent(t.outcomeStaleUnconfirmed);
+    }
+  });
+
+  it.each(['lesson_image', 'Lesson-Image'])('never loads a content-addressed image whose kind segment is %s', async (kind) => {
+    const later = `/api/public/assets/${kind}/${'a'.repeat(64)}.png`;
+    usePending([{ ...settingsProposal, id: 'proposal-later-image', input: { logoUrl: later }, effect: { logoUrl: { before: null, after: later } } }]);
+
+    const { container } = renderPanel();
+
+    const row = await screen.findByTestId('proposal-field-logoUrl');
+    expect(within(row).getByTestId('proposal-image-unavailable')).toHaveTextContent(t.imageUnavailableInThisVersion);
+    expect([...container.querySelectorAll('img')].map((image) => image.getAttribute('src'))).not.toContain(later);
+  });
+
+  it('says an image of a kind this version does not know is not available, and never loads it', async () => {
+    const later = `/api/public/assets/lesson-image/${'a'.repeat(64)}.png`;
+    usePending([{ ...settingsProposal, id: 'proposal-later-image', input: { logoUrl: later }, effect: { logoUrl: { before: null, after: later } } }]);
+
+    const { container } = renderPanel();
+
+    const row = await screen.findByTestId('proposal-field-logoUrl');
+    expect(within(row).getByTestId('proposal-image-unavailable')).toHaveTextContent(t.imageUnavailableInThisVersion);
+    expect(within(row).getByText(later)).toBeInTheDocument();
+    expect([...container.querySelectorAll('img')].map((image) => image.getAttribute('src'))).not.toContain(later);
   });
 
   it('shows a foreign image address as text, never as an image', async () => {

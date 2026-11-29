@@ -335,7 +335,10 @@ pnpm exec tsx scripts/scrub-erased-buyer-conversations.ts --tenant <tenant-id>
 ```
 
 Then repeat with `--apply` under the deployment's erasure approval process.
-Both modes take the same tenant erasure lock as member removal. Apply processes
+Both modes take the same tenant erasure lock as member removal. A
+`contact_erased` directory event for a contact in that tenant qualifies its
+guest conversations across all ownership epochs. The editable contact source
+does not qualify a conversation. Apply processes
 batches inside that transaction. The command reports counts on success and a
 fixed error with a nonzero exit code on failure; it does not print note contents,
 identities or object keys. After a successful apply, a second preview should

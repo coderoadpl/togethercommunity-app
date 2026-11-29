@@ -4,7 +4,7 @@ import { appError, buyerTimelineEntrySchema, err, notFound, ok } from '#core/dom
 import type { BuyerConversationRepository, BuyerConversationTarget } from '#core/server/index.js';
 
 import { createBuyerReplyToken } from '../crypto/buyer-reply-token.js';
-import { buyerContactRevision, buyerOrderRevision, currentBuyerContactEpoch } from './buyer-timeline-owner.js';
+import { buyerContactErased, buyerContactRevision, buyerOrderRevision, currentBuyerContactEpoch } from './buyer-timeline-owner.js';
 import type { Db } from './client.js';
 import { shareEmailEventErasureLock } from './email-event-erasure.js';
 import { lockNotAvailable, safePgFailure } from './pg-errors.js';
@@ -37,12 +37,12 @@ const lockOwner = async (tx: Db, tenantId: string, target: BuyerConversationTarg
     const { erased } = await memberOwner(tx, tenantId, order.memberId);
     return { erased, revision: buyerOrderRevision(id, order.memberId, erased), scope, ownerMemberId: order.memberId, orderId: id, ownerContactId: null, ownerEpoch: 0 };
   }
-  const [contact] = await tx.select({ memberId: marketingContacts.memberId, source: marketingContacts.source }).from(marketingContacts)
+  const [contact] = await tx.select({ memberId: marketingContacts.memberId, erased: buyerContactErased(tx, tenantId, id) }).from(marketingContacts)
     .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, id))).for('share', { noWait: true });
   if (contact === undefined) return null;
   const ownerEpoch = await currentBuyerContactEpoch(tx, tenantId, id);
   const { erased: memberErased } = await memberOwner(tx, tenantId, contact.memberId);
-  const contactErased = contact.source === 'erasure';
+  const contactErased = contact.erased;
   return { erased: contactErased || memberErased, revision: buyerContactRevision(id, contactErased, ownerEpoch, contact.memberId, memberErased),
     scope, ownerMemberId: contact.memberId, ownerContactId: id, orderId: null, ownerEpoch };
 };

@@ -1,13 +1,16 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import { memberTombstone } from '#core/domain/index.js';
+import { updateMarketingContact, upsertMarketingContact } from '#core/server/index.js';
 
 import { scrubErasedBuyerConversations } from './buyer-conversation-erasure.js';
+import { createBuyerConversationRepository } from './buyer-conversations.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createBuyerTimelineRepository } from './buyer-timeline.js';
 import { emailOutbox, marketingContacts, members, orders } from './buyer-timeline-rollback-049.schema.js';
 import { buyerConversationEntries, buyerConversations, marketingDirectoryEvents, products, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
+import { createDirectoryFixture, directoryCtx, directoryValue } from './marketing-contact-test-fixture.js';
 
 const tenantId = 'rollback';
 const createdAt = '2026-11-25T10:00:00.000Z';
@@ -85,6 +88,8 @@ it('scrubs multiple batches without attachments or exceeding the database parame
   try {
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt });
     await db.insert(marketingContacts).values({ id: 'contact', tenantId, email, emailHmac: 'erased-hmac', source: 'erasure', createdAt, updatedAt: deletedAt });
+    await db.insert(marketingDirectoryEvents).values({ id: 'erased', tenantId, subjectKind: 'contact', subjectId: 'contact', sequence: 1,
+      type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: deletedAt, createdAt: deletedAt });
     await db.execute(sql`
       insert into buyer_conversations (id, tenant_id, scope, owner_contact_id, owner_epoch, reply_token, created_at, last_entry_at)
       select 'guest-' || n, ${tenantId}, 'contact', 'contact', n, 'reply-' || n, ${createdAt}, ${createdAt}
@@ -102,6 +107,42 @@ it('scrubs multiple batches without attachments or exceeding the database parame
     const [remaining] = await db.select({ count: sql<number>`count(${buyerConversationEntries.bodyText})::int` })
       .from(buyerConversationEntries).where(eq(buyerConversationEntries.tenantId, tenantId));
     expect(remaining?.count).toBe(0);
+  } finally {
+    await fixture.close();
+  }
+}, 30_000);
+
+it('keeps a live guest timeline when staff edit the contact source to erasure', async () => {
+  const fixture = await createDirectoryFixture();
+  try {
+    const { db, deps } = fixture;
+    const ctx = directoryCtx('directory-a');
+    const tenantId = 'directory-a';
+    const { contact } = directoryValue(await upsertMarketingContact(ctx, { email, source: 'manual' }, deps));
+    const timelines = createBuyerTimelineRepository(db);
+    const { ownerRevision } = directoryValue(await timelines.forContact(tenantId, contact.id, { limit: 50 }));
+    const notes = createBuyerConversationRepository(db);
+    const noteInput = { ownerRevision, body: 'Private live note', authorUserId: 'staff', authorEmail: 'staff@example.test', at: createdAt };
+    const { entry } = directoryValue(await notes.addNote(tenantId, { scope: 'contact', id: contact.id }, noteInput));
+    const updated = directoryValue(await updateMarketingContact(ctx, { contactId: contact.id, source: 'erasure' }, deps));
+    expect(updated.contact.source).toBe('erasure');
+    expect((await deps.directoryEvents.list(tenantId, 'contact', contact.id)).map(({ type }) => type)).toEqual(['contact_created', 'contact_updated']);
+    await db.insert(marketingDirectoryEvents).values([
+      { id: 'other-tenant-erased', tenantId: 'directory-b', subjectKind: 'contact', subjectId: contact.id, sequence: 1,
+        type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: deletedAt, createdAt: deletedAt },
+      { id: 'other-subject-erased', tenantId, subjectKind: 'list', subjectId: contact.id, sequence: 1,
+        type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: deletedAt, createdAt: deletedAt },
+    ]);
+    const read = await timelines.forContact(tenantId, contact.id, { limit: 50 });
+    expect.soft(read).toMatchObject({ ok: true, value: { ownerRevision, entries: [{ id: entry.id, bodyText: noteInput.body }] } });
+    const scrub = (apply: boolean) => scrubErasedBuyerConversations(db, tenantId, { apply, now: deletedAt });
+    const empty = { conversations: 0, entries: 0, attachments: 0 };
+    expect.soft(await scrub(false)).toEqual(empty);
+    expect.soft(await scrub(true)).toEqual(empty);
+    expect.soft(await notes.addNote(tenantId, { scope: 'contact', id: contact.id }, noteInput)).toMatchObject({ ok: true });
+    const [stored] = await db.select({ bodyText: buyerConversationEntries.bodyText }).from(buyerConversationEntries)
+      .where(and(eq(buyerConversationEntries.tenantId, tenantId), eq(buyerConversationEntries.id, entry.id)));
+    expect(stored).toEqual({ bodyText: noteInput.body });
   } finally {
     await fixture.close();
   }

@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { err, notFound, ok } from '#core/domain/index.js';
 import type { BuyerTimelineRepository } from '#core/server/index.js';
 
-import { buyerContactRevision, buyerOrderRevision, currentBuyerContactEpoch } from './buyer-timeline-owner.js';
+import { buyerContactErased, buyerContactRevision, buyerOrderRevision, currentBuyerContactEpoch } from './buyer-timeline-owner.js';
 import { buyerTimelinePage, buyerTimelineStaleError } from './buyer-timeline-page.js';
 import type { Db } from './client.js';
 import { buyerConversations, marketingContacts, members, orders } from './schema.js';
@@ -25,12 +25,12 @@ export const createBuyerTimelineRepository = (db: Db): BuyerTimelineRepository =
     }));
   }, readOnly),
   forContact: (tenantId, contactId, query) => db.transaction(async (tx) => {
-    const [contact] = await tx.select({ memberId: marketingContacts.memberId, source: marketingContacts.source, deletedAt: members.deletedAt }).from(marketingContacts)
+    const [contact] = await tx.select({ memberId: marketingContacts.memberId, erased: buyerContactErased(tx, tenantId, contactId), deletedAt: members.deletedAt }).from(marketingContacts)
       .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, marketingContacts.memberId)))
       .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, contactId))).limit(1);
     if (!contact) return err(notFound('Contact was not found'));
     const epoch = await currentBuyerContactEpoch(tx, tenantId, contactId);
-    const contactErased = contact.source === 'erasure';
+    const contactErased = contact.erased;
     const memberErased = contact.deletedAt !== null;
     const ownerRevision = buyerContactRevision(contactId, contactErased, epoch, contact.memberId, memberErased);
     if (query.cursor && query.cursor.ownerRevision !== ownerRevision) return err(buyerTimelineStaleError(ownerRevision));

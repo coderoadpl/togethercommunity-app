@@ -1,8 +1,9 @@
 import { and, count, eq, exists, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 
+import { buyerContactErased } from './buyer-timeline-owner.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { buyerConversationAttachments, buyerConversationEntries, buyerConversations, marketingContacts, members, tenants } from './schema.js';
+import { buyerConversationAttachments, buyerConversationEntries, buyerConversations, members, tenants } from './schema.js';
 
 const c = buyerConversations;
 const e = buyerConversationEntries;
@@ -62,11 +63,8 @@ export const scrubErasedBuyerConversations = (db: Db, tenantId: string, options:
   const erasedMember = tx.select({ id: members.id }).from(members).where(and(
     eq(members.tenantId, tenantId), eq(members.id, c.ownerMemberId), isNotNull(members.deletedAt),
   ));
-  const erasedContact = tx.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
-    eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, c.ownerContactId), eq(marketingContacts.source, 'erasure'),
-  ));
   const criteria = and(eq(c.tenantId, tenantId), isNull(c.redactedAt), or(
-    exists(erasedMember), and(exists(erasedContact), isNull(c.ownerMemberId)),
+    exists(erasedMember), and(isNull(c.ownerMemberId), buyerContactErased(tx, tenantId, c.ownerContactId)),
   ));
   if (options.apply) {
     const { conversations, entries, attachments } = await scrubBuyerConversations(tx, tenantId, criteria, options.now, false);

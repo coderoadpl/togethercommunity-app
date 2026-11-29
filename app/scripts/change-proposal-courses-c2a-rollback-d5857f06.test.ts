@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 import { changeProposals, courses, products, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { err, ok, validation, type AppError, type Capability, type Identity, type Result, type ShopManagementScope } from '#core/domain/index.js';
+import { err, ok, validation, type AppError, type Capability, type Identity, type Result, type ShopManagementScope as LiveShopManagementScope } from '#core/domain/index.js';
 import {
   createChangeProposalGroup,
   createShopManagementKey,
@@ -540,7 +540,7 @@ const parseProposal = (row: ChangeProposalRow): ChangeProposal => storedChangePr
 const OWNER = 'user-c2a-rollback-owner';
 const T0 = '2026-11-15T10:00:00.000Z';
 const EXPIRES_AT = '2026-11-20T00:00:00.000Z';
-const COURSE_SCOPES: ShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read', 'shop:courses:write'];
+const COURSE_SCOPES: LiveShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read', 'shop:courses:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: ReturnType<typeof createDeps>;

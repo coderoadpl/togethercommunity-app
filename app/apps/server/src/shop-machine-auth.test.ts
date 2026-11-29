@@ -40,6 +40,7 @@ import {
 } from '#core/contract/index.js';
 import {
   capabilitiesForPrincipal,
+  ok,
   shopManagementScopeRefusedInDirectMode,
   shopManagementScopeSchema,
   type ShopManagementScope,
@@ -193,7 +194,7 @@ beforeAll(async () => {
     method: 'POST',
     path: DIRECT_PROBE_PATH,
     scope: 'shop:catalog:write',
-    proposeMode: { kind: 'proposal', operation: 'course.create', toInput: async () => ({ ok: true, value: { name: 'Probe' } }), directMode: 'refuse' },
+    proposeMode: { kind: 'proposal', operation: 'course.create', toInput: async () => ok({ name: 'Probe' }), directMode: 'refuse' },
     handler: (c) => {
       directRefusingCalls.push('handler');
       return c.json({});
@@ -231,7 +232,7 @@ describe('shop management route registration', () => {
   });
 
   it.each([
-    ['a proposal route without the direct-mode refusal', { kind: 'proposal', operation: 'course.create', toInput: async () => ({ ok: true, value: {} }) }],
+    ['a proposal route without the direct-mode refusal', { kind: 'proposal', operation: 'course.create', toInput: async () => ok({}) }],
     ['a direct route', { kind: 'direct', reason: 'probe' }],
     ['a refusing route', { kind: 'refuse', reason: 'side-effect' }],
   ] as const)('refuses at startup a course write route registered as %s', (_label, proposeMode) => {
@@ -244,7 +245,8 @@ describe('shop management route registration', () => {
   });
 
   it('registers both course write routes as proposals that refuse a direct-mode key', () => {
-    const routes = realApp.routes.filter((route) => route.method === 'POST' && [SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path].includes(route.path));
+    const writePaths: readonly string[] = [SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path];
+    const routes = realApp.routes.filter((route) => route.method === 'POST' && writePaths.includes(route.path));
     expect(routes.map((route) => route.path)).toEqual([SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path]);
   });
 

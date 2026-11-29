@@ -41,7 +41,7 @@ export const skipSuppressedOutboxRows = async (
     await db.insert(emailEvents).values(skipped.slice(offset, offset + batchSize).map(({ id }) => emailEventSchema.parse({
       id: `${id}:skipped:outbox`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
       occurredAt: now, meta: { reason: `suppressed:${reason}` }, createdAt: now,
-    })));
+    }))).onConflictDoNothing({ target: emailEvents.id });
   }
 };
 

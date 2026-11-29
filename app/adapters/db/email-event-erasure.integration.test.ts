@@ -24,7 +24,7 @@ import { directoryCtx, directoryValue } from './marketing-contact-test-fixture.j
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
 import { deliveryCtx, deliveryWebhookCtx } from './marketing-delivery-test-fixture.js';
 import * as dbSchema from './schema.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-01T12:00:00.000Z';
@@ -254,6 +254,48 @@ const assertInboxScrubbed = async (tenantId: string) => {
   for (const value of ['private', 'PRIVATE', 'Private', '192.0.2.1', 'userAgent', 'commonHeaders', 'emailAddress', '?', '#']) expect(serialized).not.toContain(value);
 };
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
+
+it.each([
+  { match: 'message', confirmedOwner: false },
+  { match: 'tag', confirmedOwner: false },
+  { match: 'message', confirmedOwner: true },
+] as const)('uses erased contact evidence for $match feedback unless an owner was confirmed ($confirmedOwner)', async ({ match, confirmedOwner }) => {
+  const tenantId = `contact-proof-${match}-${String(confirmedOwner)}`;
+  const memberId = `${tenantId}-member`;
+  const contactId = `${tenantId}-contact`;
+  const sendId = `${tenantId}-send`;
+  const messageId = `${tenantId}-marketing`;
+  const emailHmac = hmac.compute(tenantId, address);
+  const newAddress = 'new@example.test';
+  const { db } = database;
+  await seed(tenantId);
+  await db.update(members).set({ email: newAddress }).where(eq(members.id, memberId));
+  await db.insert(marketingContacts).values({ id: contactId, tenantId, memberId, email: address, emailHmac, createdAt: now, updatedAt: now });
+  await db.update(campaignSends).set({ memberId: null, sesMessageId: match === 'tag' ? null : messageId }).where(eq(campaignSends.id, sendId));
+  expect(await erase(tenantId)).not.toBeNull();
+  expect(await db.query.marketingContacts.findFirst({ where: eq(marketingContacts.id, contactId) })).toMatchObject({ source: 'erasure', emailHmac });
+  expect(await db.query.erasedMemberImports.findMany({ where: eq(erasedMemberImports.tenantId, tenantId) })).toMatchObject([
+    { emailHmac: hmac.compute(tenantId, newAddress) },
+  ]);
+  expect(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, sendId) })).toMatchObject({
+    memberId: null, contactId: null, ownerMemberId: null, ownerContactId: null, consentRowId: null, redactedAt: null,
+  });
+  const repository = createSuppressionRepository(db);
+  expect((await repository.list(tenantId, { emailHmac, limit: 10 })).suppressions).toEqual([]);
+  if (confirmedOwner) {
+    const id = `${tenantId}-successor`;
+    await db.insert(members).values({ id, tenantId, userId: id, email: address, createdAt: now });
+    await db.update(campaignSends).set({ ownerMemberId: id, ownerRecordedAt: now }).where(eq(campaignSends.id, sendId));
+  }
+  const deps = inboxDeps();
+  expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), receipt(tenantId, 'marketing', 'complaint'), deps))
+    .toMatchObject({ ok: true, value: { status: 'pending' } });
+  await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  expect(await repository.list(tenantId, { emailHmac, limit: 10 })).toMatchObject({ suppressions: [{
+    reason: 'complaint', email: confirmedOwner ? address : null, sourceRef: sendId, ...(confirmedOwner ? {} : { meta: null }),
+  }] });
+});
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {
   const tenantId = 'inbox-late';

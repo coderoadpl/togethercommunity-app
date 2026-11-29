@@ -485,12 +485,14 @@ const findCampaignSend = async (db: Db, tenantId: string, match: SQL) => {
 };
 
 const correlateCampaignSend = async (db: Db, tenantId: string, match: SQL, hmac: EmailHmac) => {
-  const rows = await db.select({ send: campaignSends, redacted: sendRedaction(db, campaignSends), ownerless: isOwnerlessSend(campaignSends) })
+  const [row] = await db.select({ send: campaignSends, redacted: sendRedaction(db, campaignSends), ownerless: isOwnerlessSend(campaignSends) })
     .from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), match)).limit(1).for('update');
-  const [row] = rows;
   if (row === undefined) return null;
-  const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.email);
-  return { ...parseSend(row.send), redacted: row.redacted || addressErased(row.send) };
+  const { send, ownerless } = row;
+  const redacted = row.redacted || (ownerless && await createSuppressionRepository(db).isErased(tenantId, {
+    email: send.email, emailHmac: hmac.compute(tenantId, send.email),
+  }));
+  return { ...parseSend(send), redacted };
 };
 
 export const createCampaignSendRepository = (db: Db): CampaignSendRepository => ({

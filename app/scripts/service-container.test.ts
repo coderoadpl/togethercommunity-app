@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -48,8 +48,8 @@ const spec = parseServiceSpec(inputs);
 
 const healthy = JSON.stringify({ Status: 'running', Health: { Status: 'healthy', Log: [] } });
 const starting = JSON.stringify({ Status: 'running', Health: { Status: 'starting', Log: [] } });
-const ok = (output = ''): CommandResult => ({ code: 0, output });
-const failed = (output: string): CommandResult => ({ code: 1, output });
+const ok = (output = ''): CommandResult => ({ code: 0, output, stdout: output });
+const failed = (output: string, code = 1): CommandResult => ({ code, output, stdout: '' });
 
 const harness = (responses: Partial<Record<string, CommandResult[]>>) => {
   let clock = 0;
@@ -182,7 +182,7 @@ describe('startServiceContainer', () => {
       "Run 'docker run --help' for more information",
       '',
     ].join('\n');
-    const { deps } = harness({ run: [{ code: 125, output }] });
+    const { deps } = harness({ run: [failed(output, 125)] });
 
     expect(await startServiceContainer(spec, deps)).toEqual({
       ok: false,
@@ -337,6 +337,7 @@ describe('service container entry point', () => {
     '          rows=$STUB_BEFORE_LIST',
     '        fi',
     '        if [ -n "$list_error" ]; then printf "%s\\n" "$list_error" >&2; exit 1; fi',
+    '        if [ -n "$STUB_LIST_WARNING" ]; then printf "%s\\n" "$STUB_LIST_WARNING" >&2; fi',
     '        printf "%s\\n" "$rows"; exit 0 ;;',
     '      rm)',
     '        if [ -n "$STUB_RM_ERROR" ]; then printf "%s\\n" "$STUB_RM_ERROR" >&2; exit 1; fi',
@@ -357,7 +358,11 @@ describe('service container entry point', () => {
     '      echo "no such image" >&2; exit 1',
     '    fi ;;',
     '  pull) if [ -n "$STUB_PULL_ERROR" ]; then echo "$STUB_PULL_ERROR" >&2; exit 1; fi; echo pulled ;;',
-    '  save) if [ -n "$STUB_SAVE_ERROR" ]; then echo "$STUB_SAVE_ERROR" >&2; exit 1; fi; printf "fresh image" > "$3"; : > "$STUB_LOG.saved" ;;',
+    '  save)',
+    '    if [ -n "$STUB_SAVE_ERROR" ]; then echo "$STUB_SAVE_ERROR" >&2; exit 1; fi',
+    '    if [ -n "$(ls -A -- "${3%/*}")" ]; then echo "cache directory was not empty" >&2; exit 1; fi',
+    '    printf "fresh image" > "$3"; : > "$STUB_LOG.saved" ;;',
+    '  tag) if [ -n "$STUB_TAG_ERROR" ]; then printf "%s\\n" "$STUB_TAG_ERROR" >&2; exit 1; fi ;;',
     '  run) if [ -n "$STUB_RUN_ERROR" ]; then echo "$STUB_RUN_ERROR" >&2; echo >&2; echo "See \'docker run --help\'." >&2; exit 125; fi; echo container-id ;;',
     `  inspect) echo '${healthy}' ;;`,
     'esac',
@@ -409,6 +414,7 @@ describe('service container entry point', () => {
       if (cache === 'restored') {
         mkdirSync(cacheDir);
         writeFileSync(imageFile, 'restored image');
+        writeFileSync(join(cacheDir, 'stray'), 'restored file');
       } else if (cache === 'directory') {
         mkdirSync(imageFile, { recursive: true });
       } else if (cache === 'symbolic link') {
@@ -442,6 +448,7 @@ describe('service container entry point', () => {
         output: readFileSync(output, 'utf8'),
         imageFile,
         image: lstatSync(imageFile, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(imageFile, 'utf8') : undefined,
+        cacheEntries: existsSync(cacheDir) ? readdirSync(cacheDir) : [],
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -467,6 +474,7 @@ describe('service container entry point', () => {
     [imageId, { RepoTags: [] }],
   ] as const)('runs a single untagged cached image by the accepted id %s (manifest entry %j)', (id, entry) => {
     const { result, calls, output, imageFile, image } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
       STUB_CACHED_ID: id,
       STUB_ARCHIVE_MANIFEST: JSON.stringify([entry]),
     }, 'restored');
@@ -552,10 +560,15 @@ describe('service container entry point', () => {
     expect(output).toBe('');
   });
 
-  it.each(['before', 'after'] as const)('falls back when Docker cannot list images %s loading', (phase) => {
+  it.each([
+    ['before', 'fails', 'STUB_BEFORE_LIST_ERROR', 'daemon could not list images'],
+    ['after', 'fails', 'STUB_AFTER_LIST_ERROR', 'daemon could not list images'],
+    ['before', 'returns a malformed row', 'STUB_BEFORE_LIST', 'app\t1\t<none>'],
+    ['after', 'returns a malformed row', 'STUB_AFTER_LIST', 'app\t1\t<none>'],
+  ])('falls back when the listing %s loading %s', (phase, _problem, variable, value) => {
     const { result, calls, imageFile } = runEntry({
       SERVICE_CONTAINER_CACHE_HIT: 'true',
-      [phase === 'before' ? 'STUB_BEFORE_LIST_ERROR' : 'STUB_AFTER_LIST_ERROR']: 'daemon could not list images',
+      [variable]: value,
       STUB_CACHED_ID: pinnedDigest,
     }, 'restored');
 
@@ -605,6 +618,73 @@ describe('service container entry point', () => {
     expect(result.stdout).not.toContain('from cache');
   });
 
+  it.each([
+    ['', 1],
+    ['could not restore app:1', 0],
+  ] as const)('tries to restore a moved tag before pulling (re-tag error: %j)', (error, restored) => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_BEFORE_LIST: `app\t1\t<none>\t${unlistedId}`,
+      STUB_AFTER_LIST: `app\t1\t<none>\t${pinnedDigest}`,
+      STUB_TAG_ERROR: error,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      'image rm app:1',
+      `tag ${unlistedId} app:1`,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`removed 1 of 1; restored ${String(restored)} of 1 moved names`);
+    if (error !== '') {
+      expect(result.stdout).toMatch(/::stop-commands::([0-9a-f]{32})\ndocker tag exited with 1:\ncould not restore app:1\n::\1::/);
+    }
+  });
+
+  it('removes a moved digest-only reference without re-tagging it', () => {
+    const { result, calls } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_BEFORE_LIST: `app\t<none>\t${platformDigest}\t${unlistedId}`,
+      STUB_AFTER_LIST: `app\t<none>\t${platformDigest}\t${pinnedDigest}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toContain(`image rm app@${platformDigest}`);
+    expect(calls.some((line) => line.startsWith('tag '))).toBe(false);
+    expect(calls).toContain(`pull ${spec.image}`);
+    expect(result.stdout.split('\n').find((line) => line.startsWith(warning)))
+      .toContain('removed 1 of 1; restored 0 of 1 moved names');
+  });
+
+  it.each(['-example', ''])('counts but never removes a new name with repository %j', (repository) => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_AFTER_LIST: `${repository}\tlatest\t<none>\t${pinnedDigest}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('the archive registered 1 new image name; removed 0 of 1');
+  });
+
   it('logs a failed name removal inside a stop-commands block and still pulls', () => {
     const reference = 'example/loaded:latest';
     const error = `could not remove ${reference}`;
@@ -627,6 +707,28 @@ describe('service container entry point', () => {
   it('accepts a checked load that adds only an untagged image row', () => {
     const { result, calls, imageFile } = runEntry({
       SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_AFTER_LIST: `<none>\t<none>\t<none>\t${imageId}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      ...acceptedIds.slice(0, acceptedIds.indexOf(imageId) + 1).map(inspectImage),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain('service-container: postgres from cache');
+    expect(result.stdout).not.toContain(warning);
+  });
+
+  it('accepts a clean load when Docker warns on stderr while listing images', () => {
+    const row = `app\t1\t<none>\t${unlistedId}`;
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_BEFORE_LIST: row,
+      STUB_AFTER_LIST: row,
+      STUB_LIST_WARNING: 'WARNING: legacy image format',
     }, 'restored');
 
     expect(result.status).toBe(0);
@@ -671,9 +773,9 @@ describe('service container entry point', () => {
     expect(result.stdout.split('\n').find((line) => line.startsWith(warning))).toContain('stdout maxBuffer length exceeded');
   });
 
-  it('runs an already present accepted id without touching the restored archive or pulling', () => {
+  it.each([{}, { SERVICE_CONTAINER_CACHE_HIT: 'true' }] as const)('runs an already present accepted id without touching the archive or pulling (hit environment: %j)', (hitEnv) => {
     const { result, calls, output, image } = runEntry({
-      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_PRESENT_ID: pinnedDigest, STUB_TAR_ERROR: 'unexpected archive read',
+      ...hitEnv, STUB_PRESENT_ID: pinnedDigest, STUB_TAR_ERROR: 'unexpected archive read',
     }, 'restored');
 
     expect(result.status).toBe(0);
@@ -706,8 +808,8 @@ describe('service container entry point', () => {
     ['load', { STUB_LOAD_ERROR: 'invalid image archive' }, 'invalid image archive'],
     ['image inspect', { STUB_CACHED_ID: '' }, 'no such image'],
     ['image inspect', { STUB_INSPECTED_ID: unlistedId }, `image id ${unlistedId} is not accepted`],
-  ] as const)('warns and falls back to pull and save when docker %s makes the cached image unusable: %j', (failedCommand, extra, error) => {
-    const { result, calls, output, imageFile, image } = runEntry(extra, 'restored');
+  ] as const)('warns and pulls without saving when docker %s makes an exact hit unusable: %j', (failedCommand, extra, error) => {
+    const { result, calls, output, imageFile, image } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true', ...extra }, 'restored');
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
@@ -718,8 +820,6 @@ describe('service container entry point', () => {
       ]),
       `pull ${spec.image}`,
       inspectImage(spec.image),
-      `save --output ${imageFile} ${imageId}`,
-      ...archiveCheck(imageFile),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
     ]);
@@ -727,8 +827,8 @@ describe('service container entry point', () => {
     expect(result.stdout.split('\n').find((line) => line.startsWith(warning))).toContain(error);
     expect(result.stdout).toContain('Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.');
     expect(result.stdout).toContain('service-container: postgres pulled (attempt 1)');
-    expect(output).toBe('saved=true\n');
-    expect(image).toBe('fresh image');
+    expect(output).toBe('');
+    expect(image).toBe('restored image');
   });
 
   it.each([
@@ -779,7 +879,7 @@ describe('service container entry point', () => {
       [spec.image]: { amd64: [amd64ImageId], arm64: [arm64ImageId] },
       [unlistedReference]: { amd64: ['not an id'] },
     });
-    const { result, calls, imageFile } = runEntry({}, 'restored', imageIds);
+    const { result, calls, imageFile } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true' }, 'restored', imageIds);
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
@@ -793,11 +893,8 @@ describe('service container entry point', () => {
     expect(result.stdout).not.toContain(warning);
   });
 
-  it.each([
-    ['directory', 'true'],
-    ['symbolic link', ''],
-  ] as const)('warns and pulls without reading or overwriting an archive path that is a %s', (kind, hit) => {
-    const { result, calls, output } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: hit }, kind);
+  it.each(['directory', 'symbolic link'] as const)('warns and pulls without reading or overwriting an exact-hit archive path that is a %s', (kind) => {
+    const { result, calls, output } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true' }, kind);
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
@@ -856,8 +953,11 @@ describe('service container entry point', () => {
     expect(result.stdout).toContain('Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.');
   });
 
-  it('saves by the accepted id and marks the archive for upload without warning on a plain miss', () => {
-    const { result, calls, output, imageFile, image } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'false' }, 'empty');
+  it.each([
+    ['a plain miss', { SERVICE_CONTAINER_CACHE_HIT: 'false' }, 'empty'],
+    ['an archive left without a hit flag', {}, 'restored'],
+  ] as const)('pulls before any tar read and saves to an empty cache directory with %s', (_case, hitEnv, cache) => {
+    const { result, calls, output, imageFile, image, cacheEntries } = runEntry(hitEnv, cache);
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
@@ -873,6 +973,32 @@ describe('service container entry point', () => {
     expect(result.stdout).not.toContain(warning);
     expect(output).toBe('saved=true\n');
     expect(image).toBe('fresh image');
+    expect(cacheEntries).toEqual(['image.tar']);
+  });
+
+  it('warns and starts by the verified id without saving when the cache directory cannot be prepared', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
+    try {
+      const blockedParent = join(directory, 'file');
+      const outputFile = join(directory, 'output');
+      writeFileSync(blockedParent, 'not a directory');
+      writeFileSync(outputFile, '');
+      const { deps, calls, commands } = harness({
+        image: [...acceptedIds.map(() => failed('no such image')), ok(imageId)],
+        inspect: [ok(healthy)],
+      });
+
+      expect(await startServiceContainer(spec, deps, {
+        file: join(blockedParent, 'cache', 'image.tar'), hit: false, outputFile,
+      })).toEqual({ ok: true, pullAttempts: 1 });
+      expect(commands()).not.toContain('save');
+      expect(calls).toContainEqual(['pull', spec.image]);
+      expect(calls).toContainEqual(runArguments({ ...spec, image: imageId }));
+      expect(deps.log).toHaveBeenCalledWith(expect.stringContaining(`${warning}postgres could not write image cache`));
+      expect(readFileSync(outputFile, 'utf8')).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('warns once and starts by the verified id without marking a saved archive that fails its check', () => {
@@ -919,7 +1045,9 @@ describe('service container entry point', () => {
   it('logs a cache read error and a docker error inside distinct stop-commands blocks', () => {
     const tarError = '::error::tar output';
     const dockerError = '::error::docker output';
-    const { result } = runEntry({ STUB_TAR_ERROR: tarError, STUB_RUN_ERROR: dockerError }, 'restored');
+    const { result } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_TAR_ERROR: tarError, STUB_RUN_ERROR: dockerError,
+    }, 'restored');
 
     expect(result.status).toBe(1);
     const lines = result.stdout.split('\n');

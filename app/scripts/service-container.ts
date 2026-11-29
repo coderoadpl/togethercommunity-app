@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 export interface CommandResult {
   code: number;
   output: string;
+  stdout: string;
 }
 
 export interface ServiceSpec {
@@ -122,7 +123,7 @@ const logCommandOutput = (deps: ServiceDeps, output: string): void => {
   deps.log(`::stop-commands::${token}\n${output}${output.endsWith('\n') ? '' : '\n'}::${token}::`);
 };
 
-const logFailedCommand = (deps: ServiceDeps, command: string, result: CommandResult): void => {
+const logFailedCommand = (deps: ServiceDeps, command: string, result: Pick<CommandResult, 'code' | 'output'>): void => {
   logCommandOutput(deps, `${command} exited with ${String(result.code)}:\n${result.output}`);
 };
 
@@ -347,7 +348,7 @@ const listImageRows = async (deps: ServiceDeps): Promise<ReadonlySet<string> | u
     logFailedCommand(deps, 'docker image ls', result);
     return undefined;
   }
-  const rows = result.output.split(/\r?\n/).filter(Boolean);
+  const rows = result.stdout.split(/\r?\n/).filter(Boolean);
   if (rows.some((row) => row.split('\t').length !== 4)) {
     logCommandOutput(deps, `docker image ls returned an unexpected listing:\n${result.output}`);
     return undefined;
@@ -355,32 +356,61 @@ const listImageRows = async (deps: ServiceDeps): Promise<ReadonlySet<string> | u
   return new Set(rows);
 };
 
+interface NamedImageRow {
+  name: string;
+  id: string;
+  tagged: boolean;
+}
+
+const imageRowName = (row: string): NamedImageRow | 'unnamed' | 'unaddressable' => {
+  const [repository = '', tag = '', digest = '', id = ''] = row.split('\t');
+  if (repository === '<none>') return 'unnamed';
+  if (repository === '' || repository.startsWith('-')) return 'unaddressable';
+  if (tag !== '' && tag !== '<none>') return { name: `${repository}:${tag}`, id, tagged: true };
+  if (digest !== '' && digest !== '<none>') return { name: `${repository}@${digest}`, id, tagged: false };
+  return 'unaddressable';
+};
+
 const removeNewImageNames = async (
   before: ReadonlySet<string>,
   after: ReadonlySet<string>,
   deps: ServiceDeps,
 ): Promise<string | undefined> => {
-  const names = new Set<string>();
+  const previousIds = new Map<string, string>();
+  for (const row of before) {
+    const image = imageRowName(row);
+    if (typeof image !== 'string') previousIds.set(image.name, image.id);
+  }
+
+  const names = new Map<string, NamedImageRow>();
   let unaddressable = 0;
   for (const row of after) {
     if (before.has(row)) continue;
-    const [repository = '', tag = '', digest = ''] = row.split('\t');
-    if (repository === '<none>') continue;
-    if (repository === '' || repository.startsWith('-')) unaddressable += 1;
-    else if (tag !== '' && tag !== '<none>') names.add(`${repository}:${tag}`);
-    else if (digest !== '' && digest !== '<none>') names.add(`${repository}@${digest}`);
-    else unaddressable += 1;
+    const image = imageRowName(row);
+    if (image === 'unaddressable') unaddressable += 1;
+    else if (image !== 'unnamed') names.set(image.name, image);
   }
 
   const count = names.size + unaddressable;
   if (count === 0) return undefined;
   let removed = 0;
-  for (const name of names) {
+  let moved = 0;
+  let restored = 0;
+  for (const { name, id, tagged } of names.values()) {
     const result = await deps.docker(['image', 'rm', name]);
     if (result.code === 0) removed += 1;
     else logFailedCommand(deps, 'docker image rm', result);
+
+    const previousId = previousIds.get(name);
+    if (previousId === undefined || previousId === id) continue;
+    moved += 1;
+    if (!tagged) continue;
+    const retagged = await deps.docker(['tag', previousId, name]);
+    if (retagged.code === 0) restored += 1;
+    else logFailedCommand(deps, 'docker tag', retagged);
   }
-  return `the archive registered ${String(count)} new image name${count === 1 ? '' : 's'}; removed ${String(removed)} of ${String(count)}`;
+  const restoration = moved === 0 ? '' : `; restored ${String(restored)} of ${String(moved)} moved names`;
+  return `the archive registered ${String(count)} new image name${count === 1 ? '' : 's'}; removed ${String(removed)} of ${String(count)}${restoration}`;
 };
 
 const loadCachedImage = async (
@@ -395,7 +425,7 @@ const loadCachedImage = async (
     return undefined;
   }
   if (pathStatus.kind === 'missing') {
-    if (cache.hit) unusableCache(deps, name, 'archive', 'image.tar is missing');
+    unusableCache(deps, name, 'archive', 'image.tar is missing');
     return undefined;
   }
   const problem = await checkArchive(cache.file, deps);
@@ -439,9 +469,10 @@ const loadCachedImage = async (
 };
 
 const saveCachedImage = async (name: string, cache: ImageCache, id: string, deps: ServiceDeps): Promise<void> => {
-  if (archivePathStatus(cache.file).kind === 'unusable') return;
   try {
-    mkdirSync(dirname(cache.file), { recursive: true });
+    const directory = dirname(cache.file);
+    rmSync(directory, { recursive: true, force: true });
+    mkdirSync(directory, { recursive: true });
     const result = await deps.docker(['save', '--output', cache.file, id]);
     if (result.code !== 0) {
       logFailedCommand(deps, 'docker save', result);
@@ -498,7 +529,7 @@ export const startServiceContainer = async (
   const presentId = cache !== undefined && acceptedIds != null
     ? (await findAcceptedImage(acceptedIds, deps)).id
     : undefined;
-  const loadedId = presentId === undefined && cache !== undefined && acceptedIds != null
+  const loadedId = presentId === undefined && cache?.hit === true && acceptedIds != null
     ? await loadCachedImage(spec.name, cache, acceptedIds, deps)
     : undefined;
   let image = presentId ?? loadedId ?? spec.image;
@@ -550,10 +581,15 @@ const runDocker = (args: string[]): Promise<CommandResult> =>
   new Promise((resolve) => {
     const child = spawn('docker', args);
     let output = '';
-    child.stdout.on('data', (chunk) => { output += String(chunk); });
+    let stdout = '';
+    child.stdout.on('data', (chunk) => {
+      const text = String(chunk);
+      stdout += text;
+      output += text;
+    });
     child.stderr.on('data', (chunk) => { output += String(chunk); });
-    child.once('error', (error) => resolve({ code: 1, output: `${output}${String(error)}` }));
-    child.once('close', (code) => resolve({ code: code ?? 1, output }));
+    child.once('error', (error) => resolve({ code: 1, output: `${output}${String(error)}`, stdout }));
+    child.once('close', (code) => resolve({ code: code ?? 1, output, stdout }));
   });
 
 const main = async (env: Env): Promise<number> => {

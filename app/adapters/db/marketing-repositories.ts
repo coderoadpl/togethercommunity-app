@@ -583,12 +583,12 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
 });
 
 export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
-  isErased: (tenantId, input) => isSuppressionSubjectErased(db, tenantId, input),
+  isErased: (tenantId, input) => isSuppressionSubjectErased(db, tenantId, input, input.email),
   record: async (tenantId, suppression, event, subject) => {
     const input = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
-      const erased = await isSuppressionSubjectErased(tx, tenantId, { ...subject, email: input.email ?? '', emailHmac: input.emailHmac });
+      const erased = await isSuppressionSubjectErased(tx, tenantId, { ...subject, emailHmac: input.emailHmac });
       const parsed = erased ? scrubErasedSuppression(input) : input;
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)

@@ -3,14 +3,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
-import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
+import { directoryCtx, directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { DELIVERY_NOW, deliveryWebhookCtx } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, suppressions, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
-import { memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
-import { applyVerifiedSesEvent, dispatchEmailBatch } from '#core/server/index.js';
+import { capabilitiesForPrincipal, MARKETING_IMPORT_ATTESTATION_VERSION, memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
+import { applyVerifiedSesEvent, dispatchEmailBatch, processMarketingContactImport } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -318,6 +318,60 @@ describe('member email history', () => {
     expect(content).toContain('"Previous refund"');
     expect(content).toContain('"Previous campaign"');
   });
+});
+
+const importMarketingCsv = async (kind: 'contacts' | 'suppressions', idempotencyKey: string, csv: string) => {
+  const preview = directoryValue(await api.uploadMarketingContactImport({ csv, metadata: {
+    datasetVersion: 'together-marketing-contacts/v1', kind, fileName: `${kind}.csv`, idempotencyKey,
+  } }));
+  const { id: importId, validationHash } = preview.import;
+  if (validationHash === null) throw new Error('Expected a validated import');
+  directoryValue(await api.commitMarketingContactImport({ importId, validationHash,
+    attestation: { accepted: true, version: MARKETING_IMPORT_ATTESTATION_VERSION, locale: 'en', note: 'Synthetic addresses for suppression tests.' },
+  }));
+  const ctx = { ...directoryCtx(tenantId), capabilities: capabilitiesForPrincipal('operator-secret') };
+  const result = directoryValue(await processMarketingContactImport(ctx, {
+    importId, workerId: 'test-import-worker', maxRows: 10, deadlineAt: new Date(Date.parse(DELIVERY_NOW) + 60_000).toISOString(),
+  }, fixture.directory));
+  expect(result.import.status).toBe('completed');
+};
+
+it.each(['staff-update', 'contact-import'] as const)('does not treat a live contact source as erasure: %s', async (sourcePath) => {
+  const unsubscribeEmail = `unsubscribe-${sourcePath}@example.test`;
+  const manualEmail = `manual-${sourcePath}@example.test`;
+  if (sourcePath === 'staff-update') {
+    for (const email of [unsubscribeEmail, manualEmail]) {
+      const { contact } = directoryValue(await api.upsertMarketingContact({ email }));
+      directoryValue(await api.updateMarketingContact({ contactId: contact.id, source: 'erasure' }));
+    }
+  } else {
+    await importMarketingCsv('contacts', sourcePath, `email,source\n${unsubscribeEmail},erasure\n${manualEmail},erasure`);
+  }
+
+  for (const email of [unsubscribeEmail, manualEmail]) {
+    const contact = await fixture.directory.contacts.findByEmail(tenantId, email);
+    if (contact === null) throw new Error('Expected a live contact');
+    expect(contact).toMatchObject({ email, source: 'erasure', archivedAt: null });
+    const sendId = `live-send:${email}`;
+    await fixture.db.insert(campaignSends).values({ id: sendId, tenantId, contactId: contact.id, email, subject: 'News', source: 'api', status: 'sent',
+      sesMessageId: sendId, sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+    if (email === unsubscribeEmail) {
+      const token = `live-source-${sourcePath}-token`;
+      await fixture.deps.unsubscribes.create(tenantId, {
+        id: token, tenantId, token, email, memberId: null, campaignSendId: sendId, scope: 'all_marketing', createdAt: DELIVERY_NOW, usedAt: null,
+      });
+      expect((await app.request(`/u/${token}`, { method: 'POST', headers: { host, origin: `https://${host}` } })).status).toBe(200);
+      expect(await fixture.deps.suppressions.findActive(tenantId, contact.emailHmac)).toMatchObject({ email, reason: 'unsubscribe_global', sourceRef: token });
+    } else {
+      expect(directoryValue(await api.addMarketingSuppression({ email, sourceRef: '123456789' })).suppression)
+        .toMatchObject({ email, reason: 'manual', sourceRef: '123456789' });
+    }
+    const raw = { mail: { destination: [email] } };
+    expect(directoryValue(await fixture.deps.delivery.run(tenantId, (repos) => applyVerifiedSesEvent(deliveryWebhookCtx(), {
+      kind: 'complaint', topicArn: 'topic-a', messageId: sendId, recipient: email, occurredAt: DELIVERY_NOW, raw,
+    }, { ...fixture.deps, ...repos })))).toEqual({ kind: 'applied' });
+    expect(await fixture.deps.suppressions.findActive(tenantId, contact.emailHmac)).toMatchObject({ email, reason: 'complaint', meta: raw, sourceRef: sendId });
+  }
 });
 
 it('clears suppression details for the erased member and linked addresses in both lists', async () => {

@@ -26,7 +26,8 @@ export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHa
 export const isSuppressionSubjectErased = async (
   db: Db,
   tenantId: string,
-  input: Parameters<SuppressionRepository['isErased']>[1] & { campaignSendId?: string | null },
+  input: Omit<Parameters<SuppressionRepository['isErased']>[1], 'email'> & { campaignSendId?: string | null },
+  feedbackEmail?: string,
 ): Promise<boolean> => {
   const sendContact = input.campaignSendId == null ? undefined : exists(db.select({ id: campaignSends.id }).from(campaignSends).where(and(
     eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, input.campaignSendId), eq(campaignSends.contactId, marketingContacts.id),
@@ -35,12 +36,19 @@ export const isSuppressionSubjectErased = async (
     eq(marketingDirectoryEvents.tenantId, tenantId), eq(marketingDirectoryEvents.subjectKind, 'contact'),
     eq(marketingDirectoryEvents.subjectId, marketingContacts.id), eq(marketingDirectoryEvents.type, 'contact_erased'),
   )));
+  const deletedFeedbackMember = feedbackEmail === undefined ? undefined : exists(db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, tenantId), isNotNull(members.deletedAt),
+    or(sql`lower(btrim(${members.email})) = ${normalizeEmail(feedbackEmail)}`, input.memberId == null ? undefined : eq(members.id, input.memberId)),
+  )));
   const [row] = await db.select({ erased: sql<boolean>`${or(
-    exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)))),
-    exists(db.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt), or(sql`lower(btrim(${members.email})) = ${normalizeEmail(input.email)}`, input.memberId == null ? undefined : eq(members.id, input.memberId))))),
+    exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(
+      eq(erasedMemberImports.tenantId, tenantId),
+      or(eq(erasedMemberImports.emailHmac, input.emailHmac), feedbackEmail !== undefined || input.memberId == null ? undefined : eq(erasedMemberImports.memberId, input.memberId)),
+    ))),
+    deletedFeedbackMember,
     exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
       eq(marketingContacts.tenantId, tenantId),
-      or(eq(marketingContacts.source, 'erasure'), contactErasureEvent),
+      contactErasureEvent,
       or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId), sendContact),
     ))),
     exists(db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), eq(suppressions.emailHmac, input.emailHmac)))),

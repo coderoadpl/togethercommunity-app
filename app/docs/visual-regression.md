@@ -82,8 +82,9 @@ so an embedded player never shows the browser's own error page, whose layout
 depends on when the frame was sized; other external requests are aborted. Each
 story must finish its fixture calls and queries before capture; fonts and
 image decoding also settle, every child frame that has navigated to a page by
-then finishes loading and paints (a hidden cross-origin frame is given at most
-two seconds to paint), and
+then finishes loading within 20 seconds or fails the capture (only a frame that
+detaches is skipped, and nothing is retried) and then paints (a hidden
+cross-origin frame is given at most two seconds to paint), and
 data grids finish sizing their content to their measured rows before screenshots. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public

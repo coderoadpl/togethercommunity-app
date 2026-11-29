@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext, BrowserContextOptions, Frame, Page } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, Frame, Page, Request } from 'playwright-core';
 import { visualRequestPolicy, visualSeedTime } from './visual-request-policy.js';
 import { createVisualNetworkIdle } from './visual-network-idle.js';
 const languageStorageKey = 'together-language';
@@ -21,11 +21,19 @@ const attachNetworkIdleTracker = (page: Page): void => {
   page.on('framenavigated', tracker.frameNavigated);
 };
 
+const isChildFrameNavigation = (request: Request): boolean => {
+  if (!request.isNavigationRequest()) return false;
+  try {
+    return request.frame().parentFrame() !== null;
+  } catch {
+    return false;
+  }
+};
+
 const stubNonDeterministicRequests = async (context: BrowserContext): Promise<void> => {
   await context.route('**/*', (route) => {
     const request = route.request();
-    const subframe = request.isNavigationRequest() && request.frame().parentFrame() !== null;
-    const policy = visualRequestPolicy(new URL(request.url()), request.resourceType(), subframe);
+    const policy = visualRequestPolicy(new URL(request.url()), request.resourceType(), isChildFrameNavigation(request));
     if (policy === 'abort') return route.abort();
     if (policy === 'continue') return route.continue();
     if (policy === 'blank-frame') return route.fulfill({ contentType: 'text/html', body: blankFrameHtml });
@@ -59,17 +67,23 @@ export const waitForPaint = async (page: Page | Frame): Promise<void> => {
   }));
 };
 
-const settleChildFrame = async (page: Page, frame: Frame, attempt = 0): Promise<void> => {
+const settleChildFrame = async (page: Page, frame: Frame): Promise<void> => {
   if (frame === page.mainFrame() || frame.isDetached() || !/^https?:/u.test(frame.url())) return;
   try {
     await frame.waitForLoadState('load', { timeout: 20000 });
-    // Chrome stops animation frames in a hidden or off-screen cross-origin frame, so its paint can never be confirmed.
-    await Promise.race([waitForPaint(frame).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2000))]);
   } catch (error) {
     if (frame.isDetached()) return;
-    if (attempt > 0) throw error;
-    await settleChildFrame(page, frame, attempt + 1);
+    throw error;
   }
+  let paintCap: ReturnType<typeof setTimeout> | undefined;
+  // Chrome stops animation frames in a hidden or off-screen cross-origin frame, so its paint can never be confirmed.
+  await Promise.race([
+    waitForPaint(frame).catch(() => undefined),
+    new Promise<void>((resolve) => {
+      paintCap = setTimeout(resolve, 2000);
+    }),
+  ]);
+  clearTimeout(paintCap);
 };
 
 export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise<void> => {

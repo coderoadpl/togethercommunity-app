@@ -681,9 +681,10 @@ scopes on every shop key.
   approval of a rename writes the name and no other column. A rename of a
   course that is publicly visible and not archived changes its public page:
   the effect records both facts as they were at submission, the review states
-  the public page only then, and an approval after either moved ends
-  `stale`. A course id of another workspace answers the same `404` as an id
-  that does not exist and is never touched.
+  the public page only then, and an approval ends `stale` when the stored
+  name or either fact at approval differs from the one recorded. A course id
+  of another workspace answers the same `404` as an id that does not exist and
+  is never touched.
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need
   it, and so do the two course proposal routes, where it is the read

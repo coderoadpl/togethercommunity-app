@@ -733,14 +733,17 @@ its one JSON envelope.
 - `d5857f06` and the later releases, this one included, grant
   `course:catalog:read` for `shop:courses:read`.
 
-The release that added the scope is therefore merged into the staging branch
-only after a separate promotion that carries `6befddc8` or a later release is
-deployed to production, and once a key with `shop:courses:read` exists, no
-release before `6befddc8`, such as the production release before that
-promotion, may be a rollback target. `shop:courses:write` meets the same
-ranges: releases from `6befddc8` up to `d5857f06` keep it as stored and grant
-nothing for it, and this release grants `proposal:submit:courses` for it on a
-propose-mode key. See [Rollback](#rollback).
+`d5857f06`, the release that added `shop:courses:read`, therefore needs
+`6befddc8` or a later release deployed to production first, through a
+separate promotion, and once a key with `shop:courses:read` exists, no release
+before `6befddc8`, such as the production release before that promotion, may
+be a rollback target. This release adds `shop:courses:write`, which meets the
+same ranges: a release from `0159` on that predates `6befddc8` fails on a key
+that holds it, releases from `6befddc8` up to `d5857f06` keep it as stored and
+grant nothing for it, and this release grants `proposal:submit:courses` for it
+on a propose-mode key. This release therefore needs the same predecessor on
+production, and once a key with `shop:courses:write` exists, no release before
+`6befddc8` may be a rollback target. See [Rollback](#rollback).
 
 ## Course write routes
 
@@ -768,8 +771,13 @@ cannot be proposed (`400`). A new course is created private, not archived,
 with no modules or lessons, no description, no image and no sales address, and
 is not on the public course list; staff see it in the panel at once, and a
 signed-in member of the workspace who has its id can read its name. A rename
-writes the name only; the course may be archived. A rename approved after the
-course was made public or private, archived or restored ends `stale`. A rename to the name the
+writes the name only; the course may be archived. Approving a rename of a
+course whose public flag is set moves the workspace's public content version,
+as a rename in the course editor does, also while the course is archived;
+separately, a course has a public page only while it is public and not
+archived. A rename ends `stale` when the name as stored, the public flag or
+the archive state of the course at approval differs from the one recorded at
+submission. A rename to the name the
 course already has answers `400` as a change of nothing, and a course id of
 another workspace answers the same `404 Course not found` as an id that does
 not exist and as the course read route. In a [group](change-proposals.md#groups)
@@ -791,7 +799,8 @@ The typed client calls are `proposeCourse(input, signal?, options?)` and
 `proposeCourse({ name: 'Field course' }, undefined, { groupId })`. Each
 resolves to a `Result`: `{ ok: true, value: { outcome: 'proposed', proposal,
 group? } }`, with `group`, the group receipt, on a grouped submission, or
-`{ ok: false, error }`. The CLI
+`{ ok: false, error }`; `proposeCourseRename` answers an id that breaks the id
+rule above with a `validation` error without sending a request. The CLI
 commands are `shop courses create --name <name>` and
 `shop courses rename <id> --name <name>`, with `--group <id>`:
 
@@ -2370,11 +2379,13 @@ not include the `courseId` of an access item.
 `scripts/change-proposal-courses-c2a-rollback-d5857f06.test.ts` holds literal
 copies of the key schema, capability mapping and creation schema, the stored
 proposal schema, the registry lookup, the applicability checks, the reference
-check and the choice of a group's first item it cannot apply of `d5857f06`,
-and models of its approval step up to the target lock and of its group
-approval's choice between ending a group `stale` and replaying its items. It
-asserts the statements above on those copies and models, over keys and
-proposals this release stored; that such proposals stay listed and can be
+check, the choice of a group's first item it cannot apply and the owner view,
+owner list and rejection answer schemas of `d5857f06`, and models of its
+approval step up to the target lock and of its group approval's choice between
+ending a group `stale` and replaying its items. It asserts the statements above
+on those copies and models, over keys and proposals this release stored, and
+that the copied strict owner view schema refuses an owner view of this release
+that carries `targetCourse`; that such proposals stay listed and can be
 rejected and that a revoked key keeps the scope are shown with this release's
 use-cases over the copied schemas, not by running `d5857f06`. Before such a
 retreat, count the pending course proposals that can still be decided:

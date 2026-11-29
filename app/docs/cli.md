@@ -397,7 +397,9 @@ a new course as `new course: "<name>"` and a new course name as
 `course name (now -> after approval): "<before>" -> "<after>"`, and, while the
 proposal is pending, a line that the course is private, not archived, without
 modules or lessons and off the public course list and who can see it, or a line
-about the public page of a course that is public and not archived, as
+about the public page of a course that is public and not archived, or, when the
+course's public flag or archive state differs from the one the rename recorded,
+a line that approving changes nothing, as
 [Course review](change-proposals.md#course-review) describes; a stored name is
 printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`, in place of the fields of its raw
@@ -410,10 +412,13 @@ review or its before/after effect, approve it or reject it; `--json` prints the
 full stored effect. `proposals show` and
 `proposals group show` print, under `names:`, the title of every course, module
 and lesson of a `product.set-access` proposal and `no longer exists` for an id
-that names nothing; `proposals group show` prints `created by an earlier item
-of this group` for a `$proposal:` reference to a `course.create` item earlier
-in the shown group, and any other `$proposal:` course id of a grouped proposal
-reads `a reference to an item of its group`. `proposals show` also lists the
+that names nothing; `proposals group show` prints the last name the group gives
+a course that a `course.create` item earlier in the shown group creates,
+followed by `(created by an earlier item of this group)`, and the last name the
+group gives a live course it renames, followed by `(renamed in this group)`,
+also under `names:` for a `product.create` item that grants such a course; any
+other `$proposal:` course id of a grouped proposal reads `a reference to an
+item of its group`. `proposals show` also lists the
 staged file a download file proposal attaches, where a copy comes from and,
 while the proposal is pending, whether it still holds the file and the command
 that downloads it: `proposals file <id> <file id> --out <path> [--force]` asks the

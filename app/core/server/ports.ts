@@ -3321,10 +3321,6 @@ interface ChangeProposalTargetLabel extends ChangeProposalTargetLabelRequest {
 }
 
 export interface ChangeProposalTargetLabelReader {
-  /**
-   * The live title of each existing target; a price answers its product's title and its own terms, a course its name and
-   * whether it is publicly visible and archived. A missing or deleted target has no entry.
-   */
   labels(tenantId: string, targets: readonly ChangeProposalTargetLabelRequest[]): Promise<ChangeProposalTargetLabel[]>;
   /** The live title of each course, module and lesson of the workspace among the ids; an id that names none has no entry. */
   accessTitles(tenantId: string, ids: AccessItemIds): Promise<ChangeProposalAccessTitles>;

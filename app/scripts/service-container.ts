@@ -238,8 +238,13 @@ const cacheWarning = (deps: ServiceDeps, message: string): void => {
   deps.log(`::warning title=Service container cache::${annotation(message)}`);
 };
 
-const unusableCache = (deps: ServiceDeps, warn: typeof cacheWarning, name: string, check: string, reason: string): void => {
-  warn(deps, `The cached image for ${name} was unusable (${check}): ${reason}. Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.`);
+interface CacheDiagnostics {
+  warn: typeof cacheWarning;
+  keyFamily: 'service-image-v…' | 'job-images-v…';
+}
+
+const unusableCache = (deps: ServiceDeps, { warn, keyFamily }: CacheDiagnostics, name: string, check: string, reason: string): void => {
+  warn(deps, `The cached image for ${name} was unusable (${check}): ${reason}. Raise the cache generation for the ${keyFamily} keys in .github/actions/service-container/action.yml to retire the entry.`);
 };
 
 const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
@@ -432,21 +437,21 @@ const loadCachedImage = async (
   cache: ImageCache,
   acceptedIds: ReadonlySet<string>,
   deps: ServiceDeps,
-  warn = cacheWarning,
+  diagnostics: CacheDiagnostics = { warn: cacheWarning, keyFamily: 'service-image-v…' },
 ): Promise<string | undefined> => {
   const pathStatus = archivePathStatus(cache.file);
   if (pathStatus.kind !== 'file') {
-    unusableCache(deps, warn, name, 'archive', pathStatus.kind === 'missing' ? 'image.tar is missing' : pathStatus.problem);
+    unusableCache(deps, diagnostics, name, 'archive', pathStatus.kind === 'unusable' ? pathStatus.problem : 'image.tar is missing');
     return undefined;
   }
   const problem = await checkArchive(cache.file, deps);
   if (problem !== undefined) {
-    unusableCache(deps, warn, name, 'archive', problem);
+    unusableCache(deps, diagnostics, name, 'archive', problem);
     return undefined;
   }
   const before = await listImageRows(deps);
   if (before === undefined) {
-    unusableCache(deps, warn, name, 'docker image ls', 'could not list images before loading the archive');
+    unusableCache(deps, diagnostics, name, 'docker image ls', 'could not list images before loading the archive');
     return undefined;
   }
   const loaded = await deps.docker(['load', '--input', cache.file], deps.dockerCacheTimeoutMs ?? DOCKER_CACHE_TIMEOUT_MS);
@@ -455,15 +460,15 @@ const loadCachedImage = async (
   const namesProblem = after === undefined ? undefined : await removeNewImageNames(before, after, deps);
   if (loaded.code !== 0) {
     const reason = lastMessage(loaded.output);
-    unusableCache(deps, warn, name, 'docker load', namesProblem === undefined ? reason : `${reason}; ${namesProblem}`);
+    unusableCache(deps, diagnostics, name, 'docker load', namesProblem === undefined ? reason : `${reason}; ${namesProblem}`);
     return undefined;
   }
   if (after === undefined) {
-    unusableCache(deps, warn, name, 'docker image ls', 'could not list images after loading the archive; new image names could not be checked or removed');
+    unusableCache(deps, diagnostics, name, 'docker image ls', 'could not list images after loading the archive; new image names could not be checked or removed');
     return undefined;
   }
   if (namesProblem !== undefined) {
-    unusableCache(deps, warn, name, 'docker load', namesProblem);
+    unusableCache(deps, diagnostics, name, 'docker load', namesProblem);
     return undefined;
   }
 
@@ -476,7 +481,7 @@ const loadCachedImage = async (
       ? `image id ${inspected.output.trim() || '(no output)'} is not accepted`
       : lastMessage(inspected.output));
   }
-  unusableCache(deps, warn, name, 'docker image inspect', `no accepted image id was found (${[...reasons].join('; ')})`);
+  unusableCache(deps, diagnostics, name, 'docker image inspect', `no accepted image id was found (${[...reasons].join('; ')})`);
   return undefined;
 };
 
@@ -703,7 +708,8 @@ const prepareJobImage = async (image: string, cache: ImageCache & { writable: bo
     deps.log(`${label} already present`);
     return false;
   }
-  if (cache.hit && (await loadCachedImage(image, cache, acceptedIds, deps, jobImageWarning)) !== undefined) {
+  const diagnostics: CacheDiagnostics = { warn: jobImageWarning, keyFamily: 'job-images-v…' };
+  if (cache.hit && (await loadCachedImage(image, cache, acceptedIds, deps, diagnostics)) !== undefined) {
     deps.log(`${label} from cache`);
     return false;
   }

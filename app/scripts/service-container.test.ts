@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -445,6 +445,8 @@ describe('service container entry point', () => {
     '    if [ "$5" = "$SERVICE_CONTAINER_IMAGE" ]; then',
     '      if [ -n "$STUB_PULLED_IMAGE_ERROR" ]; then echo "$STUB_PULLED_IMAGE_ERROR" >&2; exit 1; fi',
     '      echo "$STUB_PULLED_ID"',
+    '    elif [ "$5" = "$STUB_SECOND_REFERENCE" ]; then',
+    '      echo "$STUB_SECOND_PULLED_ID"',
     '    elif [ "$5" = "$STUB_PRESENT_ID" ]; then',
     '      echo "$STUB_PRESENT_ID"',
     '    elif [ -f "$STUB_LOG.loaded" ] && [ -n "$STUB_INSPECTED_ID" ]; then',
@@ -1012,7 +1014,7 @@ describe('service container entry point', () => {
     ]);
     expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable (docker ${failedCommand}):`);
     expect(result.stdout.split('\n').find((line) => line.startsWith(warning))).toContain(error);
-    expect(result.stdout).toContain('Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.');
+    expect(result.stdout).toContain('Raise the cache generation for the service-image-v… keys in .github/actions/service-container/action.yml to retire the entry.');
     expect(result.stdout).toContain('service-container: postgres pulled (attempt 1)');
     expect(output).toBe('');
     expect(image).toBe('restored image');
@@ -1268,7 +1270,7 @@ describe('service container entry point', () => {
     expect(output).toBe('');
     expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable`);
     expect(result.stdout).toContain('image.tar is missing');
-    expect(result.stdout).toContain('Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.');
+    expect(result.stdout).toContain('Raise the cache generation for the service-image-v… keys in .github/actions/service-container/action.yml to retire the entry.');
   });
 
   it.each([
@@ -1492,9 +1494,11 @@ describe('service container entry point', () => {
     const plan = (value: string | null, extra: Record<string, string> = {}) =>
       runEntry(extra, undefined, undefined, undefined, { job: { command: 'job-images-plan', manifest: value } });
     const load = (extra: Record<string, string> = {}, options: {
-      hit?: boolean; restored?: boolean; images?: string[]; imageIds?: string | null; missingDocker?: boolean; fixture?: JobCacheFixture;
+      hit?: boolean; restored?: boolean; images?: string[]; imageIds?: string | null; missingDocker?: boolean;
+      fixture?: JobCacheFixture; arch?: NodeJS.Architecture;
     } = {}) => runEntry({ SERVICE_CONTAINER_JOB_IMAGES_HIT: String(options.hit === true), ...extra },
       options.restored === true ? 'restored' : 'empty', options.imageIds, undefined, {
+        ...(options.arch === undefined ? {} : { arch: options.arch }),
         job: {
           command: 'job-images-load',
           manifest: manifest(options.images ?? [spec.image]),
@@ -1530,7 +1534,7 @@ describe('service container entry point', () => {
       expect(calls).toEqual([]);
     });
 
-    it.each([null, '{', '[]', '{"check": 1}', manifest([spec.image, 'caddy:latest'])])(
+    it.each([null, '{', '[]', 'null', '{"check": 1}', JSON.stringify({ check: [spec.image, 1] }), manifest([spec.image, 'caddy:latest'])])(
       'plans a zero count and warns once when the job manifest is %j', (value) => {
         const { result, calls, output } = plan(value);
 
@@ -1551,6 +1555,26 @@ describe('service container entry point', () => {
       expect(output).toBe('');
     });
 
+    it('stops at the first platform id if it is already present', () => {
+      const { result, calls, output } = load({ STUB_PRESENT_ID: platformDigest }, { hit: true, restored: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([inspectImage(platformDigest)]);
+      expect(result.stdout).toContain(`job-image: ${spec.image} already present`);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('');
+    });
+
+    it('pulls instead of treating a local reference digest as a platform image id', () => {
+      const { result, calls, output } = load({ STUB_PRESENT_ID: pinnedDigest }, { hit: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(result.stdout).not.toContain('already present');
+      expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
+      expect(output).toBe('');
+    });
+
     it('checks and loads an exact cache hit and verifies the id without pulling or saving', () => {
       const { result, calls, output, imageFile } = load({}, { hit: true, restored: true });
 
@@ -1567,7 +1591,9 @@ describe('service container entry point', () => {
 
       expect(result.status).toBe(0);
       expect(calls).toEqual([...jobInspections, ...archiveCheck(imageFile), `pull ${spec.image}`, inspectImage(spec.image)]);
-      expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${jobWarning}The cached image for ${spec.image} was unusable`)]);
+      const cacheWarnings = warnings(result.stdout);
+      expect(cacheWarnings).toEqual([expect.stringContaining(`${jobWarning}The cached image for ${spec.image} was unusable`)]);
+      expect(cacheWarnings[0]).toContain('Raise the cache generation for the job-images-v… keys in .github/actions/service-container/action.yml to retire the entry.');
       expect(result.stdout).toMatch(/::stop-commands::([a-f0-9]{32})\ntar exited with 1:\n::error::invalid archive\n::\1::/);
       expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
       expect(output).toBe('');
@@ -1585,6 +1611,21 @@ describe('service container entry point', () => {
       expect(warnings(result.stdout)).toEqual([]);
       expect(image).toBe('fresh image');
       expect(output).toBe('saved=true\n');
+    });
+
+    it.each([
+      ['docker save fails', { STUB_SAVE_ERROR: 'could not write image' }, 'could not write image cache', false],
+      ['the saved archive is rejected', { STUB_SAVED_ARCHIVE_MANIFEST: '[]' }, 'The saved archive failed its check', true],
+    ] as const)('does not mark a cache miss as saved when %s', (_case, extra, message, checked) => {
+      const { result, calls, output, imageFile } = load(extra);
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([
+        ...jobInspections, `pull ${spec.image}`, inspectImage(spec.image), `save --output ${imageFile} ${imageId}`,
+        ...(checked ? archiveCheck(imageFile) : []),
+      ]);
+      expect(warnings(result.stdout)).toEqual([expect.stringMatching(new RegExp(`^${jobWarning}.*${message}`))]);
+      expect(output).toBe('');
     });
 
     it('removes stray entries and replaces a linked index directory on a miss', () => {
@@ -1637,6 +1678,42 @@ describe('service container entry point', () => {
       expect(warnings(result.stdout)).toEqual([expect.stringContaining(jobWarning)]);
       expect(warnings(result.stdout)[0]).toContain(spec.image);
       expect(output).toBe('');
+    });
+
+    it('warns without calling Docker when a listed image has no ids for the runner architecture', () => {
+      const imageIds = JSON.stringify({ [spec.image]: { amd64: [amd64ImageId] } });
+      const { result, calls, output } = load({}, { arch: 'arm64', imageIds });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([]);
+      expect(warnings(result.stdout)).toEqual([
+        `${jobWarning}No image ids for ${spec.image} on this runner in app/ci/service-images.json; the job will pull it itself.`,
+      ]);
+      expect(output).toBe('');
+    });
+
+    it('saves and checks both indexed archives before marking the cache once', () => {
+      const imageIds = JSON.stringify({
+        [spec.image]: { amd64: [platformDigest, imageId] },
+        [unlistedReference]: { amd64: [unlistedId] },
+      });
+      const { result, calls, output, imageFile, cacheEntries } = load({
+        STUB_SECOND_REFERENCE: unlistedReference, STUB_SECOND_PULLED_ID: unlistedId,
+      }, { arch: 'x64', images: [spec.image, unlistedReference], imageIds });
+      const cacheDir = dirname(dirname(imageFile));
+      const firstArchive = join(cacheDir, '0', 'image.tar');
+      const secondArchive = join(cacheDir, '1', 'image.tar');
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([
+        inspectImage(platformDigest), inspectImage(imageId), `pull ${spec.image}`, inspectImage(spec.image),
+        `save --output ${firstArchive} ${imageId}`, ...archiveCheck(firstArchive),
+        inspectImage(unlistedId), `pull ${unlistedReference}`, inspectImage(unlistedReference),
+        `save --output ${secondArchive} ${unlistedId}`, ...archiveCheck(secondArchive),
+      ]);
+      expect(cacheEntries.sort()).toEqual(['0', '1']);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('saved=true\n');
     });
 
     it('does not mark a partial archive set for upload', () => {

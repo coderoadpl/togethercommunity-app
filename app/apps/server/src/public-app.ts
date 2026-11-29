@@ -106,6 +106,7 @@ import {
 } from '#core/server/index.js';
 
 import type { AppDeps } from './composition.js';
+import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
 import { readJson, requireJsonContentType } from './read-json.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
@@ -679,6 +680,18 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testConfig = await getPaymentConfig(tenant.value.tenant.id, deps, 'test');
     const config = await getPaymentConfig(tenant.value.tenant.id, deps);
     const settings = await deps.tenants.findSettings(tenant.value.tenant.id);
+    const testEnabled = canTest && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
+    const slot = testEnabled || simulated ? 'sandbox' : 'production';
+    const companyId = settings?.shippingRates?.some((rate) => rate.active && rate.furgonetka?.services[slot] !== undefined)
+      ? await deps.furgonetkaCheckout?.company(tenant.value.tenant.id, slot) : null;
+    const rates = publicShippingRates(settings?.shippingRates, companyId == null ? undefined : { slot, companyId });
+    const mapDirectory = deps.furgonetkaCheckout?.map;
+    const mapEligible = mapDirectory !== undefined && slot === 'production' && config.ok && config.value.stripeConfigured && !canTest
+      && c.get('impersonation') === undefined && rates.some((rate) => rate.pickupPoint === 'furgonetka_point');
+    const origin = mapEligible ? new URL(await authLinkBaseUrl(tenant.value, deps)) : null;
+    const map = origin !== null && origin.protocol === 'https:' && origin.host.toLowerCase() === c.req.header('host')?.toLowerCase()
+      ? await mapDirectory?.(tenant.value.tenant.id, origin.origin) : null;
     const geowidgetToken = settings?.inpostGeowidgetToken ?? null;
     const geowidgetWithheld = geowidgetToken !== null && (canTest || c.get('impersonation') !== undefined);
     const domain = tenant.value.domain;
@@ -693,14 +706,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       consentCookieValue: settings.analyticsConsentCookieValue ?? null,
       loadWithoutConsent: settings.analyticsLoadWithoutConsent ?? false,
     } : null;
-    return respondPublic(
+    return respond(
       config.ok
         ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
-          testEnabled: canTest && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps), simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
+          testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
           checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
-          shippingRates: publicShippingRates(settings?.shippingRates),
+          shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
           inpostGeowidgetToken: geowidgetWithheld ? null : geowidgetToken, inpostGeowidgetWithheld: geowidgetWithheld })
         : config,
+      { cacheControl: 'private, no-store', headers: publicHeaders() },
     );
   });
 
@@ -710,12 +724,12 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!isCheckoutCartRequest(body)) {
       const parsed = checkoutSessionRequestSchema.safeParse(body);
       if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
-      const selection = await validateCheckoutSelection(tenantId, parsed.data, deps);
+      const selection = await validateCheckoutSelection(tenantId, parsed.data, deps, { shipping: 'ignore' });
       return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
     }
     const parsed = checkoutCartSessionRequestSchema.safeParse(body);
     if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
-    const selection = await validateCartSelection(tenantId, parsed.data, deps);
+    const selection = await validateCartSelection(tenantId, parsed.data, deps, { shipping: 'ignore' });
     return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
   };
 
@@ -789,11 +803,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const body: unknown = await readJson(c.req.raw);
     const request = await checkoutRequestSelection(tenant.value.tenant.id, body);
     if (!request.ok) return respondPublic(request);
-    const { selection } = request.value;
-    const identity = selection.salesLinkId === undefined
+    const localSelection = request.value.selection;
+    const identity = localSelection.salesLinkId === undefined
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
     const testMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const resolvedShipping = await withCheckoutShipping(tenant.value.tenant.id, localSelection, request.value.input.shipping, deps, testMode ? 'test' : 'live');
+    if (!resolvedShipping.ok) return respondPublic(resolvedShipping);
+    const selection = resolvedShipping.value;
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
     const stripeTerms = cart || termsOnPage ? undefined : checkoutStripeTerms(await deps.tenants.findSettings(tenant.value.tenant.id), request.value.input.language);

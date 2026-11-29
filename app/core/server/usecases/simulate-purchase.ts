@@ -17,6 +17,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { AuthPort, EmailOutboxRepository, MemberRepository, ProductRepository, PurchaseRepository, SalesLinkRepository, TenantRepository } from '../ports.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
@@ -43,6 +44,7 @@ export interface SimulatePurchaseDeps extends SubscriptionLifecycleDeps, Omit<Co
   tenants: TenantRepository;
   salesLinks?: SalesLinkRepository;
   stock?: StockRepository;
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
   paymentTransaction?: {
     run<T>(operation: (transaction: Pick<SimulatePurchaseDeps, 'members' | 'orders' | 'grants' | 'stock'> & { emailOutbox: Pick<EmailOutboxRepository, 'enqueue'> }) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
@@ -66,7 +68,7 @@ export const simulatePurchase = async (
   input: SimulatePurchaseInputData,
   deps: SimulatePurchaseDeps,
 ): Promise<Result<SimulatePurchaseResult, AppError>> => {
-  const selection = await validateCheckoutSelection(tenantId, input, deps);
+  const selection = await validateCheckoutSelection(tenantId, input, deps, { shipping: 'resolve', mode: 'test' });
   if (!selection.ok) return selection;
   return simulateValidatedPurchase(tenantId, input, selection.value, deps);
 };
@@ -77,6 +79,9 @@ export const simulateValidatedPurchase = async (
   selection: CheckoutSelection,
   deps: SimulatePurchaseDeps,
 ): Promise<Result<SimulatePurchaseResult, AppError>> => {
+  if (selection.shipping?.carrier === 'furgonetka' && selection.furgonetkaMode !== 'test') {
+    return err(validation('Resolve the Furgonetka delivery option in sandbox before simulating payment'));
+  }
   await deps.authPort.initialize();
   const { product, price } = selection;
   const built = await buildCheckoutLines(tenantId, selection, deps);

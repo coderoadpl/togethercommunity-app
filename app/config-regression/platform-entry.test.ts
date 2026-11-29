@@ -211,6 +211,12 @@ describe('Vercel platform entry boundary', () => {
       }
     });
 
+    it('does not allow the gated Furgonetka map or blob scripts and workers', () => {
+      const policies = vercel.headers.flatMap(({ headers }) => headers.filter(({ key }) => key === 'Content-Security-Policy'));
+      expect(policies.length).toBeGreaterThan(0);
+      for (const policy of policies) expect(policy.value).not.toMatch(/https:\/\/furgonetka\.pl|(?:script|worker)-src[^;]*blob:/u);
+    });
+
     it('keeps every directive except script-src and style-src of the checkout form policy equal to the baseline', () => {
       const directives = (policy: string) => new Map(policy.split('; ').map((directive) => {
         const [name = '', ...sources] = directive.split(' ');

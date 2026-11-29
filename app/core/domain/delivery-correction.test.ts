@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { correctedOrderShipping, deliveryCorrectionAllowed, deliveryCorrectionInputSchema, type DeliveryCorrectionInput } from './delivery-correction.js';
-import { orderShippingSchema, type OrderShipping } from './shipping.js';
+import { orderShippingFieldsSchema, orderShippingSchema, type OrderShipping } from './shipping.js';
 import { SHIPX_STATUS_CANCELED } from './shipx.js';
 
 const shipping: OrderShipping = {
@@ -77,7 +77,7 @@ describe('delivery correction', () => {
     expect(orderShippingSchema.parse(shipping)).toEqual(shipping);
     const result = correct({ orderId: 'order', phone: '500000000' });
     if (!result.ok) throw new Error('Correction failed');
-    expect(orderShippingSchema.omit({ corrections: true }).parse(result.value)).toEqual({ ...shipping, phone: '+48500000000' });
+    expect(orderShippingFieldsSchema.omit({ corrections: true }).parse(result.value)).toEqual({ ...shipping, phone: '+48500000000' });
     expect(orderShippingSchema.parse({ ...result.value, futureKey: true })).toEqual(result.value);
   });
   it.each(['TRACK001', null])('ignores canceled labels with tracking %s but still refuses a live draft', (trackingNumber) => {

@@ -52,6 +52,7 @@ const harness = () => {
     authorize: (_slot, _app, redirectUri, state) => `${redirectUri}?${new URLSearchParams({ state })}`,
     exchange: async () => ok(grant), refresh: async () => ok({ ...grant, accessToken: 'example-new-access', refreshToken: 'example-new-refresh' }),
     company: async () => ok(42), services: async () => ok([]), listMapClients: async () => ok([]),
+    lookupPoint: async () => ok({ kind: 'not_found' }),
     createMapClient: async () => ok({ uuid, apiKey: 'example-map-key' }),
   };
   const provider = {

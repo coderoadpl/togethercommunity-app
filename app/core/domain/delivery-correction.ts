@@ -3,7 +3,7 @@ import { appError, validation, type AppError } from './errors.js';
 import { orderShipmentAllowed } from './fulfilment.js';
 import { err, ok, type Result } from './result.js';
 import { SHIPX_STATUS_CANCELED, shipxLabelUsable } from './shipx.js';
-import { normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, storableText, type OrderShipping, type FulfilmentStatus } from './shipping.js';
+import { furgonetkaPointCodeSchema, normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, storableText, type OrderShipping, type FulfilmentStatus } from './shipping.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(storableText);
 
@@ -31,7 +31,10 @@ export const deliveryCorrectionInputSchema = z.object({
   phone: text(SHIPPING_FIELD_MAX_LENGTH.phone).optional(),
   recipientName: text(SHIPPING_FIELD_MAX_LENGTH.name).optional(),
   address: correctionAddressSchema.optional(),
-  pickupPoint: z.object({ code: pickupPointCodeSchema, name: text(200).optional(), address: text(300).optional() }).strict().optional(),
+  pickupPoint: z.union([
+    z.object({ provider: z.literal('furgonetka'), code: furgonetkaPointCodeSchema }).strict(),
+    z.object({ provider: z.undefined().optional(), code: pickupPointCodeSchema, name: text(200).optional(), address: text(300).optional() }).strict(),
+  ]).optional(),
 }).strict().superRefine((input, ctx) => {
   const fields = ['phone', 'recipientName', 'pickupPoint'] as const;
   const addressFields = ['line1', 'line2', 'postalCode', 'city'] as const;
@@ -84,7 +87,7 @@ export const correctedOrderShipping = (shipping: OrderShipping, command: Deliver
   }
   if (!SHIPPING_ALLOWED_COUNTRIES.some((country) => country === shipping.address.country)) return err(deliveryCorrectionRefused('country'));
   if (input.pickupPoint !== undefined && shipping.pickupPoint === null) return err(deliveryCorrectionRefused('locker_not_allowed'));
-  if (input.pickupPoint !== undefined && (command.pickupPoint === null || command.pickupPoint.verified === false || command.pickupPoint.code !== input.pickupPoint.code)) return err(deliveryCorrectionRefused('locker_invalid'));
+  if (input.pickupPoint !== undefined && (command.pickupPoint === null || command.pickupPoint.verified === false || command.pickupPoint.code !== input.pickupPoint.code || command.pickupPoint.provider !== shipping.pickupPoint?.provider)) return err(deliveryCorrectionRefused('locker_invalid'));
   const phone = input.phone === undefined ? shipping.phone : rateNeedsPolishMobile(shipping) ? normalizeLockerPhone(input.phone) : input.phone;
   if (input.phone !== undefined && phone === null) return err(appError('locker_phone_invalid', 'InPost deliveries need a Polish mobile number'));
   if (input.address?.postalCode !== undefined && shipping.address.country === 'PL' && !/^\d{2}-\d{3}$/.test(input.address.postalCode)) return err(deliveryCorrectionRefused('postal_code'));

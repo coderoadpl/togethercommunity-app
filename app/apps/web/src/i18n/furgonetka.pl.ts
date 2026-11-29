@@ -1,6 +1,13 @@
 import type { furgonetkaEn } from './furgonetka.en.js';
 
 export const furgonetkaPl: typeof furgonetkaEn = {
+  openMap: 'Wybierz punkt na mapie', pointCode: 'Kod punktu odbioru', mapLoading: 'Ładowanie mapy punktów odbioru…',
+  pointNotFound: 'Nie znaleziono czynnego punktu pasującego do kodu i opcji dostawy. Sprawdź kod lub wybierz inny punkt.',
+  mapUnavailable: 'Nie udało się otworzyć mapy. Wpisz kod punktu.',
+  phoneHint: 'Podaj polski numer telefonu (9 cyfr, opcjonalnie z +48).',
+  deliveryPoint: 'Punkt odbioru Furgonetki', contract: { furgonetka: 'Umowa Furgonetki', client: 'Umowa własna' },
+  serviceUnavailable: 'Połącz konto, aby zobaczyć jego usługi.', noService: 'Nie wybrano usługi', pointType: 'Rodzaj punktu odbioru',
+  pointTypes: { any: 'Dowolny punkt odbioru', parcel_machine: 'Automat paczkowy', service_point: 'Punkt z obsługą' },
   name: 'Furgonetka', pdf: 'PDF A6', zpl: 'ZPL',
   description: 'Połącz osobno konto produkcyjne i testowe. Potem wybierzesz usługi przewoźników w opcjach dostawy.',
   redirectUri: 'Adres przekierowania OAuth dla obu aplikacji', copyUri: 'Skopiuj adres przekierowania', connection: 'Połączenie',

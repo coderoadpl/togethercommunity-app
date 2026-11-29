@@ -2,6 +2,7 @@ export {
   createCheckoutState,
   deliveryPickupPointCode,
   geowidgetAccess,
+  furgonetkaRateKey,
   lockerCheckDue,
   lockerCheckFrom,
   lockerRefusal,

@@ -1,10 +1,11 @@
-import { configureFurgonetkaSchema, FURGONETKA_APP_KEYS, FURGONETKA_CALLBACK_PATH, furgonetkaAppSchema, furgonetkaTokensSchema, type FurgonetkaApp, type FurgonetkaSlot, type FurgonetkaSlotView } from '#core/domain/furgonetka.js';
+import { configureFurgonetkaSchema, FURGONETKA_APP_KEYS, FURGONETKA_CALLBACK_PATH, furgonetkaAppSchema, furgonetkaCheckoutMapSchema, furgonetkaTokensSchema, type FurgonetkaApp, type FurgonetkaSlot, type FurgonetkaSlotView } from '#core/domain/furgonetka.js';
 import { appError, err, forbidden, integrationAuth, integrationNotConfigured, integrationUnavailable, ok, validation, type AppError, type Result, type TenantSecret } from '#core/domain/index.js';
 import { authorizeTenant, requireDirectGrant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import type { FurgonetkaConnection, FurgonetkaFailure, FurgonetkaGrant, FurgonetkaProvider, FurgonetkaResponse, FurgonetkaSettingsStore } from '../furgonetka-ports.js';
+import type { FurgonetkaCheckoutDirectory, FurgonetkaConnection, FurgonetkaPointLookup, FurgonetkaFailure, FurgonetkaGrant, FurgonetkaProvider, FurgonetkaResponse, FurgonetkaSettingsStore } from '../furgonetka-ports.js';
 import type { TenantSecretDeps } from './tenant-secrets.js';
 import { buildTenantSecret } from './tenant-secrets.js';
+import { claimRateLimitWindow, type PublicRateLimitDeps } from './public-rate-limit.js';
 
 export type FurgonetkaSettingsDeps = Pick<TenantSecretDeps, 'clock' | 'ids' | 'secretCrypto'> & {
   store: FurgonetkaSettingsStore;
@@ -262,25 +263,65 @@ const verifyCompany = async (slot: FurgonetkaSlot, account: Account, deps: Furgo
   return effective.ok ? effective.value === account.companyId ? ok(null) : err('denied') : effective;
 };
 
-export const listFurgonetkaServices = async (ctx: Ctx, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps) => {
-  const tenant = authorizeTenant(ctx, 'tenant:secret:read');
-  if (!tenant.ok) return tenant;
+const readServices = async (tenantId: string, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps) => {
   const read = async (account: Account) => {
     const verified = await verifyCompany(slot, account, deps);
     return verified.ok ? deps.provider.services(slot, account) : verified;
   };
-  let account = await accountFor(tenant.value, slot, deps);
+  let account = await accountFor(tenantId, slot, deps);
   if (!account.ok) return account;
   let services = await read(account.value);
   if (!services.ok && services.error === 'unauthorized') {
-    account = await accountFor(tenant.value, slot, deps, account.value);
+    account = await accountFor(tenantId, slot, deps, account.value);
     if (!account.ok) return account;
     services = await read(account.value);
   }
   if (!services.ok) return err(providerError(services.error));
-  const connection = await deps.store.read(tenant.value, slot);
+  const connection = await deps.store.read(tenantId, slot);
   return connection?.connection.generation === account.value.generation ? ok(services.value) : err(conflict());
 };
+
+export const listFurgonetkaServices = async (ctx: Ctx, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps) => {
+  const tenant = authorizeTenant(ctx, 'tenant:secret:read');
+  return tenant.ok ? readServices(tenant.value, slot, deps) : tenant;
+};
+
+const POINTS_UNAVAILABLE: FurgonetkaPointLookup = { kind: 'unavailable' };
+
+export const createFurgonetkaCheckoutDirectory = (deps: FurgonetkaSettingsDeps, budget: PublicRateLimitDeps, mapEnabled = false): FurgonetkaCheckoutDirectory => ({
+  ...(mapEnabled ? { map: async (tenantId: string, origin: string) => {
+    if (!origin.startsWith('https://') || await deps.origin(tenantId) !== origin) return null;
+    const row = await deps.store.read(tenantId, 'production');
+    const connection = row?.connection;
+    const map = connection?.map;
+    if (row === null || connection?.reconnectRequired !== false || map?.origin !== origin || map.envelope === null
+      || appPair(row.credentials, 'production', deps) === null || tokens(connection.grant, deps) === null) return null;
+    const decoded = deps.secretCrypto.decrypt(map.envelope);
+    const parsed = decoded.ok ? furgonetkaCheckoutMapSchema.safeParse({ apiKey: decoded.value }) : null;
+    return parsed?.success === true ? parsed.data : null;
+  } } : {}),
+  company: async (tenantId, slot) => {
+    const view = await slotView(tenantId, slot, '', deps);
+    return view.status === 'connected' ? view.companyId : null;
+  },
+  service: async (tenantId, slot, bindings) => {
+    const services = await readServices(tenantId, slot, deps);
+    if (!services.ok) return services;
+    return bindings.every((binding) => services.value.some((service) => service.serviceId === binding.serviceId && service.companyId === binding.companyId && service.carrierCode === binding.carrierCode))
+      ? ok(undefined) : err(validation('Choose a service from the connected Furgonetka account'));
+  },
+  lookup: async (tenantId, slot, companyId, point) => {
+    for (const limit of [{ key: tenantId, limit: 30 }, { key: 'platform', limit: 200 }]) {
+      const claimed = await claimRateLimitWindow({ scope: 'furgonetka:point', key: limit.key, window: { limit: limit.limit, windowMs: 60_000 } }, budget);
+      if (!claimed.ok) return POINTS_UNAVAILABLE;
+    }
+    const account = await accountFor(tenantId, slot, deps);
+    if (!account.ok || account.value.companyId !== companyId) return POINTS_UNAVAILABLE;
+    const pointResult = await deps.provider.lookupPoint(slot, account.value, point);
+    const current = await deps.store.read(tenantId, slot);
+    return pointResult.ok && current?.connection.generation === account.value.generation ? pointResult.value : POINTS_UNAVAILABLE;
+  },
+});
 
 export const createFurgonetkaMapClient = async (ctx: Ctx, browser: Browser, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps): Promise<Result<FurgonetkaSlotView, AppError>> => {
   const target = await owner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));

@@ -33,7 +33,8 @@ import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
 import { createFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
 import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
 import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
-import type { FurgonetkaSettingsDeps } from '#core/server/usecases/furgonetka-settings.js';
+import type { FurgonetkaCheckoutDirectory } from '#core/server/furgonetka-ports.js';
+import { createFurgonetkaCheckoutDirectory, type FurgonetkaSettingsDeps } from '#core/server/usecases/furgonetka-settings.js';
 
 import { createShipxSettingsRepository, createShipxShipmentRepository } from '#adapters/db/shipx.js';
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
@@ -586,6 +587,7 @@ export interface AppDeps {
   orderChangeFeed?: OrderChangeFeedDeps;
   shipxIntegration?: ShipxIntegrationDeps;
   furgonetka?: FurgonetkaSettingsDeps;
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
 
   pickupPoints?: PickupPointDirectory;
   paymentRefunds: PaymentRefundRepository;
@@ -1160,6 +1162,13 @@ export const createDeps = (
   const resolveOrigin = createTenantOriginResolver({
     tenants, tenantDomains, appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
   });
+  const furgonetka: FurgonetkaSettingsDeps | undefined = env.PAYMENT_PROVIDER === 'fake' || env.FURGONETKA_HTTP === 'enabled' ? {
+    store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
+    provider: env.PAYMENT_PROVIDER === 'fake' ? createFakeFurgonetkaProvider() : createFurgonetkaHttpProvider(),
+    randomState: () => randomBytes(32).toString('base64url'),
+    hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
+    wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  } : undefined;
   const metaCapiReaders = (connection: Db) => {
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
@@ -1692,13 +1701,10 @@ export const createDeps = (
     orderPersonalizations: createOrderPersonalizationRepository(db),
     orderDeliveries: createOrderDeliveryRepository(db),
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
-    ...(env.PAYMENT_PROVIDER === 'fake' || env.FURGONETKA_HTTP === 'enabled' ? { furgonetka: {
-      store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
-      provider: env.PAYMENT_PROVIDER === 'fake' ? createFakeFurgonetkaProvider() : createFurgonetkaHttpProvider(),
-      randomState: () => randomBytes(32).toString('base64url'),
-      hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
-      wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-    } } : {}),
+    ...(furgonetka === undefined ? {} : {
+      furgonetka,
+      ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaCheckout: createFurgonetkaCheckoutDirectory(furgonetka, { buckets: lookupBudgetSpentOnError(publicRateLimitBuckets, logger), clock }) } : {}),
+    }),
 
     shipxIntegration: {
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },

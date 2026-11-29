@@ -12,6 +12,8 @@ export const FURGONETKA_APP_KEYS = {
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const credential = z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/);
+export const furgonetkaCheckoutMapSchema = z.object({ apiKey: credential });
+
 export const furgonetkaAppSchema = z.object({
   clientId: credential.refine((id) => !id.includes(':')),
   clientSecret: credential,

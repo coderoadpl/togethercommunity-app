@@ -1,8 +1,8 @@
 import type { z } from 'zod';
-import { err, ok } from '#core/domain/index.js';
+import { err, furgonetkaPointCodeSchema, ok, storableText } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaAccount, FurgonetkaProvider, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
-import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, servicesSchema } from './wire.js';
+import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
+import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, pointsSchema, servicesSchema } from './wire.js';
 
 const origins = { sandbox: 'https://api.sandbox.furgonetka.pl', production: 'https://api.furgonetka.pl' } as const;
 const v1 = 'application/vnd.furgonetka.v1+json';
@@ -29,10 +29,34 @@ const readJson = async (response: Response): Promise<unknown> => {
   return raw;
 };
 
+const POINT_LIMIT = 30;
+const pointText = (raw: string | null | undefined, max: number): string | null => {
+  const text = raw?.trim().slice(0, max) ?? '';
+  return text !== '' && storableText(text) && !/[\p{Cc}\p{Cf}]/u.test(text) ? text : null;
+};
+
+const resolvePoint = (points: z.infer<typeof pointsSchema>['points'], query: FurgonetkaPointRequest): FurgonetkaPointLookup => {
+  const matches = points.filter((point) => point.code === query.code && (query.pointId === undefined || point.point_id === query.pointId));
+  if (matches.length === 0) return { kind: points.length === POINT_LIMIT ? 'unavailable' : 'not_found' };
+  const [point] = matches;
+  if (matches.length !== 1 || point === undefined) return { kind: 'unavailable' };
+  const expected = [point.service, point.address?.country_code, point.active, point.is_delivery_point];
+  const required = [query.carrierCode, 'PL', true, true];
+  if (query.pointType !== 'any') { expected.push(point.service_type); required.push(query.pointType); }
+  if (expected.some((value, index) => value != null && value !== required[index])) return { kind: 'not_found' };
+  if (expected.some((value) => value == null) || !furgonetkaPointCodeSchema.safeParse(point.code).success) return { kind: 'unavailable' };
+  const address = point.address;
+  return { kind: 'found', point: {
+    code: query.code,
+    name: pointText(point.name, 200),
+    address: pointText([address?.street, address?.postcode, address?.city].filter(Boolean).join(' '), 300),
+  } };
+};
+
 export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): FurgonetkaProvider => {
-  const request = async <T>(slot: FurgonetkaSlot, path: string, init: RequestInit, schema: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<FurgonetkaResponse<T>> => {
+  const request = async <T>(slot: FurgonetkaSlot, path: string, init: RequestInit, schema: z.ZodType<T, z.ZodTypeDef, unknown>, timeout = 5_000): Promise<FurgonetkaResponse<T>> => {
     try {
-      const response = await fetcher(`${origins[slot]}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(5_000) });
+      const response = await fetcher(`${origins[slot]}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
       if (!response.ok) {
         await response.body?.cancel();
         if (response.status === 401) return err('unauthorized');
@@ -68,6 +92,20 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
         serviceId: row.id, companyId: account.companyId, carrierCode: row.service,
         carrierLabel: row.name, owner: row.owner, configuration: row.configuration ?? null,
       }))) : result;
+    },
+    lookupPoint: async (slot, account, query) => {
+      const result = await request(slot, '/points/map', {
+        method: 'POST', headers: { ...serviceHeaders(account), 'content-type': v1 },
+        body: JSON.stringify({
+          location: { search_phrase: query.pointId ?? query.code },
+          filters: {
+            services: [query.carrierCode], point_types: ['delivery_points'], country_codes: ['PL'], limit: POINT_LIMIT,
+            ...(query.pointType === 'any' ? {} : { type: query.pointType }),
+            ...(query.pointId === undefined ? {} : { point_id: query.pointId }),
+          },
+        }),
+      }, pointsSchema, 2_000);
+      return result.ok ? ok(resolvePoint(result.value.points, query)) : result;
     },
     listMapClients: async (slot, account) => {
       const result = await request(slot, '/ecommerce/map/clients', { headers: serviceHeaders(account) }, mapClientsSchema);

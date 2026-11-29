@@ -1,3 +1,4 @@
+import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
@@ -516,6 +517,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   shippingRates: z.array(publicShippingRateSchema).default([]),
   inpostGeowidgetToken: z.string().nullable().default(null),
   inpostGeowidgetWithheld: z.boolean().default(false),
+  furgonetkaMap: furgonetkaCheckoutMapSchema.optional(),
 });
 
 export const checkoutSessionRequestSchema = checkoutSessionInputSchema;

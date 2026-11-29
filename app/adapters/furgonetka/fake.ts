@@ -12,6 +12,8 @@ export const createFakeFurgonetkaProvider = (): FurgonetkaProvider => {
     refresh: async (slot, _app, refreshToken) => refreshToken.startsWith(`fake-${slot}-`) ? ok(grant(slot)) : err('denied'),
     company: async (slot, token) => token.startsWith(`fake-${slot}-`) ? ok(companyId(slot)) : err('unauthorized'),
     services: async (slot, account) => ok([{ serviceId: companyId(slot) + 1, companyId: account.companyId, carrierCode: 'dpd', carrierLabel: 'DPD test service', owner: 'furgonetka', configuration: null }]),
+    lookupPoint: async (_slot, _account, point) => ok(point.carrierCode === 'dpd' && point.code === '001 DpD-1' && point.pointType !== 'service_point'
+      ? { kind: 'found', point: { code: point.code, name: 'Example parcel point', address: 'Example Street 1' } } : { kind: 'not_found' }),
     listMapClients: async (slot, account) => ok(mapClients.get(`${account.tenantId}/${slot}`) ?? []),
     createMapClient: async (slot, account, origin) => {
       const uuid = randomUUID();

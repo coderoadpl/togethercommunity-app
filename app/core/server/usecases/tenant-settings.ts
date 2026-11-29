@@ -1,3 +1,4 @@
+import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
 import {
   appError,
   err,
@@ -17,6 +18,7 @@ import {
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type { ProductRepository, SpaceRepository, TenantRepository } from '../ports.js';
+import { verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
   settings: TenantSettings;
@@ -31,6 +33,7 @@ export interface TenantSettingsDeps {
 }
 
 export interface TenantSettingsWriteDeps {
+  furgonetkaCheckout?: FurgonetkaServiceCheck | undefined;
   tenants: Pick<TenantRepository, 'changeSettings'>;
   spaces: Pick<SpaceRepository, 'findById'>;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
@@ -100,6 +103,10 @@ export const updateTenantSettings = async (
   }
   if (ctx.machineActor !== undefined && !keyGrantCoversPatch(options.shopManagementKeyGrant, parsed.data)) {
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
+  }
+  if (parsed.data.shippingRates !== undefined) {
+    const bindings = await verifyFurgonetkaRateBindings(tenant.value, parsed.data.shippingRates, deps.furgonetkaCheckout);
+    if (!bindings.ok) return bindings;
   }
   const changed = await deps.tenants.changeSettings(tenant.value, async (current) => {
     const homeSpaceId = parsed.data.defaultHomeSpaceId;

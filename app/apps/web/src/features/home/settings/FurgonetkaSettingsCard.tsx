@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Alert, Button, Checkbox, Divider, FormControlLabel, Link, MenuItem, Stack, TextField, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { furgonetkaSlotSchema, type FurgonetkaSlot, type FurgonetkaSlotView } from '#core/domain/furgonetka.js';
 import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
@@ -116,7 +116,12 @@ export const FurgonetkaSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const m = t.furgonetka;
   const [slot, setSlot] = useState<FurgonetkaSlot>('production');
+  const queryClient = useQueryClient();
   const settings = useQuery({ ...actions.furgonetka.settings, retry: false });
+  const refresh = () => Promise.all([
+    settings.refetch(), queryClient.invalidateQueries(actions.furgonetka.services(slot)),
+    queryClient.invalidateQueries(actions.publicPaymentConfig),
+  ]);
   const result = new URLSearchParams(window.location.search).get('furgonetka');
   if (settings.isError && errorCodeOf(settings.error) === 'integration_not_configured') return null;
   return <SectionCard title={m.name} description={m.description}>
@@ -128,7 +133,7 @@ export const FurgonetkaSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
       <TextField select label={m.connection} value={slot} onChange={(event) => setSlot(furgonetkaSlotSchema.parse(event.target.value))}>
         <MenuItem value="production">{m.production}</MenuItem><MenuItem value="sandbox">{m.sandbox}</MenuItem>
       </TextField>
-      <SlotSettings key={slot} slot={slot} view={settings.data.slots[slot]} canEdit={canEdit} redirectUri={settings.data.redirectUri} refresh={settings.refetch} />
+      <SlotSettings key={slot} slot={slot} view={settings.data.slots[slot]} canEdit={canEdit} redirectUri={settings.data.redirectUri} refresh={refresh} />
     </Stack>}
   </SectionCard>;
 };

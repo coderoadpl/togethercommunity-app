@@ -1,4 +1,4 @@
-import type { AppError, Result, TenantSecret } from '#core/domain/index.js';
+import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
 
 export type FurgonetkaGrant = FurgonetkaTokens & { expiresIn: number };
@@ -13,6 +13,7 @@ export interface FurgonetkaProvider {
   refresh(slot: FurgonetkaSlot, app: FurgonetkaApp, refreshToken: string): Promise<FurgonetkaResponse<FurgonetkaGrant>>;
   company(slot: FurgonetkaSlot, accessToken: string): Promise<FurgonetkaResponse<number>>;
   services(slot: FurgonetkaSlot, account: FurgonetkaAccount): Promise<FurgonetkaResponse<FurgonetkaService[]>>;
+  lookupPoint(slot: FurgonetkaSlot, account: FurgonetkaAccount, point: FurgonetkaPointRequest): Promise<FurgonetkaResponse<FurgonetkaPointLookup>>;
   listMapClients(slot: FurgonetkaSlot, account: FurgonetkaAccount): Promise<FurgonetkaResponse<FurgonetkaMapClient[]>>;
   createMapClient(slot: FurgonetkaSlot, account: FurgonetkaAccount, origin: string): Promise<FurgonetkaResponse<{ uuid: string; apiKey: string }>>;
 }
@@ -47,4 +48,19 @@ export interface FurgonetkaSettingsStore {
   change<T>(tenantId: string, slot: FurgonetkaSlot, fn: (
     connection: FurgonetkaConnection, credentials: TenantSecret[], state: FurgonetkaState | null,
   ) => Result<{ value: T; credentials?: TenantSecret[]; state?: FurgonetkaState | null }, AppError>): Promise<Result<T, AppError>>;
+}
+
+export type FurgonetkaPointRequest = { carrierCode: string; pointType: FurgonetkaPointType; code: string; pointId?: string | undefined };
+export type FurgonetkaPointLookup =
+  | { kind: 'found'; point: PickupPointDetails }
+  | { kind: 'not_found' | 'unavailable' };
+
+export interface FurgonetkaServiceCheck {
+  service(tenantId: string, slot: FurgonetkaSlot, bindings: readonly FurgonetkaShippingSnapshot[]): Promise<Result<void, AppError>>;
+}
+
+export interface FurgonetkaCheckoutDirectory extends FurgonetkaServiceCheck {
+  company(tenantId: string, slot: FurgonetkaSlot): Promise<number | null>;
+  lookup(tenantId: string, slot: FurgonetkaSlot, companyId: number, point: FurgonetkaPointRequest): Promise<FurgonetkaPointLookup>;
+  map?(tenantId: string, origin: string): Promise<{ apiKey: string } | null>;
 }

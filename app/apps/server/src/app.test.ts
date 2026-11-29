@@ -4783,6 +4783,8 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
+      expect(directives.get('script-src'), path).not.toContain('blob:');
+      expect(directives.get('worker-src')?.has('blob:') ?? false, path).toBe(false);
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", path.startsWith('/offer/') ? 'https://*.sentry.io' : 'https:']));
     }
     for (const path of [
@@ -7395,6 +7397,38 @@ describe('public payment-config route', () => {
       inpostGeowidgetToken: 'public-map-token',
       shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
     } });
+  });
+
+  it.each([
+    ['member', 'checkout.example.test', true], ['owner', 'checkout.example.test', false], ['member', 'another.example.test', false],
+  ] as const)('only offers the Furgonetka map to buyers on its registered production host: %s %s', async (role, host, allowed) => {
+    const base = deps({ domains: [tenantDomainFixture({ id: 'checkout-origin', tenantId: acme.id, domain: 'checkout.example.test', kind: 'custom', verified: true })] });
+    const map = vi.fn(async () => ({ apiKey: 'example-map-key' }));
+    const app = scopedApp(role, { overrides: {
+      appBaseUrl: 'https://app.example.test', tenantDomains: base.tenantDomains,
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (tenantId, key) => ({ tenantId, key, id: key, ciphertext: 'fixture', authTag: 'tag', iv: 'iv', maskedPreview: 'masked', updatedAt: '2026-11-05T12:00:00Z' }) },
+      tenants: { ...base.tenants, findSettings: async (tenantId) => {
+        const settings = await base.tenants.findSettings(tenantId);
+        return settings === null ? null : { ...settings, shippingRates: [
+          { id: 'dpd', label: 'DPD pickup', carrier: 'furgonetka', pickupPoint: 'furgonetka_point', active: true, amountCents: 1379, vatRatePercent: 23,
+            furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine', services: { production: { companyId: 41, serviceId: 42 } } } },
+        ] };
+      } },
+      furgonetkaCheckout: { company: async () => 41, service: async () => ok(undefined), lookup: async () => ({ kind: 'not_found' }), map },
+    } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { host, [TENANT_HEADER]: 'acme', cookie: 'session=fixture' } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const packet: unknown = await response.json();
+    expect(packet).toMatchObject({ ok: true, data: { shippingRates: [expect.objectContaining({ furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' } })] } });
+    expect(packet).not.toHaveProperty('data.shippingRates.0.furgonetka.services');
+    if (allowed) {
+      expect(map).toHaveBeenCalledExactlyOnceWith(acme.id, 'https://checkout.example.test');
+      expect(packet).toHaveProperty('data.furgonetkaMap.apiKey', 'example-map-key');
+    } else {
+      expect(map).not.toHaveBeenCalled();
+      expect(packet).not.toHaveProperty('data.furgonetkaMap');
+    }
   });
 
   it.each([

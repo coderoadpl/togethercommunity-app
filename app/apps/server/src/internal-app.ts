@@ -1045,7 +1045,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       const parsed = simulatePurchaseInputSchema.safeParse(body);
       if (!parsed.success) return respond(err(validation('Invalid purchase payload', parsed.error.flatten())));
 
-      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
+      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test' });
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];

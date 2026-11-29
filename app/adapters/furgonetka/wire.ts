@@ -21,3 +21,10 @@ export const mapClientSchema = z.object({
 export const mapClientsSchema = z.object({ clients: z.array(z.object({
   uuid: z.string().uuid(), urls: z.array(z.string().max(2048)).max(50), status: z.enum(['active', 'pending_revoke', 'blocked']),
 })).max(100) });
+
+const pointText = z.string().nullish();
+export const pointsSchema = z.object({ points: z.array(z.object({
+  point_id: pointText, code: pointText, name: pointText, service: pointText, service_type: pointText,
+  active: z.boolean().nullish(), is_delivery_point: z.boolean().nullish(),
+  address: z.object({ street: pointText, postcode: pointText, city: pointText, country_code: pointText }).nullish(),
+})).max(30) });

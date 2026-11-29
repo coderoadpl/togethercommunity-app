@@ -13,7 +13,7 @@ const shipBodySchema = z.object({}).passthrough();
 
 export const registerOrderFulfilmentRoutes = (
   app: Hono<AppVars>,
-  deps: Omit<ShipOrderDeps, 'fulfilment' | 'orderDetails'> & Pick<AppDeps, 'orderFulfilment' | 'orderDetails' | 'orderPersonalizations' | 'orderDeliveries' | 'pickupPoints'> & { orders: Pick<OrderRepository, 'list'> },
+  deps: Omit<ShipOrderDeps, 'fulfilment' | 'orderDetails'> & Pick<AppDeps, 'orderFulfilment' | 'orderDetails' | 'orderPersonalizations' | 'orderDeliveries' | 'pickupPoints' | 'furgonetkaCheckout'> & { orders: Pick<OrderRepository, 'list'> },
 ): void => {
   app.get(API_PATHS.ordersPackingList, async (c) => respond(await exportPackingList(ctxOf(c), {
     format: c.req.query('format'),
@@ -36,6 +36,7 @@ export const registerOrderFulfilmentRoutes = (
       deliveries: deps.orderDeliveries,
       orderDetails: deps.orderDetails,
       pickupPoints: deps.pickupPoints,
+      furgonetkaCheckout: deps.furgonetkaCheckout,
       clock: deps.clock,
     }));
   });

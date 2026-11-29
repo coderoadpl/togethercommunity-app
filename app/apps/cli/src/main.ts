@@ -322,6 +322,7 @@ const shippingSelectionOptionsSchema = z.object({
   shippingRate: z.string().min(1).optional(),
   shippingPhone: z.string().min(1).optional(),
   pickupPoint: z.string().min(1).optional(),
+  pickupPointProvider: z.enum(['inpost', 'furgonetka']).optional(),
 });
 const simulatePurchaseOptionsSchema = shippingSelectionOptionsSchema.merge(personalizationSelectionOptionsSchema).extend({
   salesLink: z.string().min(1).optional(),
@@ -1040,7 +1041,8 @@ checkout
   .option('--email <email>')
   .option('--language <language>', 'checkout language (pl or en)')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
-  .option('--pickup-point <code>', 'parcel locker code for a locker delivery option')
+  .option('--pickup-point <code>', 'pickup point code for a point delivery option')
+  .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
   .option('--shipping-phone <phone>', 'delivery phone; required for every InPost rate')
   .option('--accept-terms', 'accept the workspace terms on behalf of the buyer')
   .option('--client-reference <reference>', 'your own reference for this checkout (1-200 printable ASCII characters), stored on the order')
@@ -1108,13 +1110,14 @@ const orderProductsLabel = (order: {
 const shippingSelection = (
   options: z.output<typeof shippingSelectionOptionsSchema>,
 ): Result<CheckoutShippingInput | null, AppError> => {
+  if (options.pickupPointProvider !== undefined && options.pickupPoint === undefined) return err(validation('Pass --pickup-point <code> with --pickup-point-provider'));
   if (options.shippingRate === undefined) {
     return options.pickupPoint === undefined && options.shippingPhone === undefined ? ok(null) : err(validation('Pass --shipping-rate <id> together with --pickup-point or --shipping-phone'));
   }
   return ok({
     rateId: options.shippingRate,
     ...(options.shippingPhone === undefined ? {} : { phone: options.shippingPhone }),
-    ...(options.pickupPoint === undefined ? {} : { pickupPoint: { provider: 'inpost' as const, code: options.pickupPoint } }),
+    ...(options.pickupPoint === undefined ? {} : { pickupPoint: { provider: options.pickupPointProvider ?? 'inpost', code: options.pickupPoint } }),
   });
 };
 
@@ -2033,7 +2036,7 @@ ordersCommand.command('delivery <orderId>').description('Correct delivery detail
       },
       ...(options.phone === undefined ? {} : { phone: options.phone }),
       ...(options.recipientName === undefined ? {} : { recipientName: options.recipientName }),
-      ...(options.locker === undefined ? {} : { pickupPoint: { code: options.locker } }),
+      ...(options.locker === undefined ? {} : { pickupPoint: { ...(shipping.pickupPoint?.provider === 'furgonetka' ? { provider: 'furgonetka' as const } : {}), code: options.locker } }),
       ...(addressChanged ? { address: { line1: options.line1 ?? '', line2: options.line2 ?? shipping.address.line2, postalCode: options.postalCode ?? '', city: options.city ?? '' } } : {}),
     }), ctx.json, (data) => JSON.stringify(data, null, 2));
   }));
@@ -3685,7 +3688,8 @@ program
   .requiredOption('--product <id>')
   .option('--price-id <id>', 'buy a specific price; a recurring price starts a simulated subscription')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
-  .option('--pickup-point <code>', 'parcel locker code for a locker delivery option')
+  .option('--pickup-point <code>', 'pickup point code for a point delivery option')
+  .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
   .option('--shipping-phone <phone>', 'delivery phone; required for every InPost rate')
   .option('--accept-terms', 'accept the workspace terms on behalf of the buyer')
   .option('--personalization <productId:text>', 'the personalisation text the buyer asks for on a product; repeat for each product', (value: string, previous: string[]) => [...previous, value], [])

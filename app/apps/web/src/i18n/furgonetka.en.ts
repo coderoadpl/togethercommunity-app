@@ -1,4 +1,11 @@
 export const furgonetkaEn = {
+  openMap: 'Choose a point on the map', pointCode: 'Pickup point code', mapLoading: 'Loading the pickup point map…',
+  pointNotFound: 'No active pickup point matches this code and delivery option. Check the code or select a different point.',
+  mapUnavailable: 'The map could not open. Enter the point code instead.',
+  phoneHint: 'Enter a Polish phone number (9 digits, +48 optional).',
+  deliveryPoint: 'Furgonetka pickup point', contract: { furgonetka: 'Broker contract', client: 'Own contract' },
+  serviceUnavailable: 'Connect this account to list its services.', noService: 'No service selected', pointType: 'Pickup point type',
+  pointTypes: { any: 'Any pickup point', parcel_machine: 'Parcel locker', service_point: 'Staffed pickup point' },
   name: 'Furgonetka', pdf: 'PDF A6', zpl: 'ZPL',
   description: 'Connect production and sandbox separately before choosing carrier services for delivery options.',
   redirectUri: 'OAuth redirect URI for both apps', copyUri: 'Copy redirect URI', connection: 'Connection',

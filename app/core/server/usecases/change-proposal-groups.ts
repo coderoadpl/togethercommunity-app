@@ -97,6 +97,8 @@ import {
   type ChangeProposalImageReleaseDeps,
   type ProposedImageCheckDeps,
 } from './change-proposal-images.js';
+import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
+import { preflightFurgonetkaProposals } from './furgonetka-rate-activation.js';
 import { CHANGE_PROPOSAL_OPERATIONS, type ChangeProposalRunDeps } from './change-proposal-operations.js';
 
 export interface ChangeProposalGroupCreateDeps {
@@ -136,6 +138,7 @@ export interface ChangeProposalGroupDecisionDeps extends ChangeProposalGroupOwne
 export interface ChangeProposalGroupApprovalDeps
   extends ChangeProposalRunDeps, ChangeProposalOwnerViewDeps, ChangeProposalImageReleaseDeps, ChangeProposalImagePublishDeps,
   ChangeProposalFileApprovalDeps, ChangeProposalFileReleaseDeps {
+  furgonetkaCheckout?: FurgonetkaServiceCheck;
   changeProposalTransaction: ChangeProposalTransaction;
   keyDownloadFiles: Pick<KeyDownloadFileRepository, 'listProposed' | 'findStaged' | 'release' | 'finishDeletion'>;
   quarantinedImages: Pick<QuarantinedImageRepository, 'release' | 'finishRelease' | 'markReleaseAttempted' | 'recordPublications'>;
@@ -512,6 +515,9 @@ export const approveChangeProposalGroup = async (
   }
   if (shownItemsDiffer(found.items, itemIds)) return err(itemsChangedSinceShown(found.items));
 
+  const bindings = await preflightFurgonetkaProposals(tenantId, found.items, deps.furgonetkaCheckout);
+  if (!bindings.ok) return bindings;
+  const applyDeps = { ...deps, verifiedFurgonetkaBindings: bindings.value };
   const fileChecks = await checkApprovalFiles(tenantId, found.items, deps);
   if (!fileChecks.ok) return fileChecks;
   const publication = await recordApprovalPublications(tenantId, found.items, deps);
@@ -545,7 +551,7 @@ export const approveChangeProposalGroup = async (
     const applied = images.kind === 'missing' || files.kind === 'missing' ? err(halted) : await scope.savepoint(async (nested) => {
       const outcomes: Array<{ item: ChangeProposal; appliedResourceId: string | null; at: string }> = [];
       for (const [index, item] of locked.items.entries()) {
-        const outcome = await applyLockedProposal(item, ctx, nested, deps, { earlier: locked.items.slice(0, index), references });
+        const outcome = await applyLockedProposal(item, ctx, nested, applyDeps, { earlier: locked.items.slice(0, index), references });
         if (outcome.status !== 'applied') {
           halt.current = { item, outcome };
           return err(halted);

@@ -57,7 +57,7 @@ export const OrderShipment = ({ order, canShip, pending, error, onShip }: OrderS
 const OrderShipmentForm = ({ order, pending, error, onShip }: Omit<OrderShipmentProps, 'canShip'>) => {
   const t = useTranslations();
   const label = order.label;
-  const [carrier, setCarrier] = useState<ShippingCarrier>(label?.carrier ?? order.shipping?.carrier ?? 'inpost');
+  const [carrier, setCarrier] = useState<ShippingCarrier>(label?.carrier ?? (order.shipping?.carrier === 'furgonetka' ? 'other' : order.shipping?.carrier ?? 'inpost'));
   const [trackingNumber, setTrackingNumber] = useState(label?.trackingNumber ?? '');
   const [confirming, setConfirming] = useState(false);
   const tracking = trackingNumberSchema.safeParse(trackingNumber);

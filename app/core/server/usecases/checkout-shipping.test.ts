@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   FREE_ORDER_DELIVERY_UNAVAILABLE,
+  shippingRateSchema,
   ok,
   type CheckoutSnapshot,
   type Coupon,
@@ -13,9 +14,11 @@ import {
   type TenantSecret,
   type TenantSettings,
 } from '#core/domain/index.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { CheckoutDeps, PaymentProvider, PublicRateLimitRepository } from '#core/server/index.js';
 
 import { createCheckoutSession, startCheckoutSession, validateCheckoutSelection } from './checkout.js';
+import { preflightFurgonetkaProposals } from './furgonetka-rate-activation.js';
 import { validateCartSelection } from './checkout-cart.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '../testing/pickup-point-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
@@ -497,4 +500,72 @@ describe('parcel locker lookup on every checkout path', () => {
     expect(await validateCheckoutSelection(tenant.id, { productId: accessory.id, shipping: { rateId: 'courier' } }, h.deps)).toMatchObject({ ok: true });
     expect(claims).toEqual([]);
   });
+});
+
+const broker = shippingRateSchema.parse({
+  id: 'broker', label: 'Carrier pickup', amountCents: 1377, vatRatePercent: 8, carrier: 'furgonetka', pickupPoint: 'furgonetka_point', active: true,
+  furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine', services: {
+    production: { serviceId: 201, companyId: 200 }, sandbox: { serviceId: 101, companyId: 100 },
+  } },
+});
+const brokerInput = { productId: accessory.id, shipping: {
+  rateId: 'broker', phone: '+48 500 000 000', pickupPoint: { provider: 'furgonetka' as const, code: '001 DpD-1', pointId: 'internal-42' },
+} };
+
+const brokerCartProduct = { ...accessory, id: '00000000-0000-4000-8000-000000000041' };
+
+const withBroker = (lookup: FurgonetkaCheckoutDirectory['lookup']) => {
+  const h = harness([accessory, brokerCartProduct]);
+  if (h.deps.tenants !== undefined) h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: [...rates.filter((rate) => rate.active), broker] });
+  h.deps.furgonetkaCheckout = { lookup, service: async () => ok(undefined), company: async (_tenantId, slot) => slot === 'sandbox' ? 100 : 200 };
+  return h;
+};
+
+describe('Furgonetka checkout modes', () => {
+  it('resolves single checkout, cart, and Together sales links using only the trusted mode', async () => {
+    const lookup = vi.fn<FurgonetkaCheckoutDirectory['lookup']>().mockResolvedValue({ kind: 'found', point: { code: '001 DpD-1', name: 'Depot', address: 'Example street' } });
+    const h = withBroker(lookup);
+    const live = await validateCheckoutSelection(tenant.id, brokerInput, h.deps);
+    const test = await validateCartSelection(tenant.id, { lines: [{ productId: brokerCartProduct.id, quantity: 1 }], shipping: brokerInput.shipping }, h.deps, { shipping: 'resolve', mode: 'test' });
+    const sales = await validateCheckoutSelection(tenant.id, { ...brokerInput, salesLinkId: h.link.id }, h.deps, { shipping: 'resolve', mode: 'test' });
+    expect(live).toMatchObject({ ok: true, value: { furgonetkaMode: 'live', shipping: { amountCents: 1377, furgonetka: { serviceId: 201, companyId: 200 }, pickupPoint: { code: '001 DpD-1', name: 'Depot' } } } });
+    for (const result of [test, sales]) expect(result).toMatchObject({ ok: true, value: { furgonetkaMode: 'test', shipping: { furgonetka: { serviceId: 101, companyId: 100 } } } });
+    expect(lookup.mock.calls).toEqual([
+      [tenant.id, 'production', 200, { carrierCode: 'dpd', pointType: 'parcel_machine', code: '001 DpD-1', pointId: 'internal-42' }],
+      [tenant.id, 'sandbox', 100, expect.objectContaining({ code: '001 DpD-1' })],
+      [tenant.id, 'sandbox', 100, expect.objectContaining({ code: '001 DpD-1' })],
+    ]);
+    if (!test.ok) throw new Error('Expected a valid cart');
+    expect(await startCheckoutSession(tenant, 'https://checkout.example.test', brokerInput, test.value, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.calls).toHaveLength(0);
+    expect(h.snapshots).toHaveLength(0);
+  });
+
+  it('skips the broker for coupon previews, rejects definite refusals, and stores no provider detail on outages', async () => {
+    const lookup = vi.fn<FurgonetkaCheckoutDirectory['lookup']>().mockResolvedValueOnce({ kind: 'not_found' }).mockResolvedValueOnce({ kind: 'unavailable' });
+    const h = withBroker(lookup);
+    expect(await validateCheckoutSelection(tenant.id, brokerInput, h.deps, { shipping: 'ignore' })).toMatchObject({ ok: true });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(await validateCheckoutSelection(tenant.id, brokerInput, h.deps)).toMatchObject({ ok: false, error: { details: { furgonetkaPointInvalid: true } } });
+    expect(await validateCheckoutSelection(tenant.id, brokerInput, h.deps)).toMatchObject({ ok: true, value: { shipping: { pickupPoint: {
+      provider: 'furgonetka', carrierCode: 'dpd', code: '001 DpD-1', name: null, address: null, verified: false,
+    } } } });
+  });
+});
+
+
+it('checks grouped proposal bindings before apply without re-querying the carrier inside the locked operation', async () => {
+  const service = vi.fn(async () => ok(undefined));
+  const requested = broker.furgonetka;
+  if (requested?.services.production === undefined) throw new Error('Missing production fixture');
+  const prepared = await preflightFurgonetkaProposals(tenant.id, [{ operation: 'settings.update', input: { shippingRates: [broker] } }], { service });
+  expect(prepared.ok).toBe(true);
+  if (!prepared.ok) return;
+  expect(service).toHaveBeenCalledTimes(2);
+  const binding = { ...requested.services.production, carrierCode: requested.carrierCode, carrierLabel: requested.carrierLabel };
+  expect(await prepared.value.service(tenant.id, 'production', [binding])).toEqual(ok(undefined));
+  expect(await prepared.value.service('other-tenant', 'production', [binding])).toMatchObject({ ok: false });
+  expect(await prepared.value.service(tenant.id, 'sandbox', [binding])).toMatchObject({ ok: false });
+  expect(await prepared.value.service(tenant.id, 'production', [{ ...binding, carrierCode: 'orlen' }])).toMatchObject({ ok: false });
+  expect(service).toHaveBeenCalledTimes(2);
 });

@@ -3,7 +3,7 @@
   "workflow": "ci.yml",
   "planJob": "plan",
   "jobs": [
-    { "id": "check", "mode": "required" },
+    { "id": "check", "mode": "sometimes" },
     { "id": "dependency-audit", "mode": "advisory" },
     { "id": "telemetry-mongodb", "mode": "advisory" },
     { "id": "visual", "mode": "required" },

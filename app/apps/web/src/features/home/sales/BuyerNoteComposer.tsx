@@ -11,11 +11,12 @@ type BuyerNoteComposerProps = {
   scope: BuyerTimelineScope;
   scopeId: string;
   revision: string;
+  canSubmit: () => boolean;
   onSaved: () => void;
   onRevisionChanged: (revision: string) => void;
 };
 
-export const BuyerNoteComposer = ({ scope, scopeId, revision, onSaved, onRevisionChanged }: BuyerNoteComposerProps) => {
+export const BuyerNoteComposer = ({ scope, scopeId, revision, canSubmit, onSaved, onRevisionChanged }: BuyerNoteComposerProps) => {
   const t = useTranslations();
   const [body, setBody] = useState('');
   const note = useMutation({
@@ -29,7 +30,7 @@ export const BuyerNoteComposer = ({ scope, scopeId, revision, onSaved, onRevisio
   const text = body.trim();
   return <Stack component="form" spacing={1} onSubmit={(event) => {
     event.preventDefault();
-    if (text.length > 0 && !note.isPending) note.mutate({ ownerRevision: revision, body: text });
+    if (text.length > 0 && !note.isPending && canSubmit()) note.mutate({ ownerRevision: revision, body: text });
   }}>
     <TextField label={t.buyerTimeline.noteBody} helperText={t.buyerTimeline.noteInternal} multiline minRows={2}
       value={body} onChange={(event) => setBody(event.target.value)} disabled={note.isPending} slotProps={{ htmlInput: { maxLength: 10_000 } }} />

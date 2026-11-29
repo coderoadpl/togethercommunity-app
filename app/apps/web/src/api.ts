@@ -389,7 +389,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   surveys: surveyActions(apiClient),
   listLayouts: (scope: Parameters<typeof listLayoutActions>[1]) => listLayoutActions(apiClient, scope),
   directory: marketingDirectoryActions(apiClient),
-  initialBuyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string, contactOwnerKey: string | null) => initialBuyerTimelineQuery(apiClient, scope, tenantId, scopeId, contactOwnerKey),
+  initialBuyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string) => initialBuyerTimelineQuery(apiClient, scope, tenantId, scopeId),
   buyerTimelineRevisionFilter,
   addBuyerNote: (scope: BuyerTimelineScope, scopeId: string) => addBuyerNoteMutation(apiClient, scope, scopeId),
   buyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string, revision: string) => buyerTimelineQuery(apiClient, scope, tenantId, scopeId, revision),

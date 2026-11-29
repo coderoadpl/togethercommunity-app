@@ -588,6 +588,9 @@ Staff can use `order timeline <orderId>` (`order:read`) or
 list entries newest first. Both accept `--limit <n>` (1–100, default 50). Pass
 a previous page’s `next cursor` (JSON: `nextCursor`) as `--before <cursor>`.
 If the cursor is stale, rerun without `--before` to start again.
+`marketing contacts get --input '{"contactId":"<contactId>"}'` also returns
+`ownerRevision` for the contact detail. Review the timeline itself before
+using a revision to add a note.
 
 Use `order note add <orderId> --revision <ownerRevision> --body <text>` or
 `contact note add <contactId> --revision <ownerRevision> --body <text>` to

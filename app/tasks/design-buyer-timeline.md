@@ -147,10 +147,14 @@ automatic mail. Page size 50, maximum 100. Every read runs in one read-only repe
   retains its opaque ID, timestamp, channel, direction and status but returns no author or content.
 - **Owner revision**: an opaque hash computed in the read transaction. Order: `v1|order|O|M|M erased`. Contact:
   `v1|contact|C|C erased|E|L|L erased`. A new entry is not an ownership change. The cursor carries the revision.
+  Contact detail reads the header and its `ownerRevision` in one snapshot, using the same ownership calculation
+  as the contact timeline.
 - **Stale owner**: every cursor page and every mutation sends the revision it was built on; a different current
   revision returns `409 owner_revision_stale` with the new revision. Studio keys the query as `['buyer-timeline',
   scope, tenantId, scopeId, ownerRevision]`, drops every page under the old key and reloads page one. A mutation
-  returns its entry and the current revision.
+  returns its entry and the current revision. When the contact header and timeline disagree, Studio hides entries
+  and the composer and refreshes the side still showing the last agreed revision. If neither side shows that
+  revision, it refreshes both. A new write requires agreement.
 
 Payload mail uses the partial expression index, capped at page size plus one per owned order. A separate branch
 starts with the order's staff refund records and looks up each notice by its exact outbox key, not by recipient
@@ -194,6 +198,7 @@ Order of work per `app/CLAUDE.md`: domain → contract → port and use-case →
   ownerRevision, hasHiddenContactHistory? }` in `data`; POST returns 201 with `{ entry, ownerRevision }`. POST
   takes `{ ownerRevision, body }` with a 1–10,000 character trimmed body and no NUL. Owner changes return
   `owner_revision_stale` with `error.details.ownerRevision`; `buyer_owner_erased` takes precedence on a write.
+  The marketing contact detail response is `{ contact, events, ownerRevision }` for session and M2M clients.
 - **Ports and use-cases** `core/server/buyer-timeline-ports.ts`, `core/server/usecases/buyer-timeline.ts`.
 - **Adapter** `adapters/db/buyer-timeline.ts` (reads), `adapters/db/buyer-conversations.ts` (writes),
   `adapters/db/buyer-conversation-erasure.ts`.
@@ -203,6 +208,7 @@ Order of work per `app/CLAUDE.md`: domain → contract → port and use-case →
 - **CLI** `order timeline <orderId>` and `contact timeline <contactId>` print the owner revision. Both note
   commands require `--revision` from the reviewed timeline and `--body`. Stale operations exit 6. For a stale
   cursor rerun without `--before`; for a stale write review the refreshed timeline before resubmitting.
+  `marketing contacts get` also prints the contact detail revision.
   See the [CLI guide](../docs/cli.md#buyer-timeline).
 - **Web**: a `BuyerTimeline` section card on the order detail page (`apps/web/src/features/home/sales/
   OrderDetailPage.tsx`, route `/panel/sales/$orderId`) and on the contact card (`apps/web/src/features/home/

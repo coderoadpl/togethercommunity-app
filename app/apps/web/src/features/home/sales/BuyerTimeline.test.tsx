@@ -2,6 +2,7 @@ import { focusManager } from '@tanstack/react-query';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useCallback, useState } from 'react';
 import { expect, it } from 'vitest';
 
 import type { BuyerTimelineEntry } from '#core/domain/index.js';
@@ -19,6 +20,13 @@ const entry = (id: string, bodyText: string): BuyerTimelineEntry => ({
   createdAt: '2026-11-25T10:00:00.000Z', subject: null, bodyText, status: null, deliveryStatus: null,
 });
 
+const TestContactTimeline = ({ readRevision, canWrite = false }: { readRevision: () => string; canWrite?: boolean }) => {
+  const [revision, setRevision] = useState(readRevision);
+  const refetch = useCallback(async () => { setRevision(readRevision()); }, [readRevision]);
+  return <BuyerTimeline scope="contact" tenantId="tenant" scopeId="contact" canWrite={canWrite}
+    contactHeader={{ revision, fetching: false, refetch, isCurrent: (expected) => expected === revision }} />;
+};
+
 it('renders, paginates and removes every old-owner page after a conflict', async () => {
   const calls: (string | null)[] = [];
   let changed = false;
@@ -34,7 +42,7 @@ it('renders, paginates and removes every old-owner page after a conflict', async
         : { entries: [entry('old-1', 'Old owner')], nextCursor: 'old-next', ownerRevision: firstRevision };
     return HttpResponse.json({ ok: true, data });
   }));
-  const { queryClient } = renderWithProviders(<LanguageProvider><BuyerTimeline scope="contact" tenantId="tenant" scopeId="contact" /></LanguageProvider>);
+  const { queryClient } = renderWithProviders(<LanguageProvider><TestContactTimeline readRevision={() => changed ? secondRevision : firstRevision} /></LanguageProvider>);
   expect(await screen.findByText('Old owner')).toBeInTheDocument();
   expect(screen.getByText(en.buyerTimeline.internal)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: en.buyerTimeline.loadMore }));
@@ -99,7 +107,7 @@ it('preserves loaded pages and the draft on a same-owner refresh, but replaces b
             : { entries: [entry('old-1', 'Latest entry')], nextCursor: 'next' };
     return HttpResponse.json({ ok: true, data: { ...page, ownerRevision: revision } });
   }));
-  const { queryClient } = renderWithProviders(<LanguageProvider><BuyerTimeline scope="contact" tenantId="tenant" scopeId="contact" canWrite /></LanguageProvider>);
+  const { queryClient } = renderWithProviders(<LanguageProvider><TestContactTimeline readRevision={() => revision} canWrite /></LanguageProvider>);
   const user = userEvent.setup();
   const key = ['buyer-timeline', 'contact', 'tenant', 'contact', null];
   const draft = await screen.findByLabelText(en.buyerTimeline.noteBody);

@@ -5,7 +5,7 @@ import { appError, buyerTimelineOwnerRevisionSchema, type BuyerNoteInput, type B
 import { ApiError, unwrap, type ApiClient } from './http.js';
 
 export type BuyerTimelineScope = 'order' | 'contact';
-export type BuyerTimelineConfirmation = { revision: string; contactOwnerKey: string | null };
+export type BuyerTimelineConfirmation = { revision: string };
 
 const readTimeline = (api: ApiClient, scope: BuyerTimelineScope, scopeId: string, cursor: string | undefined, signal: AbortSignal) => {
   const query = cursor === undefined ? {} : { cursor };
@@ -53,7 +53,7 @@ export const buyerTimelinePagesFilter = (scope: BuyerTimelineScope, tenantId: st
   predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => typeof queryKey[4] === 'string',
 });
 
-export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineScope, tenantId: string, scopeId: string, contactOwnerKey: string | null) => ({
+export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineScope, tenantId: string, scopeId: string) => ({
   queryKey: timelineKey(scope, tenantId, scopeId, null),
   staleTime: 0,
   refetchOnMount: 'always' as const,
@@ -80,7 +80,7 @@ export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineSc
       signal.throwIfAborted();
       client.setQueryData(filter.queryKey, { pages, pageParams });
     }
-    return { revision: first.ownerRevision, contactOwnerKey };
+    return { revision: first.ownerRevision };
   },
   retry: false,
 });

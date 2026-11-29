@@ -14,6 +14,15 @@ import { BuyerNoteComposer } from './BuyerNoteComposer.js';
 import { deliveryStatusColor, deliveryStatusLabel, sendStatusColor, sendStatusLabel } from '../marketing/EmailSendSummary.js';
 
 type TimelineProps = { scope: BuyerTimelineScope; tenantId: string; scopeId: string; canWrite?: boolean };
+type ContactHeader = {
+  revision: string | null;
+  fetching: boolean;
+  refetch: () => Promise<unknown>;
+  isCurrent: (revision: string) => boolean;
+};
+type BuyerTimelineProps = Omit<TimelineProps, 'scope'> & (
+  { scope: 'order'; contactHeader?: never } | { scope: 'contact'; contactHeader: ContactHeader }
+);
 
 const TimelineEntry = ({ entry }: { entry: BuyerTimelineEntry }) => {
   const t = useTranslations();
@@ -69,7 +78,7 @@ const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, 
       : timeline.data === undefined ? <Alert severity="error" action={<Button onClick={() => void timeline.refetch()}>{t.retry}</Button>}>{t.error}</Alert>
         : <>
           {canWrite === true ? <BuyerNoteComposer key={revision} scope={scope} scopeId={scopeId} revision={revision}
-            onSaved={() => {
+            canSubmit={() => isCurrentRevision(revision)} onSaved={() => {
               if (!isCurrentRevision(revision)) return;
               setOwnerChanged(false);
               void timeline.refetch();
@@ -86,48 +95,59 @@ const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, 
   </>;
 };
 
-export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, contactOwnerKey = null }: TimelineProps & { contactOwnerKey?: string | null }) => {
+export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, contactHeader }: BuyerTimelineProps) => {
   const t = useTranslations().buyerTimeline;
   const cache = useQueryClient();
-  const initial = useQuery(actions.initialBuyerTimeline(scope, tenantId, scopeId, contactOwnerKey));
+  const initial = useQuery(actions.initialBuyerTimeline(scope, tenantId, scopeId));
+  const { refetch: reloadTimeline } = initial;
   const [refused, setRefused] = useState<BuyerTimelineConfirmation>();
-  const previousContactOwner = useRef(contactOwnerKey);
+  const lastAgreement = useRef<string>(undefined);
+  const revision = initial.data?.revision;
+  const headerRevision = contactHeader?.revision;
+  const reloadHeader = contactHeader?.refetch;
   const denied = timelineAccessRefused(initial.error) || (refused !== undefined && refused === initial.data);
-  const confirming = initial.data !== undefined && initial.data.contactOwnerKey !== contactOwnerKey;
-  const nextRevision = denied || confirming ? null : timelineReplacementRevision(initial.error);
+  const confirming = headerRevision !== undefined && revision !== undefined && headerRevision !== revision;
+  const nextRevision = denied ? null : timelineReplacementRevision(initial.error);
+  const refetchOutdatedOwner = useCallback(() => {
+    if (headerRevision === null || headerRevision === lastAgreement.current) {
+      void reloadHeader?.();
+    } else if (revision === lastAgreement.current) {
+      void reloadTimeline();
+    } else {
+      void reloadTimeline();
+      void reloadHeader?.();
+    }
+  }, [headerRevision, revision, reloadHeader, reloadTimeline]);
   useEffect(() => {
-    if (previousContactOwner.current === contactOwnerKey) return;
-    previousContactOwner.current = contactOwnerKey;
-    const filter = actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null);
-    void cache.cancelQueries(filter);
-    void cache.invalidateQueries(filter);
-  }, [cache, contactOwnerKey, scope, tenantId, scopeId]);
+    if (denied || revision === undefined || headerRevision === undefined) return;
+    if (headerRevision === revision) lastAgreement.current = revision;
+    else refetchOutdatedOwner();
+  }, [denied, headerRevision, refetchOutdatedOwner, revision]);
   useEffect(() => {
     if (denied) cache.removeQueries(buyerTimelinePagesFilter(scope, tenantId, scopeId));
   }, [cache, denied, scope, tenantId, scopeId]);
-  const currentConfirmation = useCallback((revision: string) => {
+  const currentConfirmation = useCallback((expected: string) => {
     const filter = actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null);
-    const confirmation = cache.getQueryData<BuyerTimelineConfirmation>(filter.queryKey);
-    return confirmation?.revision === revision && confirmation.contactOwnerKey === contactOwnerKey ? confirmation : undefined;
-  }, [cache, contactOwnerKey, scope, tenantId, scopeId]);
+    const state = cache.getQueryState<BuyerTimelineConfirmation>(filter.queryKey);
+    return state?.data?.revision === expected && !timelineAccessRefused(state.error) ? state.data : undefined;
+  }, [cache, scope, tenantId, scopeId]);
   const replaceRevision = useCallback((previous: string, next: string) => {
-    const confirmation = currentConfirmation(previous);
-    if (next === previous || confirmation === undefined || denied) return;
+    if (next === previous || currentConfirmation(previous) === undefined || denied) return;
     const filter = actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null);
     void cache.cancelQueries(filter);
-    cache.setQueryData(filter.queryKey, { ...confirmation, revision: next });
+    cache.setQueryData(filter.queryKey, { revision: next });
   }, [cache, currentConfirmation, denied, scope, tenantId, scopeId]);
   useEffect(() => {
-    if (nextRevision !== null && initial.data !== undefined) replaceRevision(initial.data.revision, nextRevision);
-  }, [initial.data, nextRevision, replaceRevision]);
-  const loading = initial.isPending || nextRevision !== null || (confirming && (!initial.isError || initial.isFetching));
-  const unavailable = denied || (confirming && initial.isError) || (initial.data === undefined && initial.isError);
+    if (nextRevision !== null && revision !== undefined) replaceRevision(revision, nextRevision);
+  }, [revision, nextRevision, replaceRevision]);
+  const loading = initial.isPending || nextRevision !== null || (confirming && (initial.isFetching || contactHeader?.fetching === true));
+  const unavailable = denied || confirming || (revision === undefined && initial.isError);
   return <SectionCard title={t.title}>
     {loading ? <Typography role="status">{t.loading}</Typography>
-      : unavailable ? <Alert severity="error" action={<Button onClick={() => void initial.refetch()}>{t.retry}</Button>}>{t.error}</Alert> : null}
-    {initial.data !== undefined ? <TimelinePages key={JSON.stringify([scope, tenantId, scopeId])} revision={initial.data.revision} canWrite={canWrite}
+      : unavailable ? <Alert severity="error" action={<Button onClick={() => confirming && !denied ? refetchOutdatedOwner() : void reloadTimeline()}>{t.retry}</Button>}>{t.error}</Alert> : null}
+    {revision !== undefined ? <TimelinePages key={JSON.stringify([scope, tenantId, scopeId])} revision={revision} canWrite={canWrite}
       visible={!loading && !unavailable} refreshing={initial.isFetching} onAccessRefused={() => setRefused(initial.data)}
-      replaceRevision={replaceRevision} isCurrentRevision={(revision) => currentConfirmation(revision) !== undefined}
+      replaceRevision={replaceRevision} isCurrentRevision={(expected) => currentConfirmation(expected) !== undefined && (contactHeader === undefined || contactHeader.isCurrent(expected))}
       scope={scope} tenantId={tenantId} scopeId={scopeId} /> : null}
   </SectionCard>;
 };

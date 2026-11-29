@@ -385,6 +385,7 @@ describe('service container entry point', () => {
   const dockerStub = [
     '#!/bin/sh',
     'echo "$*" >> "$STUB_LOG"',
+    'if [ "$1" = load ]; then : > "$STUB_LOG.load-attempted"; fi',
     'if [ "$1" = "$STUB_HANG_COMMAND" ]; then',
     '  trap "" TERM',
     '  printf "%s\\n" "$$" > "$STUB_LOG.hanging"',
@@ -395,7 +396,7 @@ describe('service container entry point', () => {
     '  image)',
     '    case "$2" in',
     '      ls)',
-    '        if [ -f "$STUB_LOG.loaded" ]; then',
+    '        if [ -f "$STUB_LOG.load-attempted" ]; then',
     '          list_error=$STUB_AFTER_LIST_ERROR',
     '          rows=$STUB_AFTER_LIST',
     '        else',
@@ -978,9 +979,8 @@ describe('service container entry point', () => {
     expect(calls).toEqual([
       ...initialInspections,
       ...archiveCheck(imageFile),
-      ...(failedCommand === 'load' ? [listImages, `load --input ${imageFile}`] : [
-        ...loadCheckedArchive(imageFile), ...initialInspections,
-      ]),
+      ...loadCheckedArchive(imageFile),
+      ...(failedCommand === 'load' ? [] : initialInspections),
       `pull ${spec.image}`,
       inspectImage(spec.image),
       runArguments({ ...spec, image: imageId }).join(' '),
@@ -992,6 +992,34 @@ describe('service container entry point', () => {
     expect(result.stdout).toContain('service-container: postgres pulled (attempt 1)');
     expect(output).toBe('');
     expect(image).toBe('restored image');
+  });
+
+  it('removes a new tag and restores a moved tag even when the load fails', () => {
+    const moved = `app\t1\t<none>\t${unlistedId}`;
+    const { result, calls, output, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_LOAD_ERROR: 'invalid image archive',
+      STUB_BEFORE_LIST: moved,
+      STUB_AFTER_LIST: `example/loaded\tlatest\t<none>\t${pinnedDigest}\napp\t1\t<none>\t${pinnedDigest}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...loadCheckedArchive(imageFile),
+      'image rm example/loaded:latest',
+      'image rm app:1',
+      `tag ${unlistedId} app:1`,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout.split('\n').filter((line) => line.startsWith(warning))).toEqual([
+      expect.stringContaining('docker load): invalid image archive; the archive registered 2 new image names; removed 2 of 2; restored 1 of 1 moved names'),
+    ]);
+    expect(output).toBe('');
   });
 
   it.each([
@@ -1137,6 +1165,42 @@ describe('service container entry point', () => {
     }
   });
 
+  it('bounds image listings, inspections, removal and re-tagging without blocking fallback', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
+    try {
+      const file = join(directory, 'image.tar');
+      writeFileSync(join(directory, 'manifest.json'), '[{}]');
+      const tar = spawnSync('tar', ['-cf', file, '-C', directory, 'manifest.json'], { encoding: 'utf8' });
+      expect(tar.error).toBeUndefined();
+      expect(tar.status).toBe(0);
+      const { deps, calls } = harness({
+        image: [
+          ...acceptedIds.map(() => failed('docker image timed out')),
+          ok(`app\t1\t<none>\t${unlistedId}`),
+          ok(`app\t1\t<none>\t${pinnedDigest}`),
+          failed('docker image timed out'),
+          ok(imageId),
+        ],
+        tag: [failed('docker tag timed out')],
+        inspect: [ok(healthy)],
+      });
+
+      expect(await startServiceContainer(spec, deps, { file, hit: true, outputFile: undefined })).toEqual({ ok: true, pullAttempts: 1 });
+      const dockerCalls = vi.mocked(deps.docker).mock.calls;
+      const metadataCalls = dockerCalls.filter(([[command]]) => command === 'image' || command === 'tag');
+      expect(metadataCalls.map(([[command, subcommand]]) => command === 'image' ? subcommand : command)).toEqual([
+        ...acceptedIds.map(() => 'inspect'), 'ls', 'ls', 'rm', 'tag', 'inspect',
+      ]);
+      expect(metadataCalls.map(([, deadline]) => deadline)).toEqual(metadataCalls.map(() => 30_000));
+      expect(dockerCalls.filter(([[command]]) => command !== 'image' && command !== 'tag' && command !== 'load'))
+        .toEqual([[['pull', spec.image]], [runArguments({ ...spec, image: imageId })], [['inspect', '--format', '{{json .State}}', spec.name]]]);
+      expect(calls).toContainEqual(['tag', unlistedId, 'app:1']);
+      expect(deps.log).toHaveBeenCalledWith(expect.stringContaining('removed 0 of 1; restored 0 of 1 moved names'));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['load', 'restored', 'The cached image for postgres was unusable (docker load)'],
     ['save', 'empty', 'postgres could not write image cache'],
@@ -1151,7 +1215,7 @@ describe('service container entry point', () => {
     expect(() => process.kill(hangingPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
     expect(calls).toEqual([
       ...initialInspections,
-      ...(command === 'load' ? [...archiveCheck(imageFile), listImages, `load --input ${imageFile}`] : []),
+      ...(command === 'load' ? [...archiveCheck(imageFile), ...loadCheckedArchive(imageFile)] : []),
       `pull ${spec.image}`,
       inspectImage(spec.image),
       ...(command === 'save' ? [`save --output ${imageFile} ${imageId}`] : []),

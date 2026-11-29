@@ -54,6 +54,7 @@ export const MAX_PULL_ATTEMPTS = 6;
 export const HEALTH_WAIT_MS = 180_000;
 export const HEALTH_POLL_MS = 2_000;
 const DOCKER_CACHE_TIMEOUT_MS = 120_000;
+const DOCKER_IMAGE_METADATA_TIMEOUT_MS = 30_000;
 
 export const isTransientPullFailure = (output: string): boolean =>
   /toomanyrequests|Rate exceeded|TLS handshake timeout|unexpected EOF|connection reset/i.test(output);
@@ -237,7 +238,7 @@ const unusableCache = (deps: ServiceDeps, name: string, check: string, reason: s
 };
 
 const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
-  deps.docker(['image', 'inspect', '--format', '{{.Id}}', image]);
+  deps.docker(['image', 'inspect', '--format', '{{.Id}}', image], DOCKER_IMAGE_METADATA_TIMEOUT_MS);
 
 type ArchivePath = { kind: 'missing' | 'file' } | { kind: 'unusable'; problem: string };
 
@@ -345,7 +346,10 @@ const findAcceptedImage = async (
 };
 
 const listImageRows = async (deps: ServiceDeps): Promise<ReadonlySet<string> | undefined> => {
-  const result = await deps.docker(['image', 'ls', '--all', '--no-trunc', '--format', '{{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}']);
+  const result = await deps.docker(
+    ['image', 'ls', '--all', '--no-trunc', '--format', '{{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}'],
+    DOCKER_IMAGE_METADATA_TIMEOUT_MS,
+  );
   if (result.code !== 0) {
     logFailedCommand(deps, 'docker image ls', result);
     return undefined;
@@ -402,7 +406,7 @@ const removeNewImageNames = async (
   let moved = 0;
   let restored = 0;
   for (const { name, tagged } of names.values()) {
-    const result = await deps.docker(['image', 'rm', name]);
+    const result = await deps.docker(['image', 'rm', name], DOCKER_IMAGE_METADATA_TIMEOUT_MS);
     if (result.code === 0) removed += 1;
     else logFailedCommand(deps, 'docker image rm', result);
 
@@ -410,7 +414,7 @@ const removeNewImageNames = async (
     if (previousId === undefined) continue;
     moved += 1;
     if (!tagged) continue;
-    const retagged = await deps.docker(['tag', previousId, name]);
+    const retagged = await deps.docker(['tag', previousId, name], DOCKER_IMAGE_METADATA_TIMEOUT_MS);
     if (retagged.code === 0) restored += 1;
     else logFailedCommand(deps, 'docker tag', retagged);
   }
@@ -444,17 +448,18 @@ const loadCachedImage = async (
     return undefined;
   }
   const loaded = await deps.docker(['load', '--input', cache.file], deps.dockerCacheTimeoutMs ?? DOCKER_CACHE_TIMEOUT_MS);
+  if (loaded.code !== 0) logFailedCommand(deps, 'docker load', loaded);
+  const after = await listImageRows(deps);
+  const namesProblem = after === undefined ? undefined : await removeNewImageNames(before, after, deps);
   if (loaded.code !== 0) {
-    logFailedCommand(deps, 'docker load', loaded);
-    unusableCache(deps, name, 'docker load', lastMessage(loaded.output));
+    const reason = lastMessage(loaded.output);
+    unusableCache(deps, name, 'docker load', namesProblem === undefined ? reason : `${reason}; ${namesProblem}`);
     return undefined;
   }
-  const after = await listImageRows(deps);
   if (after === undefined) {
     unusableCache(deps, name, 'docker image ls', 'could not list images after loading the archive; new image names could not be checked or removed');
     return undefined;
   }
-  const namesProblem = await removeNewImageNames(before, after, deps);
   if (namesProblem !== undefined) {
     unusableCache(deps, name, 'docker load', namesProblem);
     return undefined;

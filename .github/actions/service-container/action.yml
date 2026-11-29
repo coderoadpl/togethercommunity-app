@@ -37,7 +37,7 @@ runs:
     - id: store
       shell: bash
       run: |
-        if ! driver=$(docker info --format '{{.Driver}}'); then
+        if ! driver=$(timeout --signal=KILL "${SERVICE_CONTAINER_DRIVER_TIMEOUT:-20}" docker info --format '{{.Driver}}'); then
           driver=''
         fi
         printf 'driver=%s\n' "$driver" >> "$GITHUB_OUTPUT"

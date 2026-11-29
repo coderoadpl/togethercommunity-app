@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -123,8 +125,6 @@ describe('service-container composite action', () => {
 
     expect(action.runs.steps).toHaveLength(4);
     expect(store).toMatchObject({ id: 'store', shell: 'bash' });
-    expect(store?.run).toContain("docker info --format '{{.Driver}}'");
-    expect(store?.run).toContain('>> "$GITHUB_OUTPUT"');
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
     expect(restore?.with).toEqual(cache);
     expect(start?.run).toBeDefined();
@@ -134,6 +134,39 @@ describe('service-container composite action', () => {
     expect(restore?.id).toBeTruthy();
     expect(start?.id).toBeTruthy();
     expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
+  });
+
+  it.each([
+    ['succeeds', 'printf "overlay2\\n"', 'overlay2'],
+    ['fails', 'printf "partial\\n"; exit 1', ''],
+    ['times out', 'printf "partial\\n"; exec sleep 10', ''],
+  ])('writes the storage driver output and exits successfully when docker info %s', (_case, body, driver) => {
+    if (store?.run === undefined) throw new Error('Missing storage driver step');
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-driver-'));
+    try {
+      const output = join(directory, 'output');
+      const args = join(directory, 'args');
+      writeFileSync(output, 'existing=value\n');
+      writeFileSync(join(directory, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$@" > "$DOCKER_ARGS"\n${body}\n`, { mode: 0o755 });
+
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', store.run], {
+        encoding: 'utf8',
+        timeout: 2_000,
+        env: {
+          PATH: `${directory}:${process.env['PATH'] ?? ''}`,
+          DOCKER_ARGS: args,
+          GITHUB_OUTPUT: output,
+          SERVICE_CONTAINER_DRIVER_TIMEOUT: '0.2',
+        },
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(readFileSync(args, 'utf8')).toBe('info\n--format\n{{.Driver}}\n');
+      expect(readFileSync(output, 'utf8')).toBe(`existing=value\ndriver=${driver}\n`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('continues on cache restore and save errors, but not on service start errors', () => {

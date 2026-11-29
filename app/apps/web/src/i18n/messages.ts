@@ -1274,6 +1274,26 @@ export interface Messages {
     security: string;
     diagnostics: string;
   };
+  buyerTimeline: {
+    ownerErased: string;
+    ownerChanged: string;
+    title: string;
+    loading: string;
+    empty: string;
+    loadMore: string;
+    retry: string;
+    error: string;
+    hidden: string;
+    note: string;
+    email: string;
+    sms: string;
+    internal: string;
+    inbound: string;
+    outbound: string;
+    staff: string;
+    buyer: string;
+    automatic: string;
+  };
   sales: {
     source: string;
     noSource: string;

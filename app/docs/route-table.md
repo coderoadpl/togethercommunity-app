@@ -296,6 +296,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/change-proposals/groups/:id/reject` | authenticated | mutating | change proposal group reject |
 | `POST /api/change-proposals/groups/:id/approve` | authenticated | mutating | change proposal group approve |
 | `GET /api/orders/changes` | authenticated | read | order changes |
+| `GET /api/orders/:orderId/timeline` | authenticated | read | order timeline |
+| `GET /api/marketing/contacts/:contactId/timeline` | authenticated | read | contact timeline |
 | `GET /api/integrations/shipx` | authenticated | read | shipx settings |
 | `POST /api/integrations/shipx/configure` | authenticated | mutating | shipx configure |
 | `GET /api/orders/:orderId/shipx` | authenticated | read | shipx shipment |

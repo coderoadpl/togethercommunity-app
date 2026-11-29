@@ -7,6 +7,7 @@ import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
 import { registerOrderVerificationRoutes } from './order-verification-routes.js';
 import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
+import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
@@ -1450,6 +1451,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
   registerOrganizationRoutes(app, deps);
 

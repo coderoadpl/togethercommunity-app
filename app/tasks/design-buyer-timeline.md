@@ -58,7 +58,9 @@ and never updated. An entry belongs to exactly one conversation, so an entry nev
 Write path (note, manual e-mail, inbound reply, attachment), one transaction, in this order:
 
 1. `pg_advisory_xact_lock_shared` on the key `lockEmailEventErasure` uses (`adapters/db/email-event-erasure.ts`);
-   erasure holds it exclusively, so a write and an erasure never interleave.
+   erasure holds it exclusively, so a write and an erasure never interleave. Feedback also takes the exclusive
+   lock. A per-tenant try-lock admits just one timeline writer after the shared lock; row locks do not wait. An
+   overlapping staff action returns a retryable conflict rather than holding up feedback or a member relink.
 2. Order scope: the order row `FOR SHARE`. Contact scope: the contact row `FOR SHARE` (conflicts with the link
    trigger's and the upsert's `FOR UPDATE`), then read the current epoch E.
 3. The owner member row `FOR SHARE` when the owner member is not null.
@@ -115,14 +117,20 @@ renumbered at rebase. Three `CREATE TABLE`s with FKs, CHECKs and indexes; no tri
 Drizzle definitions go in a new `adapters/db/buyer-conversation-schema.ts` re-exported from `schema.ts`; the schema
 fingerprint and `reseed-wipe-tables.ts` are updated with the migration.
 
+A separate provisional migration, `drizzle/0176_buyer_order_mail_index.sql`, adds
+`email_outbox_buyer_order_timeline_idx` on `(tenant_id, extracted_order_id, created_at, id)`, where the payload
+expression resolves to a non-null order reference. It changes no table definition or data. The plain
+`CREATE INDEX` permits reads and blocks writes to the outbox until the migration commits. On the local 1M-row
+benchmark (all rows qualify) the build took 2.40 s and occupied 64.6 MiB; deployment duration depends on row count,
+load and storage.
+
 ## 6. Reads, revision and pagination
 
 Both timelines page newest first by keyset `(at desc, source rank, id desc)` over `UNION ALL` of entries and
 automatic mail. Page size 50, maximum 100. Every read runs in one read-only repeatable-read transaction.
 
 - **Order page (order O, buyer M = `orders.member_id`)**: entries of the conversations with `order_id = O`; outbox
-  rows with `buyerNoticeOrderId = O`, bounded to `created_at >= O.created_at` on the existing `(tenant_id,
-  created_at, id)` index.
+  rows with a recorded reference to O and `created_at >= O.created_at`.
 - **Contact card (contact C, current member L, current epoch E)**: entries of C's conversations with
   `owner_epoch = E` and `owner_member_id is not distinct from L`; when L is not null, also entries of every
   conversation with `owner_member_id = L` (L's orders and L's earlier contacts) and the automatic mail of L's orders.
@@ -138,9 +146,13 @@ automatic mail. Page size 50, maximum 100. Every read runs in one read-only repe
   scope, tenantId, scopeId, ownerRevision]`, drops every page under the old key and reloads page one. A mutation
   returns its entry and the current revision.
 
-The order-mail read stays on the existing outbox index. If `EXPLAIN` on a seeded tenant shows the contact card for a
-member with many orders above the page budget, stop and propose an expression index on `email_outbox` as its own
-migration.
+Payload mail uses the partial expression index, capped at page size plus one per owned order. A separate branch
+starts with the order's staff refund records and looks up each notice by its exact outbox key, not by recipient
+or by scanning transactional mail. Contact reads merge the bounded candidates from the member's orders; work
+scales with owned orders, not the tenant's outbox size. On the same local seed (1M outbox rows, 100,000 tenant
+orders, 1,000 owned by the buyer), `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` returned the order query in 0.150 ms
+and the contact query in 12.461 ms (previously about 1,593 ms and 331 ms). A smaller integration fixture asserts
+that both plans use the expression index and limit each seek to at most 51 rows.
 
 ## 7. Erasure and retention
 

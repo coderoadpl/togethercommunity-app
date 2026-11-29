@@ -123,6 +123,11 @@ Staff list layouts in other workspaces stay until their auth user is deleted,
 which cascades through the `user_id` foreign key in
 `0173_staff_list_layouts.sql`.
 
+The same transaction redacts buyer conversations owned by the member or by
+contacts erased with the member. It scrubs message and author details, keeps
+only the delivery history, and removes attachment rows. The removal use case
+deletes those private objects after the transaction commits.
+
 The transaction returns the avatar URL it cleared, and `removeMember` then
 deletes the stored `image-assets/<tenantId>/avatar/<id>.webp` object through the
 tenant's storage provider. The object lives outside the database, so a storage

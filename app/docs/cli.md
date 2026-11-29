@@ -580,3 +580,11 @@ that key's group from the organization. Each change is recorded as `secret.set`
 or `secret.deleted` with the key name and its configuration group, never any
 character of the value. A masked preview shows the last four characters only
 for a value of at least twelve characters; a shorter value shows only the mask.
+
+## Buyer timeline
+
+Staff can use `order timeline <orderId>` or `contact timeline <contactId>` to list
+entries newest first. Both accept `--limit <n>` (1–100, default 50) and
+`--before <cursor>` to continue from the previous page. The contact timeline
+requires both order and contact read access. A changed owner returns
+`owner_revision_stale` (exit 6); rerun without `--before` to start again.

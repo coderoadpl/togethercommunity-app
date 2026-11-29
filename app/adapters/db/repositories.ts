@@ -9,6 +9,7 @@ import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePe
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
+import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -3003,7 +3004,8 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email),
       }, emailHmac);
       await eraseMarketingDeliveryPayloads(tx, tenantId, { memberId: input.memberId, email: member.email, deletedAt: input.deletedAt });
-      await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const contactIds = await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const buyerAttachmentKeys = await eraseBuyerConversations(tx, tenantId, { memberId: input.memberId, contactIds, erasedAt: input.deletedAt });
 
       await tx.insert(erasedMemberImports).values({
         memberId: member.id,
@@ -3213,6 +3215,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: deletedInvitations.length,
           erasureRequestId: openErasureRequest?.id ?? null,
           avatarUrl: member.avatarUrl,
+          ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
         };
       }
 
@@ -3223,6 +3226,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         deletedTeamInvitations: deletedInvitations.length,
         erasureRequestId: openErasureRequest?.id ?? null,
         avatarUrl: member.avatarUrl,
+          ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
     }),
 });

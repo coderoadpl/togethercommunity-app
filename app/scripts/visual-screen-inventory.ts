@@ -743,13 +743,22 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'panel-order-detail',
     auth: 'creator',
     path: '/panel/sales/order-studio-active-js',
-    ready: (page) => page.getByText('PARTNER20').waitFor(visible),
+    ready: async (page) => {
+      await page.getByText('PARTNER20').waitFor(visible);
+      await page.getByText(en.buyerTimeline.empty, { exact: true }).waitFor(visible);
+    },
   },
   {
     name: 'panel-marketing-contacts',
     auth: 'creator',
     path: '/panel/marketing/contacts',
     ready: (page) => page.getByRole('table', { name: en.directory.contactsTitle, exact: true }).waitFor(visible),
+  },
+  {
+    name: 'panel-marketing-contact-detail',
+    auth: 'creator',
+    path: '/panel/marketing/contacts/contact-a3bf86238a1c',
+    ready: (page) => page.getByText(en.buyerTimeline.empty, { exact: true }).waitFor(visible),
   },
   {
     name: 'panel-marketing-lists',

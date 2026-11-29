@@ -76,6 +76,7 @@ import { registerReportCommands } from './report-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { registerBuyerTimelineCommand } from './buyer-timeline-commands.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
@@ -1953,6 +1954,8 @@ priceCommand
 
 const ordersCommand = program.command('orders').alias('order').description('Sales ledger of the active tenant (staff only)');
 registerOrderChangeCommands(ordersCommand, cliCtx);
+registerBuyerTimelineCommand(ordersCommand, 'order', cliCtx);
+registerBuyerTimelineCommand(program.command('contact').description('Buyer contacts (staff only)'), 'contact', cliCtx);
 registerOrderRefundCommands(ordersCommand, cliCtx);
 
 ordersCommand.command('verify <reference>').description('Verify an order by QR token or order number').action(

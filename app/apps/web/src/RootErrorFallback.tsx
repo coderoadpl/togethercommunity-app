@@ -35,6 +35,8 @@ const headingFor = (error: unknown, t: Messages): string => {
     case 'delivery_correction_conflict':
     case 'delivery_correction_shipment_bought':
     case 'feed_cursor_reset':
+    case 'owner_revision_stale':
+    case 'buyer_owner_erased':
       return t.errors.headingConflict;
     case 'slug_reserved':
       return t.errors.headingSlugReserved;

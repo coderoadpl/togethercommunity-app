@@ -16,3 +16,5 @@ export * from './order-change-schema.js';
 export * from './change-proposal-schema.js';
 export * from './payment-event-rejection-schema.js';
 export * from './staff-list-layout-schema.js';
+
+export * from './buyer-conversation-schema.js';

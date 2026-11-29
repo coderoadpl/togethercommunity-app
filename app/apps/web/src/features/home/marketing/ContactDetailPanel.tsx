@@ -1,3 +1,6 @@
+import { capabilitiesForPrincipal } from '#core/domain/index.js';
+
+import { BuyerTimeline } from '../sales/BuyerTimeline.js';
 import { ContactSendsSection } from './ContactSendsSection.js';
 import { useState } from 'react';
 import { Alert, Button, Stack, Typography } from '@mui/material';
@@ -68,6 +71,9 @@ export const ContactDetailPanel = () => {
         email={detail.data.contact.email}
         memberId={detail.data.contact.memberId}
       />
+      {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') && capabilitiesForPrincipal(tenant.staffRole).includes('marketing:contact:read') ?
+        <BuyerTimeline key={JSON.stringify([tenant.id, detail.data.contact.id, detail.data.contact.memberId, detail.data.contact.email])}
+          scope="contact" tenantId={tenant.id} scopeId={detail.data.contact.id} /> : null}
       <SectionCard title={t.directory.history}>{detail.data.events.length === 0 ? <Typography>{t.directory.noHistory}</Typography> : detail.data.events.map((event) => <Typography key={event.id}>{directoryEventLabel(event.type, t)} · {formatDateTime(event.occurredAt, language)}{event.importId ? <> · <Link to="/panel/marketing/contacts/import" search={{ importId: event.importId }}>{t.directory.batchId}: {event.importId}</Link></> : null}</Typography>)}</SectionCard></> : null}
   </PanelPage>;
 };

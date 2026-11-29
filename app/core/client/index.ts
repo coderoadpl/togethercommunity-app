@@ -15,3 +15,4 @@ export * from './order-fulfilment.js';
 export * from './proposal-files.js';
 export * from './shipx.js';
 export { changeProposalCreatedKind, changeProposalGroupItemsDigest } from '#core/domain/index.js';
+export * from './buyer-timeline.js';

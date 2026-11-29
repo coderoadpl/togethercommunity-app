@@ -17,14 +17,18 @@ const root = join(import.meta.dirname, '..');
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(562);
-    expect(inventory.useCases).toHaveLength(425);
+    expect(inventory.routes).toHaveLength(564);
+    expect(inventory.useCases).toHaveLength(427);
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
       ['beginKeyDownloadUpload', 'completeKeyDownloadUpload', 'copyKeyDownloadFile', 'listKeyDownloadFiles', 'discardKeyDownloadFile']
         .map((name) => `key-download-files.ts#${name}`),
     );
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/orders/:orderId/timeline'))
+      .toMatchObject({ capability: 'order:read', before: ['owner', 'admin'], after: ['owner', 'admin'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/marketing/contacts/:contactId/timeline'))
+      .toMatchObject({ capability: 'marketing:contact:read', before: ['owner', 'admin'], after: ['owner', 'admin'], evidence: 'staff session + marketing:contact:read and order:read' });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/delivery-details'))
       .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'OPTIONS /api/public/sales-links/:slug'))

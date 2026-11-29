@@ -304,6 +304,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/:orderId/delivery-details') return 'order:write';
   if (path === '/api/orders/packing-list') return 'order:export';
   if (['/api/orders/:orderId/refund-preview', '/api/orders/:orderId/refunds', '/api/orders/:orderId/packing-list'].includes(path)) return 'order:refund';
+  if (path === '/api/orders/:orderId/timeline') return 'order:read';
   if (path === '/api/orders/changes') return 'order:read';
   if (path === '/api/orders/:orderId/shipx') return method === 'GET' ? 'order:read' : 'order:write';
   if (['/api/orders/:orderId/shipx/refresh', '/api/orders/:orderId/shipx/label', '/api/orders/:orderId/shipx/discard'].includes(path)) return 'order:write';
@@ -546,7 +547,8 @@ const routeRows = (): PermissionRow[] =>
       }
       const capability = capabilityForRoute(route.method, route.path);
       const before = beforeForRoute(route.method, route.path);
-      const reachable = reachableForRoute(route.method, route.path);
+      const contactTimeline = route.path === '/api/marketing/contacts/:contactId/timeline';
+      const reachable = contactTimeline ? staff.filter((actor) => effectiveAfter([actor], 'order:read').length > 0) : reachableForRoute(route.method, route.path);
       return {
         subject: `${route.method} ${route.path}`,
         capability,
@@ -557,7 +559,7 @@ const routeRows = (): PermissionRow[] =>
             ? before
             : effectiveAfter(reachable, capability),
         derivable: capability !== null && route.path !== '/api/m2m/import/validate',
-        evidence: route.path === '/api/m2m/import/validate'
+        evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : route.path === '/api/m2m/import/validate'
           ? 'Tenant API key + either import scope'
           : publicRouteManifestEntry(route) !== undefined
           ? 'public route manifest'
@@ -699,6 +701,10 @@ const capabilityFromBody = (
     if (capability === undefined) throw new Error(`${subject} has no authorization capability`);
     return { capability, keyModes };
   }
+  const buyerTimelineConjunction = subject === 'buyer-timeline.ts#getContactTimeline';
+  if (buyerTimelineConjunction && !sameCapabilities(capabilities, ['marketing:contact:read', 'order:read'])) {
+    throw new Error(`${subject} must authorize marketing:contact:read + order:read`);
+  }
   const directoryConjunction = (subject === 'marketing-lists.ts#previewMarketingList' && capabilities.join(',') === 'marketing:list:read,marketing:contact:read') || (subject === 'marketing-contact-audience.ts#previewMarketingContactAudience' && capabilities.join(',') === 'marketing:campaign:read,marketing:contact:read');
   const proposalFamilyChoice = ['change-proposals.ts#submitChangeProposal', 'change-proposal-groups.ts#submitGroupedChangeProposal'].includes(subject) && capabilities.join(',') === 'proposal:submit:catalog,product:read,proposal:submit:settings,tenant:settings:read';
   const imageFamily = /^change-proposal-images\.ts#(?:begin|complete)Proposed(ProductCover|BrandingAsset)Upload$/u.exec(subject)?.[1];
@@ -709,7 +715,7 @@ const capabilityFromBody = (
     }
     return { capability: 'proposal:asset:upload' };
   }
-  if (capabilities.length !== 1 && !directoryConjunction && !proposalFamilyChoice) {
+  if (capabilities.length !== 1 && !buyerTimelineConjunction && !directoryConjunction && !proposalFamilyChoice) {
     throw new Error(
       `${subject} must declare exactly one authorization capability; found ${capabilities.join(', ') || 'none'}`,
     );
@@ -963,13 +969,15 @@ const useCaseRows = (): PermissionRow[] =>
             : before === importUsersApiKey
               ? importUsersApiKey
               : tenantActors;
+    const contactTimeline = file === 'buyer-timeline.ts' && name === 'getContactTimeline';
+    const actors = contactTimeline ? effectiveAfter(staff, 'order:read') : file === 'buyer-timeline.ts' ? staff : reachable;
     return {
       subject: `${file}#${name}`,
       capability,
       before,
-      after: effectiveAfter(reachable, capability),
+      after: effectiveAfter(actors, capability),
       derivable: true,
-      evidence: `${relative(appRoot, join(useCasesRoot, file))} authorization call`,
+      evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : `${relative(appRoot, join(useCasesRoot, file))} authorization call`,
     };
   });
 

@@ -8,6 +8,14 @@
         "pendingGroups": 0
       }
     },
+    "getContactTimeline:[\"contact-a3bf86238a1c\",{}]": {
+      "ok": true,
+      "value": {
+        "entries": [],
+        "nextCursor": null,
+        "ownerRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
     "getMarketingContact:[{\"contactId\":\"contact-a3bf86238a1c\"}]": {
       "ok": true,
       "value": {

@@ -29,6 +29,7 @@ import type {
   EmailIntegrationTransport,
   EmailReputationCounts,
   EmailSendListQuery,
+  EmailSendPersonContext,
   EmailSendProjection,
   TransactionalEmailTransport,
   EmailOutboxPayload,
@@ -154,7 +155,7 @@ import type {
   ChangeProposalListStatus,
   ChangeProposalEvent,
   ChangeProposalGroup,
-  ChangeProposalTarget,
+  ChangeProposalStoredTarget,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -188,6 +189,7 @@ import type {
   ListLayout,
   ListLayoutId,
   OrderBillingFilter,
+  OrderInvoiceRequestedFilter,
   OrderInvoiceFilter,
   OrderSortDirection,
   OrderSortField,
@@ -1159,6 +1161,10 @@ export interface TenantSecretResolver {
   resolve(tenantId: string, key: TenantSecretKey): Promise<Result<string, AppError>>;
 }
 
+export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
+  readonly scope: 'workspace';
+}
+
 export interface PaymentWebhookEvent {
   foreignTenant?: true;
   tenantIds?: string[];
@@ -1877,6 +1883,7 @@ export interface OrderListQuery {
   search?: string;
   invoice?: OrderInvoiceFilter;
   billing?: OrderBillingFilter;
+  invoiceRequested?: OrderInvoiceRequestedFilter;
   sortBy?: OrderSortField;
   sortDirection?: OrderSortDirection;
   page: number;
@@ -1924,7 +1931,7 @@ export interface PaymentRefundRepository {
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,
@@ -2063,8 +2070,10 @@ export interface EmailSendRepository {
     tenantId: string,
     kind: EmailEventMailKind,
     id: string,
+    context?: EmailSendPersonContext,
   ): Promise<EmailSendProjection | null>;
   listByEmailAcrossKinds(tenantId: string, email: string): Promise<EmailSendProjection[]>;
+  listForMember(tenantId: string, input: { memberId: string; email: string }): Promise<EmailSendProjection[]>;
 }
 
 export interface EmailOutboxItem {
@@ -2918,6 +2927,19 @@ export interface EffectiveTenantConfigReader {
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
 }
 
+export interface OrganizationPaymentConfig {
+  source: 'organization';
+  keyPresent: boolean;
+  webhookReady: boolean;
+  keyMode: StripeMode | null;
+}
+
+export type PaymentSource = { source: 'workspace' } | OrganizationPaymentConfig;
+
+export interface PaymentSourceReader {
+  read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
+}
+
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
 
 type OrganizationMemberChangeResult<Done extends string> =
@@ -3350,11 +3372,11 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
-   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
-  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
 }

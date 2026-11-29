@@ -59,7 +59,9 @@ are open to any origin.
 
 ## Scopes
 
-A shop management key carries one or more of these scopes and nothing else.
+A shop management key issued by this release carries one or more of these
+scopes and nothing else; a stored key may carry a scope a later release added
+([Unknown scopes](#unknown-scopes)).
 Shop scopes cannot be combined with `report:read`, `enrollment`, `marketing`,
 `transactional`, `subscriptions:*` or `import:*` on one key, and a legacy key
 cannot carry a shop scope. An existing unscoped legacy key never gains shop
@@ -74,7 +76,7 @@ access.
 | `shop:settings:read` | Read shop settings |
 | `shop:settings:write` | Change the constrained shop settings |
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
-| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials and sender, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
+| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
 
 Write scopes do not include the matching read scope. A key with
 `shop:integrations:write` carries financial and configuration power: keep it
@@ -121,6 +123,39 @@ settings, video hosting, the billing portal, the home space, member messaging
 or autoplay settings, the sign-in notice, the team, domains, redirects or the
 telemetry store; those stay with the owner's session, which keeps every
 settings write it has.
+
+### Unknown scopes
+
+Creation accepts only the scopes in the table above (`400` otherwise; the
+CLI's `--scope` option refuses any other value before calling the server), and
+the database refuses any other scope on a write. A key row read with a scope
+this release does not know, as a release that writes such a scope would leave
+it after rolling back, is still read, listed and revoked like any other: the
+scope is kept as stored and returned as it is in the key list and in the
+answer that revokes the key. In its text output `api-key shop-management list`
+prints it followed by `(unknown to this version, grants nothing)`, with any
+control, direction or line separator character and any backslash shown as an
+escape (`\u001b`, `\\`); with `--json` it prints the scope as stored. Such a
+scope grants no capability in either mode and never stands for a known one,
+and a route's scope check compares exact known scope names, so:
+
+- a request of a key whose scopes are all unknown that passes authentication
+  and the rate limits answers `403 <scope> is not permitted` on every shop
+  route that needs a scope; a propose-mode one keeps the routes that manage its
+  own proposals and groups, which need no scope (listing, reading and
+  withdrawing its proposals, opening an empty group, reading and withdrawing
+  its groups);
+- a key with known and unknown scopes keeps exactly what its known scopes
+  grant.
+
+Such a row does not affect the other keys of the workspace, their proposals
+and groups, or the owner's proposal views. A CLI or typed client built from a
+release before this one fails to parse the key list that holds such a key and
+the answer that revokes it; update them before deploying a release that writes
+such a scope ([Values this release does not
+know](change-proposals.md#rolling-back)). This release cannot issue such a
+scope, so a key that carries one cannot be replaced here with the same scopes
+([Rotate and revoke](#rotate-and-revoke)).
 
 ## Who can create one
 
@@ -953,18 +988,24 @@ session. Shop-key responses, including JSON exports, omit `shipping.corrections`
 | `POST /api/m2m/shop/orders/:orderId/shipx/discard` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/discard` |
 | `POST /api/m2m/shop/orders/:orderId/shipx/label` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/label` |
 
-The order list accepts the session filters (`status`, `productId`, `kind`,
-`couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`) and paging
-(`page` from 1, `pageSize` up to 100, default 20), and additionally `mode=live`
-or `mode=test`; any other mode answers `400 validation`. Without `mode` the
-list returns both live and test orders, as the session list does. The export
-and the packing list answer the session JSON envelope with `filename`,
-`mimeType` and `content`; the label answers the PDF bytes with the session
+The order list and export accept the session filters (`status`, `productId`,
+`kind`, `couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`,
+`invoice`, `billing`, and `invoiceRequested=yes|no|unknown`) and sorting
+(`sortBy`, `sortDirection`). Older servers reject `invoiceRequested` with
+`400 validation` because the shop-key queries are strict. Omit the filter
+when calling an older server. Both routes accept `mode=live` or `mode=test`
+and answer `400 validation` for any other mode, but only the list applies it:
+without `mode` the list returns both live and test orders, as the session list
+does, while the export always contains live orders only. The list accepts paging (`page`
+from 1, `pageSize` up to 100, default 20). The export and the packing list
+answer the session JSON envelope with `filename`, `mimeType` and `content`;
+the label answers the PDF bytes with the session
 route's `content-type`, `content-disposition: attachment` and
 `cache-control: private, no-store` headers. The export carries the session
-export's columns, including the trailing `refunded_amount` (CSV, minor units)
-and `refundedCents` (JSON): the platform-recorded staff and sold-out refunds,
-or the paid amount for a `refunded` order (see
+export's columns, including `refunded_amount` (CSV, minor units) followed by
+the trailing `invoice_requested` (`yes`, `no` or `unknown`). `refunded_amount`
+and `refundedCents` (JSON) report the platform-recorded staff and sold-out
+refunds that reached the provider, not the paid amount of a `refunded` order (see
 [Staff refunds](shop.md#staff-refunds)).
 
 Each order line in the list, detail and verify responses carries `quantity`
@@ -984,13 +1025,23 @@ a real InPost shipment for a live order when the workspace's `production`
 ShipX connection is saved, so automate it only with explicit operational
 approval; a test-mode order uses the `sandbox` connection. Its body
 may carry `parcelTemplate` (`small`, `medium` or `large`; defaults to the largest
-product size) and `markShipped` (boolean, defaults to `false`). **The default
-changed:** a request with `{}` now buys the label and leaves the order to pack,
-without e-mailing the buyer. Send `{ "markShipped": true }` for the previous
-one-step behaviour: buy, mark as shipped, and e-mail the buyer for a live
-order. The previous release answers `400 validation` to a body containing
-`markShipped`, even if it is `false`. Invalid values or unknown fields answer
-`400 validation` before anything is sent to ShipX. A request that finds another request working on the same shipment answers
+product size), `sendingMethod` and `markShipped` (boolean, defaults to `false`).
+For locker shipments, `sendingMethod` accepts `parcel_locker`, `pop` or
+`dispatch_order`; for courier shipments, it accepts `pop` or `dispatch_order`.
+Omit it to use the workspace setting for that service (`parcel_locker` for
+lockers and `pop` for couriers unless changed). An incompatible method on a
+request to create a new shipment returns `400 validation`. If a shipment
+already exists or an attempt is unconfirmed, a request with `sendingMethod`
+returns `409 conflict` with `details.state: 'sending_method_locked'` before
+checking whether the method fits the service. Neither response claims the
+shipment. A request with `{}` buys the label and leaves the order to pack,
+without e-mailing the buyer. Send `{ "markShipped": true }` to buy, mark as
+shipped, and e-mail the buyer for a live order in one step. The previous
+release rejects a body containing `sendingMethod` with `400 validation` but
+accepts `{ "markShipped": false }`. It buys the label without `sending_method`,
+so the carrier account default applies and may be courier pickup. Invalid
+values or unknown fields answer `400 validation` before anything is sent to
+ShipX. A request that finds another request working on the same shipment answers
 `409 fulfilment_conflict` and should be retried later. Every such call that
 reaches its handler has its key history `request` row, written before the
 handler runs, including a call the handler refuses: a validation error, a
@@ -1063,17 +1114,18 @@ pnpm --silent run cli --tenant acme shop orders ship <order-id> --carrier other 
 pnpm --silent run cli --tenant acme shop orders issue <order-id> <product-id> [--count 2]
 pnpm --silent run cli --tenant acme shop orders shipx show <order-id>
 pnpm --silent run cli --tenant acme shop orders shipx create <order-id>
+pnpm --silent run cli --tenant acme shop orders shipx create <order-id> --sending-method pop
 pnpm --silent run cli --tenant acme shop orders shipx create <order-id> --mark-shipped
 pnpm --silent run cli --tenant acme shop orders shipx refresh <order-id>
 pnpm --silent run cli --tenant acme shop orders shipx label <order-id> --out label.pdf
 pnpm --silent run cli --tenant acme shop orders shipx discard <order-id>
 ```
 
-`shop orders shipx create` now buys the label without dispatching the order
-or e-mailing the buyer. Use `--mark-shipped` for the previous one-step
-behaviour. The CLI sends `markShipped` as a boolean (`false` without the
-flag); use a matching server release, since the previous release rejects this
-field with `400 validation`.
+`shop orders shipx create` buys the label without dispatching the order
+or e-mailing the buyer. Use `--mark-shipped` to do both in one step. The CLI
+sends `markShipped` as a boolean (`false` without the flag). Use a matching
+server release for `--sending-method`; the previous release accepts
+`markShipped` but rejects `sendingMethod`.
 
 The typed client exposes the twelve calls with the session client's names:
 `listOrders`, `exportOrders`, `ordersPackingList`, `verifyOrder`, `getOrder`,
@@ -1237,11 +1289,14 @@ storing their KSeF credentials.
 - **ShipX** keeps two connections: `production` serves live orders and
   `sandbox` serves test-mode orders. `configure` changes only the parts it is
   given: the shared optional `sender` (or `null` to remove it, so InPost uses
-  the organization data), and per connection `production` or `sandbox` with
+  the organization data), the shared `lockerSendingMethod` and
+  `courierSendingMethod`, and per connection `production` or `sandbox` with
   `organizationId`, `token` or `"clearCredentials": true` (not together with
   new credentials). A connection left out keeps its credentials; the earlier
   top-level `environment`, `organizationId`, `token` and `clearCredentials`
-  answer `400 validation`. The view answers the sender and, per connection, the
+  answer `400 validation`. The previous release also answers `400 validation`
+  to bodies containing `lockerSendingMethod` or `courierSendingMethod`. The
+  view returns the sender, both sending methods and, per connection, the
   masked organization id, the masked token and `configured`. This route is the
   only way a key reaches the four ShipX secret names
   (`shipx.production.organizationId`, `shipx.production.token`,
@@ -1286,11 +1341,14 @@ pnpm --silent run cli --tenant acme shop integrations shipx configure --slot san
   --sender-json-file sender.json --organization-id 12345 --token-env SHIPX_TOKEN
 pnpm --silent run cli --tenant acme shop integrations shipx configure --slot production \
   --organization-id 67890 --token-env SHIPX_PRODUCTION_TOKEN
+pnpm --silent run cli --tenant acme shop integrations shipx configure \
+  --locker-sending-method parcel_locker --courier-sending-method pop
 ```
 
 `--slot` names the connection that `--organization-id`, `--token-env`,
 `--token-stdin` and `--clear-credentials` change, and is required with them;
-`--sender-json-file` and `--clear-sender` need no slot. The typed client exposes `listIntegrationSecrets`,
+`--sender-json-file`, `--clear-sender`, `--locker-sending-method` and
+`--courier-sending-method` need no `--slot`. The typed client exposes `listIntegrationSecrets`,
 `setIntegrationSecret`, `deleteIntegrationSecret`, `configureStripe`,
 `probeStripe`, `configureStorage`, `getShipxSettings` and `configureShipx`.
 
@@ -1314,7 +1372,7 @@ or use `createShopManagementClient`, which does that and returns a
 | 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
 | 404 | `not_found` | The product, price, order, sales link, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
-| 409 | `conflict` | Stale sales-link revision, order line already issued, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
+| 409 | `conflict` | Stale sales-link revision, order line already issued, a ShipX sending-method override on a retry, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
 | 409 | `fulfilment_conflict` | Order already shipped, or another request is creating its InPost shipment | 27 | Re-read the order; shipped means done |
 | 409 | `sold_out` | Public checkout of a product without available stock | 26 | Show the product as sold out |
 | 412 | `integration_not_configured` | A provider the route needs is not set up | 8 | Run provisioning first |
@@ -1426,7 +1484,11 @@ as a member cannot create a shop management key.
 
 ## Rotate and revoke
 
-1. Create a replacement key with the same scopes (Bootstrap above).
+1. Create a replacement key with the same scopes and mode (Bootstrap above).
+   A key that carries a scope this release does not know
+   ([Unknown scopes](#unknown-scopes)) cannot be re-created with it here:
+   create the replacement with its known scopes when they are enough for its
+   job, and otherwise issue it on a release that knows that scope.
 2. Deploy it to the shop backend and verify one read succeeds with it, for
    example `GET /api/m2m/shop/products` for a catalog key or
    `GET /api/m2m/shop/orders?mode=live&pageSize=1` for a warehouse key.
@@ -1805,14 +1867,15 @@ deleted keys, stays.
 
 ## Rollback
 
-A retreat to the previous release needs no purge and no data step. Migration
-`0159_shop_management_keys` only adds the tables `shop_management_keys`,
-`shop_management_key_rate_limit_buckets` and `shop_management_key_events`; it
-does not change `tenant_api_keys` or any other existing table. The previous
-release reads `tenant_api_keys` exactly as before, and nothing in it reads the
-three new tables, so its key list, import audit and API-key authentication
-answer as they did before this release, whatever shop management keys exist.
-After the retreat, the previous release's `/api/health` answer reports
+A retreat to a release that predates migration `0159_shop_management_keys`
+needs no purge and no data step. The migration only adds the tables
+`shop_management_keys`, `shop_management_key_rate_limit_buckets` and
+`shop_management_key_events`; it does not change `tenant_api_keys` or any other
+existing table. Such a release reads `tenant_api_keys` exactly as before, and
+nothing in it reads the three new tables, so its key list, import audit and
+API-key authentication answer as they did before shop management keys,
+whatever shop management keys exist. After the retreat, that release's
+`/api/health` answer reports
 `schemaFingerprintMatch: false`: the live schema, which keeps the three tables
 of the kept migration, no longer matches the schema fingerprint that release
 was built with. This is expected while the newer schema remains. The order,
@@ -1940,8 +2003,9 @@ is revoked or purged during the retreat leaves its proposals pending, for the
 owner to reject after rolling forward.
 
 The hourly production health monitor (`.github/workflows/prod-health.yml`)
-treats `schemaFingerprintMatch: false` as a failed `health` check: every run
-during the retreat fails, and its deep health probe is skipped. It pages
+treats `schemaFingerprintMatch: false` as a failed `health` check: during a
+retreat to a release built with another schema every run fails, and its deep
+health probe is skipped. It pages
 through the alert gate (`.github/actions/alert-gate`), which sends an SMS only
 on a state change, so it alerts once: the first run after the retreat sends one
 SMS when the previous run was green, and every following run fails with the
@@ -1949,10 +2013,32 @@ same failing set and sends none. Expect that one alert and do not treat it as a
 new incident. When this release returns and the fingerprint matches again, the
 next green run sends one `RECOVERED` SMS.
 
-Keep the schema and the migration when rolling back the binary. The shop
-management keys, their buckets and their history stay in place, unused by the
-previous release, for a later return to this release; a key that has not
-expired by then works again.
+This release reads key rows, proposals and proposal images that hold a scope,
+a target kind, an operation or an image kind it does not know, and writes none
+of them; what it does with each is under
+[Unknown scopes](#unknown-scopes) and [Values this release does not
+know](change-proposals.md#rolling-back). A retreat from this release to the
+one before it keeps the same schema and the same keys, which that release uses
+as this one does; it needs no data step while no such value is stored. That
+release's server parses key scopes, proposal target kinds and proposal image
+kinds with closed lists, and its proposal row parser also refuses an operation
+it knows stored with a target kind other than the one that operation changes,
+in any status. Once a later release has stored such a value, that server fails
+on the reads that meet the row: a key or proposal row fails every read that
+parses it; a
+quarantined image row fails the quarantine release of its workspace that
+selects it; and its publication sweep fails only on a due publication record of
+a kind it does not know. Before retreating past this release, check that no
+key holds a scope, no proposal holds a target kind or a known operation with
+another target kind, and no quarantined image or publication record holds an
+image kind that release does not know. Its CLI and typed client check only the
+scope and target kind lists ([Values this release does not
+know](change-proposals.md#rolling-back)).
+
+Keep the schema and the migration when rolling back the binary. After a
+retreat to a release that predates migration `0159`, the shop management keys,
+their buckets and their history stay in place, unused by that release, for a
+later return; a key that has not expired by then works again.
 
 The off switch (`SHOP_MANAGEMENT_KEYS=disabled`) and the purge remain owner
 controls, not rollback steps: the switch stops every shop route on a

@@ -229,6 +229,17 @@ const harness = (input: { products: Product[]; prices?: ProductPrice[] }) => {
 };
 
 describe('simulatePurchase', () => {
+  it.each([
+    { input: { invoiceRequested: false }, expected: false },
+    { input: { billing: { nip: null, companyName: 'Jane Example', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' } }, expected: true },
+    { input: {}, expected: undefined },
+  ])('records only a known invoice choice ($expected)', async ({ input, expected }) => {
+    const h = harness({ products: [product('p1', 't-acme', true)] });
+    expect(await simulatePurchase('t-acme', { email: 'buyer@example.test', productId: 'p1', ...input }, h.deps)).toMatchObject({ ok: true });
+    expect(h.orders).toHaveLength(1);
+    if (expected === undefined) expect(h.orders[0]).not.toHaveProperty('invoiceRequested');
+    else expect(h.orders[0]).toHaveProperty('invoiceRequested', expected);
+  });
   it('provisions exactly one member, one grant and one order when run twice', async () => {
     const h = harness({ products: [product('p1', 't-acme', true)] });
 

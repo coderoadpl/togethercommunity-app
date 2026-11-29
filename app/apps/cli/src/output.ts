@@ -7,6 +7,23 @@ export const orderStatusLabel = (order: { status: string; cancelReason?: string 
   return `${order.status} (cancelled: ${order.cancelReason}${refund})`;
 };
 
+const SPOOFING_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0000, 0x001f],
+  [0x007f, 0x009f],
+  [0x061c, 0x061c],
+  [0x200e, 0x200f],
+  [0x2028, 0x202e],
+  [0x2066, 0x2069],
+];
+
+const spoofs = (codePoint: number): boolean => SPOOFING_RANGES.some(([first, last]) => codePoint >= first && codePoint <= last);
+
+export const terminalSafeText = (value: string): string => [...value].map((character) => {
+  if (character === '\\') return '\\\\';
+  const codePoint = character.codePointAt(0) ?? 0;
+  return spoofs(codePoint) ? `\\u${codePoint.toString(16).padStart(4, '0')}` : character;
+}).join('');
+
 /**
  * Single output funnel for every command:
  *  --json  → exactly one JSON document on stdout (the agent contract),

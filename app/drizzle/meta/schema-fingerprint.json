@@ -1,6 +1,6 @@
 {
-  "hash": "cbf524c96d809d489eacd0258a5bed520184ac8bcb8432c39e2e0e6eb5d9b7e4",
-  "shortId": "cbf524c96d80",
+  "hash": "9ea112f49a397bdd9bf4677dccbca3d16032351b6565e6d3233af071357e5f15",
+  "shortId": "9ea112f49a39",
   "schema": {
     "constraints": [
       {
@@ -679,6 +679,11 @@
         "table": "change_proposal_download_files"
       },
       {
+        "definition": "CHECK ((shipx_courier_sending_method = ANY (ARRAY['pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_courier_sending_method_check",
+        "table": "tenants"
+      },
+      {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "organizations_shipx_environment_check",
         "table": "organizations"
@@ -686,6 +691,11 @@
       {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "tenants_shipx_environment_check",
+        "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((shipx_locker_sending_method = ANY (ARRAY['parcel_locker'::text, 'pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_locker_sending_method_check",
         "table": "tenants"
       },
       {
@@ -4850,6 +4860,22 @@
             "type": "text"
           },
           {
+            "default": "'parcel_locker'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_locker_sending_method",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "'pop'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_courier_sending_method",
+            "notNull": true,
+            "type": "text"
+          },
+          {
             "default": "'rate'::text",
             "generated": "",
             "identity": "",
@@ -5535,6 +5561,14 @@
             "name": "id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "invoice_requested",
+            "notNull": false,
+            "type": "boolean"
           },
           {
             "default": null,

@@ -77,7 +77,8 @@ Equivalent configuration reads include:
 
 For a live paid checkout, `stripeConfigured` checks for the workspace's live
 restricted key **and** webhook signing secret, including a key-mode conflict
-check. A creator checklist flag or a stored key alone is not a live-payment
+check. A workspace whose live payments are taken from its organization reports
+`false` (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)). A creator checklist flag or a stored key alone is not a live-payment
 certification. Leave an already configured provider alone. Creating or replacing
 provider configuration is a real external operation: obtain separate operational
 approval and verify the provider-side result before opening sales. A platform
@@ -109,6 +110,7 @@ Content-Type: application/json
       "id": "courier",
       "label": "Courier",
       "amountCents": 1500,
+      "freeFromCents": 9900,
       "vatRatePercent": 23,
       "carrier": "other",
       "pickupPoint": "none",
@@ -133,14 +135,30 @@ merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
 `amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Only active rates are public; the public
-projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
+(`none` or `inpost_locker`) and `active`. `freeFromCents` is an optional positive
+integer in the checkout currency. It waives `amountCents` once the product
+subtotal qualifies, as long as some amount remains payable for products. Omit
+it to always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
+or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
 selected locker code; a typed code works without the optional map. A pickup
 product needs no shipping selection: publish practical pickup instructions in
 the product or storefront.
+
+The public `shippingRates` list in `GET /api/public/offer` and
+`GET /api/public/payment-config` includes only active rates. Each entry includes
+`id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured; it omits
+`vatRatePercent`. For a custom storefront, compare the threshold with the gross
+list-price subtotal of all product lines (unit price × quantity), excluding delivery
+and before coupon discounts. This applies to single-product, sales-link and cart
+checkout. A partial discount does not change delivery eligibility. If a coupon
+makes products free, the rate's base `amountCents` applies and Stripe collects
+the address. A shipped order with nothing to pay, including delivery, is refused
+because there is no Stripe session to collect the address. Send only the
+selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -494,8 +512,11 @@ characters after trimming is a `validation` error (400). Together stores the num
 and still asks for a phone for one release to support rollback; for other
 carriers the order still uses Stripe's number and no `shipping.phone` is
 required. Do not send a delivery address in the session request. Optional
-`email`, `billing`, `couponCode` and `marketingConsentDefinitionIds` must follow
-`checkoutSessionRequestSchema`.
+`email`, `billing`, `invoiceRequested`, `couponCode` and
+`marketingConsentDefinitionIds` must follow `checkoutSessionRequestSchema`.
+Send `invoiceRequested: true` when the buyer asked for an invoice, `false` when
+the storefront offered and the buyer declined, and omit it when the storefront
+does not ask.
 Display the returned consent wording and never preselect marketing consent.
 
 For example, if the buyer selects an InPost locker rate, send the
@@ -572,20 +593,27 @@ window.location.assign(cartSession.url);
 Each line has `productId`, `quantity` and an optional `priceId` (an active
 one-time price of that product; without it the product needs exactly one).
 `email`, `language`, `termsAccepted`, `marketingConsentDefinitionIds`,
-`couponCode`, `billing`, `shipping`, `attribution` and `clientReference` work
+`couponCode`, `billing`, `invoiceRequested`, `shipping`, `attribution` and
+`clientReference` work
 as in the single-product request. A cart request must not contain `productId`, `priceId`,
 `salesLinkId`, `salesLinkSlug`, `variantSelections` or `personalizations`, and the cart schema is
 strict: an unknown field in the body or in a line, such as a price or an amount,
-is rejected, not ignored. The client sends product IDs and quantities only; the
+is rejected, not ignored. An older server returns `400 validation` for a cart
+checkout body containing `invoiceRequested` because its cart schema is strict.
+Older servers ignore the field on product and sales-link checkouts. An
+independently deployed storefront should send it only to a server that
+supports it. The client sends product IDs and quantities only; the
 server sets every price from the stored prices. Stripe shows one line item per
 product with its unit price and quantity, and the buyer cannot change the
 quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
-applies to the subtotal of the product lines without the delivery fee. A coupon
-limited to some products is valid only when every product of the cart is in its
-scope; otherwise the answer is the usual unavailable-coupon `validation` error.
+applies to the subtotal of the product lines without the delivery fee. Free delivery
+uses the same subtotal before the discount, but if a coupon makes every product
+free, the selected rate's base `amountCents` applies. A coupon limited to some
+products is valid only when every product of the cart is in its scope; otherwise
+the answer is the usual unavailable-coupon `validation` error.
 
 The cart answers with the same error envelope as the other routes:
 

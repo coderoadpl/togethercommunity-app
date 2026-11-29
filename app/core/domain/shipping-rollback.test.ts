@@ -9,6 +9,7 @@ import {
   orderShippingFrom,
   orderShippingSchema,
   SIMULATED_SHIPPING_DETAILS,
+  shippingRateSchema,
   type CheckoutShippingSelection,
 } from './shipping.js';
 
@@ -59,7 +60,18 @@ const previousRelease = (() => {
       country: z.string(),
     }).nullable(),
   });
-  return { checkoutShippingSnapshotSchema, orderShippingSchema, purchaseDeliverySchema };
+  const shippingRateSchema = z.object({
+    id: z.string().regex(/^[a-z0-9-]{1,40}$/u),
+    label: z.string().trim().min(1).max(100),
+    amountCents: z.number().int().nonnegative(),
+    vatRatePercent: shippingVatRateSchema.default(23),
+    carrier: shippingCarrierSchema,
+    pickupPoint: z.enum(['none', 'inpost_locker']),
+    active: z.boolean(),
+    deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() })
+      .refine(({ min, max }) => min <= max).optional(),
+  });
+  return { checkoutShippingSnapshotSchema, orderShippingSchema, purchaseDeliverySchema, shippingRateSchema };
 })();
 
 const selection: CheckoutShippingSelection = {
@@ -75,6 +87,18 @@ const written = (() => {
   if (!order.ok) throw new Error('Expected an order shipping value');
   return { snapshot, order: orderShippingSchema.parse(JSON.parse(JSON.stringify(order.value))) };
 })();
+
+describe('stored shipping-rate rollback compatibility', () => {
+  it('lets the previous release read a rate and strip the free-delivery threshold', () => {
+    const fields = {
+      id: 'courier', label: 'Courier', amountCents: 1499, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none',
+      active: true, deliveryEstimateDays: { min: 1, max: 2 },
+    };
+    const stored = JSON.parse(JSON.stringify(shippingRateSchema.parse({ ...fields, freeFromCents: 9900 })));
+    expect(stored).toHaveProperty('freeFromCents', 9900);
+    expect(previousRelease.shippingRateSchema.parse(stored)).toStrictEqual(fields);
+  });
+});
 
 describe('stored pickup point rollback compatibility', () => {
   it('preserves the Stripe phone when the previous release completes a new snapshot', () => {

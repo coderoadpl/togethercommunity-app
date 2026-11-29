@@ -551,3 +551,18 @@ that key's group from the organization. Each change is recorded as `secret.set`
 or `secret.deleted` with the key name and its configuration group, never any
 character of the value. A masked preview shows the last four characters only
 for a value of at least twelve characters; a shorter value shows only the mask.
+
+## Secret fingerprints
+
+The instance operator compares the secrets a deployment runs with against a
+trusted copy without reading any value back. The command reads its own
+credential from `SECRET_FINGERPRINT_READ_SECRET`, never `OPERATOR_SECRET`, and
+refuses an API URL that is not https, apart from http on a local host:
+
+```bash
+SECRET_FINGERPRINT_READ_SECRET=... pnpm --silent run cli --json operator secrets fingerprints
+```
+
+It prints one line per secret name with its fingerprint or `not-set`. See
+[Secret fingerprints](security.md#secret-fingerprints) for the fingerprint
+definition, the read credential and `secrets:verify`, which does the comparison.

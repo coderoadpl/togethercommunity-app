@@ -17,6 +17,20 @@ import {
 } from './proposal-display.js';
 
 describe('proposal display', () => {
+  it('lists only the changed entries of a course reach proposal and never an entry it recorded unchanged as a change', () => {
+    const effect = {
+      archived: { before: false, after: true },
+      publiclyVisible: { before: true, after: true },
+      previewLessonIds: { before: ['lesson-1'], after: ['lesson-1'] },
+      previewsOpenElsewhere: { before: [], after: [] },
+    };
+    expect(proposalRows({ operation: 'course.archive', input: { courseId: 'course-1' }, effect }).map((row) => row.field)).toEqual(['archived']);
+    expect(proposalRows({ operation: 'course.update', input: { id: 'course-1', salesUrl: null }, effect: {
+      salesUrl: { before: 'https://acme.example.test/', after: null }, publiclyVisible: { before: true, after: true }, archived: { before: false, after: false },
+    } }).map((row) => row.field)).toEqual(['salesUrl']);
+    expect(proposalRows({ operation: 'product.update', input: { id: 'product-1' }, effect: { published: { before: true, after: true } } }).map((row) => row.field)).toEqual(['published']);
+  });
+
   it('shortens only a content-addressed image address, keeping the fingerprint, the last four digest characters and the extension', () => {
     const digest = '88daee5b37693c1f5e354e2b46fbba036fa4a67a3150a00082a6176c047c271c';
     const proposed = `/api/public/assets/product-cover/${digest}.png`;

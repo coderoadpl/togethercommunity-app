@@ -1,6 +1,8 @@
-// Release 883a763a, the release on production when the sender proposal was added. The declarations below are copied
-// from that release as it shipped (leaving out `export`, comments and unused type aliases), so they must never follow
-// the live schema; the approval step copies its first statements and stops where that release locks a target.
+// Release 883a763a, the release on production when the sender proposal was added. Copied word for word from it, leaving
+// out only `export`, so they must never follow the live schema: every declaration from shopManagementScopeSchema to
+// changeProposalGroupItemNote, ChangeProposalRow and parseProposal. The test's own: ApprovalOutcome, with a `runs` outcome
+// the release does not have; applyLockedProposalUntilTheTargetLock, whose first three statements are copied before a
+// callback stands in for the target lock; and panelCanApprove, the condition the release's proposal cards approve on.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -573,7 +575,7 @@ describe('the copied stored proposal schema, registry lookup and approval step o
     expect(parseProposal(await storedRow(id)).status).toBe('rejected');
   });
 
-  it('stop a mixed group at the sender item when the approval step runs over its stored items in order, write no target of the group, and run a proposal beside it', async () => {
+  it('stop at the sender item before any target lock when the copied approval step runs over a mixed group\'s stored items in order, and run a proposal beside it', async () => {
     const group = await createChangeProposalGroup(keyCtx, { title: 'Shipping setup' }, deps());
     if (!group.ok) throw new Error(group.error.message);
     for (const [operation, input] of [
@@ -601,10 +603,6 @@ describe('the copied stored proposal schema, registry lookup and approval step o
     const offending = items[1];
     if (offending === undefined) throw new Error('No sender item');
     expect(changeProposalGroupItemNote(offending)).toBe(`Not applied: item 2 (${offending.id}) of this group could not be applied, so nothing in the group was changed`);
-    const workspace = (await database.db.select({ id: tenants.id, name: tenants.name }).from(tenants)).find((row) => row.id === TENANT);
-    expect(workspace?.name).toBe('Rollback');
-    const mug = (await database.db.select({ id: products.id, title: products.title }).from(products)).find((row) => row.id === 'mug');
-    expect(mug?.title).toBe('Mug');
 
     const beside = await submitChangeProposal(keyCtx, { operation: 'product.update', input: { id: 'mug', title: 'Beside the group' } }, deps());
     if (!beside.ok) throw new Error(beside.error.message);

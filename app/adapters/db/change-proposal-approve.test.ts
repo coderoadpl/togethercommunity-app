@@ -1123,6 +1123,24 @@ describe('a sender proposal over the database', () => {
     expect(await senderOf()).toEqual(withoutCompanyKey);
   });
 
+  it('stays current when only a sending method changed after the submission, and keeps that sending method on approval', async () => {
+    const sendingMethods = async () => (await database.db
+      .select({ locker: tenants.shipxLockerSendingMethod, courier: tenants.shipxCourierSendingMethod })
+      .from(tenants).where(eq(tenants.id, TENANT)))[0];
+    const before = await sendingMethods();
+    const id = await proposeSender();
+    try {
+      await database.db.update(tenants).set({ shipxLockerSendingMethod: 'dispatch_order', shipxCourierSendingMethod: 'dispatch_order' }).where(eq(tenants.id, TENANT));
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await senderOf()).toEqual(proposed);
+      expect(await sendingMethods()).toEqual({ locker: 'dispatch_order', courier: 'dispatch_order' });
+    } finally {
+      if (before !== undefined) {
+        await database.db.update(tenants).set({ shipxLockerSendingMethod: before.locker, shipxCourierSendingMethod: before.courier }).where(eq(tenants.id, TENANT));
+      }
+    }
+  });
+
   it('leaves a neighbouring workspace sender untouched on approval', async () => {
     await database.db.insert(tenants).values({ id: 'studio', slug: 'studio', name: 'Studio', createdAt: NOW }).onConflictDoNothing();
     const neighbour = JSON.stringify({ ...current, city: 'Krakow' });

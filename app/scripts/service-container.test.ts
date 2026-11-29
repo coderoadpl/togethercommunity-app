@@ -314,25 +314,31 @@ describe('failure annotation', () => {
 describe('service container entry point', () => {
   const warning = '::warning title=Service container cache::';
   const inspectImage = (image: string): string => `image inspect --format {{.Id}} ${image}`;
-  const readArchive = (file: string): string => `tar -xOf ${file} manifest.json`;
+  const acceptedIds = [...new Set([platformDigest, imageId, pinnedDigest])];
+  const initialInspections = acceptedIds.map(inspectImage);
+  const listArchive = (file: string): string => `tar -tf ${file}`;
+  const readArchive = (file: string, member = 'manifest.json'): string => `tar -xOf ${file} ${member}`;
+  const archiveCheck = (file: string): string[] => [listArchive(file), readArchive(file)];
   const dockerStub = [
     '#!/bin/sh',
     'echo "$*" >> "$STUB_LOG"',
     'case "$1" in',
-    '  load) if [ -n "$STUB_LOAD_ERROR" ]; then echo "$STUB_LOAD_ERROR" >&2; exit 1; fi ;;',
+    '  load) if [ -n "$STUB_LOAD_ERROR" ]; then echo "$STUB_LOAD_ERROR" >&2; exit 1; fi; : > "$STUB_LOG.loaded" ;;',
     '  image)',
     '    if [ "$5" = "$SERVICE_CONTAINER_IMAGE" ]; then',
     '      if [ -n "$STUB_PULLED_IMAGE_ERROR" ]; then echo "$STUB_PULLED_IMAGE_ERROR" >&2; exit 1; fi',
     '      echo "$STUB_PULLED_ID"',
-    '    elif [ -n "$STUB_INSPECTED_ID" ]; then',
+    '    elif [ "$5" = "$STUB_PRESENT_ID" ]; then',
+    '      echo "$STUB_PRESENT_ID"',
+    '    elif [ -f "$STUB_LOG.loaded" ] && [ -n "$STUB_INSPECTED_ID" ]; then',
     '      echo "$STUB_INSPECTED_ID"',
-    '    elif [ "$5" = "$STUB_CACHED_ID" ]; then',
+    '    elif [ -f "$STUB_LOG.loaded" ] && [ "$5" = "$STUB_CACHED_ID" ]; then',
     '      echo "$STUB_CACHED_ID"',
     '    else',
     '      echo "no such image" >&2; exit 1',
     '    fi ;;',
     '  pull) if [ -n "$STUB_PULL_ERROR" ]; then echo "$STUB_PULL_ERROR" >&2; exit 1; fi; echo pulled ;;',
-    '  save) if [ -n "$STUB_SAVE_ERROR" ]; then echo "$STUB_SAVE_ERROR" >&2; exit 1; fi; printf "fresh image" > "$3" ;;',
+    '  save) if [ -n "$STUB_SAVE_ERROR" ]; then echo "$STUB_SAVE_ERROR" >&2; exit 1; fi; printf "fresh image" > "$3"; : > "$STUB_LOG.saved" ;;',
     '  run) if [ -n "$STUB_RUN_ERROR" ]; then echo "$STUB_RUN_ERROR" >&2; echo >&2; echo "See \'docker run --help\'." >&2; exit 125; fi; echo container-id ;;',
     `  inspect) echo '${healthy}' ;;`,
     'esac',
@@ -341,8 +347,19 @@ describe('service container entry point', () => {
   const tarStub = [
     '#!/bin/sh',
     'echo "tar $*" >> "$STUB_LOG"',
-    'if [ -n "$STUB_TAR_ERROR" ]; then echo "$STUB_TAR_ERROR" >&2; exit 1; fi',
-    'printf "%s" "$STUB_ARCHIVE_MANIFEST"',
+    'case "$1:$3" in',
+    '  -tf:)',
+    '    if [ -f "$STUB_LOG.saved" ]; then printf "%s\\n" "$STUB_SAVED_ARCHIVE_LIST"; exit 0; fi',
+    '    if [ -n "$STUB_TAR_LIST_ERROR" ]; then printf "%s\\n" "$STUB_TAR_LIST_ERROR" >&2; exit 1; fi',
+    '    if [ -n "$STUB_TAR_LIST_OVERFLOW" ]; then exec dd if=/dev/zero bs=1048576 count=9 status=none; fi',
+    '    printf "%s\\n" "$STUB_ARCHIVE_LIST" ;;',
+    '  -xOf:manifest.json)',
+    '    if [ -f "$STUB_LOG.saved" ]; then printf "%s" "$STUB_SAVED_ARCHIVE_MANIFEST"; exit 0; fi',
+    '    if [ -n "$STUB_TAR_ERROR" ]; then printf "%s\\n" "$STUB_TAR_ERROR" >&2; exit 1; fi',
+    '    printf "%s" "$STUB_ARCHIVE_MANIFEST" ;;',
+    '  -xOf:index.json) printf "%s" "$STUB_ARCHIVE_INDEX" ;;',
+    '  *) exit 2 ;;',
+    'esac',
     '',
   ].join('\n');
 
@@ -381,7 +398,10 @@ describe('service container entry point', () => {
           ...inputs,
           STUB_CACHED_ID: imageId,
           STUB_PULLED_ID: imageId,
+          STUB_ARCHIVE_LIST: 'manifest.json\nblobs/sha256/1234',
           STUB_ARCHIVE_MANIFEST: JSON.stringify([{ RepoTags: null }]),
+          STUB_SAVED_ARCHIVE_LIST: 'manifest.json',
+          STUB_SAVED_ARCHIVE_MANIFEST: JSON.stringify([{ RepoTags: null }]),
           ...extra,
           PATH: `${directory}:${process.env['PATH'] ?? ''}`,
           STUB_LOG: log,
@@ -427,9 +447,10 @@ describe('service container entry point', () => {
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
-      readArchive(imageFile),
+      ...initialInspections,
+      ...archiveCheck(imageFile),
       `load --input ${imageFile}`,
-      ...[...new Set([platformDigest, imageId, id])].map(inspectImage),
+      ...acceptedIds.slice(0, acceptedIds.indexOf(id) + 1).map(inspectImage),
       runArguments({ ...spec, image: id }).join(' '),
       'inspect --format {{json .State}} postgres',
     ]);
@@ -446,13 +467,123 @@ describe('service container entry point', () => {
     ['malformed JSON', { STUB_ARCHIVE_MANIFEST: 'not JSON' }],
     ['a failed tar command', { STUB_TAR_ERROR: 'invalid tar archive' }],
   ] as const)('warns and pulls without loading the archive on %s', (_case, extra) => {
-    const { result, calls, imageFile } = runEntry(extra, 'restored');
+    const { result, calls, imageFile } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true', ...extra }, 'restored');
 
     expect(result.status).toBe(0);
-    expect(calls.slice(0, 2)).toEqual([readArchive(imageFile), `pull ${spec.image}`]);
+    const expected = [...initialInspections, ...archiveCheck(imageFile), `pull ${spec.image}`];
+    expect(calls.slice(0, expected.length)).toEqual(expected);
     expect(calls.some((line) => line.startsWith('load '))).toBe(false);
     expect(calls).toContain(runArguments({ ...spec, image: imageId }).join(' '));
     expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable`);
+  });
+
+  it.each([
+    ['a current-directory prefix', 'manifest.json\n./manifest.json', ''],
+    ['a missing manifest', 'blobs/sha256/1234', ''],
+    ['a duplicate manifest', 'manifest.json\nmanifest.json', ''],
+    ['a parent path component', 'manifest.json\nblobs/../other', ''],
+    ['an absolute path', 'manifest.json\n/other', ''],
+    ['an empty member name', 'manifest.json\n', ''],
+    ['a duplicate index', 'manifest.json\nindex.json\nindex.json', ''],
+    ['a containerd image name', 'manifest.json\nindex.json', '{"manifests":[{"annotations":{"io.containerd.image.name":"example"}}]}'],
+    ['an OCI reference name', 'manifest.json\nindex.json', '{"manifests":[{"annotations":{"org.opencontainers.image.ref.name":"example"}}]}'],
+    ['malformed index JSON', 'manifest.json\nindex.json', 'not JSON'],
+    ['a missing index manifests array', 'manifest.json\nindex.json', '{}'],
+  ])('warns and pulls without loading on %s', (_case, list, index) => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_ARCHIVE_LIST: list, STUB_ARCHIVE_INDEX: index,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toContain(listArchive(imageFile));
+    expect(calls).not.toContain(`load --input ${imageFile}`);
+    expect(calls).toContain(`pull ${spec.image}`);
+    expect(calls).toContain(runArguments({ ...spec, image: imageId }).join(' '));
+    expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable`);
+  });
+
+  it.each([
+    ['an index with unnamed entries', 'manifest.json\nindex.json', '{"manifests":[{}, {"annotations":{"example":"value"}}]}', true],
+    ['no index', 'manifest.json', '', false],
+  ] as const)('checks the archive and runs the accepted id with %s', (_case, list, index, hasIndex) => {
+    const { result, calls, output, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_ARCHIVE_LIST: list, STUB_ARCHIVE_INDEX: index,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      ...(hasIndex ? [readArchive(imageFile, 'index.json')] : []),
+      `load --input ${imageFile}`,
+      ...acceptedIds.slice(0, acceptedIds.indexOf(imageId) + 1).map(inspectImage),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain('service-container: postgres from cache');
+    expect(result.stdout).not.toContain(warning);
+    expect(result.stdout).not.toContain('no such image');
+    expect(output).toBe('');
+  });
+
+  it('reports the first specific tar listing error in the cache warning', () => {
+    const details = 'tar: This does not look like a tar archive';
+    const generic = 'tar: Exiting with failure status due to previous errors';
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_TAR_LIST_ERROR: `${details}\n${generic}`,
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toContain(listArchive(imageFile));
+    expect(calls).not.toContain(`load --input ${imageFile}`);
+    expect(calls).toContain(`pull ${spec.image}`);
+    const message = result.stdout.split('\n').find((line) => line.startsWith(warning));
+    expect(message).toContain(details);
+    expect(message).not.toContain(generic);
+  });
+
+  it('warns and pulls without loading when the tar listing exceeds its output buffer', () => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_TAR_LIST_OVERFLOW: 'yes',
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toContain(listArchive(imageFile));
+    expect(calls).not.toContain(readArchive(imageFile));
+    expect(calls).not.toContain(`load --input ${imageFile}`);
+    expect(calls).toContain(`pull ${spec.image}`);
+    expect(result.stdout.split('\n').find((line) => line.startsWith(warning))).toContain('stdout maxBuffer length exceeded');
+  });
+
+  it('runs an already present accepted id without touching the restored archive or pulling', () => {
+    const { result, calls, output, image } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_PRESENT_ID: pinnedDigest, STUB_TAR_ERROR: 'unexpected archive read',
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      runArguments({ ...spec, image: pinnedDigest }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain('service-container: postgres already present');
+    expect(result.stdout).not.toContain(warning);
+    expect(result.stdout).not.toContain('no such image');
+    expect(output).toBe('');
+    expect(image).toBe('restored image');
+  });
+
+  it('pulls but does not save on an exact hit with an unusable archive', () => {
+    const { result, calls, output, image } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true', STUB_ARCHIVE_MANIFEST: '[]',
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toContain(`pull ${spec.image}`);
+    expect(calls.some((line) => line.startsWith('save '))).toBe(false);
+    expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable`);
+    expect(output).toBe('');
+    expect(image).toBe('restored image');
   });
 
   it.each([
@@ -464,12 +595,14 @@ describe('service container entry point', () => {
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
-      readArchive(imageFile),
+      ...initialInspections,
+      ...archiveCheck(imageFile),
       `load --input ${imageFile}`,
-      ...(failedCommand === 'load' ? [] : [...new Set([platformDigest, imageId, pinnedDigest])].map(inspectImage)),
+      ...(failedCommand === 'load' ? [] : initialInspections),
       `pull ${spec.image}`,
       inspectImage(spec.image),
       `save --output ${imageFile} ${imageId}`,
+      ...archiveCheck(imageFile),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
     ]);
@@ -490,6 +623,7 @@ describe('service container entry point', () => {
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
+      ...(reference === spec.image ? initialInspections : []),
       `pull ${reference}`,
       inspectImage(reference),
       runArguments({ ...spec, image: reference }).join(' '),
@@ -532,7 +666,8 @@ describe('service container entry point', () => {
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
-      readArchive(imageFile),
+      ...[...new Set([imageId, pinnedDigest])].map(inspectImage),
+      ...archiveCheck(imageFile),
       `load --input ${imageFile}`,
       inspectImage(imageId),
       runArguments({ ...spec, image: imageId }).join(' '),
@@ -541,11 +676,18 @@ describe('service container entry point', () => {
     expect(result.stdout).not.toContain(warning);
   });
 
-  it('warns when an exact cache hit has no archive', () => {
-    const { result, calls } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true' }, 'empty');
+  it('warns and pulls without saving when an exact cache hit has no archive', () => {
+    const { result, calls, output } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true' }, 'empty');
 
     expect(result.status).toBe(0);
-    expect(calls[0]).toBe(`pull ${spec.image}`);
+    expect(calls).toEqual([
+      ...initialInspections,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(output).toBe('');
     expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable`);
     expect(result.stdout).toContain('image.tar is missing');
     expect(result.stdout).toContain('Raise the cache generation in .github/actions/service-container/action.yml to retire the entry.');
@@ -556,9 +698,11 @@ describe('service container entry point', () => {
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
+      ...initialInspections,
       `pull ${spec.image}`,
       inspectImage(spec.image),
       `save --output ${imageFile} ${imageId}`,
+      ...archiveCheck(imageFile),
       runArguments({ ...spec, image: imageId }).join(' '),
       'inspect --format {{json .State}} postgres',
     ]);
@@ -568,12 +712,35 @@ describe('service container entry point', () => {
     expect(image).toBe('fresh image');
   });
 
+  it('warns once and starts by the verified id without marking a saved archive that fails its check', () => {
+    const { result, calls, output, imageFile, image } = runEntry({ STUB_SAVED_ARCHIVE_MANIFEST: '[]' }, 'empty');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      `save --output ${imageFile} ${imageId}`,
+      ...archiveCheck(imageFile),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('saved archive failed its check');
+    expect(warnings[0]).toContain('manifest.json must describe exactly one image');
+    expect(warnings[0]).toContain('not cached');
+    expect(output).toBe('');
+    expect(image).toBe('fresh image');
+  });
+
   it('warns and starts by the verified id without marking the cache when docker save fails', () => {
     const error = 'could not write image';
     const { result, calls, output, imageFile, image } = runEntry({ STUB_SAVE_ERROR: error }, 'empty');
 
     expect(result.status).toBe(0);
     expect(calls).toEqual([
+      ...initialInspections,
       `pull ${spec.image}`,
       inspectImage(spec.image),
       `save --output ${imageFile} ${imageId}`,

@@ -235,11 +235,25 @@ const unusableCache = (deps: ServiceDeps, name: string, check: string, reason: s
 const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
   deps.docker(['image', 'inspect', '--format', '{{.Id}}', image]);
 
-const readArchiveManifest = (file: string): Promise<CommandResult> =>
+type ArchiveRead = { ok: true; output: string } | { ok: false; problem: string };
+
+const readArchive = (file: string, deps: ServiceDeps, member?: 'manifest.json' | 'index.json'): Promise<ArchiveRead> =>
   new Promise((resolve) => {
-    execFile('tar', ['-xOf', file, 'manifest.json'], (error, stdout, stderr) => {
-      if (error === null) resolve({ code: 0, output: stdout });
-      else resolve({ code: typeof error.code === 'number' ? error.code : 1, output: stderr || error.message });
+    const args = member === undefined ? ['-tf', file] : ['-xOf', file, member];
+    execFile('tar', args, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error === null) {
+        resolve({ ok: true, output: stdout });
+        return;
+      }
+      logFailedCommand(deps, 'tar', {
+        code: typeof error.code === 'number' ? error.code : 1,
+        output: stderr || error.message,
+      });
+      const reason = stderr.split('\n').map((line) => line.trim()).find((line) =>
+        line !== '' && line !== 'tar: Exiting with failure status due to previous errors',
+      ) ?? error.message.split('\n')[0] ?? 'unknown error';
+      const operation = member === undefined ? 'list archive members' : `read ${member}`;
+      resolve({ ok: false, problem: `tar could not ${operation}: ${reason}` });
     });
   });
 
@@ -258,6 +272,54 @@ const archiveManifestProblem = (output: string): string | undefined => {
   return 'manifest.json must not include repository tags';
 };
 
+const archiveIndexProblem = (output: string): string | undefined => {
+  let index: unknown;
+  try {
+    index = JSON.parse(output);
+  } catch (cause) {
+    return `invalid index.json: ${errorMessage(cause)}`;
+  }
+  if (!isRecord(index) || !Array.isArray(index['manifests'])) return 'index.json must contain a manifests array';
+  const named = index['manifests'].some((entry: unknown) => {
+    const annotations = isRecord(entry) ? entry['annotations'] : undefined;
+    return isRecord(annotations) && (Object.hasOwn(annotations, 'io.containerd.image.name')
+      || Object.hasOwn(annotations, 'org.opencontainers.image.ref.name'));
+  });
+  return named ? 'index.json must not include image names' : undefined;
+};
+
+const checkArchive = async (file: string, deps: ServiceDeps): Promise<string | undefined> => {
+  const listing = await readArchive(file, deps);
+  if (!listing.ok) return listing.problem;
+  const members = listing.output.replace(/\n$/, '').split('\n');
+  const invalid = members.find((name) => name === '' || name.startsWith('/') || name.startsWith('./') || name.split('/').includes('..'));
+  if (invalid !== undefined) return `invalid archive member name ${JSON.stringify(invalid)}`;
+  if (members.filter((name) => name === 'manifest.json').length !== 1) return 'archive must contain exactly one manifest.json';
+  const indexCount = members.filter((name) => name === 'index.json').length;
+  if (indexCount > 1) return 'archive must not contain more than one index.json';
+
+  const manifest = await readArchive(file, deps, 'manifest.json');
+  if (!manifest.ok) return manifest.problem;
+  const problem = archiveManifestProblem(manifest.output);
+  if (problem !== undefined || indexCount === 0) return problem;
+
+  const index = await readArchive(file, deps, 'index.json');
+  return index.ok ? archiveIndexProblem(index.output) : index.problem;
+};
+
+const findAcceptedImage = async (
+  acceptedIds: ReadonlySet<string>,
+  deps: ServiceDeps,
+): Promise<{ id: string } | { id?: undefined; failures: CommandResult[] }> => {
+  const failures: CommandResult[] = [];
+  for (const id of acceptedIds) {
+    const inspected = await inspectImage(id, deps);
+    if (inspected.code === 0 && inspected.output.trim() === id) return { id };
+    failures.push(inspected);
+  }
+  return { failures };
+};
+
 const loadCachedImage = async (
   name: string,
   cache: ImageCache,
@@ -268,13 +330,7 @@ const loadCachedImage = async (
     if (cache.hit) unusableCache(deps, name, 'archive', 'image.tar is missing');
     return undefined;
   }
-  const manifest = await readArchiveManifest(cache.file);
-  if (manifest.code !== 0) {
-    logFailedCommand(deps, 'tar', manifest);
-    unusableCache(deps, name, 'tar', lastMessage(manifest.output));
-    return undefined;
-  }
-  const problem = archiveManifestProblem(manifest.output);
+  const problem = await checkArchive(cache.file, deps);
   if (problem !== undefined) {
     unusableCache(deps, name, 'archive', problem);
     return undefined;
@@ -286,14 +342,10 @@ const loadCachedImage = async (
     return undefined;
   }
 
-  const failedInspections: CommandResult[] = [];
-  for (const id of acceptedIds) {
-    const inspected = await inspectImage(id, deps);
-    if (inspected.code === 0 && inspected.output.trim() === id) return id;
-    failedInspections.push(inspected);
-  }
+  const accepted = await findAcceptedImage(acceptedIds, deps);
+  if (accepted.id !== undefined) return accepted.id;
   const reasons = new Set<string>();
-  for (const inspected of failedInspections) {
+  for (const inspected of accepted.failures) {
     if (inspected.code !== 0) logFailedCommand(deps, 'docker image inspect', inspected);
     reasons.add(inspected.code === 0
       ? `image id ${inspected.output.trim() || '(no output)'} is not accepted`
@@ -310,6 +362,11 @@ const saveCachedImage = async (name: string, cache: ImageCache, id: string, deps
     if (result.code !== 0) {
       logFailedCommand(deps, 'docker save', result);
       cacheWarning(deps, `${name} could not write image cache: ${lastMessage(result.output)}`);
+      return;
+    }
+    const problem = await checkArchive(cache.file, deps);
+    if (problem !== undefined) {
+      cacheWarning(deps, `The saved archive failed its check for ${name}: ${problem}; not cached.`);
       return;
     }
     if (cache.outputFile !== undefined && cache.outputFile !== '') appendFileSync(cache.outputFile, 'saved=true\n');
@@ -354,12 +411,17 @@ export const startServiceContainer = async (
     cacheWarning(deps, `Cannot use ${imageIdsPath}: ${errorMessage(cause)}. Pulling without the cache.`);
     acceptedIds = null;
   }
-  const loadedId = cache !== undefined && acceptedIds != null
+  const presentId = cache !== undefined && acceptedIds != null
+    ? (await findAcceptedImage(acceptedIds, deps)).id
+    : undefined;
+  const loadedId = presentId === undefined && cache !== undefined && acceptedIds != null
     ? await loadCachedImage(spec.name, cache, acceptedIds, deps)
     : undefined;
-  let image = loadedId ?? spec.image;
+  let image = presentId ?? loadedId ?? spec.image;
   let pullAttempts = 0;
-  if (loadedId !== undefined) {
+  if (presentId !== undefined) {
+    deps.log(`service-container: ${spec.name} already present`);
+  } else if (loadedId !== undefined) {
     deps.log(`service-container: ${spec.name} from cache`);
   } else {
     const pulled = await pullImage(spec, deps);
@@ -370,7 +432,7 @@ export const startServiceContainer = async (
       const pulledId = await verifyPulledImage(spec, acceptedIds, deps);
       if (pulledId !== undefined) {
         image = pulledId;
-        if (cache !== undefined) await saveCachedImage(spec.name, cache, pulledId, deps);
+        if (cache !== undefined && !cache.hit) await saveCachedImage(spec.name, cache, pulledId, deps);
       }
     }
   }

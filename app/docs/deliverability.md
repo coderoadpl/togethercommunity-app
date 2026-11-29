@@ -49,9 +49,9 @@ oracle.
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
 recipient address. Any active suppression blocks marketing. Hard-bounce and complaint suppressions
 also block new messages submitted through the [transactional API](transactional-m2m-email.md) and
-tenant-scoped transactional messages at outbox dispatch. An active erasure suppression blocks API
-enqueue and dispatch unless a live member in the same workspace currently has the normalized
-address. This exception does not release messages queued at or before its latest recorded erasure.
+tenant-scoped transactional messages at outbox dispatch. Recorded erasure blocks mail queued at
+or before the latest erasure of that address. Mail queued later requires a live member in the same
+workspace who currently owns the normalized address, even if the erasure suppression was lifted.
 Direct platform auth delivery and messages with no tenant are outside the tenant outbox check.
 Verified SES complaints and attested complaint imports supersede active erasure suppressions
 without restoring plaintext addresses or provider metadata. A complaint is permanent.
@@ -84,22 +84,24 @@ marketing outbox. A scheduled campaign advances its member cursor in that same t
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,
 suppression, SES readiness and shared tenant quota before submitting to SES. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
-The transactional API checks suppression atomically with enqueue. Before submitting each claimed
-row, the transactional outbox checks erasure history and active suppression. The latest recorded
-erasure is the latest of the last member erasure, the erased marketing contact timestamp, and the
-creation of the last erasure suppression, including lifted entries. Mail queued at or before that
-time is permanently skipped with `suppressed:erasure`. A binding active suppression also
-permanently skips the row.
+The transactional API checks the recipient atomically with enqueue. Before submitting each claimed
+row, the transactional outbox applies the same rule. Active complaints and hard bounces take
+precedence. Otherwise the latest erasure comes from immutable member records, erased contact
+address records and the creation timestamps of erasure suppressions, including lifted entries.
+Mail queued at or before that cutoff, or queued later without a current live owner at the
+checkpoint, is refused at checked enqueue and permanently skipped at dispatch with reason
+`suppressed:erasure`.
 The database records `status = failed`, `attempts = 2147483647`, `last_error = suppressed`,
 `last_error_code = suppressed` and a `skipped` event with reason `suppressed:<reason>`. Workspace
 send views classify these rows as skipped, not as transport failures.
 [Member erasure](member-erasure.md) also skips queued and failed rows below the attempts cap for
-the member and linked contact addresses in that workspace; it leaves claimed sends alone.
+the member and linked contact addresses in that workspace when queued at or before erasure; it
+leaves claimed sends alone.
 A message whose last check preceded erasure may still be delivered and a provider submission cannot
 be recalled.
 
-Lifting a suppression can make newer queued mail eligible; it does not override erasure history or
-requeue permanently skipped mail. Creating a new live member for the same address lifts only an
+Lifting an erasure suppression does not override the cutoff, reopen mail to an address without a
+live owner, or requeue skipped mail. Creating a new live member for the same address lifts only an
 active `erasure` suppression, never an active complaint or hard bounce.
 Marketing signups and consent do not lift suppressions.
 

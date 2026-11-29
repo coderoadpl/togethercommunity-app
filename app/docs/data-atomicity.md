@@ -41,7 +41,9 @@ at all.
   draft's price history in the same transaction, as detailed in
   [Product drafts](products.md); stored-object cleanup follows commit.
 - Privacy and identity: `MemberErasurePort.pseudonymize` erases all member
-  identifiers as one unit; `MemberErasureRequestRepository.create` and
+  identifiers as one unit. It writes immutable erasure evidence in the same
+  transaction, including each contact's original address HMAC beside the
+  `contact_erased` event; `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together. `MemberRepository.create` inserts a new live member and lifts only
   an active erasure suppression for that address in one transaction.
@@ -120,11 +122,13 @@ at all.
   `EmailOutboxRepository.claimBatch`, `DispatchEmailOutboxRepository.prepareSend`,
   `EmailOutboxRepository.markSent`, `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts, reservations
-  and events consistent. Enqueue rechecks the recipient suppression under the
-  shared locks before inserting the message and queued event. Send preparation
-  locks the same suppression scope and the claimed row; a terminal skip and its
-  event commit together. Lock contention defers a still-owned claim without
-  spending an attempt.
+  and events consistent. Recipient-checked enqueue evaluates active complaint
+  and hard-bounce suppressions, the immutable erasure cutoff and current live
+  ownership under the shared locks. It inserts the message and queued event or
+  records a refusal event. Send preparation locks the same suppression scope
+  and the claimed row and applies the same rule to the row's original creation
+  time. A terminal skip and its event commit together. Lock contention defers a
+  still-owned claim without spending an attempt.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only

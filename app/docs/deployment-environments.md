@@ -159,17 +159,28 @@ its stack trace.
 | `drizzle.__drizzle_migrations holds <n> row(s) that public.__drizzle_migrations lacks` | An earlier release's migrator wrote the old journal while it had no fence. | [Diverged journals](#diverged-journals). |
 | `The database has <n> application table(s) but no migration journal` | The database was restored or copied without its journal. | See the last paragraph of [upgrade from the drizzle schema](#upgrade-from-the-drizzle-schema). |
 
-### Suppression erasure boundary index
+### Transactional erasure boundary (0176)
 
-Migration `0176_suppressions_erasure_boundary_index` builds
-`suppressions_tenant_email_hmac_idx` on `suppressions (tenant_id, email_hmac)`.
-On local PostgreSQL 16.15, a seeded test table with 100,000 suppressions across
-10 workspaces, of which 50,000 were lifted, took **228.6 ms** to build the index.
-The index occupied **10,559,488 bytes (10.07 MiB)**. This measures only the
-migration's `CREATE INDEX` statement inside a transaction, not seeding or commit.
-The non-concurrent build can block writes to `suppressions` until the migration
-transaction commits. The measured time does not include waiting for other
-transactions and is not a production estimate.
+Migration `0176_transactional_erasure_boundary` extends the immutable erasure
+records and adds the address lookup indexes. All statements run in one deploy
+migration transaction. Plain `CREATE INDEX` takes a `SHARE` lock on the table
+being indexed: ordinary reads can continue but writes wait until commit.
+
+| Statement | Table locks held until commit | Local elapsed time |
+|---|---|---:|
+| Build `suppressions_tenant_email_hmac_idx` on all suppressions | `SHARE` on `suppressions` | 167.38 ms |
+| Build `members_tenant_live_email_idx` on tenant and `lower(btrim(email))` for live members | `SHARE` on `members` | 138.10 ms |
+| Create `erased_contact_addresses` with its primary key and tenant foreign key | `ACCESS EXCLUSIVE` on the new table; `SHARE ROW EXCLUSIVE` on `tenants` for the foreign key | 2.11 ms |
+| Build `erased_contact_addresses_tenant_email_hmac_idx` on the initially empty table | `SHARE` on `erased_contact_addresses`, already exclusively locked | 0.44 ms |
+| Backfill from matching `contact_erased` events | `ACCESS SHARE` on `marketing_contacts` and `marketing_directory_events`; `ROW EXCLUSIVE` on `erased_contact_addresses`; foreign-key checks also take `ROW SHARE` on `tenants` and key-share row locks | 211.48 ms |
+
+The backfill copies the contact HMAC only where the contact's `updated_at`
+matches the erasure event's `occurred_at` in the same workspace. Local
+PostgreSQL 16.15 was seeded through migration 0175 with 10 workspaces,
+100,000 suppressions (50,000 lifted), 100,000 members (80,000 live), and
+10,000 `contact_erased` events for 10,000 contacts (8,000 matched). Times
+exclude seeding, commit and waiting for concurrent transactions; they are not
+production estimates.
 
 ### Upgrade from the drizzle schema
 

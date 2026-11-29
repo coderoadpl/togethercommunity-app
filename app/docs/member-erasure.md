@@ -87,8 +87,9 @@ follow the same member-erasure selection as live orders.
   the tombstone address. Sends to prior addresses keep their delivery
   correlation. The member's rendered marketing outbox payloads are purged;
 - permanently skips queued and failed transactional rows below the dispatch
-  attempts cap for the member's address and linked contact addresses
-  in the same workspace. The worker and erasure compare normalized recipients.
+  attempts cap for the member's address and linked contact addresses in the
+  same workspace if queued at or before erasure. The worker and erasure compare
+  normalized recipients.
   The database records `status = failed`, `attempts = 2147483647`,
   `last_error = suppressed`, `last_error_code = suppressed` and a `skipped`
   event with reason `suppressed:erasure`. Claimed `sending` rows, sent rows,
@@ -213,8 +214,8 @@ the stale-pending cleanup does the same when removing never-confirmed evidence.
 
 Erasure keeps one active suppression per original member or linked contact
 address, keyed by a tenant-scoped HMAC without plaintext address or provider
-metadata. Each erased contact keeps its original HMAC and receives its own
-`deleted-…@anonymized.invalid` placeholder. An active complaint remains
+metadata. Each erased contact receives its own `deleted-…@anonymized.invalid`
+placeholder, and its original HMAC is retained separately as erasure evidence. An active complaint remains
 permanent; otherwise the active reason at erasure is `erasure`. A complaint
 from an attested import or verified SES feedback supersedes an active `erasure`
 entry without restoring the address or provider metadata.
@@ -226,20 +227,23 @@ or hard-bounce suppression; marketing signup and consent do not lift any
 suppression. A lift restores neither the erased identity nor withdrawn consent.
 Permanently skipped messages are not requeued.
 
-Before dispatching a transactional message, the outbox finds the latest erasure
-of the workspace's normalized recipient address. It uses the latest of
-`erased_member_imports.erased_at`, an erased marketing contact's `archived_at`
-(or `updated_at` if it was not archived), and the creation time of an `erasure`
-suppression, including lifted entries. A message queued at or before that time
-is permanently skipped with `suppressed:erasure`, even if the suppression was
-lifted or the address now belongs to another member. The historical suppression
-lookup uses an index on `(tenant_id, email_hmac)` that includes lifted entries.
+At recipient-checked enqueue and again at dispatch, the transactional outbox
+looks up the latest recorded erasure by workspace and recipient HMAC. The
+cutoff is the greatest timestamp in `erased_member_imports.erased_at`,
+`erased_contact_addresses.erased_at`, and `suppressions.created_at` for
+`reason = 'erasure'`, including lifted entries. Erasure writes the contact
+address HMAC and timestamp to `erased_contact_addresses` in the same transaction
+as the `contact_erased` event. Later contact edits and non-erasure suppression
+writes do not affect the cutoff.
 
-For new transactional API requests and outbox messages queued after the erasure,
-an active `erasure` suppression does not block mail if a live member in the same
-workspace currently has the same normalized address. Member creation dates do
-not affect this exception. It does not apply to complaints, hard bounces, or
-marketing sends.
+An active complaint or hard bounce blocks mail regardless of ownership. With
+recorded erasure, mail queued at or before the cutoff is permanently skipped;
+recipient-checked enqueue at or before it is refused. Newer mail is allowed only
+if a live member currently owns the normalized address in the same workspace.
+A live member has `deleted_at IS NULL` and `lower(btrim(email))` equal to the
+normalized recipient; `members.created_at` does not affect the rule. Lifting an
+erasure suppression does not reopen transactional mail without a live owner.
+Marketing continues to use its own suppression and eligibility checks.
 
 ### Meta purchase-sharing evidence
 
@@ -314,6 +318,13 @@ references remains backlog item B1.
 
 The `dm_reports.snapshot` message bodies are moderation evidence and keep their
 original text; only the `senderDisplay` labels on the erased side are rewritten.
+
+Historical contact erasures contribute to the cutoff only if the contact's
+`updated_at` still matched the `contact_erased` event's `occurred_at` at backfill.
+If the contact was rewritten and no member erasure or erasure suppression
+record remains for that HMAC, transactional mail has no recorded cutoff.
+The same gap exists for member erasures that predate member-import evidence
+and did not leave an erasure suppression.
 
 Self-service data-subject export and deletion remain backlog item B1.
 Provider-side customer deletion and durable cancellation retry scheduling are

@@ -47,12 +47,14 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 
 `GET /api/m2m/transactional/messages/:id` returns the send projection and its delivery events. Use the same tenant API key authentication.
 
-A message accepted with `202` can later be skipped because of a binding suppression. The outbox
-also skips messages queued at or before the latest recorded erasure of that address in the
-workspace, even if a suppression was lifted or the address now belongs to a live member. That
-cutoff uses the latest of the member erasure, the erased marketing contact timestamp, and the
-creation of the latest erasure suppression. A skipped message has status `failed`, with
-`failureCode: suppressed` and a `skipped` event. It is not retried.
+A message accepted with `202` can later be skipped. The outbox checks active complaints and
+hard bounces first. Otherwise it skips messages queued at or before the latest recorded erasure
+of that address in the workspace. Messages queued later are skipped if no live member in that
+workspace owns the normalized address at dispatch. Lifting an erasure suppression changes
+neither condition. The [erasure cutoff](member-erasure.md#consent-evidence-retention-policy)
+comes from immutable member erasure records, erased contact address records, and creation
+timestamps of erasure suppressions (even lifted ones). A skipped message has status `failed`,
+with `failureCode: suppressed` and a `skipped` event. It is not retried.
 
 ## Message language
 
@@ -65,7 +67,11 @@ Platform templates resolve their language in this order: the recipient's stored 
 - `403` when the API key lacks the `transactional` scope.
 - `409` when an idempotency key was used for a different request.
 - `412` when the tenant has no configured SES, SMTP, or Resend transport.
-- `422` when the recipient has an active hard-bounce or complaint suppression, or an active erasure suppression and no live member in the same workspace currently has that normalized address. Manual marketing suppressions and global marketing unsubscribe do not block transactional enqueue. The outbox checks the active suppression in the same transaction that queues the message.
+- `422` when the recipient has an active hard-bounce or complaint suppression, the enqueue time is
+  at or before the latest recorded erasure, or the address was erased and no live member in the
+  same workspace currently owns the normalized address. Manual marketing suppressions and global
+  marketing unsubscribe do not block transactional enqueue. The outbox checks these conditions in
+  the same transaction that queues the message.
 - `429` when the per-key minute or daily limit is exceeded. Honor the `Retry-After` response header.
 
 API-submitted messages never use Together's platform fallback pool. They enter the normal transactional outbox and appear in the send log with the API key name as the source app.

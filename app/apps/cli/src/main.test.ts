@@ -3250,5 +3250,5 @@ it.each(['order', 'contact'] as const)('registers the %s note add command with t
   await run('--json', scope, 'note', 'add', 'parent-1', '--revision', revision, '--body', 'An internal note');
   expect(send).toHaveBeenCalledExactlyOnceWith('parent-1', { ownerRevision: revision, body: 'An internal note' });
   expect(soleJson()).toMatchObject({ ok: false, error: { code: 'owner_revision_stale' } });
-  expect(process.exitCode).toBe(6);
+  expect(process.exitCode).toBe(39);
 });

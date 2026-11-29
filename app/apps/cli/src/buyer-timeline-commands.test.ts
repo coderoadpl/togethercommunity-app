@@ -16,11 +16,11 @@ it('continues a contact timeline from --before with one JSON reply', async () =>
   expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ok: true, data: page }, null, 2));
 });
 
-it('uses the conflict exit code and gives the way back to the first page', async () => {
+it('uses the stale-owner exit code and gives the way back to the first page', async () => {
   const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const getOrderTimeline = vi.fn(async () => err(appError('owner_revision_stale', 'Buyer timeline owner changed; rerun without --before')));
   await runBuyerTimeline({ json: false, api: { getOrderTimeline, getContactTimeline: vi.fn() } }, 'order', 'parent', { before: 'old' });
-  expect(process.exitCode).toBe(6);
+  expect(process.exitCode).toBe(39);
   expect(stderr).toHaveBeenCalledWith(expect.stringContaining('rerun without --before'));
 });
 
@@ -44,7 +44,7 @@ it.each(['contact', 'order'] as const)('sends the revision from a separate %s re
   expect(post).toHaveBeenCalledExactlyOnceWith('parent', { body: 'Internal note', ownerRevision: page.ownerRevision });
   expect(written).toEqual([]);
   expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/rerun.*timeline/i));
-  expect(process.exitCode).toBe(6);
+  expect(process.exitCode).toBe(39);
 });
 
 it('does not post a note without the revision from a successful read', async () => {

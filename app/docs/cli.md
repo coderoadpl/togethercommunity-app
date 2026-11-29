@@ -599,7 +599,7 @@ create an internal staff note. The workflow needs the corresponding read access 
 (JSON: `ownerRevision`). The body must have 1–10,000 characters after trimming,
 with no NUL character. No message is sent to the buyer.
 
-Three conflicts use exit code 6. `owner_revision_stale` means you must reload
-and review the timeline before deliberately resubmitting. `buyer_owner_erased`
-means the note cannot be added. `conflict` means the timeline is busy: retry
-with the same revision. The CLI never retries a write automatically.
+`owner_revision_stale` (exit 39) means you must reload and review the
+timeline before deliberately resubmitting. `buyer_owner_erased` (exit 40)
+means the note cannot be added. `conflict` (exit 6) means the timeline is busy:
+retry with the same revision. The CLI never retries a write automatically.

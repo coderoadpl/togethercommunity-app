@@ -206,7 +206,7 @@ Order of work per `app/CLAUDE.md`: domain → contract → port and use-case →
   `docs/permission-table.md` updated.
 - **Client** `core/client/buyer-timeline.ts`.
 - **CLI** `order timeline <orderId>` and `contact timeline <contactId>` print the owner revision. Both note
-  commands require `--revision` from the reviewed timeline and `--body`. Stale operations exit 6. For a stale
+  commands require `--revision` from the reviewed timeline and `--body`. Stale operations exit 39 (`owner_revision_stale`); notes for an erased owner exit 40 (`buyer_owner_erased`). For a stale
   cursor rerun without `--before`; for a stale write review the refreshed timeline before resubmitting.
   `marketing contacts get` also prints the contact detail revision.
   See the [CLI guide](../docs/cli.md#buyer-timeline).

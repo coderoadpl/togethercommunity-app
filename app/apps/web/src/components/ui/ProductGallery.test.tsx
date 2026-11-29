@@ -168,7 +168,7 @@ describe('ProductGallery', () => {
 
     await waitFor(() => expect(failedImage).not.toBeInTheDocument());
     expect(trigger).not.toBeInTheDocument();
-    expect(within(container).getByText(title).closest('[tabindex="-1"]')).toHaveFocus();
+    expect(within(container).getByRole('group', { name: title })).toHaveFocus();
   });
 
   it('uses alt and caption from the gallery entry for the existing cover without adding a duplicate', () => {

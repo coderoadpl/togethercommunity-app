@@ -1231,6 +1231,25 @@ describe('ProductsPanel', () => {
       expect(rendered.updateInputs[1]).not.toHaveProperty('images');
     });
 
+    it('drops an unsaved gallery draft when the editor switches to another product', async () => {
+      const user = userEvent.setup();
+      const first = productWithGallery([galleryImage('a', 'First alt')]);
+      const second: Product = { ...productWithGallery([galleryImage('b', 'Second alt')]), id: 'draft-2', slug: 'draft-2', title: 'Second Course' };
+      const rendered = await renderProductsPanel([], '/panel/products/queried/draft-1', [first, second]);
+      const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      await user.clear(alt);
+      await user.type(alt, 'Unsaved alt');
+
+      act(() => { rendered.router.history.push('/panel/products/queried/draft-2'); });
+
+      expect(await screen.findByDisplayValue('Second alt')).toBeInTheDocument();
+      expect(screen.queryByDisplayValue('Unsaved alt')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ id: 'draft-2' });
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
     it('keeps the saved gallery while refetching is paused, then adopts a refreshed gallery', async () => {
       const user = userEvent.setup();
       const rendered = await renderWithQueriedGallery([galleryImage('a')]);

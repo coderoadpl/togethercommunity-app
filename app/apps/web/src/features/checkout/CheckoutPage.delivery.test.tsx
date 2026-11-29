@@ -392,21 +392,27 @@ describe('checkout delivery step', () => {
     expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(4900 + fee) })));
   });
 
-  it('charges the base delivery price when a coupon fully discounts a qualifying product', async () => {
+  it.each([
+    { code: 'PARTIAL', finalCents: 3920, deliveryCents: 0 },
+    { code: 'FULL', finalCents: 0, deliveryCents: 1999 },
+  ])('prices delivery at $deliveryCents cents after a $code coupon on a qualifying product', async ({ code, finalCents, deliveryCents }) => {
     serve({ freeFromCents: 4000 });
     server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
-      breakdown: { couponId: 'coupon', code: 'FULL', originalCents: 4900, discountCents: 4900, finalCents: 0, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
+      breakdown: { couponId: 'coupon', code, originalCents: 4900, discountCents: 4900 - finalCents, finalCents, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
       recurringDuration: 'first_invoice',
     } })));
     renderCheckout();
     const radio = await screen.findByRole('radio', { name: exact(`Courier — ${en.common.free}`) });
     await userEvent.click(radio);
     await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
-    await userEvent.type(screen.getByTestId('checkout-coupon-input'), 'FULL');
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), code);
     await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
 
-    expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
-    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(1999) })));
+    const payLabel = en.checkout.goToPayment({ price: pln(finalCents + deliveryCents) });
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(payLabel)));
+    const deliveryLabel = deliveryCents === 0 ? en.common.free : pln(deliveryCents);
+    expect(screen.getByRole('radio', { name: exact(`Courier — ${deliveryLabel}`) })).toBeChecked();
+    expect(screen.queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(4000) })))).not.toBeInTheDocument();
   });
 
   it('never loads the parcel locker map without a workspace token', async () => {

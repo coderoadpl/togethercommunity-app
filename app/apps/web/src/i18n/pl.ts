@@ -1240,7 +1240,7 @@ export const pl: Messages = {
     rateLabel: 'Nazwa widoczna dla kupujących',
     ratePrice: 'Cena',
     rateFreeFrom: 'Darmowa od kwoty produktów',
-    rateFreeFromHint: 'Próg dotyczy łącznej ceny produktów przed rabatami z kodów. Puste pole oznacza, że zawsze obowiązuje cena dostawy.',
+    rateFreeFromHint: 'Próg dotyczy łącznej ceny produktów przed rabatami z kodów. Puste pole oznacza, że zawsze obowiązuje cena dostawy. Jeśli kod obniży cenę produktów do zera, obowiązuje zwykła opłata za dostawę.',
     rateVat: 'Stawka VAT',
     rateCarrier: 'Przewoźnik',
     ratePickupPoint: 'Punkt odbioru',

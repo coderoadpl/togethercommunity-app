@@ -349,7 +349,7 @@ describe('checkout with shipping', () => {
     expect(h.snapshots[0]?.lines.at(-1)).toMatchObject({ grossCents: shippingCents, netCents, vatCents, vatRate: 8 });
   });
 
-  it('uses the selected single-product price instead of the product fallback to resolve free delivery', async () => {
+  it('sends free delivery and snapshots zero shipping VAT when the selected single-product price reaches the threshold', async () => {
     const h = harness();
     if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
     h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, freeFromCents: 6000 })) });
@@ -357,10 +357,15 @@ describe('checkout with shipping', () => {
       id: 'price-accessory', tenantId: tenant.id, productId: accessory.id, kind: 'one_time', interval: null,
       amountCents: 6000, currency: 'PLN', active: true, createdAt: now,
     });
-    const result = await validateCheckoutSelection(tenant.id, {
+    const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
       productId: accessory.id, priceId: 'price-accessory', shipping: { rateId: 'courier' },
     }, h.deps);
-    expect(result).toMatchObject({ ok: true, value: { shipping: { rateId: 'courier', amountCents: 0 } } });
+    expect(result).toMatchObject({ ok: true });
+    expect(h.calls).toMatchObject([{ priceCents: 6000, shipping: { option: { amountCents: 0 } } }]);
+    expect(h.snapshots[0]?.shipping).toMatchObject({ rateId: 'courier', amountCents: 0 });
+    expect(h.snapshots[0]?.lines.at(-1)).toMatchObject({
+      productId: 'shipping:courier', productType: 'shipping', grossCents: 0, netCents: 0, vatCents: 0,
+    });
   });
 
   it('records a staff test order with the shipping line and the shipped total', async () => {
@@ -393,20 +398,31 @@ describe('checkout with shipping', () => {
     expect(h.couponSessions).toHaveLength(0);
   });
 
-  it('sends a fully discounted product with a paid delivery option to Stripe for the shipping fee', async () => {
-    const h = withCoupon(harness());
+  it.each([
+    { checkout: 'a single product with a fixed rate', freeFromCents: undefined, bundle: false, productsCents: 4900 },
+    { checkout: 'a single product above the threshold', freeFromCents: 4000, bundle: false, productsCents: 4900 },
+    { checkout: 'a sales-link bundle above the threshold', freeFromCents: 9000, bundle: true, productsCents: 9800 },
+  ])('charges the base delivery fee when a coupon fully discounts $checkout', async ({ freeFromCents, bundle, productsCents }) => {
+    const h = withCoupon(harness([accessory, course], [course.id, accessory.id]));
+    if (h.deps.tenants === undefined) throw new Error('Expected tenant settings');
+    h.deps.tenants.findSettings = async () => ({ ...settings, shippingRates: rates.map((rate) => ({ ...rate, freeFromCents })) });
     const result = await createCheckoutSession(tenant, 'https://alpha.example.com', {
-      productId: accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: 'courier' },
+      productId: bundle ? course.id : accessory.id, email: 'buyer@example.org', couponCode: 'GIFT', shipping: { rateId: 'courier' },
+      ...(bundle ? { salesLinkId: h.link.id } : {}),
     }, h.deps);
-    expect(result).toMatchObject({ ok: true, value: { free: false, coupon: { finalCents: 0, discountCents: 4900 } } });
+    expect(result).toMatchObject({ ok: true, value: { free: false, coupon: { finalCents: 0, discountCents: productsCents } } });
     expect(h.calls).toHaveLength(1);
     expect(h.calls[0]).toMatchObject({
       promotionCodeId: 'promotion-gift',
-      priceCents: 4900,
+      priceCents: productsCents,
       cancelUrl: expect.stringContaining('&code=GIFT'),
       shipping: { allowedCountries: ['PL'], phone: true, option: { label: 'Courier', amountCents: 1999, currency: 'PLN' } },
     });
     expect(h.snapshots).toHaveLength(1);
+    expect(h.snapshots[0]?.shipping).toMatchObject({ rateId: 'courier', amountCents: 1999 });
+    expect(h.snapshots[0]?.lines.at(-1)).toMatchObject({
+      productId: 'shipping:courier', productType: 'shipping', grossCents: 1999, netCents: 1851, vatCents: 148,
+    });
     expect(h.couponSessions).toHaveLength(1);
   });
 

@@ -398,8 +398,10 @@ its name, gross, net and VAT split at the option's VAT rate and
 `issuedCount: null`. `checkout_snapshots.shipping` freezes the option
 (`rateId`, `label`, `amountCents`, `vatRatePercent`, `carrier`, `pickupPoint`),
 the canonical `phone` for an InPost rate and the allowed countries at checkout
-start, so later edits to the option do not
-change an order in flight.
+start, so later edits to the option do not change an order in flight.
+`amountCents` is the effective fee charged: zero when the free-delivery
+threshold waives the fee, or the configured rate price if a coupon makes the
+products free.
 
 When Stripe reports the completed session, the webhook requires a shipping fee
 reported by the event (`shipping_cost.amount_total`, or

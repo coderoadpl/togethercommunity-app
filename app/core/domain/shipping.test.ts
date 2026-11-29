@@ -84,6 +84,12 @@ describe('shipping rates', () => {
     ]);
     expect(publicShippingRates(undefined)).toEqual([]);
   });
+
+  it('omits the free-delivery threshold key for a fixed-price public rate', () => {
+    expect(publicShippingRates([rate()])).toStrictEqual([
+      { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' },
+    ]);
+  });
 });
 
 describe('delivery method', () => {
@@ -160,6 +166,20 @@ describe('checkout shipping resolution', () => {
   it.each([undefined, '', '+44 7700 900000', '50000000', '5000000000', '+44 7700900', 'abc500000000', '050000000', '+48 050000000', '0048 050000000'])('refuses the invalid locker phone %s', (phone) => {
     expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, { rateId: 'locker', phone, pickupPoint: { provider: 'inpost', code: 'ABC01M' } }, 4900))
       .toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
+  });
+
+  it.each([undefined, '+44 7700 900000'])('rejects locker phone %s even when delivery is free', (phone) => {
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [rate({ freeFromCents: 9900 })], {
+      rateId: 'locker', phone, pickupPoint: { provider: 'inpost', code: 'ABC01M' },
+    }, 9900)).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
+  });
+
+  it('stores a canonical Polish phone on a threshold-waived locker selection', () => {
+    const result = resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [rate({ freeFromCents: 9900 })], {
+      rateId: 'locker', phone: '500-000-000', pickupPoint: { provider: 'inpost', code: 'ABC01M' },
+    }, 9900);
+    if (!result.ok || result.value === null) throw new Error('Expected locker shipping');
+    expect(checkoutShippingSnapshotSchema.parse(result.value)).toMatchObject({ phone: '+48500000000', amountCents: 0 });
   });
 
   it('ignores a foreign phone for courier delivery', () => {

@@ -609,9 +609,10 @@ quantity there.
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
 applies to the subtotal of the product lines without the delivery fee. Free delivery
-uses the same subtotal before the discount. A coupon limited to some products is
-valid only when every product of the cart is in its scope; otherwise the answer
-is the usual unavailable-coupon `validation` error.
+uses the same subtotal before the discount, but if a coupon makes every product
+free, the selected rate's base `amountCents` applies. A coupon limited to some
+products is valid only when every product of the cart is in its scope; otherwise
+the answer is the usual unavailable-coupon `validation` error.
 
 The cart answers with the same error envelope as the other routes:
 

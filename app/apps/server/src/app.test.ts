@@ -11419,8 +11419,8 @@ it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP r
   }
 });
 
-const simulatedShippedBundle = (couponPercent: number, amountCents: number) => {
-  const h = simulatedBundleApp('all', couponPercent);
+const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
+  const h = simulatedBundleApp(couponScope, couponPercent);
   const print = h.products.find((item) => item.id === 'print');
   if (print === undefined) throw new Error('Expected the printed item');
   print.deliveryMethod = 'shipping';
@@ -11436,9 +11436,9 @@ const simulatedShippedBundle = (couponPercent: number, amountCents: number) => {
 };
 
 it.each([
-  { couponPercent: 100, shippingCents: 1499, payableCents: 0, discountCents: 2130 },
-  { couponPercent: 10, shippingCents: 0, payableCents: 1917, discountCents: 213 },
-])('records the correct threshold delivery after a $couponPercent% coupon in a simulated purchase', async ({ couponPercent, shippingCents, payableCents, discountCents }) => {
+  { couponPercent: 100, shippingCents: 1499, netCents: 1219, vatCents: 280, payableCents: 0, discountCents: 2130 },
+  { couponPercent: 10, shippingCents: 0, netCents: 0, vatCents: 0, payableCents: 1917, discountCents: 213 },
+])('records the correct threshold delivery after a $couponPercent% coupon in a simulated purchase', async ({ couponPercent, shippingCents, netCents, vatCents, payableCents, discountCents }) => {
   const h = simulatedShippedBundle(couponPercent, 1499);
   const response = await h.buy();
   expect(response.status).toBe(200);
@@ -11450,7 +11450,18 @@ it.each([
   expect(h.orders).toMatchObject([{
     provider: 'simulated', amountCents: payableCents + shippingCents, discountCents, shipping: { amountCents: shippingCents },
   }]);
+  expect(h.orders[0]?.lines?.at(-1)).toMatchObject({ productType: 'shipping', grossCents: shippingCents, netCents, vatCents });
   expect(h.stock.events.map((event) => event.type)).toEqual(['reserved', 'committed']);
+});
+
+it('refuses a product-scoped coupon on a shipped bundle that meets the threshold', async () => {
+  const h = simulatedShippedBundle(10, 1499, 'first-only');
+  const response = await h.buy();
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Coupon cannot be applied' } });
+  expect(h.snapshots.size).toBe(0);
+  expect(h.couponSessions.size).toBe(0);
+  expect(h.orders).toHaveLength(0);
 });
 
 it('refuses a full coupon with a zero base delivery fee before recording a simulated purchase', async () => {

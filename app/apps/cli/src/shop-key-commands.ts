@@ -597,7 +597,6 @@ const courseLines = (course: ShopCourse): string => [
   `visibility: ${course.publiclyVisible ? 'public' : 'private'}`,
   `archived: ${course.archived ? 'yes' : 'no'}`,
   `created: ${terminalSafeText(course.createdAt)}`,
-  `description: ${terminalSafeText(course.description)}`,
   `modules in order: ${safeIds(course.moduleIds)}`,
 ].join('\n');
 
@@ -607,7 +606,7 @@ const moduleLines = (module: ShopModule): string => [
 ].join('\n');
 
 const lessonFacts = (lesson: ShopLesson): string =>
-  `${lesson.isPreview ? '[preview]  ' : ''}blocks ${lesson.blocks.length === 0 ? 'none' : lesson.blocks.join(',')}  attachments ${String(lesson.attachmentCount)}${lesson.durationMinutes === null ? '' : `  ${String(lesson.durationMinutes)} min`}`;
+  `${lesson.isPreview ? '[preview]  ' : ''}blocks ${lesson.blocks.length === 0 ? 'none' : lesson.blocks.join(',')}  ready attachments ${String(lesson.attachmentCount)}${lesson.durationMinutes === null ? '' : `  ${String(lesson.durationMinutes)} min`}`;
 
 const lessonLine = (lesson: ShopLesson): string =>
   `- ${terminalSafeText(lesson.name)}  ${lessonFacts(lesson)}  (${terminalSafeText(lesson.id)})`;
@@ -977,18 +976,18 @@ export const registerShopKeyCommands = (
   proposableKeyed(salesLinks.command('delete <id>').description('Delete a sales link'))
     .action(runProposable(z.tuple([idSchema, keyOnlySchema]), (client, [id], proposal) => client.deleteSalesLink({ id }, undefined, proposal), () => 'deleted'));
 
-  const courseReadNote = 'needs shop:courses:read; shows names and structure only, never lesson content or addresses';
+  const courseReadNote = 'needs shop:courses:read; shows names as written and the structure, with no field for lesson content or addresses';
   const withPaging = (command: Command): Command => command
     .option('--cursor <cursor>', 'continue with the cursor the previous page printed')
-    .option('--limit <n>', 'rows per page (1-100, default 50)');
+    .option('--limit <n>', 'most rows per page (1-100, default 50); a page near 1 MiB holds fewer');
   const courses = shop.command('courses').description(`Courses of the key's workspace, archived and private ones included (${courseReadNote})`);
   keyed(withPaging(courses.command('list').description('List courses in creation order')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
       const query = catalogQuery(options);
       return query.ok ? client.listCourses(query.value) : query;
     }, (data) => [...(data.courses.length === 0 ? ['no courses'] : data.courses.map(courseLine)), ...nextPageLine(data.nextCursor)].join('\n')));
-  keyed(courses.command('show <id>').description('Show one course with its modules in display order'))
-    .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.getCourse(id), (data) => courseLines(data.course)));
+  keyed(courses.command('show <id>').description('Show one course with the ids of its modules in display order'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id]) => client.getCourse(id), (data) => courseLines(data.course)));
   const modules = shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
   keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
@@ -1002,7 +1001,7 @@ export const registerShopKeyCommands = (
       return query.ok ? client.listLessons(query.value) : query;
     }, (data) => [...(data.lessons.length === 0 ? ['no lessons'] : data.lessons.map(lessonLine)), ...nextPageLine(data.nextCursor)].join('\n')));
   keyed(lessons.command('show <id>').description('Show one lesson with its block types and ready attachment count'))
-    .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.getLesson(id), (data) => lessonLines(data.lesson)));
+    .action(run(z.tuple([shopCourseContracts.getLesson.input.shape.id, keyOnlySchema]), (client, [id]) => client.getLesson(id), (data) => lessonLines(data.lesson)));
 
   const proposals = shop.command('proposals').description('Change proposals made by a propose-mode key: only that key\'s own proposals, never the live values they change');
   keyed(proposals.command('list').description('List this key\'s proposals, newest first')

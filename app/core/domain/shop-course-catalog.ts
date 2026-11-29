@@ -15,7 +15,6 @@ const shopLessonBlockTypeSchema = z.enum(SHOP_LESSON_BLOCK_TYPES);
 export const shopCourseSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
-  description: z.string(),
   publiclyVisible: z.boolean(),
   archived: z.boolean(),
   createdAt: z.string(),
@@ -65,18 +64,30 @@ export const shopCourseCatalogListQuerySchema = z.object({
 
 export type ShopCourseCatalogListQuery = z.input<typeof shopCourseCatalogListQuerySchema>;
 
-export const shopCourseCatalogIdSchema = z.string().min(1).max(SHOP_COURSE_CATALOG_LIMITS.idMaxLength);
+export const shopCourseCatalogIdSchema = z
+  .string()
+  .min(1)
+  .max(SHOP_COURSE_CATALOG_LIMITS.idMaxLength)
+  .refine((id) => !id.includes('\u0000'), 'An id holds no NUL character');
+
+const CANONICAL_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u;
+
+const isCanonicalInstant = (value: string): boolean => {
+  if (!CANONICAL_INSTANT_PATTERN.test(value)) return false;
+  const milliseconds = Date.parse(`${value.slice(0, 23)}Z`);
+  return !Number.isNaN(milliseconds) && new Date(milliseconds).toISOString().slice(0, 23) === value.slice(0, 23);
+};
 
 export interface ShopCourseCatalogPosition {
-  createdAt: string;
+  instant: string;
   id: string;
 }
 
 const storedCursorSchema = z.object({
   l: z.enum(SHOP_COURSE_CATALOG_LISTS),
   w: z.string().min(1),
-  c: z.string(),
-  i: z.string().min(1),
+  c: z.string().refine(isCanonicalInstant),
+  i: shopCourseCatalogIdSchema,
 }).strict();
 
 const base64UrlPattern = /^[A-Za-z0-9_-]+$/u;
@@ -101,7 +112,7 @@ export const encodeShopCourseCatalogCursor = (
   list: ShopCourseCatalogList,
   binding: string,
   position: ShopCourseCatalogPosition,
-): string => toBase64Url(JSON.stringify({ l: list, w: binding, c: position.createdAt, i: position.id }));
+): string => toBase64Url(JSON.stringify({ l: list, w: binding, c: position.instant, i: position.id }));
 
 export const decodeShopCourseCatalogCursor = (
   cursor: string,
@@ -118,8 +129,16 @@ export const decodeShopCourseCatalogCursor = (
   }
   const parsed = storedCursorSchema.safeParse(raw);
   if (!parsed.success || parsed.data.l !== list || parsed.data.w !== binding) return null;
-  return { createdAt: parsed.data.c, id: parsed.data.i };
+  return { instant: parsed.data.c, id: parsed.data.i };
 };
+
+export const storedShopModuleChaptersSchema = z.array(z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  contents: z.array(z.object({ lessonId: z.string().min(1) })),
+}));
+
+export const storedShopCatalogIdsSchema = z.array(z.string().min(1));
 
 export const shopCoursesPageSchema = z.object({
   courses: z.array(shopCourseSchema),

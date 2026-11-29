@@ -1,165 +1,108 @@
 import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
-import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
-import type {
-  ShopCourseCatalogCourseRow,
-  ShopCourseCatalogLessonRow,
-  ShopCourseCatalogModuleRef,
-  ShopCourseCatalogModuleRow,
-  ShopCourseCatalogPage,
-  ShopCourseCatalogReader,
-} from '#core/server/index.js';
+import type { ShopCourseCatalogPosition } from '#core/domain/index.js';
+import type { ShopCourseCatalogPage, ShopCourseCatalogReader } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { courseLessons, courseModules, courses } from './schema.js';
 
-const after = (createdAt: AnyPgColumn, id: AnyPgColumn, page: ShopCourseCatalogPage): SQL | undefined =>
-  page.after === null ? undefined : sql`(${createdAt}, ${id}) > (${page.after.createdAt}::text, ${page.after.id}::text)`;
+type CatalogTable = typeof courses | typeof courseModules | typeof courseLessons;
+
+const instantOf = (table: CatalogTable): SQL<string> =>
+  sql<string>`to_char(${table.createdAt}::timestamptz at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+const after = (table: CatalogTable, page: ShopCourseCatalogPage): SQL | undefined =>
+  page.after === null
+    ? undefined
+    : sql`(${table.createdAt}::timestamptz, ${table.id}) > (${page.after.instant}::timestamptz, ${page.after.id}::text)`;
 
 const textArray = (values: readonly string[]): SQL =>
   sql`array(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;
 
-const courseColumns = {
-  id: courses.id,
-  name: courses.name,
-  description: courses.description,
-  publiclyVisible: courses.publiclyVisible,
-  archivedAt: courses.archivedAt,
-  createdAt: courses.createdAt,
-  moduleOrder: courses.moduleOrder,
-};
+const positionsOf = async (db: Db, table: CatalogTable, tenantId: string, page: ShopCourseCatalogPage): Promise<ShopCourseCatalogPosition[]> =>
+  db
+    .select({ id: table.id, instant: instantOf(table) })
+    .from(table)
+    .where(and(eq(table.tenantId, tenantId), after(table, page)))
+    .orderBy(sql`${table.createdAt}::timestamptz`, asc(table.id))
+    .limit(page.limit);
 
-interface CourseColumns {
-  id: string;
-  name: string;
-  description: string;
-  publiclyVisible: boolean;
-  archivedAt: string | null;
-  createdAt: string;
-  moduleOrder: string[];
-}
-
-const modulesAttachedTo = async (db: Db, tenantId: string, courseIds: readonly string[]): Promise<ShopCourseCatalogModuleRef[]> =>
-  courseIds.length === 0
-    ? []
-    : db
-        .select({ id: courseModules.id, courseIds: courseModules.courseIds, createdAt: courseModules.createdAt })
-        .from(courseModules)
-        .where(and(eq(courseModules.tenantId, tenantId), sql`${courseModules.courseIds} ?| ${textArray(courseIds)}`));
-
-const withModules = async (db: Db, tenantId: string, rows: readonly CourseColumns[]): Promise<ShopCourseCatalogCourseRow[]> => {
-  const modules = await modulesAttachedTo(db, tenantId, rows.map((row) => row.id));
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    publiclyVisible: row.publiclyVisible,
-    archived: row.archivedAt !== null,
-    createdAt: row.createdAt,
-    moduleOrder: row.moduleOrder,
-    modules: modules.filter((module) => module.courseIds.includes(row.id)),
-  }));
-};
-
-const existingIds = async (
-  db: Db,
-  tenantId: string,
-  table: typeof courses | typeof courseLessons,
-  ids: readonly string[],
-): Promise<Set<string>> => {
-  if (ids.length === 0) return new Set();
+const existingIds = async (db: Db, tenantId: string, table: typeof courses | typeof courseLessons, ids: readonly string[]): Promise<string[]> => {
+  if (ids.length === 0) return [];
   const rows = await db
     .select({ id: table.id })
     .from(table)
     .where(and(eq(table.tenantId, tenantId), sql`${table.id} = any(${textArray([...new Set(ids)])})`));
-  return new Set(rows.map((row) => row.id));
+  return rows.map((row) => row.id);
 };
 
-const blockTypes = sql<string[]>`coalesce((select jsonb_agg(stored_block.block ->> 'type' order by stored_block.position) from jsonb_array_elements("course_lessons"."contents") with ordinality as stored_block(block, position)), '[]'::jsonb)`;
+const storedBlockTypes = sql<unknown>`case when jsonb_typeof("course_lessons"."contents") = 'array' then coalesce((select jsonb_agg(stored_block.block ->> 'type' order by stored_block.position) from jsonb_array_elements("course_lessons"."contents") with ordinality as stored_block(block, position)), '[]'::jsonb) end`;
 
 const readyAttachmentCount = sql<number>`(select count(*)::int from "lesson_attachments" as ready_attachment where ready_attachment."tenant_id" = "course_lessons"."tenant_id" and ready_attachment."lesson_id" = "course_lessons"."id" and ready_attachment."status" = 'ready')`;
 
-const lessonColumns = {
-  id: courseLessons.id,
-  name: courseLessons.name,
-  isPreview: courseLessons.isPreview,
-  durationMinutes: courseLessons.durationMinutes,
-  createdAt: courseLessons.createdAt,
-  blocks: blockTypes,
-  attachmentCount: readyAttachmentCount,
-};
-
 export const createShopCourseCatalogReader = (db: Db): ShopCourseCatalogReader => ({
-  listCourses: async (tenantId, page) => {
-    const rows = await db
-      .select(courseColumns)
-      .from(courses)
-      .where(and(eq(courses.tenantId, tenantId), after(courses.createdAt, courses.id, page)))
-      .orderBy(asc(courses.createdAt), asc(courses.id))
-      .limit(page.limit);
-    return withModules(db, tenantId, rows);
-  },
+  listCoursePositions: async (tenantId, page) => positionsOf(db, courses, tenantId, page),
   findCourse: async (tenantId, id) => {
-    const rows = await db
-      .select(courseColumns)
+    const [row] = await db
+      .select({
+        id: courses.id,
+        name: courses.name,
+        publiclyVisible: courses.publiclyVisible,
+        archivedAt: courses.archivedAt,
+        createdAt: courses.createdAt,
+        storedModuleOrder: courses.moduleOrder,
+      })
       .from(courses)
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, id)))
       .limit(1);
-    return (await withModules(db, tenantId, rows))[0] ?? null;
+    if (row === undefined) return null;
+    const attachedModules = await db
+      .select({ id: courseModules.id, courseIds: courseModules.courseIds, createdAt: courseModules.createdAt })
+      .from(courseModules)
+      .where(and(eq(courseModules.tenantId, tenantId), sql`${courseModules.courseIds} ? ${id}`));
+    return {
+      id: row.id,
+      name: row.name,
+      publiclyVisible: row.publiclyVisible,
+      archived: row.archivedAt !== null,
+      createdAt: row.createdAt,
+      storedModuleOrder: row.storedModuleOrder,
+      attachedModules,
+    };
   },
-  listModules: async (tenantId, page) => {
-    const rows = await db
+  listModulePositions: async (tenantId, page) => positionsOf(db, courseModules, tenantId, page),
+  findModule: async (tenantId, id) => {
+    const [row] = await db
       .select({
         id: courseModules.id,
         title: courseModules.title,
         prefix: courseModules.prefix,
-        courseIds: courseModules.courseIds,
-        chapters: courseModules.chapters,
+        storedCourseIds: courseModules.courseIds,
+        storedChapters: courseModules.chapters,
         createdAt: courseModules.createdAt,
       })
       .from(courseModules)
-      .where(and(eq(courseModules.tenantId, tenantId), after(courseModules.createdAt, courseModules.id, page)))
-      .orderBy(asc(courseModules.createdAt), asc(courseModules.id))
-      .limit(page.limit);
-    const knownCourses = await existingIds(db, tenantId, courses, rows.flatMap((row) => row.courseIds));
-    const knownLessons = await existingIds(db, tenantId, courseLessons, rows.flatMap((row) =>
-      row.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId))));
-    return rows.map((row): ShopCourseCatalogModuleRow => ({
-      id: row.id,
-      title: row.title,
-      prefix: row.prefix,
-      courseIds: row.courseIds.filter((courseId) => knownCourses.has(courseId)),
-      chapters: row.chapters.map((chapter) => ({
-        id: chapter.id,
-        name: chapter.name,
-        lessonIds: chapter.contents.map((content) => content.lessonId).filter((lessonId) => knownLessons.has(lessonId)),
-      })),
-      createdAt: row.createdAt,
-    }));
+      .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, id)))
+      .limit(1);
+    return row ?? null;
   },
-  listLessons: async (tenantId, page): Promise<ShopCourseCatalogLessonRow[]> => {
-    const lessonPage = db.$with('shop_lesson_page').as(
-      db
-        .select({ pageTenantId: sql<string>`${courseLessons.tenantId}`.as('page_tenant_id'), pageId: sql<string>`${courseLessons.id}`.as('page_id') })
-        .from(courseLessons)
-        .where(and(eq(courseLessons.tenantId, tenantId), after(courseLessons.createdAt, courseLessons.id, page)))
-        .orderBy(asc(courseLessons.createdAt), asc(courseLessons.id))
-        .limit(page.limit),
-    );
-    return db
-      .with(lessonPage)
-      .select(lessonColumns)
-      .from(lessonPage)
-      .innerJoin(courseLessons, and(eq(courseLessons.tenantId, lessonPage.pageTenantId), eq(courseLessons.id, lessonPage.pageId)))
-      .where(eq(courseLessons.tenantId, tenantId))
-      .orderBy(asc(courseLessons.createdAt), asc(courseLessons.id));
-  },
+  listLessonPositions: async (tenantId, page) => positionsOf(db, courseLessons, tenantId, page),
   findLesson: async (tenantId, id) => {
-    const rows = await db
-      .select(lessonColumns)
+    const [row] = await db
+      .select({
+        id: courseLessons.id,
+        name: courseLessons.name,
+        isPreview: courseLessons.isPreview,
+        durationMinutes: courseLessons.durationMinutes,
+        createdAt: courseLessons.createdAt,
+        storedBlockTypes,
+        attachmentCount: readyAttachmentCount,
+      })
       .from(courseLessons)
       .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, id)))
       .limit(1);
-    return rows[0] ?? null;
+    return row ?? null;
   },
+  existingCourseIds: async (tenantId, ids) => existingIds(db, tenantId, courses, ids),
+  existingLessonIds: async (tenantId, ids) => existingIds(db, tenantId, courseLessons, ids),
 });

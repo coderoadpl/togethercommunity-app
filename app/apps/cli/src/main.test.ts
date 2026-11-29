@@ -1711,6 +1711,23 @@ describe('activity report CLI parsing', () => {
       `note: ${SHOP_COURSES_READ_DISCLOSURE}`,
     ].join('\n'));
   });
+  it.each(['direct', 'propose'] as const)('creates a %s-mode key with shop:courses:read in --json mode with one unchanged envelope on stdout and the note on stderr', async (mode) => {
+    const created = { apiKey: { id: 'key', name: 'Courses', mode, scopes: ['shop:catalog:read', 'shop:courses:read'] }, secret: 'shop-secret' };
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok(created));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:catalog:read', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', mode);
+    expect(soleJson()).toEqual({ ok: true, data: created });
+    expect(errorSpy.mock.calls).toEqual([[`note: ${SHOP_COURSES_READ_DISCLOSURE}`]]);
+  });
+  it('prints no note in --json mode for a key without shop:courses:read or when the creation fails', async () => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct', scopes: ['shop:catalog:read'] }, secret: 'shop-secret' }));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Backend', '--scope', 'shop:catalog:read', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(soleJson()).toMatchObject({ ok: true });
+    h.createShopManagementKey.mockReset().mockResolvedValue(err(appError('forbidden', 'Only a verified owner may create a shop management key')));
+    logSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
   it('states what shop:courses:read shows in the key creation help', async () => {
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     await run('api-key', 'shop-management', 'create', '--help');

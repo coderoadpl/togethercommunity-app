@@ -217,7 +217,11 @@ describe('the course structure read scope', () => {
     expect(SHOP_COURSES_READ_DISCLOSURE).toContain('every course, module and lesson of this workspace');
     expect(SHOP_COURSES_READ_DISCLOSURE).toContain('unpublished, unattached and archived');
     expect(SHOP_COURSES_READ_DISCLOSURE).toContain('paid courses');
-    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('no lesson content, no addresses and nothing about members or buyers');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('which block types each lesson holds');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('how many ready attachments it has');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('names and titles are shown exactly as written');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('no field for lesson content, course descriptions or addresses and none about members or buyers');
+    expect(SHOP_COURSES_READ_DISCLOSURE).not.toContain('no addresses');
   });
 });
 

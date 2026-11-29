@@ -4233,13 +4233,14 @@ shopManagementKey
   .option('--mode <mode>', 'direct (default): writes change live state; propose: writes become change proposals the owner decides on')
   .action(
     withInput(z.tuple([z.array(z.string().min(1)).min(1), shopManagementKeyCreateOptionsSchema]), async (ctx, [nameWords, options]) => {
+      const created = await ctx.api.createShopManagementKey({
+        name: nameWords.join(' '),
+        scopes: options.scope,
+        expiresAt: options.expiresAt,
+        ...(options.mode === undefined ? {} : { mode: options.mode }),
+      });
       emit(
-        await ctx.api.createShopManagementKey({
-          name: nameWords.join(' '),
-          scopes: options.scope,
-          expiresAt: options.expiresAt,
-          ...(options.mode === undefined ? {} : { mode: options.mode }),
-        }),
+        created,
         ctx.json,
         (data) =>
           [
@@ -4248,6 +4249,7 @@ shopManagementKey
             ...(data.apiKey.scopes.includes('shop:courses:read') ? [`note: ${SHOP_COURSES_READ_DISCLOSURE}`] : []),
           ].join('\n'),
       );
+      if (ctx.json && created.ok && created.value.apiKey.scopes.includes('shop:courses:read')) console.error(`note: ${SHOP_COURSES_READ_DISCLOSURE}`);
     }),
   );
 

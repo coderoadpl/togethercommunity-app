@@ -565,7 +565,7 @@ describe('shop management client integration calls', () => {
 describe('shop management client course structure calls', () => {
   it('sends the five reads to their keyed routes with the paging query and encoded ids, and parses the strict answers', async () => {
     const seen: { method: string; url: string; headers: Headers }[] = [];
-    const course = { id: 'course 1', name: 'Course', description: '', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
+    const course = { id: 'course 1', name: 'Course', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
     const module = { id: 'module-1', title: 'Basics', prefix: null, name: 'Basics', courseIds: ['course 1'], chapters: [{ id: 'chapter-1', name: 'Start', lessonIds: ['lesson/1'] }], createdAt: '2026-11-15T10:00:00.000Z' };
     const lesson = { id: 'lesson/1', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt: '2026-11-15T10:00:00.000Z', blocks: ['video', 'html'], attachmentCount: 2 };
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
@@ -598,6 +598,15 @@ describe('shop management client course structure calls', () => {
       expect(call.headers.get('x-tenant')).toBe('acme');
       expect(call.headers.get('authorization')).toBeNull();
     }
+  });
+
+  it('refuses a course answer that carries a description', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      ok: true,
+      data: { course: { id: 'c', name: 'Course', description: 'About', publiclyVisible: false, archived: false, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: [] } },
+    }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect((await client.getCourse('c')).ok).toBe(false);
   });
 
   it('refuses an answer that carries a field the projection does not list', async () => {

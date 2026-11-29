@@ -1,8 +1,11 @@
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { courseLessons, courseModules, courses, lessonAttachments, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
+import { courseLessons, courseModules, courses, lessonAttachments, productPrices, products, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
 import type { Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
 import { createShopManagementKey, type Ctx } from '#core/server/index.js';
@@ -15,8 +18,13 @@ const baseUrl = 'http://localhost:48730';
 const OWNER = 'user-course-reads-owner';
 const T0 = '2026-11-01T00:00:00.000Z';
 const T1 = '2026-11-02T00:00:00.000Z';
+const T2 = '2026-11-03T00:00:00.000Z';
 const EXPIRES_AT = '2026-11-20T00:00:00.000Z';
 const START = Date.parse('2026-11-15T10:00:00.000Z');
+const SENTINEL = 'sentinel-stored-block-type-5c1d';
+
+const exporter = new InMemorySpanExporter();
+const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof buildApp>;
@@ -51,14 +59,14 @@ const dataOf = async <S extends z.ZodTypeAny>(response: Response, schema: S): Pr
   return z.object({ ok: z.literal(true), data: schema }).strict().parse(await response.json()).data;
 };
 
-const createKey = async (name: string, scopes: ShopManagementScope[], mode: ShopManagementKeyMode, tenantId = 'acme', deps = createdDeps()) => {
-  const created = await createShopManagementKey(ownerOf(tenantId), { name, scopes, expiresAt: EXPIRES_AT, mode }, deps);
+let createdDeps: () => ReturnType<typeof createDeps>;
+
+const createKey = async (name: string, scopes: ShopManagementScope[], mode: ShopManagementKeyMode, tenantId = 'acme') => {
+  const created = await createShopManagementKey(ownerOf(tenantId), { name, scopes, expiresAt: EXPIRES_AT, mode }, createdDeps());
   if (!created.ok) throw new Error(created.error.message);
   expect(created.value.apiKey).toMatchObject({ scopes, mode });
   secrets[name] = created.value.secret;
 };
-
-let createdDeps: () => ReturnType<typeof createDeps>;
 
 const routeFor = (route: Route) => route.path.endsWith(':id')
   ? pathOf(route, route === SHOP_COURSE_ROUTES.getLesson ? 'lesson-paid' : 'course-private')
@@ -66,7 +74,43 @@ const routeFor = (route: Route) => route.path.endsWith(':id')
 
 const ALL_ROUTES = Object.values(SHOP_COURSE_ROUTES);
 
+const LISTS = [
+  { route: SHOP_COURSE_ROUTES.listCourses, ids: (body: unknown) => shopCourseContracts.listCourses.output.parse(body).courses.map((row) => row.id) },
+  { route: SHOP_COURSE_ROUTES.listModules, ids: (body: unknown) => shopCourseContracts.listModules.output.parse(body).modules.map((row) => row.id) },
+  { route: SHOP_COURSE_ROUTES.listLessons, ids: (body: unknown) => shopCourseContracts.listLessons.output.parse(body).lessons.map((row) => row.id) },
+] as const;
+
+const pageSchema = z.object({ ok: z.literal(true), data: z.object({ nextCursor: z.string().nullable() }).passthrough() }).strict();
+
+const walk = async (key: string, path: string, tenantId: string, ids: (body: unknown) => string[]) => {
+  const seen: string[] = [];
+  const cursors: string[] = [];
+  let cursor: string | null = null;
+  do {
+    const response: Response = await keyed(key, `${path}?limit=1${cursor === null ? '' : `&cursor=${cursor}`}`, tenantId);
+    expect(response.status).toBe(200);
+    const page = pageSchema.parse(await response.json()).data;
+    seen.push(...ids(page));
+    cursor = page.nextCursor;
+    if (cursor !== null) cursors.push(cursor);
+  } while (cursor !== null);
+  return { seen, cursors };
+};
+
+const firstCursor = async (key: string, path: string, tenantId = 'acme'): Promise<string> => {
+  const response = await keyed(key, `${path}?limit=1`, tenantId);
+  const cursor = pageSchema.parse(await response.json()).data.nextCursor;
+  if (cursor === null) throw new Error(`expected a cursor from ${path}`);
+  return cursor;
+};
+
+const recordedTelemetry = async (): Promise<string> => {
+  await provider.forceFlush();
+  return JSON.stringify(exporter.getFinishedSpans().map((span) => ({ status: span.status, attributes: span.attributes, events: span.events })));
+};
+
 beforeAll(async () => {
+  provider.register();
   database = await createTestDatabase(
     'together_shop_course_routes_test',
     process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres',
@@ -80,18 +124,30 @@ beforeAll(async () => {
   app = buildApp(deps);
   const { db } = database;
   await db.insert(user).values({ id: OWNER, name: 'Owner', email: 'course-reads-owner@example.test', emailVerified: true });
-  for (const id of ['acme', 'studio']) {
+  for (const id of ['acme', 'studio', 'akademia']) {
     await db.insert(tenants).values({ id, slug: id, name: 'Workspace', createdAt: T0 });
     await db.insert(tenantAdmins).values({ id: `grant-${id}`, tenantId: id, userId: OWNER, role: 'owner' });
   }
   await db.insert(courses).values([
-    { id: 'course-private', tenantId: 'acme', name: 'Private course', description: 'Not published', imageUrl: 'https://cdn.example.test/cover.png', salesUrl: 'https://acme.example.test/buy', moduleOrder: ['module-attached'], publiclyVisible: false, archivedAt: T1, legacyId: 'legacy-course', createdAt: T0 },
+    { id: 'course-private', tenantId: 'acme', name: 'Private course', description: 'Not published, see https://docs.example.test/private', imageUrl: 'https://cdn.example.test/cover.png', salesUrl: 'https://acme.example.test/buy', moduleOrder: ['module-studio', 'module-attached'], publiclyVisible: false, archivedAt: T1, legacyId: 'legacy-course', createdAt: T0 },
+    { id: 'course-paid', tenantId: 'acme', name: 'Paid course', description: 'For buyers', moduleOrder: ['module-paid'], publiclyVisible: true, createdAt: T0 },
     { id: 'course-studio', tenantId: 'studio', name: 'Studio course', description: '', createdAt: T0 },
+    { id: 'course-private', tenantId: 'studio', name: 'Studio private course', description: '', createdAt: T0 },
+    { id: 'course-b', tenantId: 'akademia', name: 'Milliseconds', description: '', createdAt: '2026-11-01T00:00:00.000Z' },
+    { id: 'course-a', tenantId: 'akademia', name: 'Whole seconds', description: '', createdAt: '2026-11-01T00:00:00Z' },
+    { id: 'course-0', tenantId: 'akademia', name: 'Offset', description: '', createdAt: '2026-11-01T01:00:00+01:00' },
+    { id: 'course-c', tenantId: 'akademia', name: 'Half a second', description: '', createdAt: '2026-11-01T00:00:00.5Z' },
+    { id: 'course-d', tenantId: 'akademia', name: 'Nanoseconds', description: '', createdAt: '2026-11-01T00:00:01.123456789Z' },
   ]);
   await db.insert(courseModules).values([
     { id: 'module-attached', tenantId: 'acme', courseIds: ['course-private'], title: 'Basics', prefix: 'Part 1', chapters: [{ id: 'chapter-1', name: 'Start', contents: [{ id: 'content-1', name: 'Paid lesson', lessonId: 'lesson-paid' }] }], legacyId: 'legacy-module', createdAt: T0 },
+    { id: 'module-paid', tenantId: 'acme', courseIds: ['course-paid'], title: 'Paid part', prefix: null, chapters: [{ id: 'chapter-paid', name: 'Paid', contents: [{ id: 'content-2', name: 'Paid lesson', lessonId: 'lesson-paid' }] }], createdAt: T0 },
+    { id: 'module-crossing', tenantId: 'acme', courseIds: ['course-studio', 'course-private'], title: 'Crossing', prefix: null, chapters: [{ id: 'chapter-x', name: 'Mixed', contents: [{ id: 'content-3', name: 'Studio', lessonId: 'lesson-studio' }, { id: 'content-4', name: 'Unplaced', lessonId: 'lesson-unplaced' }] }], createdAt: T0 },
     { id: 'module-unattached', tenantId: 'acme', courseIds: [], title: 'Loose', prefix: null, chapters: [], createdAt: T1 },
+    { id: 'module-studio', tenantId: 'studio', courseIds: ['course-private'], title: 'Studio module', prefix: null, chapters: [], createdAt: T0 },
+    { id: 'module-bad', tenantId: 'akademia', courseIds: [], title: 'Bad chapters', prefix: null, chapters: [], createdAt: T0 },
   ]);
+  await db.execute(sql`update course_modules set chapters = ${JSON.stringify([{ id: 'chapter-bad', name: SENTINEL, contents: SENTINEL }])}::jsonb where tenant_id = 'akademia' and id = 'module-bad'`);
   await db.insert(courseLessons).values([
     {
       id: 'lesson-paid', tenantId: 'acme', name: 'Paid lesson', isPreview: false, durationMinutes: 15, legacyId: 'legacy-lesson', createdAt: T0,
@@ -102,98 +158,173 @@ beforeAll(async () => {
         { type: 'html', html: '<p>Paid lesson body</p>' },
       ],
     },
+    { id: 'lesson-extra', tenantId: 'acme', name: 'Extra lesson', isPreview: false, contents: [], createdAt: T0 },
     { id: 'lesson-unplaced', tenantId: 'acme', name: 'Unplaced lesson', isPreview: true, contents: [], createdAt: T1 },
     { id: 'lesson-studio', tenantId: 'studio', name: 'Studio lesson', contents: [], createdAt: T0 },
+    { id: 'lesson-paid', tenantId: 'studio', name: 'Studio paid lesson', contents: [], createdAt: T0 },
+    { id: 'lesson-1', tenantId: 'akademia', name: 'First', contents: [{ type: 'html', html: '<p>1</p>' }], createdAt: T0 },
+    { id: 'lesson-2', tenantId: 'akademia', name: 'Second', contents: [], createdAt: T0 },
+    { id: 'lesson-3', tenantId: 'akademia', name: 'Scalar blocks', contents: [], createdAt: T1 },
+    { id: 'lesson-4', tenantId: 'akademia', name: 'Unknown block', contents: [], createdAt: T2 },
   ]);
+  await db.execute(sql`update course_lessons set contents = '"not a list"'::jsonb where tenant_id = 'akademia' and id = 'lesson-3'`);
+  await db.execute(sql`update course_lessons set contents = ${JSON.stringify([{ type: 'html', html: '<p>4</p>' }, { type: SENTINEL }])}::jsonb where tenant_id = 'akademia' and id = 'lesson-4'`);
   await db.insert(lessonAttachments).values([
     { id: 'attachment-ready', tenantId: 'acme', lessonId: 'lesson-paid', fileName: 'worksheet-name.pdf', contentType: 'application/pdf', sizeBytes: 4321, storageKey: 'lesson-attachments/acme/worksheet-storage-key.pdf', status: 'ready', createdAt: T0 },
     { id: 'attachment-pending', tenantId: 'acme', lessonId: 'lesson-paid', fileName: 'pending-name.pdf', contentType: 'application/pdf', sizeBytes: 99, storageKey: 'lesson-attachments/acme/pending-storage-key.pdf', status: 'pending', createdAt: T0 },
   ]);
+  await db.insert(products).values({
+    id: 'product-bundle', tenantId: 'acme', type: 'course', slug: 'course-bundle', title: 'Bundle title', description: 'Bundle description',
+    priceCents: 4917, currency: 'pln', published: true, accessItems: [{ level: 'course', courseId: 'course-paid' }], createdAt: T0,
+  });
+  await db.insert(productPrices).values({ id: 'price-bundle', tenantId: 'acme', productId: 'product-bundle', kind: 'one_time', amountCents: 4917, currency: 'pln', createdAt: T0 });
   await db.insert(tenantApiKeys).values({ id: 'legacy-key', tenantId: 'acme', name: 'Legacy', keyHash: deps.apiKeyCrypto.hash('legacy-key-secret'), scopes: null, createdAt: T0, expiresAt: null, revokedAt: null });
   await createKey('direct', ['shop:courses:read'], 'direct');
   await createKey('propose', ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read'], 'propose');
   await createKey('without-scope-direct', ['shop:catalog:read', 'shop:orders:read', 'shop:settings:read'], 'direct');
   await createKey('without-scope-propose', ['shop:catalog:read', 'shop:catalog:write'], 'propose');
   await createKey('studio', ['shop:courses:read'], 'direct', 'studio');
+  await createKey('akademia', ['shop:courses:read'], 'direct', 'akademia');
 }, 120_000);
 
-afterAll(async () => { await database?.close(); });
+afterAll(async () => {
+  await database?.close();
+  await provider.shutdown();
+});
 
 describe('course structure routes for a shop management key', () => {
   it.each(['direct', 'propose'])('answer a %s-mode key with the scope on all five routes', async (key) => {
     for (const route of ALL_ROUTES) expect((await keyed(key, routeFor(route))).status, route.path).toBe(200);
   });
 
-  it('answer a course with exactly its listed fields, private and archived included', async () => {
+  it('answer a course with exactly its listed fields and no description, private and archived included', async () => {
     const list = await dataOf(await keyed('direct', SHOP_COURSE_ROUTES.listCourses.path), shopCourseContracts.listCourses.output);
     expect(list.nextCursor).toBeNull();
-    expect(list.courses).toHaveLength(1);
+    expect(list.courses.map((course) => course.id)).toEqual(['course-paid', 'course-private']);
+    const listed = list.courses.find((course) => course.id === 'course-private');
     const detail = await dataOf(await keyed('propose', pathOf(SHOP_COURSE_ROUTES.getCourse)), shopCourseContracts.getCourse.output);
-    for (const course of [list.courses[0], detail.course]) {
-      expect(Object.keys(course ?? {}).sort()).toEqual(['archived', 'createdAt', 'description', 'id', 'moduleIds', 'name', 'publiclyVisible']);
+    for (const course of [listed, detail.course]) {
+      expect(Object.keys(course ?? {}).sort()).toEqual(['archived', 'createdAt', 'id', 'moduleIds', 'name', 'publiclyVisible']);
       expect(course).toEqual({
-        id: 'course-private', name: 'Private course', description: 'Not published', publiclyVisible: false, archived: true,
-        createdAt: T0, moduleIds: ['module-attached'],
+        id: 'course-private', name: 'Private course', publiclyVisible: false, archived: true,
+        createdAt: T0, moduleIds: ['module-attached', 'module-crossing'],
       });
     }
+    const raw = await (await keyed('direct', SHOP_COURSE_ROUTES.listCourses.path)).text();
+    for (const secret of ['Not published', 'docs.example.test', 'For buyers', 'module-studio', 'Studio private course']) expect(raw, secret).not.toContain(secret);
   });
 
-  it('answer modules with exactly their listed fields, an unattached one included', async () => {
+  it('answer modules with exactly their listed fields, keeping only the course and lesson ids of the workspace', async () => {
     const page = await dataOf(await keyed('direct', SHOP_COURSE_ROUTES.listModules.path), shopCourseContracts.listModules.output);
-    expect(page.modules.map((module) => Object.keys(module).sort())).toEqual([
-      ['chapters', 'courseIds', 'createdAt', 'id', 'name', 'prefix', 'title'],
-      ['chapters', 'courseIds', 'createdAt', 'id', 'name', 'prefix', 'title'],
-    ]);
+    for (const module of page.modules) expect(Object.keys(module).sort()).toEqual(['chapters', 'courseIds', 'createdAt', 'id', 'name', 'prefix', 'title']);
     expect(page.modules).toEqual([
       { id: 'module-attached', title: 'Basics', prefix: 'Part 1', name: 'Part 1 - Basics', courseIds: ['course-private'], chapters: [{ id: 'chapter-1', name: 'Start', lessonIds: ['lesson-paid'] }], createdAt: T0 },
+      { id: 'module-crossing', title: 'Crossing', prefix: null, name: 'Crossing', courseIds: ['course-private'], chapters: [{ id: 'chapter-x', name: 'Mixed', lessonIds: ['lesson-unplaced'] }], createdAt: T0 },
+      { id: 'module-paid', title: 'Paid part', prefix: null, name: 'Paid part', courseIds: ['course-paid'], chapters: [{ id: 'chapter-paid', name: 'Paid', lessonIds: ['lesson-paid'] }], createdAt: T0 },
       { id: 'module-unattached', title: 'Loose', prefix: null, name: 'Loose', courseIds: [], chapters: [], createdAt: T1 },
     ]);
     expect(Object.keys(page.modules[0]?.chapters[0] ?? {}).sort()).toEqual(['id', 'lessonIds', 'name']);
+    const studio = await dataOf(await keyed('studio', pathOf(SHOP_COURSE_ROUTES.getCourse), 'studio'), shopCourseContracts.getCourse.output);
+    expect(studio.course).toMatchObject({ name: 'Studio private course', moduleIds: ['module-studio'] });
   });
 
-  it('answer a lesson of a paid course and an unplaced lesson with block types and the ready attachment count only', async () => {
+  it('answer a lesson of a course a paid product grants, and an unplaced lesson, with block types and the ready attachment count only', async () => {
     const listed = await keyed('direct', SHOP_COURSE_ROUTES.listLessons.path);
     const raw = await listed.clone().text();
     const page = await dataOf(listed, shopCourseContracts.listLessons.output);
-    const detail = await dataOf(await keyed('propose', pathOf(SHOP_COURSE_ROUTES.getLesson, 'lesson-paid')), shopCourseContracts.getLesson.output);
-    expect(page.lessons.map((lesson) => lesson.id)).toEqual(['lesson-paid', 'lesson-unplaced']);
-    for (const lesson of [page.lessons[0], detail.lesson]) {
+    const detailResponse = await keyed('propose', pathOf(SHOP_COURSE_ROUTES.getLesson, 'lesson-paid'));
+    const detailRaw = await detailResponse.clone().text();
+    const detail = await dataOf(detailResponse, shopCourseContracts.getLesson.output);
+    expect(page.lessons.map((lesson) => lesson.id)).toEqual(['lesson-extra', 'lesson-paid', 'lesson-unplaced']);
+    for (const lesson of [page.lessons[1], detail.lesson]) {
       expect(Object.keys(lesson ?? {}).sort()).toEqual(['attachmentCount', 'blocks', 'createdAt', 'durationMinutes', 'id', 'isPreview', 'name']);
       expect(lesson).toEqual({
         id: 'lesson-paid', name: 'Paid lesson', isPreview: false, durationMinutes: 15, createdAt: T0,
         blocks: ['video', 'pdf', 'embed', 'html'], attachmentCount: 1,
       });
     }
-    expect(page.lessons[1]).toEqual({ id: 'lesson-unplaced', name: 'Unplaced lesson', isPreview: true, durationMinutes: null, createdAt: T1, blocks: [], attachmentCount: 0 });
-    for (const secret of ['secret-key', 'stream-video-id', 'stream-library-id', 'stream-collection-id', 'pdf-signature', 'playback-token', 'Paid lesson body', 'worksheet', 'pending', '4321', 'legacy-', 'cdn.example.test', 'acme.example.test']) {
-      expect(raw, secret).not.toContain(secret);
+    expect(page.lessons[2]).toEqual({ id: 'lesson-unplaced', name: 'Unplaced lesson', isPreview: true, durationMinutes: null, createdAt: T1, blocks: [], attachmentCount: 0 });
+    for (const body of [raw, detailRaw]) {
+      for (const secret of ['secret-key', 'stream-video-id', 'stream-library-id', 'stream-collection-id', 'pdf-signature', 'playback-token', 'Paid lesson body', 'worksheet', 'pending', '4321', 'legacy-', 'cdn.example.test', 'acme.example.test', 'product-bundle', 'Bundle', 'price-bundle', '4917', 'pln']) {
+        expect(body, secret).not.toContain(secret);
+      }
     }
   });
 
-  it('answer an id of another workspace and a missing id with the same 404', async () => {
-    for (const [route, foreign] of [[SHOP_COURSE_ROUTES.getCourse, 'course-studio'], [SHOP_COURSE_ROUTES.getLesson, 'lesson-studio']] as const) {
+  it('answer an id of another workspace and a missing id with the same complete 404 envelope', async () => {
+    for (const [route, foreign, message] of [
+      [SHOP_COURSE_ROUTES.getCourse, 'course-studio', 'Course not found'],
+      [SHOP_COURSE_ROUTES.getLesson, 'lesson-studio', 'Lesson not found'],
+    ] as const) {
       const foreignResponse = await keyed('direct', pathOf(route, foreign));
       const missingResponse = await keyed('direct', pathOf(route, `${foreign}-missing`));
       expect([foreignResponse.status, missingResponse.status]).toEqual([404, 404]);
-      expect(await errorOf(foreignResponse)).toEqual(await errorOf(missingResponse));
+      const foreignText = await foreignResponse.text();
+      expect(foreignText).toBe(await missingResponse.text());
+      expect(JSON.parse(foreignText)).toEqual({ ok: false, error: { code: 'not_found', message } });
     }
     const studioList = await dataOf(await keyed('studio', SHOP_COURSE_ROUTES.listCourses.path, 'studio'), shopCourseContracts.listCourses.output);
-    expect(studioList.courses.map((course) => course.id)).toEqual(['course-studio']);
+    expect(studioList.courses.map((course) => course.id)).toEqual(['course-private', 'course-studio']);
   });
 
-  it('refuse a malformed cursor and a cursor of another workspace or list with 400', async () => {
-    const lessonsPage = await dataOf(await keyed('direct', `${SHOP_COURSE_ROUTES.listLessons.path}?limit=1`), shopCourseContracts.listLessons.output);
-    if (lessonsPage.nextCursor === null) throw new Error('expected a lesson cursor');
-    const next = await dataOf(await keyed('direct', `${SHOP_COURSE_ROUTES.listLessons.path}?limit=1&cursor=${lessonsPage.nextCursor}`), shopCourseContracts.listLessons.output);
-    expect(next.lessons.map((lesson) => lesson.id)).toEqual(['lesson-unplaced']);
-    for (const query of ['cursor=%E2%80%AE', `cursor=${lessonsPage.nextCursor}`, 'limit=0', 'archived=true']) {
-      const path = `${SHOP_COURSE_ROUTES.listCourses.path}?${query}`;
-      const response = await keyed('direct', path);
-      expect(response.status, query).toBe(400);
-      expect((await errorOf(response)).code).toBe('validation');
+  it('answer 400 to a detail id that is too long or holds NUL', async () => {
+    for (const route of [SHOP_COURSE_ROUTES.getCourse, SHOP_COURSE_ROUTES.getLesson]) {
+      for (const id of ['i'.repeat(201), 'lesson\u00001']) {
+        const response = await keyed('direct', pathOf(route, id));
+        expect(response.status, `${route.path} ${String(id.length)}`).toBe(400);
+        expect((await errorOf(response)).code).toBe('validation');
+      }
     }
-    const foreign = await keyed('studio', `${SHOP_COURSE_ROUTES.listLessons.path}?cursor=${lessonsPage.nextCursor}`, 'studio');
+  });
+
+  it.each(LISTS)('walk $route.path one row at a time through tied creation times in id order', async ({ route, ids }) => {
+    const all = ids(await dataOf(await keyed('direct', route.path), z.unknown()));
+    const { seen } = await walk('direct', route.path, 'acme', ids);
+    expect(seen).toEqual(all);
+    expect(seen.length).toBeGreaterThan(1);
+  });
+
+  it('order and continue by the creation instant whatever its stored spelling, with cursors of one length', async () => {
+    const { seen, cursors } = await walk('akademia', SHOP_COURSE_ROUTES.listCourses.path, 'akademia', LISTS[0].ids);
+    expect(seen).toEqual(['course-0', 'course-a', 'course-b', 'course-c', 'course-d']);
+    expect(new Set(cursors.map((cursor) => cursor.length)).size).toBe(1);
+  });
+
+  it.each(LISTS)('refuse on $route.path a malformed cursor, a cursor of another list, a cursor of another workspace and bad queries with 400', async ({ route }) => {
+    const others = await Promise.all(LISTS.filter((other) => other.route !== route).map((other) => firstCursor('direct', other.route.path)));
+    const own = await firstCursor('direct', route.path);
+    for (const query of ['cursor=%E2%80%AE', 'cursor=e30', ...others.map((cursor) => `cursor=${cursor}`), 'limit=0', 'limit=101', 'archived=true']) {
+      const response = await keyed('direct', `${route.path}?${query}`);
+      expect(response.status, query).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    const foreign = await keyed('studio', `${route.path}?cursor=${own}`, 'studio');
     expect(foreign.status).toBe(400);
+    expect(await foreign.json()).toEqual({ ok: false, error: expect.objectContaining({ code: 'validation' }) });
+  });
+
+  it('answer a full page although the lesson right after it cannot be shown, and fail only the page that holds it', async () => {
+    const first = await dataOf(await keyed('akademia', `${SHOP_COURSE_ROUTES.listLessons.path}?limit=2`, 'akademia'), shopCourseContracts.listLessons.output);
+    expect(first.lessons.map((lesson) => lesson.id)).toEqual(['lesson-1', 'lesson-2']);
+    if (first.nextCursor === null) throw new Error('expected a next page');
+    const next = await keyed('akademia', `${SHOP_COURSE_ROUTES.listLessons.path}?limit=2&cursor=${first.nextCursor}`, 'akademia');
+    expect(next.status).toBe(500);
+    expect(await next.json()).toEqual({ ok: false, error: { code: 'internal', message: 'The stored lesson lesson-3 does not fit the course structure answer' } });
+  });
+
+  it('answer a stored row the projection cannot hold with a fixed server error that keeps its stored value out of the answer and the telemetry', async () => {
+    exporter.reset();
+    const lesson = await keyed('akademia', pathOf(SHOP_COURSE_ROUTES.getLesson, 'lesson-4'), 'akademia');
+    const modules = await keyed('akademia', SHOP_COURSE_ROUTES.listModules.path, 'akademia');
+    expect([lesson.status, modules.status]).toEqual([500, 500]);
+    const lessonText = await lesson.text();
+    const modulesText = await modules.text();
+    expect(JSON.parse(lessonText)).toEqual({ ok: false, error: { code: 'internal', message: 'The stored lesson lesson-4 does not fit the course structure answer' } });
+    expect(JSON.parse(modulesText)).toEqual({ ok: false, error: { code: 'internal', message: 'The stored module module-bad does not fit the course structure answer' } });
+    const telemetry = await recordedTelemetry();
+    expect(telemetry).toContain('"http.route":"/api/m2m/shop/lessons/:id"');
+    expect(telemetry).toContain('"app.error.code":"internal"');
+    for (const recorded of [lessonText, modulesText, telemetry]) expect(recorded).not.toContain(SENTINEL);
   });
 
   it.each(['without-scope-direct', 'without-scope-propose'])('refuse the key %s on all five routes', async (key) => {

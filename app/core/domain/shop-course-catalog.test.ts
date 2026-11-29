@@ -3,13 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeShopCourseCatalogCursor,
   encodeShopCourseCatalogCursor,
+  shopCourseCatalogIdSchema,
   shopCourseCatalogListQuerySchema,
   shopCourseSchema,
   shopLessonSchema,
   shopModuleSchema,
 } from './shop-course-catalog.js';
 
-const position = { createdAt: '2026-11-01T00:00:00.000Z', id: 'course-é-1' };
+const position = { instant: '2026-11-01T00:00:00.123456Z', id: 'course-\u00e9-1' };
 
 describe('shop course catalog cursor', () => {
   it('reads back the position it was made from, for its own list and binding only', () => {
@@ -26,9 +27,20 @@ describe('shop course catalog cursor', () => {
     ['text that is not JSON', btoa('not json').replace(/=+$/u, '')],
     ['JSON of another shape', btoa(JSON.stringify({ l: 'courses', w: 'binding-acme', c: 'x' })).replace(/=+$/u, '')],
     ['JSON with an extra field', btoa(JSON.stringify({ l: 'courses', w: 'binding-acme', c: 'x', i: 'y', extra: 1 })).replace(/=+$/u, '')],
-    ['bytes that are not UTF-8', btoa('ÿþ').replace(/=+$/u, '')],
+    ['bytes that are not UTF-8', btoa('\u00ff\u00fe').replace(/=+$/u, '')],
+    ['a position at a time not written in the canonical form', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: '2026-11-01T00:00:00.000Z', id: 'course-1' })],
+    ['a position at a day that does not exist', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: '2026-02-30T00:00:00.000000Z', id: 'course-1' })],
+    ['a position whose id holds NUL', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: position.instant, id: 'course\u00001' })],
+    ['a position whose id is too long', encodeShopCourseCatalogCursor('courses', 'binding-acme', { instant: position.instant, id: 'c'.repeat(201) })],
   ])('refuses %s', (_label, cursor) => {
     expect(decodeShopCourseCatalogCursor(cursor, 'courses', 'binding-acme')).toBeNull();
+  });
+});
+
+describe('shop course catalog ids', () => {
+  it('accepts 1 to 200 characters without NUL', () => {
+    expect(shopCourseCatalogIdSchema.safeParse('i'.repeat(200)).success).toBe(true);
+    for (const id of ['', 'i'.repeat(201), 'lesson\u00001']) expect(shopCourseCatalogIdSchema.safeParse(id).success, JSON.stringify(id)).toBe(false);
   });
 });
 
@@ -43,12 +55,14 @@ describe('shop course catalog query', () => {
 
 describe('shop course catalog projections', () => {
   it('refuse every field they do not list', () => {
-    const course = { id: 'c', name: 'Course', description: '', publiclyVisible: false, archived: false, createdAt: position.createdAt, moduleIds: [] };
-    const module = { id: 'm', title: 'Module', prefix: null, name: 'Module', courseIds: [], chapters: [], createdAt: position.createdAt };
-    const lesson = { id: 'l', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt: position.createdAt, blocks: ['html'], attachmentCount: 0 };
+    const createdAt = '2026-11-01T00:00:00.000Z';
+    const course = { id: 'c', name: 'Course', publiclyVisible: false, archived: false, createdAt, moduleIds: [] };
+    const module = { id: 'm', title: 'Module', prefix: null, name: 'Module', courseIds: [], chapters: [], createdAt };
+    const lesson = { id: 'l', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt, blocks: ['html'], attachmentCount: 0 };
     expect(shopCourseSchema.safeParse(course).success).toBe(true);
     expect(shopCourseSchema.safeParse({ ...course, imageUrl: null }).success).toBe(false);
     expect(shopCourseSchema.safeParse({ ...course, salesUrl: null }).success).toBe(false);
+    expect(shopCourseSchema.safeParse({ ...course, description: '' }).success).toBe(false);
     expect(shopModuleSchema.safeParse(module).success).toBe(true);
     expect(shopModuleSchema.safeParse({ ...module, legacyId: null }).success).toBe(false);
     expect(shopModuleSchema.safeParse({ ...module, chapters: [{ id: 'ch', name: 'Chapter', lessonIds: [], contents: [] }] }).success).toBe(false);

@@ -116,6 +116,13 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
   'download.remove': {
     ...product, operation: 'download.remove', input: { productId: 'product-mug', assetId: mugGuide.id },
     effect: { files: { before: [mugGuide], after: [] } },
+  },  'course.create': {
+    ...product, operation: 'course.create', target: { kind: 'course', id: null }, targetLabel: null, input: { name: 'Intro course' },
+    effect: { exists: { before: false, after: true }, name: { before: null, after: 'Intro course' }, publiclyVisible: { before: null, after: false } },
+  },
+  'course.update': {
+    ...product, operation: 'course.update', target: { kind: 'course', id: 'course-intro' }, targetLabel: 'Intro course',
+    input: { id: 'course-intro', name: 'Basics course' }, effect: { name: { before: 'Intro course', after: 'Basics course' } },
   },
 };
 
@@ -135,11 +142,23 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
+const GENERIC_SENTENCE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['course.create', 'course.update']);
+
+const genericSummary = (proposal: ApprovalFacts, operation: RegisteredChangeProposalOperation): string =>
+  `${t.approveFallback({ operation: t.operation[operation] })} ${t.approveFieldCount({ count: Object.keys(proposal.effect).filter((field) => field !== 'exists').length })}`;
+
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(19);
-    for (const operation of registeredChangeProposalOperationSchema.options) {
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(21);
+    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !GENERIC_SENTENCE.has(candidate))) {
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
+    }
+  });
+
+  it('counts every row of a course proposal in the generic sentence and never claims nothing else changes', () => {
+    for (const operation of GENERIC_SENTENCE) {
+      expect(summaryOf(samples[operation]), operation).toBe(genericSummary(samples[operation], operation));
+      expect(summaryOf(withUnnamedRow(samples[operation])), operation).toBe(genericSummary(withUnnamedRow(samples[operation]), operation));
     }
   });
 
@@ -149,7 +168,7 @@ describe('the approval confirmation', () => {
   });
 
   it('never claims nothing else changes while an effect row is left unnamed', () => {
-    for (const operation of registeredChangeProposalOperationSchema.options) {
+    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !GENERIC_SENTENCE.has(candidate))) {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));

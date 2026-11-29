@@ -33,6 +33,15 @@ describe('proposal text', () => {
     expect(fieldLabel(pl.changeProposals, 'giftWrap')).toBe('giftWrap');
   });
 
+  it('names the name of a course apart from the shop name, and the course fields of a new course', () => {
+    for (const t of [en.changeProposals, pl.changeProposals]) {
+      expect(fieldLabel(t, 'name', 'course')).toBe(t.fields.courseName);
+      expect(fieldLabel(t, 'name', 'settings')).toBe(t.fields.name);
+      expect(t.fields.courseName).not.toBe(t.fields.name);
+      for (const field of ['publiclyVisible', 'archived', 'moduleOrder', 'description']) expect(fieldLabel(t, field, 'course')).not.toBe(field);
+    }
+  });
+
   it('words counts with the Polish plural forms and a one-item group as a single change', () => {
     expect(en.changeProposals.approveGroup({ count: 1 })).toBe('Approve the change');
     expect(pl.changeProposals.approveGroup({ count: 1 })).not.toMatch(/\d/u);

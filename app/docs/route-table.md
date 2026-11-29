@@ -228,6 +228,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/m2m/shop/modules` | self-authenticating | read | api m2m shop modules |
 | `GET /api/m2m/shop/lessons` | self-authenticating | read | api m2m shop lessons |
 | `GET /api/m2m/shop/lessons/:id` | self-authenticating | read | api m2m shop lessons id |
+| `POST /api/m2m/shop/courses` | self-authenticating | mutating | api m2m shop courses |
+| `POST /api/m2m/shop/courses/:id` | self-authenticating | mutating | api m2m shop courses id |
 | `GET /api/marketing/consent-definitions` | authenticated | read | marketing consent definitions |
 | `GET /api/marketing/scheduler-runs` | authenticated | read | tenant scheduler runs |
 | `GET /api/marketing/scheduler-runs/:id` | authenticated | read | tenant scheduler run |

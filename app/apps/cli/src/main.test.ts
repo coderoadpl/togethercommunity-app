@@ -6,7 +6,7 @@ import type * as ClientModule from '#core/client/index.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
-import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COURSES_READ_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
+import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
 
 import pkg from '../../../package.json' with { type: 'json' };
 
@@ -1637,17 +1637,17 @@ describe('activity report CLI parsing', () => {
   });
   it('lists a scope this version does not know as stored, saying it grants nothing', async () => {
     h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
-      id: 'later-key', tenantId: 'acme', name: 'Later', scopes: ['shop:catalog:read', 'shop:courses:write'], mode: 'propose', issuedByUserId: 'owner-1',
+      id: 'later-key', tenantId: 'acme', name: 'Later', scopes: ['shop:catalog:read', 'shop:spaces:write'], mode: 'propose', issuedByUserId: 'owner-1',
       createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-08T00:00:00.000Z', revokedAt: null,
     }] }));
     await run('api-key', 'shop-management', 'list');
     expect(logSpy).toHaveBeenCalledWith(
-      'Later\tactive\texpires 1998-08-08T00:00:00.000Z\tshop:catalog:read,shop:courses:write (unknown to this version, grants nothing)\t(later-key)\tpropose',
+      'Later\tactive\texpires 1998-08-08T00:00:00.000Z\tshop:catalog:read,shop:spaces:write (unknown to this version, grants nothing)\t(later-key)\tpropose',
     );
   });
   it('refuses to create a key with a scope this version does not know before calling the API', async () => {
     h.createShopManagementKey.mockReset();
-    await run('--json', 'api-key', 'shop-management', 'create', 'Later', '--scope', 'shop:courses:write', '--expires-at', '1998-08-08T00:00:00.000Z');
+    await run('--json', 'api-key', 'shop-management', 'create', 'Later', '--scope', 'shop:spaces:write', '--expires-at', '1998-08-08T00:00:00.000Z');
     expect(h.createShopManagementKey).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
@@ -1733,8 +1733,23 @@ describe('activity report CLI parsing', () => {
     await run('api-key', 'shop-management', 'create', '--help');
     const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
     output.mockRestore();
-    expect(help).toContain('shop:integrations:write, shop:courses:read.');
+    expect(help).toContain('shop:integrations:write, shop:courses:read, shop:courses:write.');
     expect(help).toContain(SHOP_COURSES_READ_DISCLOSURE);
+    expect(help).toContain(SHOP_COURSES_WRITE_DISCLOSURE);
+  });
+  it('states what shop:courses:write lets a propose-mode key propose, after the read note, in text and on stderr in --json mode', async () => {
+    const created = { apiKey: { id: 'key', name: 'Courses', mode: 'propose', scopes: ['shop:courses:read', 'shop:courses:write'] }, secret: 'shop-secret' };
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok(created));
+    await run('api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', 'shop:courses:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose');
+    expect(logSpy).toHaveBeenCalledWith([
+      'created propose-mode shop management key Courses (key)',
+      'secret (shown once): shop-secret',
+      `note: ${SHOP_COURSES_READ_DISCLOSURE}`,
+      `note: ${SHOP_COURSES_WRITE_DISCLOSURE}`,
+    ].join('\n'));
+    errorSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', 'shop:courses:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose');
+    expect(errorSpy.mock.calls).toEqual([[`note: ${SHOP_COURSES_READ_DISCLOSURE}`], [`note: ${SHOP_COURSES_WRITE_DISCLOSURE}`]]);
   });
   it('keeps the legacy api-key create free of shop options', async () => {
     h.createApiKey.mockReset();
@@ -2962,31 +2977,31 @@ describe('owner change proposal commands', () => {
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
   it('marks a proposal of an operation or target kind this version cannot apply in the list and the detail', async () => {
-    const later = { ...ownerProposal, id: 'proposal-later', operation: 'course.update', target: { kind: 'course', id: 'course-1' } };
-    const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'course', id: 'course-2' } };
+    const later = { ...ownerProposal, id: 'proposal-later', operation: 'space.update', target: { kind: 'space', id: 'space-1' } };
+    const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'space', id: 'space-2' } };
     h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [later, misfiled, ownerProposal], nextCursor: null }));
     await run('proposals', 'list');
     expect(logSpy).toHaveBeenCalledWith([
-      '1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse:course-1\tCatalogue agent\t-\t(proposal-later)',
-      '1998-08-01T00:00:00.000Z\tpending\tproduct.update (cannot be applied by this version)\tcourse:course-2\tCatalogue agent\t-\t(proposal-misfiled)',
+      '1998-08-01T00:00:00.000Z\tpending\tspace.update (unknown to this version, cannot be applied)\tspace:space-1\tCatalogue agent\t-\t(proposal-later)',
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update (cannot be applied by this version)\tspace:space-2\tCatalogue agent\t-\t(proposal-misfiled)',
       '1998-08-01T00:00:00.000Z\tpending\tproduct.update\tproduct:product-1\tCatalogue agent\t-\t(proposal-1)',
     ].join('\n'));
     logSpy.mockClear();
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...later, events: [] } }));
     await run('proposals', 'show', 'proposal-later');
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    expect(printed[0]).toBe('proposal proposal-later: course.update [pending] (unknown to this version, cannot be applied)');
-    expect(printed).toContain('target: course course-1');
+    expect(printed[0]).toBe('proposal proposal-later: space.update [pending] (unknown to this version, cannot be applied)');
+    expect(printed).toContain('target: space space-1');
   });
   const SPOOFING = 'x\u001b[2J\u009b\u202e\u2028\\y';
   const SPOOFING_SHOWN = 'x\\u001b[2J\\u009b\\u202e\\u2028\\\\y';
   it('prints a stored operation, target kind and event note with control and direction characters as visible escapes, and keeps them in JSON', async () => {
     expect(SPOOFING_SHOWN).toBe(String.raw`x\u001b[2J\u009b\u202e\u2028\\y`);
-    const spoofed = { ...ownerProposal, id: 'proposal-spoofed', operation: 'course.update', target: { kind: `course${SPOOFING}`, id: 'course-1' } };
+    const spoofed = { ...ownerProposal, id: 'proposal-spoofed', operation: 'space.update', target: { kind: `course${SPOOFING}`, id: 'space-1' } };
     h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [spoofed], nextCursor: null }));
     await run('proposals', 'list');
     expect(logSpy).toHaveBeenCalledWith(
-      `1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse${SPOOFING_SHOWN}:course-1\tCatalogue agent\t-\t(proposal-spoofed)`,
+      `1998-08-01T00:00:00.000Z\tpending\tspace.update (unknown to this version, cannot be applied)\tcourse${SPOOFING_SHOWN}:space-1\tCatalogue agent\t-\t(proposal-spoofed)`,
     );
     logSpy.mockClear();
     const note = `This release applies the operation "product.update" only to a product target, not to a "course${SPOOFING}" target, so the proposal cannot be applied; nothing was changed`;
@@ -2995,7 +3010,7 @@ describe('owner change proposal commands', () => {
     ] } }));
     await run('proposals', 'show', 'proposal-spoofed');
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    expect(printed).toContain(`target: course${SPOOFING_SHOWN} course-1`);
+    expect(printed).toContain(`target: course${SPOOFING_SHOWN} space-1`);
     expect(printed.at(-1)).toBe(`  1998-08-02T00:00:00.000Z\tstale\towner-1\t${note.replace(SPOOFING, SPOOFING_SHOWN)}`);
     expect(['\u001b', '\u009b', '\u202e', '\u2028'].filter((character) => printed.join('\n').includes(character))).toEqual([]);
     logSpy.mockClear();
@@ -3003,17 +3018,17 @@ describe('owner change proposal commands', () => {
     expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { target: { kind: `course${SPOOFING}` }, events: [{ note }] } } });
   });
   it('prints a stored target id and a decision note with control and direction characters as visible escapes outside the history, and keeps them in JSON', async () => {
-    const opaque = { ...ownerProposal, id: 'proposal-opaque', operation: 'course.update', target: { kind: 'course', id: `lesson${SPOOFING}` }, status: 'rejected', decisionNote: `Later${SPOOFING}` };
+    const opaque = { ...ownerProposal, id: 'proposal-opaque', operation: 'space.update', target: { kind: 'space', id: `lesson${SPOOFING}` }, status: 'rejected', decisionNote: `Later${SPOOFING}` };
     h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [opaque], nextCursor: null }));
     await run('proposals', 'list');
     expect(logSpy).toHaveBeenCalledWith(
-      `1998-08-01T00:00:00.000Z\trejected\tcourse.update (unknown to this version, cannot be applied)\tcourse:lesson${SPOOFING_SHOWN}\tCatalogue agent\t-\t(proposal-opaque)`,
+      `1998-08-01T00:00:00.000Z\trejected\tspace.update (unknown to this version, cannot be applied)\tspace:lesson${SPOOFING_SHOWN}\tCatalogue agent\t-\t(proposal-opaque)`,
     );
     logSpy.mockClear();
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...opaque, events: [] } }));
     await run('proposals', 'show', 'proposal-opaque');
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    expect(printed).toContain(`target: course lesson${SPOOFING_SHOWN}`);
+    expect(printed).toContain(`target: space lesson${SPOOFING_SHOWN}`);
     expect(printed).toContain(`decision note: Later${SPOOFING_SHOWN}`);
     expect(['\u001b', '\u009b', '\u202e', '\u2028'].filter((character) => printed.join('\n').includes(character))).toEqual([]);
     logSpy.mockClear();
@@ -3384,10 +3399,10 @@ describe('owner change proposal group commands', () => {
   it('prints the target id of an item this version cannot apply as visible escapes in the group', async () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
       pending.items[0] ?? groupItem(1),
-      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: 'lesson\u001b\u202e-1' } }),
+      groupItem(2, { operation: 'space.update', target: { kind: 'space', id: 'lesson\u001b\u202e-1' } }),
     ]) }));
     await run('proposals', 'group', 'show', 'group-1');
-    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain(String.raw`item 2: course.update (unknown to this version, cannot be applied) [pending] course lesson\u001b\u202e-1 (proposal-2)`);
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain(String.raw`item 2: space.update (unknown to this version, cannot be applied) [pending] space lesson\u001b\u202e-1 (proposal-2)`);
   });
 
   it.each(['rejected', 'withdrawn', 'expired', 'stale'])('reports a %s group holding an item this version cannot apply with its status and without any command', async (status) => {
@@ -3433,12 +3448,12 @@ describe('owner change proposal group commands', () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
     h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('stale', [
       groupItem(1, { status: 'stale' }),
-      groupItem(2, { status: 'stale', operation: 'course.update', target: { kind: 'course', id: 'course-1' } }),
+      groupItem(2, { status: 'stale', operation: 'space.update', target: { kind: 'space', id: 'space-1' } }),
     ]) }));
     await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
     const outcome = String(logSpy.mock.calls[1]?.[0]).split('\n');
-    expect(outcome[0]).toBe('stale: item 2: This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
-    expect(outcome).toContain('item 2: course.update (unknown to this version, cannot be applied) [stale] course course-1 (proposal-2)');
+    expect(outcome[0]).toBe('stale: item 2: This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
+    expect(outcome).toContain('item 2: space.update (unknown to this version, cannot be applied) [stale] space space-1 (proposal-2)');
   });
 
   it('refuses an approval without a well-formed items digest before reading the group', async () => {

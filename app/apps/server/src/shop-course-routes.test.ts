@@ -4,8 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { courseLessons, courseModules, courses, lessonAttachments, productPrices, products, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
-import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
+import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
+import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
 import type { Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
 import { createShopManagementKey, type Ctx } from '#core/server/index.js';
 
@@ -44,6 +44,10 @@ const ownerOf = (tenantId: string): Ctx => {
 
 type Route = (typeof SHOP_COURSE_ROUTES)[keyof typeof SHOP_COURSE_ROUTES];
 
+const READ_ROUTES = [
+  SHOP_COURSE_ROUTES.listCourses, SHOP_COURSE_ROUTES.getCourse, SHOP_COURSE_ROUTES.listModules, SHOP_COURSE_ROUTES.listLessons, SHOP_COURSE_ROUTES.getLesson,
+] as const;
+
 const pathOf = (route: Route, id = 'course-private'): string => route.path.replace(':id', encodeURIComponent(id));
 
 const request = (path: string, headers: Record<string, string>, tenantId = 'acme') => {
@@ -74,7 +78,18 @@ const routeFor = (route: Route) => route.path.endsWith(':id')
   ? pathOf(route, route === SHOP_COURSE_ROUTES.getLesson ? 'lesson-paid' : 'course-private')
   : route.path;
 
-const ALL_ROUTES = Object.values(SHOP_COURSE_ROUTES);
+const ALL_ROUTES = READ_ROUTES;
+
+const posted = (key: string, path: string, body: unknown, extra: Record<string, string> = {}) => {
+  minute += 1;
+  return app.request(`${baseUrl}${path}`, {
+    method: 'POST',
+    headers: { host: 'acme.localhost:48730', 'x-api-key': secrets[key] ?? key, 'content-type': 'application/json', ...extra },
+    body: JSON.stringify(body),
+  });
+};
+
+const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
 
 const LISTS = [
   { route: SHOP_COURSE_ROUTES.listCourses, ids: (body: unknown) => shopCourseContracts.listCourses.output.parse(body).courses.map((row) => row.id) },
@@ -198,6 +213,7 @@ beforeAll(async () => {
   await createKey('propose', ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read'], 'propose');
   await createKey('without-scope-direct', ['shop:catalog:read', 'shop:orders:read', 'shop:settings:read'], 'direct');
   await createKey('without-scope-propose', ['shop:catalog:read', 'shop:catalog:write'], 'propose');
+  await createKey('course-writer', ['shop:courses:read', 'shop:courses:write'], 'propose');
   await createKey('studio', ['shop:courses:read'], 'direct', 'studio');
   await createKey('akademia', ['shop:courses:read'], 'direct', 'akademia');
 }, 120_000);
@@ -434,3 +450,72 @@ describe('course structure routes for a shop management key', () => {
     }
   });
 });
+
+describe('course write routes for a shop management key', () => {
+  const liveCourses = async () => (await database.db.select().from(courses)).map((row) => `${row.tenantId}/${row.id}/${row.name}`).sort();
+
+  it('store a new course as a proposal for a propose-mode key with the write scope, and change nothing live', async () => {
+    const before = await liveCourses();
+    const response = await posted('course-writer', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Proposed course' });
+    expect(response.status).toBe(202);
+    const { proposal } = proposedSchema.parse(await response.json()).data;
+    expect(proposal).toMatchObject({ operation: 'course.create', status: 'pending', target: { kind: 'course', id: null }, input: { name: 'Proposed course' } });
+    expect(await liveCourses()).toEqual(before);
+  });
+
+  it('take the course of a rename from the path, an archived course included, and record it in the key history', async () => {
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameCourse), { name: 'Renamed private course' });
+    expect(response.status).toBe(202);
+    const { proposal } = proposedSchema.parse(await response.json()).data;
+    expect(proposal).toMatchObject({ operation: 'course.update', target: { kind: 'course', id: 'course-private' }, input: { id: 'course-private', name: 'Renamed private course' } });
+    const stored = (await database.db.select().from(changeProposals)).find((row) => row.id === proposal.id);
+    expect(stored?.effect).toEqual({ name: { before: 'Private course', after: 'Renamed private course' } });
+  });
+
+  it('answer a course of another workspace and a missing course with the read route\'s 404', async () => {
+    for (const id of ['course-studio', 'course-missing']) {
+      const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameCourse, id), { name: 'Taken over' });
+      expect(response.status, id).toBe(404);
+      expect(await errorOf(response)).toEqual({ code: 'not_found', message: 'Course not found' });
+    }
+  });
+
+  it.each([
+    ['a field besides the name', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Proposed', publiclyVisible: true }],
+    ['an id in the rename body', pathOf(SHOP_COURSE_ROUTES.renameCourse), { id: 'course-paid', name: 'Proposed' }],
+    ['a name on two lines', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Proposed\ncourse' }],
+    ['an unchanged name', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'course-paid'), { name: 'Paid course' }],
+  ])('answer 400 to %s and store nothing', async (_label, path, body) => {
+    const count = (await database.db.select().from(changeProposals)).length;
+    const response = await posted('course-writer', path, body);
+    expect(response.status).toBe(400);
+    expect((await errorOf(response)).code).toBe('validation');
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
+  });
+
+  it('refuse a key without the write scope, in either mode, with 403', async () => {
+    for (const key of ['direct', 'propose']) {
+      for (const path of [SHOP_COURSE_ROUTES.createCourse.path, pathOf(SHOP_COURSE_ROUTES.renameCourse)]) {
+        const response = await posted(key, path, { name: 'Proposed' });
+        expect(response.status, `${key} ${path}`).toBe(403);
+        expect(await errorOf(response)).toEqual({ code: 'forbidden', message: 'shop:courses:write is not permitted' });
+      }
+    }
+  });
+
+  it('join a group and let a later item rename the course an earlier item creates', async () => {
+    const created = await posted('course-writer', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: 'Course launch' });
+    expect(created.status).toBe(201);
+    const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
+    const first = await posted('course-writer', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Grouped course' }, { 'x-proposal-group': group.id });
+    expect(first.status).toBe(202);
+    const item = proposedSchema.parse(await first.json()).data.proposal;
+    const renamed = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameCourse, `$proposal:${item.id}`), { name: 'Grouped course, renamed' }, { 'x-proposal-group': group.id });
+    expect(renamed.status).toBe(202);
+    expect(proposedSchema.parse(await renamed.json()).data).toMatchObject({
+      proposal: { operation: 'course.update', target: { kind: 'course', id: `$proposal:${item.id}` } },
+      group: { id: group.id, items: [{ id: item.id }, { operation: 'course.update' }] },
+    });
+  });
+});
+

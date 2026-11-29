@@ -285,6 +285,9 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         ? fallback
         : { text: <FileApprovalText change={change} target={name} copiedFrom={copySourceOf(proposal, change)} newProduct={false} />, names: ['files'] };
     }
+    case 'course.create':
+    case 'course.update':
+      return fallback;
   }
 };
 

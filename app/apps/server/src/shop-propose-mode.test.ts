@@ -41,6 +41,7 @@ import {
   changeProposalsListOutputSchema,
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
+  SHOP_COURSE_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
   SHOP_INTEGRATION_ROUTES,
   SHOP_PROPOSAL_ROUTES,
@@ -77,8 +78,8 @@ const START = Date.parse('2026-11-15T10:00:00.000Z');
 let minute = 0;
 let now = new Date(START).toISOString();
 const expiresAt = '2026-11-22T00:00:00.000Z';
-const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:courses:read'];
-const ALL_SCOPES = [...PROPOSE_SCOPES, 'shop:fulfilment:write', 'shop:integrations:write'];
+const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:courses:read', 'shop:courses:write'];
+const ALL_SCOPES = [...PROPOSE_SCOPES.filter((scope) => scope !== 'shop:courses:write'), 'shop:fulfilment:write', 'shop:integrations:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof buildApp>;
@@ -152,6 +153,7 @@ const liveState = async () => {
     salesLinks: forWorkspace(await database.db.select().from(salesLinks)),
     files: forWorkspace(await database.db.select().from(productDownloadAssets)),
     secrets: forWorkspace(await database.db.select().from(tenantSecrets)),
+    courses: forWorkspace(await database.db.select().from(courses)),
   });
 };
 
@@ -225,6 +227,8 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_INTEGRATION_ROUTES.shipxSetSender.path]: {
     sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
   },
+  [SHOP_COURSE_ROUTES.createCourse.path]: { name: 'Proposed course' },
+  [SHOP_COURSE_ROUTES.renameCourse.path]: { name: 'Proposed course name' },
 });
 
 const SENDER_ROUTES: ReadonlySet<string> = new Set([
@@ -306,9 +310,10 @@ const imageUploadRoute = async (secret: string, route: ShopMachineRoute, candida
 
 const salesLinkFields = () => ({ slug: 'spring', title: 'Spring', heading: 'Spring offer', productIds: [fixture.published] });
 
-const salesLinkPath = (path: string): string => path.startsWith(SHOP_ASSETS_ROUTES.listSalesLinks.path)
-  ? path.replace(':id', fixture.salesLink)
-  : concretePath(path);
+const salesLinkPath = (path: string): string => {
+  if (path.startsWith(SHOP_ASSETS_ROUTES.listSalesLinks.path)) return path.replace(':id', fixture.salesLink);
+  return path === SHOP_COURSE_ROUTES.renameCourse.path ? path.replace(':id', ACCESS_COURSE) : concretePath(path);
+};
 
 beforeAll(async () => {
   database = await createTestDatabase(
@@ -451,7 +456,14 @@ describe('shop route classification', () => {
       'GET /api/m2m/shop/modules': 'read',
       'GET /api/m2m/shop/lessons': 'read',
       'GET /api/m2m/shop/lessons/:id': 'read',
+      'POST /api/m2m/shop/courses': 'proposal course.create',
+      'POST /api/m2m/shop/courses/:id': 'proposal course.update',
     });
+  });
+
+  it('refuses a direct-mode key before the handler exactly on the course write routes', () => {
+    expect(registeredShopRoutes().filter((route) => route.method !== 'GET' && route.proposeMode.kind === 'proposal' && route.proposeMode.directMode === 'refuse')
+      .map((route) => `${route.method} ${route.path}`)).toEqual(['POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id']);
   });
 
   it('lists one permission row per key mode for every route whose handler both modes reach and for the access and product file proposal routes', () => {
@@ -474,6 +486,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/products/downloads/remove': 'proposal download.remove',
       'GET /api/m2m/shop/integrations/shipx/sender': 'read',
       'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
+      'POST /api/m2m/shop/courses': 'proposal course.create',
+      'POST /api/m2m/shop/courses/:id': 'proposal course.update',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -535,11 +549,11 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(19);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(21);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(18);
+    expect(stored).toHaveLength(20);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
       .toEqual(['shipx.set-sender']);
   });
@@ -584,10 +598,10 @@ describe('a propose-mode key on every registered shop route', () => {
     }
     expect(await liveState()).toBe(before);
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
-    expect(proposed).toHaveLength(19);
+    expect(proposed).toHaveLength(21);
     const stored = (await database.db.select().from(changeProposals))
       .filter((row) => row.proposedByKeyId === grouper.apiKey.id || row.proposedByKeyId === senderGrouper.apiKey.id);
-    expect(stored).toHaveLength(19);
+    expect(stored).toHaveLength(21);
     expect(stored.every((row) => row.groupId !== null && row.groupPosition === 1)).toBe(true);
   });
 
@@ -624,12 +638,23 @@ describe('a propose-mode key on every registered shop route', () => {
     [['shop:catalog:read', 'shop:settings:write'], 'shop:settings:write on a propose-mode key needs shop:settings:read as well'],
     [['shop:integrations:read', 'shop:integrations:write'], 'shop:integrations:read and shop:integrations:write cannot be granted together to a propose-mode key'],
     [['shop:catalog:read', 'shop:fulfilment:write'], 'shop:fulfilment:write cannot be granted to a propose-mode key'],
+    [['shop:catalog:read', 'shop:courses:write'], 'shop:courses:write on a propose-mode key needs shop:courses:read as well'],
   ])('refuses to issue a propose-mode key with %j', async (scopes, message) => {
     const response = await sessionRequest(ownerToken, API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
       name: 'Blind proposer', scopes, expiresAt, mode: 'propose',
     });
     expect(response.status).toBe(400);
     expect(JSON.stringify(await response.json())).toContain(message);
+  });
+});
+
+describe('a direct-mode key and the course write scope', () => {
+  it.each([undefined, 'direct'] as const)('is refused at issuance with the mode %s', async (mode) => {
+    const response = await sessionRequest(ownerToken, API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
+      name: 'Live course writer', scopes: ['shop:courses:read', 'shop:courses:write'], expiresAt, ...(mode === undefined ? {} : { mode }),
+    });
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(await response.json())).toContain('shop:courses:write cannot be granted to a direct-mode key');
   });
 });
 

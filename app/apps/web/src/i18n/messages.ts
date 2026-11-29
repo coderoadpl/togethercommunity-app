@@ -910,6 +910,10 @@ export interface Messages {
       amountCents: string;
       activeSalesLink: string;
       activePrice: string;
+      courseName: string;
+      publiclyVisible: string;
+      archived: string;
+      moduleOrder: string;
       productId: string;
       tracked: string;
       onHand: string;

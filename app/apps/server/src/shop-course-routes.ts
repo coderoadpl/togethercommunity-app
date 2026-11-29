@@ -1,9 +1,28 @@
-import { SHOP_COURSE_ROUTES } from '#core/contract/index.js';
+import type { Context } from 'hono';
+
+import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
+import { err, ok, validation, type AppError, type Result } from '#core/domain/index.js';
 import { getShopCourse, getShopLesson, listShopCourses, listShopLessons, listShopModules } from '#core/server/index.js';
 
+import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
+import { readJson } from './read-json.js';
 import { respond } from './respond.js';
-import type { ShopMachineRoute } from './shop-machine-auth.js';
+import { directModeRefusal, type ShopMachineRoute } from './shop-machine-auth.js';
+
+const courseCreateInput = async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+  const parsed = shopCourseContracts.createCourse.input.safeParse(await readJson(c.req.raw));
+  return parsed.success ? ok(parsed.data) : err(validation('Invalid course', parsed.error.flatten()));
+};
+
+const courseRenameInput = async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+  const parsed = shopCourseContracts.renameCourse.input.safeParse(await readJson(c.req.raw));
+  return parsed.success
+    ? ok({ id: c.req.param('id') ?? '', name: parsed.data.name })
+    : err(validation('Invalid course rename', parsed.error.flatten()));
+};
+
+const refusedForDirectMode = () => respond(err(directModeRefusal()));
 
 export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   {
@@ -25,5 +44,15 @@ export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
   {
     ...SHOP_COURSE_ROUTES.getLesson,
     handler: async (c, { ctx }) => respond(await getShopLesson(ctx, c.req.param('id') ?? '', deps)),
+  },
+  {
+    ...SHOP_COURSE_ROUTES.createCourse,
+    proposeMode: { kind: 'proposal', operation: 'course.create', toInput: courseCreateInput, directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.renameCourse,
+    proposeMode: { kind: 'proposal', operation: 'course.update', toInput: courseRenameInput, directMode: 'refuse' },
+    handler: refusedForDirectMode,
   },
 ];

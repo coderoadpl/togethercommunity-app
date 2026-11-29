@@ -1008,6 +1008,15 @@ export const registerShopKeyCommands = (
     }, (data) => [...(data.courses.length === 0 ? ['no courses'] : data.courses.map(courseLine)), ...nextPageLine(data.nextCursor)].join('\n')));
   keyed(courses.command('show <id>').description('Show one course with the ids of its modules in display order'))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id]) => client.getCourse(id), (data) => courseLines(data.course)));
+  const courseWriteNote = 'propose-mode key with shop:courses:write only; a direct-mode key is refused';
+  proposableKeyed(courses.command('create').description(`Propose a new course by its name; once the owner approves, it is created private, not archived and without modules, so nobody sees it until it is made public or a product grants it (${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the course name, one line'))
+    .action(run(z.tuple([keyOnlySchema.extend({ name: z.string() })]), (client, [options], proposal) =>
+      client.proposeCourse({ name: options.name }, undefined, proposal), proposedLines));
+  proposableKeyed(courses.command('rename <id>').description(`Propose a new name for a course of the key's workspace, archived ones included; a public course shows the new name once the owner approves (${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the new course name, one line'))
+    .action(run(z.tuple([idSchema, keyOnlySchema.extend({ name: z.string() })]), (client, [id, options], proposal) =>
+      client.proposeCourseRename(id, { name: options.name }, undefined, proposal), proposedLines));
   const modules = shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
   keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {

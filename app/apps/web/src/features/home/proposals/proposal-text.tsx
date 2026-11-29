@@ -124,6 +124,7 @@ const isKnownField = (fields: Translations['fields'], field: string): field is k
 
 export const fieldLabel = (t: Translations, field: string, targetKind?: ChangeProposalTargetKind): string => {
   if (field === 'active') return targetKind === 'price' ? t.fields.activePrice : t.fields.activeSalesLink;
+  if (field === 'name' && targetKind === 'course') return t.fields.courseName;
   return isKnownField(t.fields, field) ? t.fields[field] : field;
 };
 

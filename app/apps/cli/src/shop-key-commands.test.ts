@@ -1136,6 +1136,8 @@ describe('shop key CLI with a proposal group', () => {
     [['shop', 'stock', 'threshold', 'product-1', '--value', '2']],
     [['shop', 'sales-links', 'delete', 'link-1']],
     [['shop', 'products', 'access', '$proposal:proposal-1', '--course', 'course-1']],
+    [['shop', 'courses', 'create', '--name', 'Field course']],
+    [['shop', 'courses', 'rename', '$proposal:proposal-1', '--name', 'Field course, second edition']],
   ])('sends the group header once for %j with --group', async (args) => {
     await run(...args, '--group', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { outcome: 'proposed', proposal: { groupId: 'group-1' }, group: { id: 'group-1' } } });
@@ -1642,6 +1644,35 @@ describe('shop files CLI with a propose-mode key', () => {
       expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
       expect(calls).toEqual([]);
     });
+  });
+});
+
+describe('shop course proposal CLI', () => {
+  beforeEach(() => { h.fetchImpl = groupFetch; });
+
+  it('proposes a new course by its name alone and a rename of the course named in the path', async () => {
+    await run('shop', 'courses', 'create', '--name', 'Field course');
+    await run('shop', 'courses', 'rename', 'course-1', '--name', 'Field course, second edition');
+    await run('shop', 'courses', 'rename', '$proposal:proposal-1', '--name', 'Renamed', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/courses', body: { name: 'Field course' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1', body: { name: 'Field course, second edition' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/%24proposal%3Aproposal-1', body: { name: 'Renamed' } },
+    ]);
+    for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
+  });
+
+  it('prints the receipt of a proposed course and how a later item of its group names it', async () => {
+    const proposal = { ...receipt, operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, groupId: 'group-1' };
+    h.fetchImpl = async (input, init) => {
+      await groupFetch(input, init);
+      return Response.json({ ok: true, data: { outcome: 'proposed', proposal, group: groupReceipt([proposal]) } }, { status: 202 });
+    };
+    await runPlain('shop', 'courses', 'create', '--name', 'Field course', '--group', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain('proposal proposal-1: course.create [pending]');
+    expect(printed).toContain('target: course (new)');
+    expect(printed).toContain('refer to what this item creates as $proposal:proposal-1');
   });
 });
 

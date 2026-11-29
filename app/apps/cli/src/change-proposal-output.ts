@@ -32,6 +32,8 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'download.add': 'file',
   'download.replace': 'file',
   'download.remove': 'product',
+  'course.create': 'course',
+  'course.update': 'course',
 };
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {

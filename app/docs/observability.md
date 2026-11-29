@@ -20,15 +20,15 @@ identically by `prod-health.yml`, `prod-smoke.yml` and `staging-smoke.yml`:
 1. **Observe-only until green.** Every monitor that can page starts silent on an
    environment it has never been green on. It writes its verdict to the job
    summary and to a `::notice::`, fails the run when it should, and sends no SMS.
-   The first green run on that environment arms it.
+   The first green run that records state on that environment arms it.
 2. **Page on a state change only.** A page needs the previous completed run of
    the same workflow to have been green, or the failing set to have changed since
    the last red one.
 3. **Never twice in a row for the same failing set.** A monitor that keeps
    failing the same way stays quiet after the first page; the run still goes red,
    which is what a dashboard is for.
-4. **Recovery is announced.** The first green run after a page sends a `RECOVERED`
-   SMS, so an incident always has a closing message on the same channel.
+4. **Recovery is announced.** The first green run that can read an outstanding
+   page in the recorded state sends a `RECOVERED` SMS on the same channel.
 5. **A new check inherits observe-only.** A check added to an armed monitor is
    silent until it has been green on that environment once. Adding a probe can
    therefore never page the owner about the probe itself.
@@ -42,8 +42,8 @@ and silence would be the wrong default for a monitor that stopped working.
 
 `.github/actions/alert-gate` is the single place that decides. Each monitor hands
 it the failing set and the full inventory of checks the run measured; the action
-reads the workflow's previous completed run through the Actions API, restores the
-state the previous run recorded, and outputs `should_page`, `recovered`,
+reads the workflow's previous completed run through the Actions API, tries to
+restore the last recorded state, and outputs `should_page`, `recovered`,
 `observe_only`, `pageable` and `reason`. The SMS steps are gated on those outputs
 and on nothing else.
 
@@ -51,22 +51,26 @@ State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
 green, whether a page is still outstanding, the failing set that was last paged
 for, and the names cleared to page (every check that has been green here at least
-once). The artifact is overwritten on every run and kept for the repository's
-artifact retention; if it expires or is deleted, the monitor falls back to
-observe-only until its next green run, which is the safe direction.
+once). The artifact is kept for the repository's artifact retention period.
 
-Only a run that reached the gate records state, so a run that was skipped or died
-before its checks leaves the recorded failing set untouched — an intervening
-skipped run cannot turn a still-unchanged failure back into a page.
+If the artifact list confirms there is no unexpired state, the gate starts in
+observe-only. If the state is read, the gate uses it and records the next state.
+If the state is unreadable, the gate holds: it warns in the log and summary,
+sends neither a failure nor a recovery SMS, and does not replace the artifact.
+While the state cannot be read, a failing monitor pages nobody. If an armed
+monitor still has checks that are failing and cleared to page, it pages on the
+first run that can read the state again when that set differs from the recorded
+set. A hold loses nothing that was recorded before.
+
+A run that was skipped or died before its checks also leaves the recorded failing
+set untouched — an intervening skipped run cannot turn a still-unchanged failure
+back into a page.
 
 The decision itself is `app/scripts/alert-gate.ts` — a pure function with no
 dependencies, run by the composite action under Node's own type stripping and
 unit-tested in `app/scripts/alert-gate.test.ts`. The workflow wiring is asserted
 in `app/config-regression/alert-gate-action.test.ts`, which fails when any SMS
 step in the three monitors is conditioned on anything other than the gate.
-
-Because the state starts empty, the first run of each monitor after this doctrine
-landed is observe-only, and the monitor arms itself on its next green run.
 
 ## Database connection faults
 

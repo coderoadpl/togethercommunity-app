@@ -301,6 +301,16 @@ describe('proposing a course rename', () => {
     expect(h.store.proposals).toEqual([]);
   });
 
+  it('accepts a text outside a group that only begins like a reference, and refuses one in the reference namespace', async () => {
+    const h = harness();
+    const titled = (title: string) => submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-guide', title } }, h.deps);
+    expect(unwrap(await titled('$proposal-based pricing'))).toMatchObject({ operation: 'product.update', input: { title: '$proposal-based pricing' } });
+    for (const title of ['$proposal:', '$proposal:generated-1', '$proposal:not an id']) {
+      expect(await titled(title), title).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    expect(h.store.proposals).toHaveLength(1);
+  });
+
   it('refuses a direct-mode key and a key without the course scopes before any dry run', async () => {
     const h = harness();
     expect(await h.propose('course.create', { name: 'Field course' }, keyCtx(KEY_ID, 'direct', ['shop:courses:read'])))
@@ -361,6 +371,23 @@ describe('course references inside a group', () => {
     const groupId = await h.group();
     const created = await h.lastItem(groupId, 'product.create', { title: 'Field pack', slug: 'field-pack', type: 'digital_download', priceCents: 0, currency: 'EUR' });
     expect(await h.join(groupId, operation, input(created))).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.store.proposals).toHaveLength(1);
+  });
+
+  it.each([
+    ['modules', 'product.create', (reference: string) => ({
+      title: 'Field pack', slug: 'field-pack', type: 'digital_download', priceCents: 0, currency: 'EUR',
+      accessItems: [{ level: 'modules', courseId: reference, moduleIds: ['module-1'] }],
+    })],
+    ['lessons', 'product.set-access', (reference: string) => ({ id: 'product-guide', accessItems: [{ level: 'lessons', courseId: reference, lessonIds: ['lesson-1'] }] })],
+    ['excluded modules', 'product.set-access', (reference: string) => ({ id: 'product-guide', accessItems: [{ level: 'course', courseId: reference, excludedModuleIds: ['module-1'] }] })],
+  ] as const)('refuses at submission a grant of %s of a course created in the group, which can only be granted whole', async (_label, operation, input) => {
+    const h = harness();
+    const groupId = await h.group();
+    const created = await h.lastItem(groupId, 'course.create', { name: 'Field course' });
+    const refused = await h.join(groupId, operation, input(changeProposalReference(created)));
+    expect(refused).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(refused.ok || refused.error.message).toMatch(/may only grant the whole course/u);
     expect(h.store.proposals).toHaveLength(1);
   });
 

@@ -71,8 +71,9 @@ subject. Platform-auth settlement always uses its auth kind. The timeline carrie
 `markOwnerSendsRedacted` and `markOwnerlessSendsRedacted` run with the tenant erasure lock in `pseudonymize`,
 before the legacy campaign recipient changes. They set `redacted_at` only where it is null. The owned match uses
 `owner_member_id` or a contact erased in that transaction. An owner-less match uses the normalized current
-address or a same-tenant marketing consent linked to that member. Markers preserve attribution and survive consent
-deletion; retention persists eligible missing markers before deleting referenced consent rows.
+address or a same-tenant marketing consent linked to that member. Consent evidence does not mark a send whose own
+member or contact link identifies another live member. Markers preserve attribution and survive consent deletion;
+retention persists eligible missing markers before deleting referenced consent rows.
 
 Marked campaign subjects and marked sent transactional subjects stored in the payload are replaced with fixed
 kind values. Queued, sending and failed transactional subjects remain dispatchable; completion of a marked send
@@ -106,7 +107,8 @@ store the address HMAC without a plaintext address or raw metadata.
   both owner IDs null) keep their content unless an erasure proof applies. Transactional proofs are a tombstone
   delivery address, an erased order buyer, or an address HMAC in `erased_member_imports.email_hmac` or
   `suppressions` (reason `erasure`). Marketing proofs are a tombstone send or contact address, an erased campaign
-  member or linked contact, a consent linked to an erased member, or the same HMAC proof. The HMAC can mask
+  member or linked contact, a consent linked to an erased member, or the same HMAC proof. Consent evidence does not
+  mask a send whose own member or contact link identifies a live member. The HMAC can mask
   owner-less mail to a later holder of the address but never overrides a live recorded owner. Staff retain status,
   delivery and message type.
 - Machine marketing lists exclude masked rows before applying the page limit when filtering by email. A masked
@@ -121,8 +123,9 @@ store the address HMAC without a plaintext address or raw metadata.
   `campaign_sends` with non-null `member_id` / `contact_id`. The rendered kind is `direct-message` for `dm-message`,
   `thread-reply` for `dm-report`, and unchanged for the other supported kinds. Transactional backfill never records
   a contact. Only rows without a recorded timestamp can be linked. An unmarked legacy row can receive a marker
-  from a linked erased owner or erased-member marketing consent, even in the same run that links it. Address HMAC
-  proof alone does not mark a row when the same pass confirms a live member from the send's source link.
+  from a linked erased owner, address HMAC or erased-member marketing consent. Consent evidence does not mark a
+  send whose own member or contact link identifies a live member. Address HMAC proof alone does not mark a row
+  when the same pass confirms a live member from the send's source link.
   Recorded address-only marketing rows with an erased-member consent link can be marked without changing ownership.
   Backfill neutralises stored subjects when adding a marker and repairs already-marked rows with an original subject
   without overwriting their marker. The `redacted` count includes both operations. `--apply` holds the tenant erasure

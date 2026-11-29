@@ -148,15 +148,17 @@ Within the tenant, erasure sets `redacted_at` only where it is still null. It
 marks sends attributed to the erased member or a contact erased in that
 transaction. It also marks owner-less sends (`owner_recorded_at` is null or
 both owner IDs are null) matching the normalized current address; marketing
-sends can also match a consent row linked to the erased member. The marker
-assigns no owner and survives deletion of the consent row. Erasure does not
-rewrite queued, sending or failed transactional subjects or change their
+sends can also match a consent row linked to the erased member, unless the send
+itself identifies another live member directly or through its contact. The
+marker assigns no owner and survives deletion of the consent row. Erasure does
+not rewrite queued, sending or failed transactional subjects or change their
 attempt count or dispatch status. It cancels pending marketing mail.
 
-Before starting the 0.50.0 dispatcher during a rollback, pause email dispatch
-and let in-flight claims expire. If 0.50.0 completes a transactional send that
-was marked while it was in flight, it leaves the original subject in storage
-instead of replacing it with the message-kind label.
+During a rollback to 0.50.0, a transactional send that erasure marked before
+it completed (queued, sending or failed) keeps its original stored subject if
+0.50.0 sends it. After rolling forward, rerun
+`scripts/backfill-send-ownership.ts --apply` for each workspace. It replaces
+the stored subject of marked sent rows with the message-kind label.
 
 Studio, export and machine reads substitute a fixed message-kind label when a
 marker is set, a recorded owner is erased, or there is durable erasure evidence
@@ -222,10 +224,12 @@ Campaign send rows survive evidence expiry for delivery auditing. Purging the
 referenced marketing-consent row sets `campaign_sends.consent_row_id` to null;
 the stale-pending cleanup does the same when removing never-confirmed evidence.
 Both jobs first persist `redacted_at` on unmarked, owner-less sends whose linked
-consent identifies an erased member, within the tenant erasure lock. A marker
-survives the cleared link. The [send-ownership backfill](deliverability.md#backfill-older-send-ownership)
-can persist the same proof while the link still exists; it cannot recover a
-proof from a link that has already been cleared.
+consent identifies an erased member and the send does not identify a live
+member directly or through its contact. Both jobs hold the tenant erasure
+lock. A marker survives the cleared link. The
+[send-ownership backfill](deliverability.md#backfill-older-send-ownership) can
+persist the same proof while the link still exists; it cannot recover a proof
+from a link that has already been cleared.
 
 The marketing suppression path degrades the address to an HMAC, as pinned in
 `adapters/db/repositories.test.ts`; retained plaintext is confined to the

@@ -231,6 +231,28 @@ describe('send ownership schema compatibility', () => {
     expect(await backfillSendOwnership(db, tenantId, hmac, options)).toEqual({ transactional: { linked: 0, redacted: 0 }, marketing: { linked: 0, redacted: 0 } });
   });
 
+  it('repairs the original subject when the previous release completes a marked queued send', async () => {
+    const { db } = database;
+    const id = 'queued-during-rollback';
+    const to = 'rollback-recipient@example.test';
+    const hmac = createEmailHmac(Buffer.alloc(32, 4).toString('base64'));
+    await db.insert(emailOutbox).values({ ...outboxRow, id, to, ownerRecordedAt: at });
+    await markOwnerlessSendsRedacted(db, tenantId, { memberId: 'buyer', email: to, at });
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) })).toMatchObject({
+      status: 'queued', payload, redactedAt: expect.any(String),
+    });
+    const completion = { status: 'sent', sentAt: at, sesMessageId: 'rollback-accepted', transport: 'tenant-ses', lastError: null } as const;
+    const [sent] = await db.update(previousEmailOutbox).set(completion).where(eq(previousEmailOutbox.id, id))
+      .returning({ tenantId: previousEmailOutbox.tenantId, recipient: previousEmailOutbox.to, source: previousEmailOutbox.kind, payload: previousEmailOutbox.payload });
+    expect(sent).toEqual({ tenantId, recipient: to, source: payload.kind, payload });
+    expect(await backfillSendOwnership(db, tenantId, hmac, { apply: true, batchSize: 2, at })).toMatchObject({
+      transactional: { redacted: 1 },
+    });
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) })).toMatchObject({
+      status: 'sent', payload: { ...payload, subject: payload.kind }, redactedAt: expect.any(String),
+    });
+  });
+
   it('replaces the stored subject at completion when erasure marked a send in progress', async () => {
     const { db } = database;
     const memberId = 'inflight-owner';

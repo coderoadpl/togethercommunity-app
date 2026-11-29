@@ -2,10 +2,12 @@ import {
   err,
   ok,
   readableShipxSender,
+  SHIPX_SENDER_FIELDS,
   shipxSetSenderInputSchema,
   validation,
   type AppError,
   type Result,
+  type ShipxSender,
   type ShipxSenderSaved,
   type ShipxSenderSettingsView,
   type ShipxSetSenderInput,
@@ -28,10 +30,12 @@ export interface ShipxSenderReadDeps {
   shipxSettings: ShipxSettingsRepository;
 }
 
-/** Everything the sender operation may reach: the sender column of one workspace, never a secret, storage or a provider. */
 export interface ShipxSenderOperationScope {
   shipxSender: ShipxSenderStore;
 }
+
+const sameShipxSender = (left: ShipxSender, right: ShipxSender): boolean =>
+  SHIPX_SENDER_FIELDS.every((field) => left[field] === right[field]);
 
 export const getShipxSenderSettings = async (
   ctx: Ctx,
@@ -60,6 +64,9 @@ export const applyShipxSender = async (
   if (!tenant.ok) return tenant;
   const stored = await scope.shipxSender.read(tenant.value);
   if (input.sender === null && stored.state !== 'readable') return err(validation(SHIPX_SENDER_UNCHANGED_MESSAGE));
+  if (input.sender !== null && stored.state === 'readable' && sameShipxSender(stored.sender, input.sender)) {
+    return err(validation(SHIPX_SENDER_UNCHANGED_MESSAGE));
+  }
   await scope.shipxSender.save(tenant.value, input.sender);
   return ok({ sender: input.sender });
 };

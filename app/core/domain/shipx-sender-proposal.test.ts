@@ -47,6 +47,25 @@ describe('the sender a key may propose', () => {
     },
   );
 
+  it.each(['name', 'street', 'city', 'company', 'buildingNumber'] as const)(
+    'refuses both Unicode line separators inside %s and a tab or line break at either end instead of trimming it away',
+    (field) => {
+      for (const injected of ['Main Second', 'Main Second', '\tMain', 'Main\t', '\nMain', 'Main\n', '\rMain', 'Main\r']) {
+        expect(parse({ sender: { ...sender, [field]: injected } }).success, JSON.stringify(injected)).toBe(false);
+      }
+      expect(parse({ sender: { ...sender, [field]: '  Main  ' } }).success).toBe(true);
+    },
+  );
+
+  it('refuses a post code of the wrong shape and an e-mail that is not an address', () => {
+    for (const postCode of ['00-0001', '00001', '0-0001', '00 001']) {
+      expect(parse({ sender: { ...sender, postCode } }).success, postCode).toBe(false);
+    }
+    for (const email of ['parcels', 'parcels@', '@acme.example.test', 'parcels at acme.example.test']) {
+      expect(parse({ sender: { ...sender, email } }).success, email).toBe(false);
+    }
+  });
+
   it('keeps the maximum lengths of the owner form and refuses a longer phone before reading its digits', () => {
     const longest = { ...sender, name: 'N'.repeat(100), company: 'C'.repeat(100), street: 'S'.repeat(100), buildingNumber: 'B'.repeat(20), city: 'W'.repeat(100) };
     expect(parse({ sender: longest }).success).toBe(true);
@@ -62,29 +81,37 @@ describe('the sender a key may propose', () => {
   });
 });
 
+const stored = (value: unknown) => storedShipxSender(JSON.stringify(value));
+
 describe('the stored sender', () => {
-  it('is absent, readable, or unreadable with a digest of the exact stored value', () => {
+  it('is absent, readable, or unreadable with a digest of the exact stored text', () => {
     expect(storedShipxSender(null)).toEqual({ state: 'absent' });
-    const readable = storedShipxSender(sender);
-    expect(readable).toMatchObject({ state: 'readable', sender });
-    expect(storedShipxSender({ ...sender, extra: 'field' }).state).toBe('unreadable');
-    expect(storedShipxSender({ ...sender, phone: 600000000 }).state).toBe('unreadable');
-    expect(storedShipxSender('not an object').state).toBe('unreadable');
+    expect(stored(sender)).toMatchObject({ state: 'readable', sender });
+    expect(stored({ ...sender, extra: 'field' }).state).toBe('unreadable');
+    expect(stored({ ...sender, phone: 600000000 }).state).toBe('unreadable');
+    expect(stored('not an object').state).toBe('unreadable');
+    expect(storedShipxSender('{not json').state).toBe('unreadable');
   });
 
-  it('gives the same digest to the same value whatever its key order and another digest to any other value', () => {
-    const reordered = Object.fromEntries(Object.entries(sender).reverse());
-    const digestOf = (value: unknown) => {
-      const stored = storedShipxSender(value);
-      return stored.state === 'absent' ? null : stored.digest;
+  it('treats a stored JSON null as unreadable with its own digest, never as absent', () => {
+    const jsonNull = storedShipxSender('null');
+    expect(jsonNull.state).toBe('unreadable');
+    expect(jsonNull.state !== 'absent' && jsonNull.digest).toEqual(expect.any(String));
+  });
+
+  it('gives a different digest to two stored texts that decode to the same value', () => {
+    const digestOf = (text: string) => {
+      const read = storedShipxSender(text);
+      return read.state === 'absent' ? null : read.digest;
     };
-    expect(digestOf(reordered)).toBe(digestOf(sender));
-    expect(digestOf({ ...sender, city: 'Krakow' })).not.toBe(digestOf(sender));
-    expect(digestOf({ broken: 1 })).not.toBe(digestOf({ broken: 2 }));
+    expect(JSON.parse('{"name": 9007199254740993}')).toEqual(JSON.parse('{"name": 9007199254740992}'));
+    expect(digestOf('{"name": 9007199254740993}')).not.toBe(digestOf('{"name": 9007199254740992}'));
+    expect(digestOf(JSON.stringify(sender))).toBe(digestOf(JSON.stringify(sender)));
+    expect(digestOf(JSON.stringify({ ...sender, city: 'Krakow' }))).not.toBe(digestOf(JSON.stringify(sender)));
   });
 
   it('snapshots one row per field, blank for an unreadable value', () => {
-    expect(shipxSenderSnapshot(storedShipxSender({ broken: true }))).toMatchObject({
+    expect(shipxSenderSnapshot(stored({ broken: true }))).toMatchObject({
       senderState: 'unreadable', senderName: null, senderPhone: null, senderCompany: null,
     });
     expect(shipxSenderSnapshot(storedShipxSender(null))).toEqual({
@@ -96,8 +123,8 @@ describe('the stored sender', () => {
 
 describe('the owner review of a sender proposal', () => {
   const effectOf = (before: unknown, after: unknown) => {
-    const left = shipxSenderSnapshot(storedShipxSender(before));
-    const right = shipxSenderSnapshot(storedShipxSender(after));
+    const left = shipxSenderSnapshot(before === null ? storedShipxSender(null) : stored(before));
+    const right = shipxSenderSnapshot(after === null ? storedShipxSender(null) : stored(after));
     return Object.fromEntries(Object.keys(right).filter((field) => JSON.stringify(left[field]) !== JSON.stringify(right[field]))
       .map((field) => [field, { before: left[field] ?? null, after: right[field] ?? null }]));
   };
@@ -126,7 +153,7 @@ describe('the owner review of a sender proposal', () => {
   it('lists every effect field a sender proposal can store, so the review accounts for each of them', () => {
     const effect = effectOf({ broken: true }, { ...sender, company: 'Acme' });
     expect(Object.keys(effect).every((field) => SHIPX_SENDER_EFFECT_FIELDS.includes(field))).toBe(true);
-    expect([...SHIPX_SENDER_EFFECT_FIELDS].sort()).toEqual(Object.keys(shipxSenderSnapshot(storedShipxSender(sender))).sort());
+    expect([...SHIPX_SENDER_EFFECT_FIELDS].sort()).toEqual(Object.keys(shipxSenderSnapshot(stored(sender))).sort());
   });
 
   it('has no review for another operation', () => {

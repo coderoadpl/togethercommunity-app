@@ -5,8 +5,8 @@ import {
   changeProposalExpiresAt,
   ok,
   shipxSenderReview,
-  storedShipxSender,
   type AppError,
+  type Capability,
   type ChangeProposal,
   type Identity,
   type Product,
@@ -30,6 +30,7 @@ import {
   createUnreadNotificationsFake,
   emptyCatalogState,
   fakeContentHash,
+  storedShipxSenderOf,
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
 import { createShipxSettingsRepositoryFake } from '../testing/shipx-fakes.js';
@@ -174,7 +175,7 @@ describe('the narrow sender read of a propose-mode key', () => {
     id: key, tenantId: TENANT, key, ciphertext: 'ciphertext', iv: 'iv', authTag: 'tag', maskedPreview: '1234', updatedAt: NOW,
   });
   const readDeps = (stored: unknown, secrets: readonly TenantSecretKey[]) => {
-    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSender(stored), save: throwing('save') };
+    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSenderOf(stored), save: throwing('save') };
     return {
       shipxSender,
       tenantSecrets: { findByKey: async (_tenantId: string, key: TenantSecretKey) => secrets.includes(key) ? secretRow(key) : null },
@@ -256,6 +257,31 @@ describe('the family check of a sender proposal at both submission paths', () =>
   });
 });
 
+describe('the family check with independently attenuated capabilities at both submission paths', () => {
+  const full = shopManagementKeyCapabilities({ scopes: MIXED_SCOPES, mode: 'propose' });
+  const without = (capability: Capability): Ctx => ({ ...keyCtx(MIXED_SCOPES), capabilities: full.filter((held) => held !== capability) });
+
+  it.each([
+    ['shipx.set-sender', 'proposal:submit:integrations'],
+    ['shipx.set-sender', 'integration:settings:read'],
+    ['product.update', 'proposal:submit:catalog'],
+    ['product.update', 'product:read'],
+    ['settings.update', 'proposal:submit:settings'],
+    ['settings.update', 'tenant:settings:read'],
+  ] as const)('refuses %s without %s and with the other capability of its family', async (operation, missing) => {
+    const input = { 'shipx.set-sender': { sender: proposed }, 'product.update': { id: 'product-mug', title: 'Shipping mug' }, 'settings.update': { name: 'Other' } }[operation];
+    expect(full).toContain(missing);
+    const h = harness();
+    const ctx = without(missing);
+    const single = await submitChangeProposal(ctx, { operation, input }, h.deps);
+    const groupId = await h.group(keyCtx(MIXED_SCOPES));
+    const grouped = await h.join(groupId, operation, input, ctx);
+    for (const result of [single, grouped]) expect(result).toEqual({ ok: false, error: { code: 'forbidden', message: `${missing} is not permitted` } });
+    expect(h.store.proposals).toEqual([]);
+    expect(h.transaction.calls).toEqual([]);
+  });
+});
+
 describe('a sender proposal', () => {
   it('leaves the live sender unchanged on submission and stores a per-field effect bound to the stored value', async () => {
     const h = harness();
@@ -323,6 +349,18 @@ describe('a sender proposal', () => {
     h.setStored(current);
     expect(await h.propose(current)).toEqual(missing);
     expect(h.store.proposals).toEqual([]);
+  });
+
+  it('refuses a proposal of the same eight values as a readable stored sender that differs only in form', async () => {
+    const h = harness();
+    const withoutCompanyKey = { name: current.name, email: current.email, phone: current.phone, street: current.street, buildingNumber: current.buildingNumber, city: current.city, postCode: current.postCode };
+    h.setStored(withoutCompanyKey);
+    expect(await h.propose({ ...current, company: null })).toEqual({ ok: false, error: { code: 'validation', message: SHIPX_SENDER_UNCHANGED_MESSAGE } });
+    const groupId = await h.group();
+    expect(await h.join(groupId, 'shipx.set-sender', { sender: { ...current, company: null } }))
+      .toEqual({ ok: false, error: { code: 'validation', message: SHIPX_SENDER_UNCHANGED_MESSAGE } });
+    expect(h.store.proposals).toEqual([]);
+    expect(h.senderOf()).toEqual(withoutCompanyKey);
   });
 
   it('removes a readable sender once approved', async () => {
@@ -409,6 +447,36 @@ describe('a sender proposal in a group', () => {
     expect(h.items(groupId)).toHaveLength(1);
   });
 
+  it('refuses a second sender item inside the dry run when the read before it saw none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const reading = h.deps.changeProposalGroups;
+    const findByKey = reading.findByKey.bind(reading);
+    let raced = false;
+    let seenBefore: string[] = [];
+    const deps = {
+      ...h.deps,
+      changeProposalGroups: {
+        ...reading,
+        findByKey: async (...args: Parameters<typeof findByKey>) => {
+          const seen = await findByKey(...args);
+          if (!raced) {
+            raced = true;
+            seenBefore = seen?.items.map((item) => item.operation) ?? [];
+            unwrap(await h.join(groupId, 'shipx.set-sender', { sender: { ...proposed, city: 'Gdansk' } }));
+          }
+          return seen;
+        },
+      },
+    };
+    const dryRunsBefore = h.transaction.calls.filter((call) => call === 'dryRun').length;
+    const result = await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'shipx.set-sender', input: { sender: proposed } }, deps);
+    expect(seenBefore).toEqual([]);
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.transaction.calls.filter((call) => call === 'dryRun').length).toBe(dryRunsBefore + 2);
+    expect(h.items(groupId).map((item) => item.input)).toEqual([{ sender: { ...proposed, city: 'Gdansk' } }]);
+  });
+
   it('refuses a second sender item that joined under the group lock between the read and the insert', async () => {
     const h = harness();
     const groupId = await h.group();
@@ -450,7 +518,7 @@ describe('a sender proposal in a group', () => {
 describe('the sender-only save of a direct-mode key', () => {
   const store = () => {
     const saved: Array<ShipxSender | null> = [];
-    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSender(current), save: async (_tenantId, sender) => { saved.push(sender); } };
+    const shipxSender: ShipxSenderStore = { read: async () => storedShipxSenderOf(current), save: async (_tenantId, sender) => { saved.push(sender); } };
     return { shipxSender, saved };
   };
 

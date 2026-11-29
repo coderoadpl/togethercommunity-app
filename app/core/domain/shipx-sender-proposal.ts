@@ -8,9 +8,13 @@ import { strictInput } from './strict-input.js';
 
 export const SHIPX_SET_SENDER_OPERATION = 'shipx.set-sender';
 
-const SINGLE_LINE_MESSAGE = 'must be a single line without control or bidirectional formatting characters';
+const SINGLE_LINE_MESSAGE = 'must be a single line without control, bidirectional formatting or line separator characters';
 
-const singleLine = (schema: z.ZodString) => schema.refine((text) => !hasControlOrBidiCharacters(text), SINGLE_LINE_MESSAGE);
+const LINE_SEPARATORS = /[\u2028\u2029]/u;
+
+const singleLineText = (text: string): boolean => !hasControlOrBidiCharacters(text) && !LINE_SEPARATORS.test(text);
+
+const singleLine = (schema: z.ZodString) => z.string().refine(singleLineText, SINGLE_LINE_MESSAGE).pipe(schema);
 
 export const SHIPX_SENDER_PHONE_MAX_LENGTH = 20;
 
@@ -24,7 +28,6 @@ const proposedPhoneSchema = singleLine(z.string().max(SHIPX_SENDER_PHONE_MAX_LEN
     return normalized;
   });
 
-/** What a key may propose as the sender: stricter than the owner's own form, and the phone is stored as its nine digits. */
 const shipxSenderProposalSchema = z.object({
   name: singleLine(z.string().trim().min(1).max(100)),
   company: singleLine(z.string().trim().min(1).max(100)).nullable().default(null),
@@ -47,16 +50,14 @@ export type ShipxStoredSender =
   | { state: 'readable'; sender: ShipxSender; digest: string }
   | { state: 'unreadable'; digest: string };
 
-const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, nested: unknown) => {
-  if (nested === null || typeof nested !== 'object' || Array.isArray(nested)) return nested;
-  return Object.fromEntries(Object.entries(nested).sort(([left], [right]) => left.localeCompare(right)));
-});
+const storedJsonValue = (text: string): unknown => { try { return JSON.parse(text); } catch { return undefined; } };
 
-/** Classifies the stored sender column; unknown fields count as unreadable, and the digest binds the exact stored value. */
-export const storedShipxSender = (raw: unknown): ShipxStoredSender => {
-  if (raw === null || raw === undefined) return { state: 'absent' };
-  const digest = sha256HexOfText(canonicalJson(raw));
-  const parsed = storedShipxSenderSchema.safeParse(raw);
+// The digest is taken over the database's own text form of the stored value, because decoding it first folds a JSON
+// null into "absent" and two different stored numbers beyond the exact integer range into one value.
+export const storedShipxSender = (storedText: string | null): ShipxStoredSender => {
+  if (storedText === null) return { state: 'absent' };
+  const digest = sha256HexOfText(storedText);
+  const parsed = storedShipxSenderSchema.safeParse(storedJsonValue(storedText));
   return parsed.success ? { state: 'readable', sender: parsed.data, digest } : { state: 'unreadable', digest };
 };
 
@@ -110,7 +111,6 @@ export interface ShipxSenderReviewRow {
   change: ShipxSenderFieldChange;
 }
 
-/** The sender review of a `shipx.set-sender` proposal, read only from what the proposal stored. */
 export interface ShipxSenderReview {
   proposed: ShipxSender | null;
   rows: ShipxSenderReviewRow[];
@@ -149,7 +149,6 @@ export const shipxSenderReview = (
 
 const connectionViewSchema = z.object({ configured: z.boolean() }).strict();
 
-/** The narrow integration read of a propose-mode key: the sender and whether each connection is configured, never a credential. */
 export const shipxSenderSettingsViewSchema = z.object({
   sender: shipxSenderSchema.strict().nullable(),
   connections: z.object({ sandbox: connectionViewSchema, production: connectionViewSchema }).strict(),

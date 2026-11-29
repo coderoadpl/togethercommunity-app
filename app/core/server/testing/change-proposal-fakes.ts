@@ -14,6 +14,7 @@ import {
   QUARANTINED_IMAGE_LIMITS,
   sha256HexOfBytes,
   storedShipxSender,
+  type ShipxStoredSender,
   notFound,
   ok,
   validation,
@@ -106,6 +107,9 @@ export const emptyCatalogState = (): FakeCatalogState => ({
   lessons: [],
   shipxSenders: [],
 });
+
+export const storedShipxSenderOf = (value: unknown): ShipxStoredSender =>
+  storedShipxSender(value === null || value === undefined ? null : JSON.stringify(value));
 
 const unavailable = (name: string) => () => Promise.reject(new Error(`${name} is not part of the change proposal fake`));
 
@@ -371,7 +375,7 @@ const catalogRepositoriesOver = (
       lockStaged: async () => null,
     },
     shipxSender: {
-      read: async (tenantId) => storedShipxSender(structuredClone(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored ?? null)),
+      read: async (tenantId) => storedShipxSenderOf(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored),
       save: async (tenantId, sender) => {
         state.shipxSenders = [...state.shipxSenders.filter((entry) => entry.tenantId !== tenantId), { tenantId, stored: structuredClone(sender) }];
       },

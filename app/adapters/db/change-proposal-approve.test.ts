@@ -1,6 +1,7 @@
 import { and, asc, eq } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -1074,6 +1075,63 @@ describe('a sender proposal over the database', () => {
     await storeRaw({ legacy: 'second' });
     expect(await approve(unreadable)).toMatchObject({ ok: true, value: { status: 'stale' } });
     expect(await senderOf()).toEqual({ legacy: 'second' });
+  });
+
+  const storeText = async (text: string | null, tenantId = TENANT) => {
+    const client = await connectedClient();
+    try {
+      await client.query('update tenants set shipx_sender = $1::jsonb where id = $2', [text, tenantId]);
+    } finally {
+      await client.end();
+    }
+  };
+  const storedText = async (tenantId = TENANT): Promise<string | null> => {
+    const client = await connectedClient();
+    try {
+      return z.string().nullable().parse((await client.query('select shipx_sender::text as text from tenants where id = $1', [tenantId])).rows[0]?.text ?? null);
+    } finally {
+      await client.end();
+    }
+  };
+
+  it('ends stale and writes nothing when the stored value moved to another one that decodes to the same value', async () => {
+    await storeText('{"name": 9007199254740993}');
+    const id = await proposeSender();
+    await storeText('{"name": 9007199254740992}');
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await storedText()).toBe('{"name": 9007199254740992}');
+  });
+
+  it('tells a missing sender from a stored JSON null, and ends stale when one replaced the other', async () => {
+    await storeText(null);
+    const fromMissing = await proposeSender();
+    await storeText('null');
+    expect(await approve(fromMissing)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await storedText()).toBe('null');
+
+    const fromJsonNull = await proposeSender();
+    await storeText(null);
+    expect(await approve(fromJsonNull)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await storedText()).toBeNull();
+  });
+
+  it('refuses a proposal of the same eight values as a readable stored sender that differs only in form', async () => {
+    const withoutCompanyKey = { name: current.name, email: current.email, phone: current.phone, street: current.street, buildingNumber: current.buildingNumber, city: current.city, postCode: current.postCode };
+    await storeRaw(withoutCompanyKey);
+    const submitted = await submitChangeProposal(keyCtx, { operation: 'shipx.set-sender', input: { sender: { ...current, company: null } } }, deps());
+    expect(submitted).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid InPost sender: it would change nothing the owner can see' } });
+    expect(await database.db.select().from(changeProposals)).toEqual([]);
+    expect(await senderOf()).toEqual(withoutCompanyKey);
+  });
+
+  it('leaves a neighbouring workspace sender untouched on approval', async () => {
+    await database.db.insert(tenants).values({ id: 'studio', slug: 'studio', name: 'Studio', createdAt: NOW }).onConflictDoNothing();
+    const neighbour = JSON.stringify({ ...current, city: 'Krakow' });
+    await storeText(neighbour, 'studio');
+    const before = await storedText('studio');
+    expect(await approve(await proposeSender())).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(await senderOf()).toEqual(proposed);
+    expect(await storedText('studio')).toBe(before);
   });
 
   it('waits for a live save holding the workspace row, then ends stale without writing', async () => {

@@ -6,7 +6,6 @@ import {
   ok,
   orderListItemSchema,
   productSchema,
-  storedShipxSender,
   type Identity,
   type OrderListItem,
   type ShipxSender,
@@ -15,6 +14,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { ShipxSenderStore } from '../shipx-sender-ports.js';
+import { storedShipxSenderOf } from '../testing/change-proposal-fakes.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
 import {
   createScriptedShipxClient,
@@ -68,7 +68,7 @@ describe('the cutover of an approved sender', () => {
   it('keeps the previous sender for a label already being created and uses the approved one for the next label', async () => {
     const settings = createShipxSettingsRepositoryFake({ [TENANT]: { sender: previous } });
     const senderColumn: ShipxSenderStore = {
-      read: async (tenantId) => storedShipxSender(settings.rows.get(tenantId)?.sender ?? null),
+      read: async (tenantId) => storedShipxSenderOf(settings.rows.get(tenantId)?.sender ?? null),
       save: async (tenantId, sender) => { await settings.repository.saveSender(tenantId, sender); },
     };
     const approvalCommits = vi.fn(async () => {

@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { marketingCampaignAudienceContacts, marketingContacts, marketingContactImports, marketingContactImportRows, marketingListMemberships } from './schema.js';
+import { marketingCampaignAudienceContacts, marketingContacts, marketingContactImports, marketingContactImportRows, marketingListMemberships, suppressions } from './schema.js';
 import { createMarketingDirectoryEventRepository, lockMarketingAddress } from './marketing-contact-repositories.js';
 import { eraseTelemetrySubject } from './telemetry-outbox.js';
 
@@ -15,6 +15,12 @@ export const eraseMarketingMemberContact = async (db: Db, tenantId: string, inpu
   await lockMarketingAddress(db, tenantId, input.email);
   const contacts = await db.update(marketingContacts).set({ email: input.tombstoneEmail, displayName: null, firstName: null, lastName: null, source: 'erasure', tags: [], memberId: null, archivedAt: input.deletedAt, updatedAt: input.deletedAt })
     .where(and(eq(marketingContacts.tenantId, tenantId), or(eq(marketingContacts.memberId, input.memberId), eq(marketingContacts.emailHmac, addressHmac)))).returning();
+  const erasedHashes = [...new Set([addressHmac, ...contacts.map((contact) => contact.emailHmac)])];
+  await db.update(suppressions).set({
+    email: null,
+    meta: null,
+    sourceRef: sql`case when ${suppressions.reason} = 'manual' and ${suppressions.sourceRef} !~ '^[A-Za-z0-9_:/.-]+$' then null else ${suppressions.sourceRef} end`,
+  }).where(and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, erasedHashes)));
   for (const contact of contacts) {
     await db.update(marketingCampaignAudienceContacts).set({ email: input.tombstoneEmail, memberIdSnapshot: null, displayNameSnapshot: null, firstNameSnapshot: null }).where(and(eq(marketingCampaignAudienceContacts.tenantId, tenantId), eq(marketingCampaignAudienceContacts.contactId, contact.id)));
     const removed = await db.update(marketingListMemberships).set({ removedAt: input.deletedAt }).where(and(eq(marketingListMemberships.tenantId, tenantId), eq(marketingListMemberships.contactId, contact.id), isNull(marketingListMemberships.removedAt))).returning();

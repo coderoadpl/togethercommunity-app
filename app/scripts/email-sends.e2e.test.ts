@@ -4,13 +4,13 @@ import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
-import { DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
+import { DELIVERY_NOW, deliveryWebhookCtx } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, tenantAdmins, user } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, suppressions, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
-import { dispatchEmailBatch } from '#core/server/index.js';
+import { applyVerifiedSesEvent, dispatchEmailBatch } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -20,6 +20,8 @@ const tenantId = 'delivery-a';
 const owner = { userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null };
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
 let api: ReturnType<typeof createApiClient>;
+let app: ReturnType<typeof buildApp>;
+const host = `${tenantId}.example.org`;
 
 beforeAll(async () => {
   fixture = await createContactCampaignFixture();
@@ -27,10 +29,9 @@ beforeAll(async () => {
   await fixture.db.insert(tenantAdmins).values({ id: 'owner-grant', tenantId, userId: owner.userId, role: 'owner' });
   const env = envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: fixture.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_DOMAIN: 'example.org', APP_BASE_URL: 'https://platform.example.org', SECRETS_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') });
   const configured = createDeps(env, { db: fixture.db, clock: fixture.deps.clock });
-  const app = buildApp({ ...configured,
+  app = buildApp({ ...configured,
     authPort: { ...configured.authPort, getAuthenticatedUser: async () => ({ sessionId: 'session', ...owner }) },
   });
-  const host = `${tenantId}.example.org`;
   api = createApiClient({ baseUrl: `https://${host}`, fetchImpl: async (url, init) => {
     const headers = new Headers(init?.headers);
     headers.set('host', host);
@@ -317,4 +318,52 @@ describe('member email history', () => {
     expect(content).toContain('"Previous refund"');
     expect(content).toContain('"Previous campaign"');
   });
+});
+
+it('clears suppression details for the erased member and linked addresses in both lists', async () => {
+  const memberId = 'suppression-buyer';
+  const address = 'suppression-buyer@example.test';
+  const linkedAddress = 'suppression-contact@example.test';
+  const emailHmac = fixture.deps.hmac.compute(tenantId, address);
+  const linkedHmac = fixture.deps.hmac.compute(tenantId, linkedAddress);
+  const raw = { mail: { destination: [address] }, complaint: { complainedRecipients: [{ emailAddress: address }] } };
+  await addMember(memberId, address);
+  await fixture.db.insert(marketingContacts).values({
+    id: 'suppression-contact', tenantId, memberId, email: linkedAddress, emailHmac: linkedHmac,
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+  });
+  await fixture.db.insert(campaignSends).values({
+    id: 'suppression-send', tenantId, memberId, email: address, subject: 'News', source: 'api', status: 'sent',
+    sesMessageId: 'suppression-provider', sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW,
+  });
+  expect(directoryValue(await fixture.deps.delivery.run(tenantId, (repos) => applyVerifiedSesEvent(deliveryWebhookCtx(), {
+    kind: 'complaint', topicArn: 'topic-a', messageId: 'suppression-provider', recipient: address, occurredAt: DELIVERY_NOW, raw,
+  }, { ...fixture.deps, ...repos })))).toEqual({ kind: 'applied' });
+  const complaint = await fixture.deps.suppressions.findActive(tenantId, emailHmac);
+  if (complaint === null) throw new Error('Expected a complaint suppression');
+  expect(complaint).toMatchObject({ email: address, meta: raw });
+  await fixture.db.insert(suppressions).values([
+    { id: 'lifted-bounce', tenantId, email: address, emailHmac, reason: 'hard_bounce', sourceRef: 'earlier-send', meta: raw,
+      createdAt: DELIVERY_NOW, liftedAt: DELIVERY_NOW, liftedBy: owner.userId },
+    { id: 'linked-manual', tenantId, email: linkedAddress, emailHmac: linkedHmac, reason: 'manual', sourceRef: `Address: ${linkedAddress}`,
+      meta: { recipient: linkedAddress }, createdAt: DELIVERY_NOW },
+    { id: 'unrelated-workspace', tenantId: 'delivery-b', email: address, emailHmac, reason: 'manual', meta: raw, createdAt: DELIVERY_NOW },
+  ]);
+  const { secret } = directoryValue(await api.createApiKey({ name: 'Suppression reader', scopes: ['marketing'] }));
+
+  directoryValue(await api.removeMember({ memberId }));
+
+  const expected = [
+    { ...complaint, email: null, meta: null },
+    expect.objectContaining({ id: 'lifted-bounce', email: null, meta: null, emailHmac, reason: 'hard_bounce', sourceRef: 'earlier-send',
+      createdAt: DELIVERY_NOW, liftedAt: DELIVERY_NOW, liftedBy: owner.userId }),
+    expect.objectContaining({ id: 'linked-manual', email: null, meta: null, emailHmac: linkedHmac, reason: 'manual', sourceRef: null }),
+  ];
+  const m2m = await app.request('/api/m2m/marketing/suppressions', { headers: { host, 'x-api-key': secret } });
+  expect(m2m.status).toBe(200);
+  expect(await m2m.json()).toMatchObject({ ok: true, data: { suppressions: expect.arrayContaining(expected) } });
+  expect(directoryValue(await api.listMarketingSuppressions()).suppressions).toEqual(expect.arrayContaining(expected));
+  expect(await fixture.deps.suppressions.isSuppressed(tenantId, emailHmac)).toBe(true);
+  expect(await fixture.deps.suppressions.isSuppressed(tenantId, linkedHmac)).toBe(true);
+  expect(await fixture.deps.suppressions.findActive('delivery-b', emailHmac)).toMatchObject({ email: address, meta: raw });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { changeProposalAppliedLine, changeProposalSenderLines, effectOutsideSenderReview } from './change-proposal-output.js';
+import { changeProposalAppliedLine, changeProposalCourseReviewLines, changeProposalSenderLines, effectOutsideSenderReview } from './change-proposal-output.js';
 
 describe('changeProposalAppliedLine', () => {
   it.each([
@@ -104,5 +104,45 @@ describe('changeProposalSenderLines', () => {
   it('keeps every effect field outside the sender review', () => {
     expect(effectOutsideSenderReview({ senderPhone: { before: '1', after: '2' }, senderDigest: { before: 'a', after: 'b' }, giftWrap: { before: false, after: true } }))
       .toEqual({ giftWrap: { before: false, after: true } });
+  });
+});
+
+describe('changeProposalCourseReviewLines', () => {
+  const created = {
+    exists: { before: false, after: true }, name: { before: null, after: 'Field course' }, description: { before: null, after: '' },
+    publiclyVisible: { before: null, after: false }, archived: { before: null, after: false }, moduleOrder: { before: null, after: [] },
+  };
+
+  it('prints a new course by its name, says it is private and empty while pending, and leaves nothing to the generic lines', () => {
+    expect(changeProposalCourseReviewLines({ operation: 'course.create', status: 'pending', input: { name: 'Field course' }, effect: created })).toEqual({
+      lines: ['new course: "Field course"', '  private, not archived and without modules: nobody sees it until it is made public or a product grants it'],
+      rest: {},
+    });
+    expect(changeProposalCourseReviewLines({ operation: 'course.create', status: 'applied', input: { name: 'Field course' }, effect: created }))
+      .toEqual({ lines: ['new course: "Field course"'], rest: {} });
+  });
+
+  it('leaves a field that is not private and empty to the generic lines and never says the course is private', () => {
+    const visible = { ...created, publiclyVisible: { before: null, after: true } };
+    const review = changeProposalCourseReviewLines({ operation: 'course.create', status: 'pending', input: { name: 'Field course' }, effect: visible });
+    expect(review?.lines).toEqual(['new course: "Field course"']);
+    expect(Object.keys(review?.rest ?? {})).toEqual(['description', 'publiclyVisible', 'archived', 'moduleOrder']);
+  });
+
+  it('prints control, direction and quote characters of a stored name as visible escapes', () => {
+    const review = changeProposalCourseReviewLines({
+      operation: 'course.update', status: 'pending', input: { id: 'course-1', name: 'B' },
+      effect: { name: { before: 'A\u001b[2J"\\', after: 'B\u2028' } }, targetCourse: { publiclyVisible: false, archived: false },
+    });
+    expect(review?.lines).toEqual([String.raw`course name (now -> after approval): "A\u001b[2J\"\\" -> "B\u2028"`]);
+  });
+
+  it('names the public page of a renamed public course only while pending', () => {
+    const rename = { operation: 'course.update', input: { id: 'course-1', name: 'B' }, effect: { name: { before: 'A', after: 'B' } }, targetCourse: { publiclyVisible: true, archived: false } };
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'pending' })?.lines).toEqual([
+      'course name (now -> after approval): "A" -> "B"', '  the course is public, so its public page shows the new name',
+    ]);
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ ...rename, operation: 'product.update', status: 'pending' })).toBeNull();
   });
 });

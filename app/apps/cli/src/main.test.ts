@@ -3120,6 +3120,67 @@ describe('owner change proposal commands', () => {
     expect(group).toContain('  giftWrap: false -> true');
     expect(group.join('\n')).not.toContain('senderPhone');
   });
+  it('prints a new course and a course rename as text, with stored names escaped and the public page named only for a public course', async () => {
+    const created = {
+      exists: { before: false, after: true }, name: { before: null, after: 'Field "course"\u202e' }, description: { before: null, after: '' },
+      publiclyVisible: { before: null, after: false }, archived: { before: null, after: false }, moduleOrder: { before: null, after: [] },
+    };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'course.create', target: { kind: 'course', id: null }, events: [],
+      input: { name: 'Field course' }, effect: created } }));
+    await run('proposals', 'show', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toEqual(expect.arrayContaining([
+      'target: course (new)',
+      String.raw`new course: "Field \"course\"\u202e"`,
+      '  private, not archived and without modules: nobody sees it until it is made public or a product grants it',
+    ]));
+    expect(printed).not.toContain('effect:');
+    expect(printed.join('\n')).not.toContain('\u202e');
+
+    const rename = { ...ownerProposal, operation: 'course.update', target: { kind: 'course', id: 'course-1' }, events: [], input: { id: 'course-1', name: 'Basics' },
+      effect: { name: { before: 'Intro', after: 'Basics' } } };
+    for (const [targetCourse, line] of [
+      [{ publiclyVisible: true, archived: false }, '  the course is public, so its public page shows the new name'],
+      [undefined, '  if the course is public when this is approved, its public page shows the new name'],
+      [{ publiclyVisible: false, archived: false }, null],
+    ] as const) {
+      logSpy.mockClear();
+      h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...rename, ...(targetCourse === undefined ? {} : { targetCourse }) } }));
+      await run('proposals', 'show', 'proposal-1');
+      const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
+      const start = shown.indexOf('course name (now -> after approval): "Intro" -> "Basics"');
+      expect(start).toBeGreaterThan(0);
+      if (line === null) expect(shown.join('\n')).not.toContain('public page');
+      else expect(shown[start + 1]).toBe(line);
+    }
+  });
+  it('names a course an earlier item of the group creates as such under names:, not as gone', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, effect: { name: { before: null, after: 'Field course' } } }),
+      groupItem(2, { operation: 'product.set-access', input: { id: 'product-1', accessItems: [{ level: 'course', courseId: '$proposal:proposal-1' }] },
+        effect: { accessItems: { before: [], after: [{ level: 'course', courseId: '$proposal:proposal-1' }] } },
+        accessLabels: { courses: [{ id: '$proposal:proposal-1', title: null }], modules: [], lessons: [] } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group).toContain('    course $proposal:proposal-1: created by an earlier item of this group');
+    expect(group.join('\n')).not.toContain('no longer exists');
+  });
+  it('prints the course steps of a group indented, a visible new course without the private line, and a rename of the new course without a public page line', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' },
+        effect: { exists: { before: false, after: true }, name: { before: null, after: 'Field course' }, publiclyVisible: { before: null, after: true } } }),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: '$proposal:proposal-1' }, input: { id: '$proposal:proposal-1', name: 'Renamed' },
+        effect: { name: { before: 'Field course', after: 'Renamed' } } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group).toContain('  new course: "Field course"');
+    expect(group).toContain('  publiclyVisible: null -> true');
+    expect(group).not.toContain('    private, not archived and without modules: nobody sees it until it is made public or a product grants it');
+    expect(group).toContain('  course name (now -> after approval): "Field course" -> "Renamed"');
+    expect(group.join('\n')).not.toContain('public page');
+  });
   it('names the courses, modules and lessons of a proposed access change and says which no longer exist', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'product.set-access', events: [],
       effect: { accessItems: { before: [{ level: 'course', courseId: 'course-1' }], after: [{ level: 'lessons', courseId: 'course-1', lessonIds: ['lesson-1', 'lesson-2'] }] } },

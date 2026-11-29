@@ -1,4 +1,5 @@
 import {
+  changeProposalCourseSummary,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
   registeredChangeProposalOperation,
@@ -6,10 +7,12 @@ import {
   shipxSenderReview,
   type ChangeProposalEffect,
   type ChangeProposalInput,
+  type ChangeProposalOwnerView,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
 } from '#core/domain/index.js';
 
+import { terminalSafeText } from './output.js';
 import { shipxSenderValueText } from './shipx-settings.js';
 
 const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string | null> = {
@@ -91,3 +94,44 @@ export const changeProposalSenderLines = (
 
 export const effectOutsideSenderReview = (effect: ChangeProposalEffect): ChangeProposalEffect =>
   Object.fromEntries(Object.entries(effect).filter(([field]) => !SHIPX_SENDER_EFFECT_FIELDS.includes(field)));
+
+const quoted = (value: string): string => `"${terminalSafeText(value).replaceAll('"', '\\"')}"`;
+
+const PUBLIC_PAGE_LINE = {
+  shown: '  the course is public, so its public page shows the new name',
+  unknown: '  if the course is public when this is approved, its public page shows the new name',
+  none: null,
+} as const;
+
+export interface ChangeProposalReview {
+  lines: string[];
+  rest: ChangeProposalEffect;
+}
+
+export const changeProposalCourseReviewLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>,
+): ChangeProposalReview | null => {
+  const summary = changeProposalCourseSummary({
+    operation: proposal.operation,
+    input: proposal.input,
+    effect: proposal.effect,
+    ...(proposal.targetCourse === undefined ? {} : { targetCourse: proposal.targetCourse }),
+  });
+  if (summary === null) return null;
+  const pending = proposal.status === 'pending';
+  const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
+  if (summary.operation === 'course.create') {
+    const note = summary.privateAndEmpty && pending
+      ? ['  private, not archived and without modules: nobody sees it until it is made public or a product grants it']
+      : [];
+    return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
+  }
+  const publicPage = pending ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
+  return {
+    lines: [
+      `course name (now -> after approval): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,
+      ...(publicPage === null ? [] : [publicPage]),
+    ],
+    rest,
+  };
+};

@@ -1,4 +1,4 @@
-import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, changeProposalListStatusSchema, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -85,7 +85,7 @@ import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
-import { changeProposalAppliedLine, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview } from './change-proposal-output.js';
+import { changeProposalAppliedLine, changeProposalCourseReviewLines, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview, type ChangeProposalReview } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
 const wantsJson = process.argv.includes('--json');
@@ -4352,18 +4352,25 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
 
-const changeProposalChangeLines = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
+type ReviewedProposal = Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>;
+
+const changeProposalReview = (proposal: ReviewedProposal): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
-  if (sender === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
-  const rest = changeProposalEffectLines(effectOutsideSenderReview(proposal.effect));
-  return [...sender, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+  return sender === null ? changeProposalCourseReviewLines(proposal) : { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
 };
 
-const changeProposalItemChangeLines = (item: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
-  const sender = changeProposalSenderLines(item);
-  return sender === null
+const changeProposalChangeLines = (proposal: ReviewedProposal): string[] => {
+  const review = changeProposalReview(proposal);
+  if (review === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
+  const rest = changeProposalEffectLines(review.rest);
+  return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+};
+
+const changeProposalItemChangeLines = (item: ReviewedProposal): string[] => {
+  const review = changeProposalReview(item);
+  return review === null
     ? changeProposalEffectLines(item.effect)
-    : [...sender.map((line) => `  ${line}`), ...changeProposalEffectLines(effectOutsideSenderReview(item.effect))];
+    : [...review.lines.map((line) => `  ${line}`), ...changeProposalEffectLines(review.rest)];
 };
 
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
@@ -4398,7 +4405,7 @@ const changeProposalAccessLabelLines = (proposal: Pick<ChangeProposalOwnerView, 
   const labels = proposal.accessLabels;
   if (labels === undefined) return [];
   const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>) =>
-    entries.map((entry) => `  ${kind} ${entry.id}: ${entry.title ?? 'no longer exists'}`);
+    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title ?? (isChangeProposalReference(entry.id) ? 'created by an earlier item of this group' : 'no longer exists')}`);
   return ['names:', ...lines('course', labels.courses), ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
 };
 

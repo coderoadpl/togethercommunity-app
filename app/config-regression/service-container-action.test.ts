@@ -264,12 +264,12 @@ describe('registry-login composite action', () => {
     if (script === undefined) throw new Error(`Missing registry-login script at step ${index + 1}`);
     return script;
   };
-  const runBash = (script: string, cwd: string, path: string) => {
+  const runBash = (script: string, cwd: string, path: string, env: Record<string, string> = {}) => {
     const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
       cwd,
       encoding: 'utf8',
       timeout: 5_000,
-      env: { PATH: path },
+      env: { ...env, PATH: path },
     });
     if (result.error !== undefined) throw result.error;
     return result;
@@ -283,6 +283,14 @@ describe('registry-login composite action', () => {
     expect(text()).toContain(`uses: ${pin} # v6.3.0\n`);
     expect(registry.inputs).toEqual({ 'role-arn': { required: false, default: '' } });
     expect(registry.runs.steps).toEqual([
+      {
+        if: configured,
+        shell: 'bash',
+        env: { REGISTRY_LOGIN_ROLE_ARN: '${{ inputs.role-arn }}' },
+        run: 'account="${REGISTRY_LOGIN_ROLE_ARN#arn:*:iam::}"\n'
+          + 'account="${account%%:*}"\n'
+          + `if [[ "$account" =~ ^[0-9]{12}$ ]]; then printf '::add-mask::%s\\n' "$account"; fi\n`,
+      },
       {
         id: 'aws',
         if: configured,
@@ -317,15 +325,28 @@ describe('registry-login composite action', () => {
   });
 
   it('only logs the anonymous fallback when unconfigured', () => {
-    const result = runBash(shellStep(2), tmpdir(), '');
+    const result = runBash(shellStep(3), tmpdir(), '');
 
     expect(result.status).toBe(0);
     expect(result.stdout).toBe('registry-login: not configured, pulling anonymously\n');
     expect(result.stderr).toBe('');
   });
 
+  it.each([
+    { arn: 'arn:aws:iam::123456789012:role/ci-registry-login', stdout: '::add-mask::123456789012\n' },
+    { arn: 'arn:aws-us-gov:iam::210987654321:role/path/ci', stdout: '::add-mask::210987654321\n' },
+    { arn: 'arn:aws:iam::12345:role/ci-registry-login', stdout: '' },
+    { arn: 'ci-registry-login', stdout: '' },
+  ])('masks the account number of $arn before the AWS action runs', ({ arn, stdout }) => {
+    const result = runBash(shellStep(0), tmpdir(), '', { REGISTRY_LOGIN_ROLE_ARN: arn });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(stdout);
+    expect(result.stderr).toBe('');
+  });
+
   it.each([true, false])('hands Docker only stdin and propagates AWS failures (AWS success: %s)', (awsSucceeds) => {
-    const script = shellStep(1);
+    const script = shellStep(2);
     const directory = mkdtempSync(join(tmpdir(), 'registry-login-step-'));
     try {
       const password = 'stub-registry-password';

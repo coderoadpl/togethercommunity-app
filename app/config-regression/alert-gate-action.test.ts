@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -71,8 +71,9 @@ esac
 `;
 
 const unzipStub = `#!/bin/bash
-if [ "$STATE_READ_CASE" = 'unzip-fails' ]; then exit 1; fi
+if [ "$STATE_READ_CASE" = 'unzip-fails' ]; then exit 9; fi
 printf '%s\\n' '{}' > "$5/state.json"
+if [ "$STATE_READ_CASE" = 'unzip-warns' ]; then exit 1; fi
 `;
 
 function readRecordedState(readCase: string) {
@@ -102,7 +103,13 @@ function readRecordedState(readCase: string) {
       },
     });
     if (result.error !== undefined) throw result.error;
-    return { status: result.status, stderr: result.stderr, outputs: readFileSync(output, 'utf8') };
+    return {
+      status: result.status,
+      stderr: result.stderr,
+      outputs: readFileSync(output, 'utf8'),
+      extractedStateFiles: globSync('alert-gate-*/previous/state.json', { cwd: directory })
+        .map((path) => join(directory, path)),
+    };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -123,17 +130,21 @@ describe('alert-gate composite action', () => {
   });
 
   it.each([
-    { readCase: 'list-fails', expected: 'unreadable' },
-    { readCase: 'list-empty', expected: 'absent' },
-    { readCase: 'download-fails', expected: 'unreadable' },
-    { readCase: 'unzip-fails', expected: 'unreadable' },
-    { readCase: 'all-succeed', expected: 'downloaded' },
-  ])('reports $expected when $readCase', ({ readCase, expected }) => {
+    { readCase: 'list-fails', expected: 'unreadable', extracted: false },
+    { readCase: 'list-empty', expected: 'absent', extracted: false },
+    { readCase: 'download-fails', expected: 'unreadable', extracted: false },
+    { readCase: 'unzip-fails', expected: 'downloaded', extracted: false },
+    { readCase: 'unzip-warns', expected: 'downloaded', extracted: true },
+    { readCase: 'all-succeed', expected: 'downloaded', extracted: true },
+  ])('reports $expected when $readCase', ({ readCase, expected, extracted }) => {
     const result = readRecordedState(readCase);
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.outputs).toMatch(/^conclusion=success$/m);
-    expect(result.outputs.split('\n')).toContain(`state_read=${expected}`);
+    const outputs = result.outputs.split('\n');
+    expect(outputs).toContain(`state_read=${expected}`);
+    expect(result.extractedStateFiles).toHaveLength(extracted ? 1 : 0);
+    if (extracted) expect(outputs).toContain(`state_file=${result.extractedStateFiles[0]}`);
   });
 
   it('passes the state read outcome to the decision and uploads only a written state', () => {

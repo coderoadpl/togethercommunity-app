@@ -71,9 +71,9 @@ runs:
           state_read=unreadable
         elif [ -z "$id" ]; then
           state_read=absent
-        elif gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" > "$directory/previous.zip" \
-          && unzip -o -q "$directory/previous.zip" -d "$directory/previous"; then
+        elif gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" > "$directory/previous.zip"; then
           state_read=downloaded
+          unzip -o -q "$directory/previous.zip" -d "$directory/previous" || true
         else
           state_read=unreadable
         fi

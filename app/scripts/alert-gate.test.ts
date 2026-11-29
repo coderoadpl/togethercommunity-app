@@ -280,6 +280,17 @@ describe('alert gate command', () => {
     expect(result.stdout).toMatch(/^::notice::/);
   });
 
+  it('ignores a stray recorded state when the status is absent', () => {
+    writeFileSync(recordedStateFile, JSON.stringify(state()));
+
+    const result = run('absent', 'deep-health', 'success');
+
+    expect(result.outputs).toMatchObject({
+      should_page: 'false', recovered: 'false', observe_only: 'true', state_written: 'true',
+    });
+    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+  });
+
   it('still reads the available state when no status is passed', () => {
     writeFileSync(recordedStateFile, JSON.stringify(state()));
 

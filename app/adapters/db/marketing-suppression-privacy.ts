@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 
 import { normalizeEmail, type Suppression } from '#core/domain/index.js';
 import type { SuppressionRepository } from '#core/server/index.js';
@@ -22,6 +22,12 @@ export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHa
     sourceRef: sql`case when ${suppressions.reason} = 'manual' and ${suppressions.sourceRef} !~ ${opaqueReference.source} then null else ${suppressions.sourceRef} end`,
   }).where(and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, emailHashes)));
 };
+
+export const hasScrubbedSuppression = async (db: Db, tenantId: string, emailHmac: string): Promise<boolean> => (
+  await db.select({ id: suppressions.id }).from(suppressions).where(and(
+    eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.email),
+  )).limit(1)
+).length !== 0;
 
 export const isSuppressionSubjectErased = async (
   db: Db,

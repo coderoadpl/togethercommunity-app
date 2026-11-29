@@ -46,7 +46,7 @@ import type {
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { isSuppressionSubjectErased, scrubErasedSuppression } from './marketing-suppression-privacy.js';
+import { hasScrubbedSuppression, isSuppressionSubjectErased, scrubAddressSuppressions, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
   campaigns,
@@ -588,8 +588,10 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
     const input = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
-      const erased = await isSuppressionSubjectErased(tx, tenantId, { ...subject, emailHmac: input.emailHmac });
-      const parsed = erased ? scrubErasedSuppression(input) : input;
+      const keyOnly = await isSuppressionSubjectErased(tx, tenantId, { ...subject, emailHmac: input.emailHmac })
+        || await hasScrubbedSuppression(tx, tenantId, input.emailHmac);
+      const parsed = keyOnly ? scrubErasedSuppression(input) : input;
+      if (keyOnly) await scrubAddressSuppressions(tx, tenantId, [parsed.emailHmac]);
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({

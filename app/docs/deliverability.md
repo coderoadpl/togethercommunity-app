@@ -60,6 +60,8 @@ opaque identifier. Active rows continue to block by HMAC.
 
 Global unsubscribe links issued before erasure still work; any new suppression
 for the erased address is stored by HMAC, without an email address or metadata.
+If a suppression was stored without those details, later writes for the same
+workspace and HMAC do not restore them, even if the earlier block was lifted.
 Late SES complaints and bounces for erased recipients do not create new
 suppression rows. Earlier erasures are not backfilled; see
 [Member erasure](member-erasure.md).

@@ -427,6 +427,8 @@ it.each([
   { marker: 'suppression', scope: 'consent:consent', pathSuffix: '/all' },
   { marker: 'contact', scope: 'consent:consent', pathSuffix: '/all' },
   { marker: 'contact-one-click', scope: 'all_marketing', pathSuffix: '' },
+  { marker: 'contact-one-click-lifted', scope: 'all_marketing', pathSuffix: '' },
+  { marker: 'contact-one-click-conflict', scope: 'all_marketing', pathSuffix: '' },
   { marker: 'other-workspace', scope: 'all_marketing', pathSuffix: '' },
 ] as const)('applies workspace erasure markers to global unsubscribe: $marker', async ({ marker, scope, pathSuffix }) => {
   const address = `unsubscribe-${marker}@example.test`;
@@ -459,13 +461,37 @@ it.each([
     });
   }
 
+  const conflictingId = 'preexisting-complaint';
+  if (marker === 'contact-one-click-conflict') {
+    await fixture.db.insert(suppressions).values({ id: conflictingId, tenantId, email: address, emailHmac, reason: 'complaint',
+      meta: { recipient: address }, sourceRef: sendId, createdAt: DELIVERY_NOW });
+  }
+
   const path = `/u/${token}${pathSuffix}`;
   const headers = { host, origin: `https://${host}` };
   expect((await app.request(path, { method: 'POST', headers })).status).toBe(200);
   expect((await app.request(path, { method: 'POST', headers })).status).toBe(200);
   const active = await fixture.deps.suppressions.findActive(tenantId, emailHmac);
-  expect(active).toMatchObject({ email: marker === 'other-workspace' ? address : null, emailHmac, reason: 'unsubscribe_global', meta: null, sourceRef: tokenId });
+  if (active === null) throw new Error('Expected an active suppression');
+  const conflicted = marker === 'contact-one-click-conflict';
+  expect(active).toMatchObject({ email: marker === 'other-workspace' ? address : null, emailHmac, meta: null,
+    reason: conflicted ? 'complaint' : 'unsubscribe_global', sourceRef: conflicted ? sendId : tokenId });
   expect(await fixture.deps.suppressions.isSuppressed(tenantId, emailHmac)).toBe(true);
+  if (conflicted) expect(active.id).toBe(conflictingId);
+
+  if (marker === 'contact-one-click' || marker === 'contact-one-click-lifted') {
+    if (marker === 'contact-one-click-lifted') {
+      expect(await fixture.deps.suppressions.lift(tenantId, { ...active, liftedAt: DELIVERY_NOW, liftedBy: owner.userId })).not.toBeNull();
+    }
+    await importMarketingCsv('suppressions', marker, `email,reason,at\n${address},complaint,${DELIVERY_NOW}`);
+    const expected = { email: null, emailHmac, meta: null, reason: 'complaint', liftedAt: null };
+    expect(await fixture.deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject(expected);
+    expect(directoryValue(await api.listMarketingSuppressions()).suppressions).toEqual(expect.arrayContaining([expect.objectContaining(expected)]));
+    const { secret } = directoryValue(await api.createApiKey({ name: `Suppression reader ${marker}`, scopes: ['marketing'] }));
+    const m2m = await app.request('/api/m2m/marketing/suppressions', { headers: { host, 'x-api-key': secret } });
+    expect(m2m.status).toBe(200);
+    expect(await m2m.json()).toMatchObject({ ok: true, data: { suppressions: expect.arrayContaining([expect.objectContaining(expected)]) } });
+  }
 });
 
 it('stores and returns a key-only manual block for a previously erased address', async () => {

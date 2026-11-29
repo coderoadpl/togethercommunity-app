@@ -60,7 +60,7 @@ export interface MarketingImportTransactionRepos {
   consents: MarketingConsentRepository; suppressions: SuppressionRepository; memberSync: MarketingMemberSyncRepository;
 }
 export interface MarketingImportTransaction {
-  run<T>(tenantId: string, operation: (repos: MarketingImportTransactionRepos) => Promise<Result<T, AppError>>, options?: { lockErasure: true }): Promise<Result<T, AppError>>;
+  run<T>(tenantId: string, operation: (repos: MarketingImportTransactionRepos) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
 }
 export interface MarketingDirectoryJobs {
   tenantIds(): Promise<string[]>;

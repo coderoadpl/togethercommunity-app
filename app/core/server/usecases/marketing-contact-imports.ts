@@ -88,7 +88,7 @@ export const appendMarketingContactImportRows = async (ctx: Ctx, input: unknown,
     await repos.imports.stageRows(tenant.value, staged);
     if (staged.length > 0) { batch.status = 'draft'; batch.validationHash = null; await repos.imports.save(tenant.value, batch); }
     return ok({ import: batch });
-  }, { lockErasure: true });
+  });
 };
 const normalizeRow = (payload: Record<string, unknown>, batch: MarketingContactImport, now: string): Result<MarketingImportRow, AppError> => {
   const nonempty = Object.fromEntries(Object.entries(payload).filter(([key, value]) => key === 'email' || (value !== '' && value !== null)));
@@ -204,106 +204,70 @@ const finishValidation = async (tenantId: string, batch: MarketingContactImport,
   return ok(await buildImportValidation(tenantId, batch, rows, repos));
 };
 
-const readReadyValidation = async (tenantId: string, batch: MarketingContactImport, repos: MarketingImportTransactionRepos, deps: MarketingImportDeps): Promise<Result<MarketingImportValidation, AppError>> => {
-  const definition = await definitionSnapshot(tenantId, batch, repos, deps);
-  if (!definition.ok) return definition;
-  if ((definition.value?.hash ?? null) !== batch.definitionHash) return conflict('Consent definition changed; validate and attest again');
-  return ok(await buildImportValidation(tenantId, batch, await repos.imports.rows(tenantId, batch.id), repos));
-};
-
 export const validateMarketingContactImport = async (ctx: Ctx, input: { importId: string }, deps: MarketingImportDeps): Promise<Result<MarketingImportValidation, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:import:write');
   if (!tenant.ok) return tenant;
-  const started = await deps.transaction.run<MarketingImportValidation | { pending: MarketingContactImport }>(tenant.value, async (repos) => {
+  return deps.transaction.run(tenant.value, async (repos) => {
     await repos.imports.lock(tenant.value, input.importId);
     const batch = await repos.imports.findById(tenant.value, input.importId);
     if (batch === null) return err(notFound('Import was not found'));
     const allowed = authorizeImport(ctx, batch, true, true);
     if (!allowed.ok) return allowed;
-    if (batch.rowCount > MARKETING_IMPORT_LIMITS.previewSyncRows) {
-      if (batch.status === 'ready' && batch.validationHash !== null) return readReadyValidation(tenant.value, batch, repos, deps);
-      if (batch.status === 'draft') {
-        batch.status = 'preview_queued'; batch.validationHash = null; batch.lockedBy = null; batch.lockedUntil = null; batch.lastError = null; batch.nextAttemptAt = deps.clock.nowIso();
-        await repos.imports.save(tenant.value, batch);
-      }
-      if (!['preview_queued', 'previewing'].includes(batch.status)) return conflict('Only uncommitted imports can be validated');
-      return ok({ pending: batch });
+    const rows = await repos.imports.rows(tenant.value, batch.id);
+    if (batch.status === 'ready' && batch.validationHash !== null && batch.rowCount > MARKETING_IMPORT_LIMITS.previewSyncRows) {
+      const definition = await definitionSnapshot(tenant.value, batch, repos, deps);
+      if (!definition.ok) return definition;
+      if ((definition.value?.hash ?? null) !== batch.definitionHash) return conflict('Consent definition changed; validate and attest again');
+      return ok(await buildImportValidation(tenant.value, batch, rows, repos));
     }
     if (batch.status !== 'draft' && batch.status !== 'ready') return conflict('Only uncommitted imports can be validated');
-    const rows = await repos.imports.rows(tenant.value, batch.id);
     if (rows.length !== batch.rowCount) return err(validation('Upload all declared rows before validation'));
     await validateRows(tenant.value, batch, rows, repos, deps);
     return finishValidation(tenant.value, batch, rows, repos, deps, ctx.identity.userId);
   });
-  if (!started.ok) return started;
-  if (!('pending' in started.value)) return ok(started.value);
-  const maxRows = MARKETING_IMPORT_LIMITS.previewChunkRows;
-  const maxSlices = 2 * Math.ceil(started.value.pending.rowCount / maxRows) + 1;
-  const workerId = deps.ids.nextId();
-  for (let slice = 0; slice < maxSlices; slice += 1) {
-    const result = await runImportPreviewSlice(tenant.value, { ...input, workerId, maxRows }, deps, ctx);
-    if (!result.ok) return result;
-    if (result.value.validation !== undefined) return ok(result.value.validation);
-  }
-  return conflict('Import preview did not finish; validate again');
 };
 
-type ImportPreviewSlice = { import: MarketingContactImport; processed: number; validation?: MarketingImportValidation };
-
-const runImportPreviewSlice = async (tenantId: string, input: { importId: string; workerId: string; maxRows: number }, deps: MarketingImportDeps, requester?: Ctx): Promise<Result<ImportPreviewSlice, AppError>> => {
-  const slice = await deps.transaction.run<ImportPreviewSlice>(tenantId, async (repos) => {
-    await repos.imports.lock(tenantId, input.importId);
-    const batch = await repos.imports.findById(tenantId, input.importId);
+export const processMarketingContactImportPreview = async (ctx: Ctx, input: { importId: string; workerId: string; maxRows: number }, deps: MarketingImportDeps): Promise<Result<{ import: MarketingContactImport; processed: number }, AppError>> => {
+  const tenant = authorizeRequiredTenant(ctx, 'scheduler:dispatch');
+  if (!tenant.ok) return tenant;
+  const slice = await deps.transaction.run(tenant.value, async (repos) => {
+    await repos.imports.lock(tenant.value, input.importId);
+    const batch = await repos.imports.findById(tenant.value, input.importId);
     if (batch === null) return err(notFound('Import was not found'));
-    if (requester !== undefined) {
-      const allowed = authorizeImport(requester, batch, true, true);
-      if (!allowed.ok) return allowed;
-    }
-    if (batch.status === 'ready') {
-      if (requester === undefined) return ok({ import: batch, processed: 0 });
-      const read = await readReadyValidation(tenantId, batch, repos, deps);
-      return read.ok ? ok({ import: batch, processed: 0, validation: read.value }) : read;
-    }
+    if (batch.status === 'ready') return ok({ import: batch, processed: 0 });
     const now = deps.clock.nowIso();
     if (!['preview_queued', 'previewing'].includes(batch.status) || (batch.lockedUntil !== null && batch.lockedUntil > now && batch.lockedBy !== input.workerId)) return conflict('Preview is not runnable or has an active worker');
     batch.status = 'previewing'; batch.lockedBy = input.workerId; batch.lockedUntil = new Date(Date.parse(now) + 30_000).toISOString(); batch.lastError = null;
-    const rows = await repos.imports.rows(tenantId, batch.id);
+    const rows = await repos.imports.rows(tenant.value, batch.id);
     if (rows.length !== batch.rowCount) return err(validation('Upload all declared rows before validation'));
     const staged = rows.filter((row) => row.status === 'staged').slice(0, input.maxRows);
     const checking = staged.length === 0 ? rows.filter((row) => row.status === 'checking').slice(0, input.maxRows) : [];
-    if (staged.length > 0) await normalizePreviewRows(tenantId, batch, rows, staged, repos, deps);
-    else await checkPreviewRows(tenantId, batch, checking, repos);
+    if (staged.length > 0) await normalizePreviewRows(tenant.value, batch, rows, staged, repos, deps);
+    else await checkPreviewRows(tenant.value, batch, checking, repos);
     const processed = staged.length + checking.length;
-    const remaining = rows.length - (await repos.imports.previewProgress(tenantId, batch.id)).checkedRows;
+    const remaining = rows.length - (await repos.imports.previewProgress(tenant.value, batch.id)).checkedRows;
     if (remaining > 0) {
       batch.lockedBy = null; batch.lockedUntil = null; batch.nextAttemptAt = now;
-      await repos.imports.save(tenantId, batch);
+      await repos.imports.save(tenant.value, batch);
       return ok({ import: batch, processed });
     }
-    const refreshed = await repos.imports.rows(tenantId, batch.id);
-    const finished = await finishValidation(tenantId, batch, refreshed, repos, deps, requester?.identity.userId ?? input.workerId);
-    return finished.ok ? ok({ import: finished.value.import, processed, validation: finished.value }) : finished;
+    const refreshed = await repos.imports.rows(tenant.value, batch.id);
+    const finished = await finishValidation(tenant.value, batch, refreshed, repos, deps, input.workerId);
+    return finished.ok ? ok({ import: finished.value.import, processed }) : finished;
   });
-  if (!slice.ok && slice.error.code !== 'conflict' && slice.error.code !== 'forbidden') {
-    await deps.transaction.run(tenantId, async (repos) => {
-      await repos.imports.lock(tenantId, input.importId);
-      const batch = await repos.imports.findById(tenantId, input.importId);
+  if (!slice.ok && slice.error.code !== 'conflict') {
+    await deps.transaction.run(tenant.value, async (repos) => {
+      await repos.imports.lock(tenant.value, input.importId);
+      const batch = await repos.imports.findById(tenant.value, input.importId);
       if (batch === null || !['preview_queued', 'previewing'].includes(batch.status)) return ok(false);
       batch.status = 'draft'; batch.lockedBy = null; batch.lockedUntil = null; batch.lastError = slice.error.message; batch.nextAttemptAt = deps.clock.nowIso();
-      await repos.imports.save(tenantId, batch);
-      await importEvent(tenantId, batch, 'import_failed', repos, deps, input.workerId);
+      await repos.imports.save(tenant.value, batch);
+      await importEvent(tenant.value, batch, 'import_failed', repos, deps, input.workerId);
       return ok(true);
     });
   }
   return slice;
 };
-export const processMarketingContactImportPreview = async (ctx: Ctx, input: { importId: string; workerId: string; maxRows: number }, deps: MarketingImportDeps): Promise<Result<{ import: MarketingContactImport; processed: number }, AppError>> => {
-  const tenant = authorizeRequiredTenant(ctx, 'scheduler:dispatch');
-  if (!tenant.ok) return tenant;
-  const slice = await runImportPreviewSlice(tenant.value, input, deps);
-  return slice.ok ? ok({ import: slice.value.import, processed: slice.value.processed }) : slice;
-};
-
 export const commitMarketingContactImport = async (ctx: Ctx, input: unknown, deps: MarketingImportDeps & { actor: ImportActor }): Promise<Result<{ import: MarketingContactImport }, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:import:write');
   if (!tenant.ok) return tenant;
@@ -438,7 +402,7 @@ export const processMarketingContactImport = async (ctx: Ctx, input: { importId:
     batch.status = 'processing'; batch.lockedBy = input.workerId; batch.lockedUntil = new Date(Date.parse(now) + 30_000).toISOString(); batch.attempts += 1; batch.startedAt ??= now; batch.finishedAt = null; batch.lastError = null;
     await repos.imports.save(tenant.value, batch); await importEvent(tenant.value, batch, 'import_started', repos, deps);
     return ok(batch);
-  }, { lockErasure: true });
+  });
   if (!claim.ok) return claim;
   let batch = claim.value; let processed = 0;
   if (batch.status !== 'processing') return ok({ import: batch, processed });
@@ -461,7 +425,7 @@ export const processMarketingContactImport = async (ctx: Ctx, input: { importId:
       current.lockedUntil = new Date(Date.parse(deps.clock.nowIso()) + 30_000).toISOString();
       await repos.imports.save(tenant.value, current);
       return ok({ batch: current, processed: true });
-    }, { lockErasure: true });
+    });
     if (!result.ok) {
       await deps.transaction.run(tenant.value, async (repos) => {
         await repos.imports.lock(tenant.value, batch.id);

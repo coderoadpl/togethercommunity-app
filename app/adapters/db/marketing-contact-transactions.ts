@@ -17,11 +17,11 @@ class DirectoryRollback extends Error {
   constructor(readonly failure: AppError) { super(failure.message); }
 }
 export const createMarketingImportTransaction = (db: Db, deps: DirectoryRepositoryDeps): MarketingImportTransaction => ({
-  run: async (tenantId, operation, options) => {
+  run: async (tenantId, operation) => {
     if (tenantId.length === 0) throw new Error('Tenant context is required');
     try {
       return await db.transaction(async (tx) => {
-        if (options?.lockErasure) await lockEmailEventErasure(tx, tenantId);
+        await lockEmailEventErasure(tx, tenantId);
         const result = await operation(createMarketingImportTransactionRepos(tx, deps));
         if (!result.ok) throw new DirectoryRollback(result.error);
         return result;

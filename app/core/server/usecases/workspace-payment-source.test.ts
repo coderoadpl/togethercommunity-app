@@ -188,6 +188,23 @@ describe('workspace-side payment source switch', () => {
     expect(h.events).toEqual([]);
   });
 
+  const unreadable = { ciphertext: 'broken', iv: 'iv', authTag: 'tag' };
+  const invalidOwnCredentials: Array<[string, Partial<WorkspacePaymentModeSnapshot['evidence']>]> = [
+    ['a key of the wrong mode', { workspaceKey: sealed('rk_test_workspace_private') }],
+    ['a missing signing secret', { workspaceWebhookSecret: null }],
+    ['an unreadable signing secret', { workspaceWebhookSecret: unreadable }],
+    ['a missing endpoint ID', { workspaceEndpointId: null }],
+    ['an unreadable endpoint ID', { workspaceEndpointId: unreadable }],
+  ];
+  it.each(invalidOwnCredentials)('refuses to restore live payments with %s before the proof', async (_name, evidence) => {
+    const h = harness({ modes: { ...inherited.modes, live: mode({ ...ownConfiguration(), ...evidence }, 'organization') } });
+    expect(await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'workspace_payments_unconfigured' } } });
+    expect(h.events).toEqual(['read:workspace-1']);
+    expect(h.proofs).toEqual([]);
+    expect(h.changes).toEqual([]);
+  });
+
   it('refuses an unusable organization key before the proof', async () => {
     const h = harness({ modes: { live: mode({ ...ownConfiguration(), organizationKey: sealed('rk_test_wrong_mode') }, 'organization'), test: mode({}, 'workspace', 'test') } });
     expect(await restoreWorkspacePaymentSource({ identity: identity() }, { group: 'payments_live', source: 'workspace' }, h.deps))

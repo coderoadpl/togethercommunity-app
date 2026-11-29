@@ -16,7 +16,7 @@ import {
 } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
 import type { PaymentProvider, WorkspacePaymentSourceChange } from '#core/server/ports.js';
-import { m2mAdoptStripeSubscription, type StripeSubscriptionAdoptionDeps } from '#core/server/usecases/stripe-subscription-adoption.js';
+import { m2mAdoptStripeSubscription, m2mListStripeSubscriptions, type StripeSubscriptionAdoptionDeps } from '#core/server/usecases/stripe-subscription-adoption.js';
 import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
@@ -24,7 +24,7 @@ import type { Db } from './client.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationWorkspaceRepository } from './organizations.js';
 import { createPaymentSourceReader } from './payment-source.js';
-import { createTenantSecretRepository, createTenantSecretScan } from './repositories.js';
+import { createMemberSubscriptionRepository, createTenantSecretRepository, createTenantSecretScan } from './repositories.js';
 import * as dbSchema from './schema.js';
 import {
   checkoutSnapshots,
@@ -380,6 +380,11 @@ describe('workspace payment source repository', () => {
         scope: { kind: 'all' }, appliesTo: 'both', status: 'archived', createdAt: at, ...stripe });
       return `${h.tenantId}-coupon`;
     };
+    const couponSession = async (h: Harness, productId: string, providerSessionId: string) => {
+      const couponId = await coupon(h);
+      await h.target.db.insert(couponCheckoutSessions).values({ id: `${h.tenantId}-coupon-session`, tenantId: h.tenantId, couponId, providerSessionId,
+        productId, originalCents: 1000, discountCents: 100, finalCents: 900, currency: 'EUR', startedAt: at });
+    };
     const both = ['live', 'test'] as const;
     const cases: Array<[string, (h: Harness) => Promise<void>, readonly StripeMode[]]> = [
       ['a live Stripe order', order('stripe', 'live'), ['live']],
@@ -394,16 +399,20 @@ describe('workspace payment source repository', () => {
       }, both],
       ['an archived coupon with a provider coupon', async (h) => { await coupon(h, { stripeCouponId: 'coupon_remote' }); }, both],
       ['a coupon with only a provider promotion code', async (h) => { await coupon(h, { stripePromotionCodeId: 'promo_remote' }); }, both],
-      ['a coupon checkout session with a provider session', async (h) => {
-        const couponId = await coupon(h);
-        const productId = await product(h);
-        await h.target.db.insert(couponCheckoutSessions).values({ id: `${h.tenantId}-coupon-session`, tenantId: h.tenantId, couponId, providerSessionId: 'cs_coupon',
-          productId, originalCents: 1000, discountCents: 100, finalCents: 900, currency: 'EUR', startedAt: at });
-      }, both],
+      ['a coupon checkout session with a provider session', async (h) => { await couponSession(h, await product(h), 'cs_coupon'); }, both],
+      ['a coupon checkout session with a simulated prefix and no order', async (h) => {
+        await couponSession(h, await product(h), `simulated_${h.tenantId}`);
+      }, []],
+      ['an unprefixed coupon checkout session matching a simulated order in the workspace', async (h) => {
+        await order('simulated', 'live')(h);
+        await couponSession(h, `${h.tenantId}-product`, `cs_${h.tenantId}`);
+      }, []],
       ['a claimed provider customer without a member', async (h) => {
         await h.target.db.insert(providerCustomerOwners).values({ provider: 'stripe', customerId: `cus_${h.tenantId}`, tenantId: h.tenantId, memberId: null, createdAt: at });
       }, both],
       ['a member with a stored provider customer', async (h) => { await member(h, { stripe: `cus_${h.tenantId}` }); }, both],
+      ['a member with only a non-Stripe customer ID', async (h) => { await member(h, { other: 'customer_other' }); }, []],
+      ['a member with an empty Stripe customer ID', async (h) => { await member(h, { stripe: '' }); }, []],
       ['a checkout snapshot without a mode and without a session', async (h) => {
         await h.target.db.insert(checkoutSnapshots).values({ id: `${h.tenantId}-snapshot`, tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt: at });
       }, both],
@@ -431,7 +440,7 @@ describe('workspace payment source repository', () => {
       }, ['live']],
     ];
 
-    it.each(cases)('counts %s', async (_name, arrange, blocked) => {
+    it.each(cases)('checks which modes are blocked by %s', async (_name, arrange, blocked) => {
       const h = await harness();
       for (const mode of MODES) await h.configureOrganization(mode);
       await arrange(h);
@@ -595,6 +604,25 @@ describe('workspace payment source repository', () => {
       const result = await h.switchTo('workspace', 'live', committingFirst(h, async () => { expect(await h.switchTo('organization')).toEqual(changed); }));
       expect(result).toEqual(conflict('configuration_changed'));
       expect((await h.state()).sources).toEqual(['payments_live:organization']);
+    });
+
+    it('answers not found when a workspace was unlinked after the organization-scoped snapshot', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const audit = { actorUserId: h.owner, actorEmail: 'owner@example.test', at };
+      const result = await h.switchTo('organization', 'live', committingFirst(h, async () => {
+        const unlink = await createOrganizationWorkspaceRepository(h.target.db).unlink(h.tenantId, {
+          organizationId: h.org, actorUserId: h.owner,
+          organizationAudit: { ...audit, id: `${h.tenantId}-unlink`, kind: 'workspace.unlinked', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, data: {} },
+          tenantAudit: { ...audit, id: `${h.tenantId}-unlink-tenant`, kind: 'organization.unlinked', subjectMemberId: null, reason: h.org },
+        });
+        expect(unlink).toMatchObject({ status: 'unlinked' });
+      }));
+      expect(result).toEqual({ ok: false, error: { code: 'not_found', message: 'Workspace not found in this organization' } });
+      const after = await h.state();
+      expect(after.sources).toEqual([]);
+      expect(after.organizationAudits.map((row) => row.kind)).toEqual(['workspace.unlinked']);
+      expect(after.tenantAudits.map((row) => row.kind)).toEqual(['organization.unlinked']);
     });
 
     it('never takes the fresh way on a snapshot that showed the organization in force', async () => {
@@ -819,6 +847,78 @@ describe('workspace payment source repository', () => {
       expect(await repository.findByKey(h.tenantId, key)).toEqual(expected[kind] === true ? null : replacement);
     });
 
+    const testCredentials = [
+      ['stripe.testRestrictedKey', 'key', 'rk_test_replacement'],
+      ['stripe.testWebhookSecret', 'secret', 'whsec_replacement'],
+      ['stripe.testWebhookEndpointId', 'endpoint', 'we_replacement'],
+    ] as const;
+    const testCredentialOperations = (['delete', 'deleteById', 'upsert', 'upsertMany'] as const)
+      .flatMap((operation) => testCredentials.map(([key, suffix, value]) => ({ operation, key, suffix, value })));
+
+    it.each(testCredentialOperations)('waits for $operation of $key before restoring test payments', async ({ operation, key, suffix, value }) => {
+      const h = await harness();
+      await h.configureOrganization('test');
+      await h.configureWorkspace('test');
+      await h.inherit('test');
+      const repository = createTenantSecretRepository(h.target.db);
+      const id = `${h.tenantId}-test-${suffix}`;
+      const replacement = { id, tenantId: h.tenantId, key, ...crypto.encrypt(value), maskedPreview: '••••', updatedAt: at };
+      const operations = {
+        delete: () => repository.delete(h.tenantId, key),
+        deleteById: () => createTenantSecretScan(h.target.db).deleteById(id),
+        upsert: () => repository.upsert(h.tenantId, replacement),
+        upsertMany: () => repository.upsertMany(h.tenantId, [replacement]),
+      };
+      const expected = { delete: true, deleteById: true, upsert: replacement, upsertMany: [replacement] };
+      const blocker = await holding(h.target.url, async (client) => {
+        await client.query('select id from tenant_secrets where tenant_id = $1 and key = $2 for update', [h.tenantId, key]);
+      });
+      const mutation = Promise.allSettled([operations[operation]()]);
+      let restoration: Promise<PromiseSettledResult<Awaited<ReturnType<Harness['restore']>>>[]> | undefined;
+      let finished = false;
+      let waited = false;
+      try {
+        await untilWaiting(h.target.url, 1);
+        restoration = Promise.allSettled([h.restore('test').finally(() => { finished = true; })]);
+        await vi.waitFor(async () => {
+          if (finished) return;
+          expect(await waiters(h.target.url)).toBeGreaterThanOrEqual(2);
+          waited = true;
+        }, { timeout: 4_000, interval: 20 });
+      } finally {
+        await blocker.commit();
+      }
+      expect(await mutation).toEqual([{ status: 'fulfilled', value: expected[operation] }]);
+      expect(await restoration).toEqual([{ status: 'fulfilled', value: conflict('configuration_changed') }]);
+      expect(waited).toBe(true);
+      expect((await h.state()).sources).toEqual(['payments_test:organization']);
+    });
+
+    it('links to the organization with the name committed while waiting on a repeatable read database', async () => {
+      const target = targetFor('repeatable read default');
+      const h = await harness(target);
+      await target.db.update(tenants).set({ organizationId: null }).where(eq(tenants.id, h.tenantId));
+      await target.db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner-grant`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+      const name = 'Renamed workspace';
+      const blocker = await holding(target.url, async (client) => {
+        await client.query('update tenants set name = $1 where id = $2', [name, h.tenantId]);
+      });
+      const audit = { actorUserId: h.owner, actorEmail: 'owner@example.test', at };
+      const linked = Promise.allSettled([createOrganizationWorkspaceRepository(target.db).link(h.tenantId, {
+        organizationId: h.org, actorUserId: h.owner,
+        organizationAudit: { ...audit, id: `${h.tenantId}-link`, kind: 'workspace.linked', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null, data: {} },
+        tenantAudit: { ...audit, id: `${h.tenantId}-link-tenant`, kind: 'organization.linked', subjectMemberId: null, reason: h.org },
+      })]);
+      try {
+        await untilWaiting(target.url, 1);
+      } finally {
+        await blocker.commit();
+      }
+      expect(await linked).toMatchObject([{ status: 'fulfilled', value: { status: 'linked', workspace: { id: h.tenantId, name } } }]);
+      const [workspace] = await target.db.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, h.tenantId));
+      expect(workspace?.organizationId).toBe(h.org);
+    });
+
     it.each(['unlink', 'unlinkAsWorkspaceOwner'] as const)('refuses an %s that waited for a switch on a repeatable read database', async (kind) => {
       const target = targetFor('repeatable read default');
       const h = await harness(target);
@@ -844,6 +944,7 @@ describe('workspace payment source repository', () => {
 
     describe('subscription adoption', () => {
       const subscriptionId = 'sub_adoptionrace';
+      const providerPriceId = 'price_adoption_race';
       const adoption = async (h: Harness, beforeClaim: () => Promise<void>): Promise<StripeSubscriptionAdoptionDeps> => {
         await h.target.db.insert(members).values({ id: `${h.tenantId}-buyer`, tenantId: h.tenantId, userId: `${h.tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
         await h.target.db.insert(products).values({ id: `${h.tenantId}-product`, tenantId: h.tenantId, slug: 'course', title: 'Course', type: 'course', published: true,
@@ -853,7 +954,7 @@ describe('workspace payment source repository', () => {
         return {
           payment: { retrieveStripeSubscription: async () => ok({ id: subscriptionId, status: 'active', currentPeriodEnd: '2026-12-25T12:00:00.000Z', cancelAtPeriodEnd: false,
             customerId: `cus_${h.tenantId}`, customerEmail: 'buyer@example.test', metadataTenantId: null,
-            price: { id: 'price_adoption_race', amountCents: 1000, currency: 'EUR', interval: 'month', intervalCount: 1 } }) },
+            price: { id: providerPriceId, amountCents: 1000, currency: 'EUR', interval: 'month', intervalCount: 1 } }) },
           paymentSource: createPaymentSourceReader(h.target.db, crypto),
           stripeWebhookOwnership: { hasForeignOwner: async (tenantId, ids) => { await beforeClaim(); return ownership.hasForeignOwner(tenantId, ids); } },
           subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(h.target.db),
@@ -869,6 +970,69 @@ describe('workspace payment source repository', () => {
       });
       const nothingClaimed = { subscriptions: [], grants: [], customers: [], prices: [], events: [] };
       const inherited = { ok: false, error: { code: 'conflict', message: expect.any(String), details: { reason: 'config_inherited' } } };
+
+      it('lists and commits live adoption while only test payments are inherited', async () => {
+        const h = await harness();
+        await h.configureOrganization('test');
+        await h.configureWorkspace('live');
+        await h.inherit('test');
+        const deps = await adoption(h, async () => undefined);
+        const customerId = `cus_${h.tenantId}`;
+        const entry = { id: subscriptionId, status: 'active', providerPriceId };
+        const list = await m2mListStripeSubscriptions(h.tenantId, {}, {
+          ...deps,
+          payment: { ...deps.payment, listStripeSubscriptions: async () => ok({
+            subscriptions: [{ ...entry, customerId, metadataTenantId: null }], nextCursor: null,
+          }) },
+          subscriptions: createMemberSubscriptionRepository(h.target.db),
+        });
+        expect(list).toEqual(ok({ subscriptions: [{ ...entry, adopted: false }], nextCursor: null }));
+        const memberId = `${h.tenantId}-buyer`;
+        const productId = `${h.tenantId}-product`;
+        expect(await m2mAdoptStripeSubscription(h.tenantId, { subscriptionId, memberId, productId }, deps))
+          .toMatchObject({ ok: true, value: { subscriptionCreated: true, grantCreated: true } });
+        const saved = await claimed(h);
+        expect(saved.subscriptions).toMatchObject([{ providerSubscriptionId: subscriptionId, mode: 'live', memberId, productId }]);
+        expect(saved.customers).toMatchObject([{ customerId, memberId }]);
+        expect((await h.state()).sources).toEqual(['payments_test:organization']);
+      });
+
+      it('returns the invalid price error without rechecking live inheritance or committing the customer claim', async () => {
+        const h = await harness();
+        await h.configureOrganization('live');
+        const deps = await adoption(h, async () => undefined);
+        const finalLookup = vi.fn();
+        const customerClaim = vi.fn();
+        const subscriptionAdoptionTransaction: StripeSubscriptionAdoptionDeps['subscriptionAdoptionTransaction'] = {
+          run: (tenantId, stripe, operation) => deps.subscriptionAdoptionTransaction.run(tenantId, stripe, (repositories) => operation({
+            ...repositories,
+            customerOwners: {
+              claimStripeCustomer: async (id, claim) => {
+                expect(await h.switchTo('organization')).toEqual(changed);
+                const result = await repositories.customerOwners.claimStripeCustomer(id, claim);
+                customerClaim(result);
+                return result;
+              },
+            },
+            configSources: {
+              findInheritedSecret: (id, key) => {
+                finalLookup(id, key);
+                return repositories.configSources.findInheritedSecret(id, key);
+              },
+            },
+          })),
+        };
+        const result = await m2mAdoptStripeSubscription(h.tenantId, {
+          subscriptionId, memberId: `${h.tenantId}-buyer`, productId: `${h.tenantId}-product`, priceId: 'missing-price',
+        }, { ...deps, subscriptionAdoptionTransaction });
+        expect(result).toEqual({ ok: false, error: {
+          code: 'validation', message: 'Price does not belong to the selected product', details: { adoptionRefusal: 'price' },
+        } });
+        expect(customerClaim).toHaveBeenCalledExactlyOnceWith('this-workspace');
+        expect(finalLookup).not.toHaveBeenCalled();
+        expect(await claimed(h)).toEqual(nothingClaimed);
+        expect((await h.state()).sources).toEqual(['payments_live:organization']);
+      });
 
       it.each(['database default', 'repeatable read default'] as const)('refuses a claim when a switch commits after the use-case checks (%s)', async (isolation) => {
         const h = await harness(targetFor(isolation));

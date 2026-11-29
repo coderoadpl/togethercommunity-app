@@ -338,8 +338,8 @@ Then repeat with `--apply` under the deployment's erasure approval process.
 Both modes take the same tenant erasure lock as member removal. Apply processes
 batches inside that transaction. The command reports counts on success and a
 fixed error with a nonzero exit code on failure; it does not print note contents,
-identities or object keys. After a successful apply, a second preview should report zero affected
-rows. This repair does not call object storage. If the preview reports any
-attachment rows, arrange a private inventory of the affected object keys
-before applying the repair, then remove those objects separately. This release
+identities or object keys. After a successful apply, a second preview should
+report zero affected rows. This repair does not call object storage. If the
+preview reports any attachment rows, arrange a private inventory of the affected
+object keys before applying the repair, then remove those objects separately. This release
 does not yet upload buyer attachments.

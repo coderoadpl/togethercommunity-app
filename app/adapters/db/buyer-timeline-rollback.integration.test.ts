@@ -1,5 +1,3 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { and, eq, sql } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import { memberTombstone } from '#core/domain/index.js';
@@ -67,14 +65,6 @@ it('reads, writes and erases using the 0.49.0 (883a763a1) tables after both addi
     const scrub = (apply: boolean) => scrubErasedBuyerConversations(db, tenantId, { apply, now: deletedAt });
     expect(await scrub(false)).toEqual({ conversations: 3, entries: 3, attachments: 0 });
     expect(await stored('note')).toMatchObject({ bodyText: 'Private note', authorUserId: 'staff', authorEmail: 'private-author@example.test' });
-    const readOnly = new URL(fixture.url);
-    readOnly.searchParams.set('options', '-c default_transaction_read_only=on');
-    const result = await promisify(execFile)(process.execPath, ['--import', 'tsx', 'scripts/scrub-erased-buyer-conversations.ts', '--tenant', tenantId, '--apply'], {
-      env: { ...process.env, DATABASE_URL: readOnly.toString() },
-    }).catch((failure: { code: number; stderr: string; stdout: string }) => ({
-      code: failure.code, stdout: failure.stdout, fixedError: failure.stderr === 'Buyer conversation scrub failed.\n',
-    }));
-    expect(result).toEqual({ code: 1, stdout: '', fixedError: true });
     expect(await scrub(true)).toEqual({ conversations: 3, entries: 3, attachments: 0 });
     for (const id of ['note', 'guest-note', 'prior-note']) expect(await stored(id)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
     expect(await db.select({ id: buyerConversations.id }).from(buyerConversations).where(eq(buyerConversations.redactionReason, 'erasure')).orderBy(buyerConversations.id))

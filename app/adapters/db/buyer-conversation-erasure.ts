@@ -11,13 +11,14 @@ const a = buyerConversationAttachments;
 const SCRUB_BATCH_SIZE = 500;
 
 const countChanges = async (db: Db, statement: SQL) => {
-  const changed = db.$with('changed_buyer_rows', {}).as(statement);
+  const changed = db.$with('changed_buyer_rows', { id: e.id }).as(statement);
   const [result] = await db.with(changed).select({ count: count() }).from(changed);
   return result?.count ?? 0;
 };
 
 const scrubBuyerConversations = async (db: Db, tenantId: string, criteria: SQL | undefined, redactedAt: string, returnAttachmentKeys: boolean) => {
-  const result = { conversations: 0, entries: 0, attachments: 0, attachmentKeys: [] as string[] };
+  const attachmentKeys: string[] = [];
+  const result = { conversations: 0, entries: 0, attachments: 0, attachmentKeys };
   const batch = db.select({ id: c.id }).from(c).where(criteria).orderBy(c.id).limit(SCRUB_BATCH_SIZE);
   for (;;) {
     const conversations = await db.update(c).set({ redactedAt, redactionReason: 'erasure' })
@@ -37,7 +38,7 @@ const scrubBuyerConversations = async (db: Db, tenantId: string, criteria: SQL |
       if (returnAttachmentKeys) {
         const attachments = await removeAttachments.returning({ key: a.storageKey });
         result.attachments += attachments.length;
-        for (const { key } of attachments) result.attachmentKeys.push(key);
+        for (const { key } of attachments) attachmentKeys.push(key);
       } else {
         result.attachments += await countChanges(db, removeAttachments.returning({ id: a.id }).getSQL());
       }

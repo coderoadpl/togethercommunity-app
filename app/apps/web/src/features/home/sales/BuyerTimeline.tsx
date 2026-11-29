@@ -86,7 +86,7 @@ const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, 
   </>;
 };
 
-export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, contactOwnerKey = null }: TimelineProps & { contactOwnerKey?: string }) => {
+export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, contactOwnerKey = null }: TimelineProps & { contactOwnerKey?: string | null }) => {
   const t = useTranslations().buyerTimeline;
   const cache = useQueryClient();
   const initial = useQuery(actions.initialBuyerTimeline(scope, tenantId, scopeId, contactOwnerKey));

@@ -3,8 +3,10 @@ import { z } from 'zod';
 import { appError, validation, type AppError, type ErrorCode } from './errors.js';
 import type { StripeMode } from './integration.js';
 import { err, ok, type Result } from './result.js';
-import type { OrderShipping } from './shipping.js';
+import { normalizeShipxPhone, type OrderShipping } from './shipping.js';
 import type { TenantSecretKey } from './tenant-secret.js';
+
+export { normalizeShipxPhone } from './shipping.js';
 
 export const PARCEL_TEMPLATES = ['small', 'medium', 'large'] as const;
 
@@ -46,6 +48,43 @@ const shipxServiceSchema = z.enum(SHIPX_SERVICES);
 
 export type ShipxService = z.infer<typeof shipxServiceSchema>;
 
+export const SHIPX_LOCKER_SENDING_METHODS = ['parcel_locker', 'pop', 'dispatch_order'] as const;
+export const SHIPX_COURIER_SENDING_METHODS = ['pop', 'dispatch_order'] as const;
+
+export const shipxLockerSendingMethodSchema = z.enum(SHIPX_LOCKER_SENDING_METHODS);
+export const shipxCourierSendingMethodSchema = z.enum(SHIPX_COURIER_SENDING_METHODS);
+
+export type ShipxLockerSendingMethod = z.infer<typeof shipxLockerSendingMethodSchema>;
+export type ShipxCourierSendingMethod = z.infer<typeof shipxCourierSendingMethodSchema>;
+
+export type ShipxSendingMethod = ShipxLockerSendingMethod;
+
+export const DEFAULT_SHIPX_LOCKER_SENDING_METHOD: ShipxLockerSendingMethod = 'parcel_locker';
+
+export const DEFAULT_SHIPX_COURIER_SENDING_METHOD: ShipxCourierSendingMethod = 'pop';
+
+export const shipxAllowedSendingMethods = (service: ShipxService): readonly ShipxSendingMethod[] =>
+  service === 'inpost_locker_standard' ? SHIPX_LOCKER_SENDING_METHODS : SHIPX_COURIER_SENDING_METHODS;
+
+export const shipxSendingMethodsFor = (
+  service: ShipxService,
+  settings: Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>,
+) => ({
+  allowedMethods: shipxAllowedSendingMethods(service),
+  defaultMethod: service === 'inpost_locker_standard' ? settings.lockerSendingMethod : settings.courierSendingMethod,
+});
+
+export const resolveShipxSendingMethod = (
+  service: ShipxService,
+  settings: Pick<ShipxWorkspaceSettings, 'lockerSendingMethod' | 'courierSendingMethod'>,
+  override: ShipxSendingMethod | undefined,
+): Result<ShipxSendingMethod, AppError> => {
+  const { allowedMethods, defaultMethod } = shipxSendingMethodsFor(service, settings);
+  return override === undefined || allowedMethods.includes(override)
+    ? ok(override ?? defaultMethod)
+    : err(validation('The sending method is not available for this InPost service'));
+};
+
 export const shipxServiceFor = (shipping: Pick<OrderShipping, 'carrier' | 'pickupPoint'>): ShipxService | null => {
   if (shipping.carrier !== 'inpost') return null;
   return shipping.pickupPoint === null ? 'inpost_courier_standard' : 'inpost_locker_standard';
@@ -66,14 +105,12 @@ export const SHIPX_PARCEL_DIMENSIONS_MM: Record<ParcelTemplate, { length: number
   large: { length: 640, width: 380, height: 410 },
 };
 
-const SHIPX_PHONE_PATTERN = /^\d{9}$/;
-
-export const normalizeShipxPhone = (raw: string): string | null => {
+export const normalizeShipxSenderPhone = (raw: string): string | null => {
   const digits = raw.replace(/\D/g, '');
   const local = digits.length === 11 && digits.startsWith('48')
     ? digits.slice(2)
     : digits.length === 13 && digits.startsWith('0048') ? digits.slice(4) : digits;
-  return SHIPX_PHONE_PATTERN.test(local) ? local : null;
+  return /^\d{9}$/.test(local) ? local : null;
 };
 
 const POST_CODE_PATTERN = /^\d{2}-\d{3}$/;
@@ -82,7 +119,7 @@ export const shipxSenderSchema = z.object({
   name: z.string().trim().min(1).max(100),
   company: z.string().trim().min(1).max(100).nullable().default(null),
   email: z.string().trim().email().max(200),
-  phone: z.string().trim().refine((phone) => normalizeShipxPhone(phone) !== null, 'Phone must be a Polish 9-digit number'),
+  phone: z.string().trim().refine((phone) => normalizeShipxSenderPhone(phone) !== null, 'Phone must be a Polish 9-digit number'),
   street: z.string().trim().min(1).max(100),
   buildingNumber: z.string().trim().min(1).max(20),
   city: z.string().trim().min(1).max(100),
@@ -101,6 +138,8 @@ const shipxSlotInputSchema = z.object({
 
 export const configureShipxInputSchema = z.object({
   sender: shipxSenderSchema.nullable().optional(),
+  lockerSendingMethod: shipxLockerSendingMethodSchema.optional(),
+  courierSendingMethod: shipxCourierSendingMethodSchema.optional(),
   sandbox: shipxSlotInputSchema.optional(),
   production: shipxSlotInputSchema.optional(),
 }).strict();
@@ -117,8 +156,15 @@ const shipxSlotViewSchema = z.object({
 
 export type ShipxSlotView = z.infer<typeof shipxSlotViewSchema>;
 
-export const shipxSettingsViewSchema = z.object({
+const shipxWorkspaceSettingsSchema = z.object({
   sender: shipxSenderSchema.nullable(),
+  lockerSendingMethod: shipxLockerSendingMethodSchema,
+  courierSendingMethod: shipxCourierSendingMethodSchema,
+});
+
+export type ShipxWorkspaceSettings = z.infer<typeof shipxWorkspaceSettingsSchema>;
+
+export const shipxSettingsViewSchema = shipxWorkspaceSettingsSchema.extend({
   sandbox: shipxSlotViewSchema,
   production: shipxSlotViewSchema,
 });
@@ -126,6 +172,7 @@ export const shipxSettingsViewSchema = z.object({
 export type ShipxSettingsView = z.infer<typeof shipxSettingsViewSchema>;
 
 export const SHIPX_STATUS_CREATING = 'creating';
+export const SHIPX_STATUS_CANCELED = 'canceled';
 export const SHIPX_STATUS_UNCONFIRMED = 'unknown';
 
 export const SHIPX_SHIPMENT_EVENT_TYPES = [
@@ -173,20 +220,26 @@ export const shipxOrderViewSchema = z.object({
   reason: z.enum(SHIPX_UNAVAILABLE_REASONS).nullable(),
   environment: shipxEnvironmentSchema,
   service: shipxServiceSchema.nullable(),
+  sendingMethod: shipxLockerSendingMethodSchema.nullable(),
+  sendingMethodAfterDiscard: shipxLockerSendingMethodSchema.optional(),
   parcelTemplate: parcelTemplateSchema,
-  shipment: shipxShipmentSchema.nullable(),
+  shipment: shipxShipmentSchema.extend({ operationClaimed: z.boolean().optional() }).nullable(),
 });
 
 export type ShipxOrderView = z.infer<typeof shipxOrderViewSchema>;
 
 const SHIPX_RECEIVER_GAPS = ['phone', 'name', 'building_number', 'locker_code'] as const;
 
+export const shipxBoughtLabelDetailsSchema = z.strictObject({ trackingNumber: z.string(), shipxShipmentId: z.string() });
+
 export const shipxErrorStateSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('pending'), shipmentId: z.string().nullable(), status: z.string().nullable() }),
   z.object({ state: z.literal('unconfirmed'), attemptedAt: z.string().optional(), cause: z.string().optional() }),
   z.object({ state: z.literal('lost_lock') }),
   z.object({ state: z.literal('lease_held') }),
-  z.object({ state: z.literal('manual_shipped'), trackingNumber: z.string(), shipxShipmentId: z.string() }),
+  z.object({ state: z.literal('sending_method_locked'), attempt: z.enum(['unconfirmed', 'shipment']) }),
+  z.object({ state: z.literal('manual_shipped'), ...shipxBoughtLabelDetailsSchema.shape }),
+  z.object({ state: z.literal('label_canceled'), trackingNumber: z.string().nullable(), shipxShipmentId: z.string() }),
   z.object({ state: z.literal('environment_mismatch'), environment: shipxEnvironmentSchema, settingsEnvironment: shipxEnvironmentSchema }),
   z.object({ state: z.literal('organization_mismatch') }),
   z.object({ state: z.literal('setup_missing'), reason: z.enum(SHIPX_SETUP_GAPS), environment: shipxEnvironmentSchema }),
@@ -202,7 +255,11 @@ const receiverInvalid = (field: (typeof SHIPX_RECEIVER_GAPS)[number], message: s
 
 export const shipxOrderInputSchema = z.object({ orderId: z.string().min(1) }).strict();
 
-export const shipxCreateInputSchema = shipxOrderInputSchema.extend({ parcelTemplate: parcelTemplateSchema.optional() }).strict();
+export const shipxCreateInputSchema = shipxOrderInputSchema.extend({
+  parcelTemplate: parcelTemplateSchema.optional(),
+  sendingMethod: shipxLockerSendingMethodSchema.optional(),
+  markShipped: z.boolean().optional().default(false),
+}).strict();
 
 export const shipxDiscardOutputSchema = z.object({ discarded: z.literal(true) });
 
@@ -228,6 +285,9 @@ const PRE_PURCHASE_STATUSES: ReadonlySet<string> = new Set(['created', 'offers_p
 export const shipxShipmentBought = (shipment: Pick<ShipxRemoteShipment, 'status' | 'trackingNumber'>): boolean =>
   shipment.trackingNumber !== null && !PRE_PURCHASE_STATUSES.has(shipment.status);
 
+export const shipxLabelUsable = (shipment: Pick<ShipxRemoteShipment, 'status' | 'trackingNumber'>): boolean =>
+  shipxShipmentBought(shipment) && shipment.status !== SHIPX_STATUS_CANCELED;
+
 const paymentRunning = (shipment: ShipxRemoteShipment): boolean =>
   shipment.transactions.some((transaction) => transaction.status === 'initiated' || transaction.status === 'success');
 
@@ -252,6 +312,7 @@ interface ShipxReceiver {
 export interface ShipxShipmentRequest {
   reference: string;
   service: ShipxService;
+  sendingMethod: ShipxSendingMethod;
   parcelTemplate: ParcelTemplate;
   targetPoint: string | null;
   receiver: ShipxReceiver;
@@ -354,11 +415,13 @@ export const buildShipxShipmentRequest = (input: {
   orderId: string;
   memberEmail: string;
   shipping: OrderShipping;
-  sender: ShipxSender | null;
   parcelTemplate: ParcelTemplate;
-}): Result<ShipxShipmentRequest, AppError> => {
+  sendingMethod?: ShipxSendingMethod | undefined;
+} & ShipxWorkspaceSettings): Result<ShipxShipmentRequest, AppError> => {
   const service = shipxServiceFor(input.shipping);
   if (service === null) return err(validation('The order does not use an InPost delivery option'));
+  const method = resolveShipxSendingMethod(service, input, input.sendingMethod);
+  if (!method.ok) return method;
   const phone = input.shipping.phone === null ? null : normalizeShipxPhone(input.shipping.phone);
   if (phone === null) return err(receiverInvalid('phone', 'The delivery phone number is not a Polish 9-digit number'));
   const name = splitPersonName(input.shipping.address.name);
@@ -379,6 +442,7 @@ export const buildShipxShipmentRequest = (input: {
   return ok({
     reference: shipxReference(input.orderId),
     service,
+    sendingMethod: method.value,
     parcelTemplate: input.parcelTemplate,
     targetPoint,
     receiver: { ...name, email: input.memberEmail, phone, address },

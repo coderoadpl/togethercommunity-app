@@ -5,6 +5,7 @@ import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#ad
 import { createOrderRepository } from '#adapters/db/repositories.js';
 import {
   members,
+  emailOutbox,
   orderFulfilmentEvents,
   orderIssueEvents,
   orderShipmentEvents,
@@ -116,6 +117,7 @@ const lockerShipping = {
   pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
   address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' },
   phone: '+48500000000',
+  corrections: [{ field: 'phone', from: null, to: '+48500000000', at: now, byUserId: 'staff-audit', byEmail: 'staff-audit@example.org' }],
 };
 
 const courierShipping = {
@@ -191,6 +193,17 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('shop order routes with a shop management key', () => {
+  it('strips the staff delivery audit from raw list detail verification and JSON export responses', async () => {
+    const secret = await createShopKey([READ]);
+    for (const path of [SHOP_ORDER_ROUTES.listOrders.path, orderPath(SHOP_ORDER_ROUTES.getOrder.path, 'acme-live-courier'), orderPath(SHOP_ORDER_ROUTES.verifyOrder.path, 'acme-live-courier'), SHOP_ORDER_ROUTES.exportOrders.path + '?format=json']) {
+      const response = await keyed(secret, 'GET', path);
+      expect(response.status).toBe(200);
+      const body = await response.text();
+      expect(body).not.toContain('corrections');
+      expect(body).not.toContain('staff-audit');
+    }
+    expect((await createOrderRepository(database.db).findById('acme', 'acme-live-courier'))?.shipping?.corrections).toHaveLength(1);
+  });
   it('lists only the key workspace orders and filters by the requested mode', async () => {
     const secret = await createShopKey([READ]);
     expect(await listIds(await keyed(secret, 'GET', SHOP_ORDER_ROUTES.listOrders.path)))
@@ -273,6 +286,7 @@ describe('shop order routes with a shop management key', () => {
     const path = orderPath(SHOP_ORDER_ROUTES.shipOrder.path, 'acme-live-courier');
     const shipped = await keyed(secret, 'POST', path, { carrier: 'other', trackingNumber: 'MANUAL0001' });
     expect(shipped.status).toBe(200);
+    expect(await shipped.clone().text()).not.toContain('corrections');
     expect(envelope(shopOrderContracts.shipOrder.output).parse(await shipped.json()).data.order).toMatchObject({
       id: 'acme-live-courier', fulfilmentStatus: 'shipped', shipment: { carrier: 'other', trackingNumber: 'MANUAL0001', shippedBy: ownerId },
     });
@@ -378,9 +392,9 @@ describe('shop order routes with a shop management key', () => {
     expect(personalizationOf(envelope(shopOrderContracts.getOrder.output).parse(await detail.json()).data.order.lines)).toEqual(personalization);
     const exported = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.exportOrders.path}?format=csv&fulfilmentStatus=to_pack`);
     const exportRows = envelope(shopOrderContracts.exportOrders.output).parse(await exported.json()).data.content.split('\n');
-    expect(exportRows[0]).toMatch(/,personalization,cancel_reason,refunded_amount$/);
-    expect(exportRows.filter((row) => row.endsWith(',"Printed handbook: For Alex","","0"'))).toHaveLength(1);
-    expect(exportRows.slice(1).every((row) => row.endsWith(',"","","0"') || row.endsWith(',"Printed handbook: For Alex","","0"'))).toBe(true);
+    expect(exportRows[0]).toMatch(/,personalization,cancel_reason,refunded_amount,invoice_requested$/);
+    expect(exportRows.filter((row) => row.endsWith(',"Printed handbook: For Alex","","0","unknown"'))).toHaveLength(1);
+    expect(exportRows.slice(1).every((row) => row.endsWith(',"","","0","unknown"') || row.endsWith(',"Printed handbook: For Alex","","0","unknown"'))).toBe(true);
     const packing = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.ordersPackingList.path}?format=csv`);
     const packingRows = envelope(shopOrderContracts.ordersPackingList.output).parse(await packing.json()).data.content.split('\n');
     expect(packingRows.find((row) => row.startsWith(`"${orderId}"`))).toMatch(/,"1","Printed handbook: For Alex"$/);
@@ -424,9 +438,13 @@ describe('shop order routes with a shop management key', () => {
 
     const created = await keyed(secret, 'POST', at(SHOP_ORDER_ROUTES.shipxCreate.path), undefined, akademiaHost);
     expect(created.status).toBe(200);
+    expect(await created.clone().text()).not.toContain('corrections');
+    expect(await created.clone().text()).not.toContain('staff-audit');
     const tracking = fakeShipxTrackingNumber(fakeShipxShipmentId('akademia-live-locker'));
+    expect((await database.db.select().from(orderFulfilmentEvents)).filter((event) => event.orderId === 'akademia-live-locker')).toEqual([]);
+    expect((await database.db.select().from(emailOutbox)).filter((email) => email.tenantId === 'akademia' && email.kind === 'order-shipped')).toEqual([]);
     expect(envelope(shopOrderContracts.shipxCreate.output).parse(await created.json()).data).toMatchObject({
-      order: { fulfilmentStatus: 'shipped', shipment: { carrier: 'inpost', trackingNumber: tracking, shippedBy: ownerId } },
+      order: { fulfilmentStatus: 'to_pack', shipment: null, label: { carrier: 'inpost', trackingNumber: tracking } },
       shipment: { trackingNumber: tracking, environment: 'production' },
     });
 
@@ -442,8 +460,13 @@ describe('shop order routes with a shop management key', () => {
     expect(new TextDecoder().decode((await label.arrayBuffer()).slice(0, 5))).toBe('%PDF-');
 
     const again = await keyed(secret, 'POST', at(SHOP_ORDER_ROUTES.shipxCreate.path), undefined, akademiaHost);
-    expect(again.status).toBe(409);
-    expect((await errorOf(again)).code).toBe('fulfilment_conflict');
+    expect(again.status).toBe(200);
+    expect(envelope(shopOrderContracts.shipxCreate.output).parse(await again.json()).data.order.fulfilmentStatus).toBe('to_pack');
+    const dispatched = await keyed(secret, 'POST', at(SHOP_ORDER_ROUTES.shipxCreate.path), { markShipped: true }, akademiaHost);
+    expect(dispatched.status).toBe(200);
+    expect(envelope(shopOrderContracts.shipxCreate.output).parse(await dispatched.json()).data.order).toMatchObject({
+      fulfilmentStatus: 'shipped', shipment: { carrier: 'inpost', trackingNumber: tracking, shippedBy: ownerId },
+    });
 
     const shipmentEvents = (await database.db.select().from(orderShipmentEvents)).filter((event) => event.orderId === 'akademia-live-locker');
     expect(shipmentEvents.map((event) => event.type)).toEqual(expect.arrayContaining(['attempt_claimed', 'shipment_created', 'operation_finished', 'label_fetched']));
@@ -472,7 +495,7 @@ describe('shop order routes with a shop management key', () => {
     expect(envelope(shopOrderContracts.getOrder.output).parse(await leasedOrder.json()).data.order).toMatchObject({ fulfilmentStatus: 'to_pack' });
   });
 
-  it('passes the parcel template from the keyed create body to ShipX, keeps the product template without one and refuses an unknown template', async () => {
+  it('passes the parcel template and sending method from the keyed create body and validates both', async () => {
     const configured = await ownerRequest(API_ROUTES.shipxConfigure.method, API_ROUTES.shipxConfigure.path, {
       production: { organizationId: '1234', token: 'shipx-token-5678' },
       sender: { name: 'Anna Sender', email: 'shop@example.org', phone: '500600700', street: 'Factory Street', buildingNumber: '7', city: 'Warsaw', postCode: '00-001' },
@@ -489,16 +512,18 @@ describe('shop order routes with a shop management key', () => {
     const createWith = async (orderId: string, body?: unknown) => {
       createShipment.mockClear();
       const response = await keyed(secret, 'POST', orderPath(SHOP_ORDER_ROUTES.shipxCreate.path, orderId), body, akademiaHost);
-      return { status: response.status, body: z.unknown().parse(await response.json()), templates: createShipment.mock.calls.map((call) => call[1].parcelTemplate) };
+      return { status: response.status, body: z.unknown().parse(await response.json()), requests: createShipment.mock.calls.map((call) => call[1]) };
     };
 
     try {
-      expect(await createWith('akademia-template-large', { parcelTemplate: 'large' })).toMatchObject({ status: 200, templates: ['large'] });
-      expect(await createWith('akademia-template-default')).toMatchObject({ status: 200, templates: ['medium'] });
+      expect(await createWith('akademia-template-large', { parcelTemplate: 'large', sendingMethod: 'pop' })).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'large', sendingMethod: 'pop' }] });
+      expect(await createWith('akademia-template-default')).toMatchObject({ status: 200, requests: [{ parcelTemplate: 'medium', sendingMethod: 'parcel_locker' }] });
+      expect(await createWith('akademia-template-invalid', { sendingMethod: 'branch' }))
+        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
       expect(await createWith('akademia-template-invalid', { parcelTemplate: 'huge' }))
-        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, templates: [] });
+        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
       expect(await createWith('akademia-template-invalid', { parcelTemplate: 'large', carrier: 'inpost' }))
-        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, templates: [] });
+        .toMatchObject({ status: 400, body: { ok: false, error: { code: 'validation' } }, requests: [] });
     } finally {
       createShipment.mockRestore();
     }
@@ -594,5 +619,16 @@ describe('shop management key history of keyed order writes', () => {
     expect((await database.db.select().from(orderShipmentEvents)).filter((event) => event.orderId === orderId)).toEqual([]);
     expect((await database.db.select().from(shopManagementKeyEvents))
       .filter((event) => event.apiKeyId === apiKey.id && event.kind === 'request')).toEqual([]);
+  });
+
+  it('filters the shop-key list and export by the requested invoice choice', async () => {
+    const orderId = 'acme-requested-invoice';
+    await createOrderRepository(database.db).create('acme', { ...order('acme', orderId), invoiceRequested: true });
+    const secret = await createShopKey([READ]);
+    const listed = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.listOrders.path}?invoiceRequested=yes`);
+    expect(envelope(shopOrderContracts.listOrders.output).parse(await listed.json()).data.orders.map((item) => item.id)).toEqual([orderId]);
+    const exported = await keyed(secret, 'GET', `${SHOP_ORDER_ROUTES.exportOrders.path}?format=json&invoiceRequested=yes`);
+    const data = envelope(shopOrderContracts.exportOrders.output).parse(await exported.json()).data;
+    expect(JSON.parse(data.content)).toMatchObject([{ id: orderId, invoiceRequested: true }]);
   });
 });

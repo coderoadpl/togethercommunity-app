@@ -5,9 +5,11 @@ import {
   isRedactedAuthEmailKind,
   notFound,
   ok,
+  scrubErasedEmailEvent,
   validation,
   type AppError,
   type EmailSendExportFile,
+  type EmailSendPersonContext,
   type Result,
 } from '#core/domain/index.js';
 
@@ -29,15 +31,15 @@ export const listEmailSends = async (
 
 export const getEmailSend = async (
   ctx: Ctx,
-  input: { kind: 'transactional' | 'marketing'; id: string },
+  input: { kind: 'transactional' | 'marketing'; id: string; context?: EmailSendPersonContext },
   deps: { sends: EmailSendRepository; events: EmailEventRepository },
 ) => {
   const tenantId = authorizeRequiredTenant(ctx, 'marketing:delivery:read');
   if (!tenantId.ok) return tenantId;
-  const send = await deps.sends.findById(tenantId.value, input.kind, input.id);
+  const send = await deps.sends.findById(tenantId.value, input.kind, input.id, input.context);
   if (send === null) return err(notFound('E-mail send was not found'));
   const events = await deps.events.listByRef(tenantId.value, input.kind, input.id);
-  return ok({ send, events });
+  return ok({ send, events: send.subjectRedacted ? events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })) : events });
 };
 
 export const listMemberEmailSends = async (
@@ -49,7 +51,7 @@ export const listMemberEmailSends = async (
   if (!tenantId.ok) return tenantId;
   const member = await deps.members.findById(tenantId.value, input.memberId);
   if (member === null) return err(notFound('Member was not found'));
-  return ok({ sends: await deps.sends.listByEmailAcrossKinds(tenantId.value, member.email) });
+  return ok({ sends: await deps.sends.listForMember(tenantId.value, { memberId: member.id, email: member.email }) });
 };
 
 const neutralizeFormula = (value: string): string =>

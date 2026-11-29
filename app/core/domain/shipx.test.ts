@@ -11,6 +11,7 @@ import {
   SHIPX_SLOT_SECRET_KEYS,
   shipxCreateInputSchema,
   shipxEnvironmentForMode,
+  shipxLabelUsable,
   shipxOfferToBuy,
   shipxPurchaseFailure,
   shipxReference,
@@ -49,10 +50,19 @@ describe('ShipX domain', () => {
   });
 
   it('accepts an optional parcel template from the known templates when creating a shipment', () => {
-    expect(shipxCreateInputSchema.parse({ orderId: 'order-1' })).toEqual({ orderId: 'order-1' });
-    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', parcelTemplate: 'large' })).toEqual({ orderId: 'order-1', parcelTemplate: 'large' });
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1' })).toEqual({ orderId: 'order-1', markShipped: false });
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', parcelTemplate: 'large' })).toEqual({ orderId: 'order-1', parcelTemplate: 'large', markShipped: false });
     expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', parcelTemplate: 'huge' }).success).toBe(false);
     expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', parcelTemplate: null }).success).toBe(false);
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', markShipped: true }).markShipped).toBe(true);
+    expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', markShipped: 'true' }).success).toBe(false);
+  });
+
+  it('accepts a sending method or its omission, but not null', () => {
+    expect(shipxCreateInputSchema.parse({ orderId: 'order-1', sendingMethod: 'dispatch_order' })).toEqual({
+      orderId: 'order-1', markShipped: false, sendingMethod: 'dispatch_order',
+    });
+    expect(shipxCreateInputSchema.safeParse({ orderId: 'order-1', sendingMethod: null }).success).toBe(false);
   });
 
   it('derives the service from the carrier and pickup point', () => {
@@ -67,6 +77,14 @@ describe('ShipX domain', () => {
     expect(normalizeShipxPhone('500-600-700')).toBe('500600700');
     expect(normalizeShipxPhone('+49 1512 3456789')).toBeNull();
     expect(normalizeShipxPhone('12345')).toBeNull();
+    expect(normalizeShipxPhone('500000000')).toBe('500000000');
+    expect(normalizeShipxPhone('+48 500 000 000')).toBe('500000000');
+    expect(normalizeShipxPhone('0048500000000')).toBe('500000000');
+    expect(normalizeShipxPhone('48 500-000-000')).toBe('500000000');
+    expect(normalizeShipxPhone('+44 7700 900000')).toBeNull();
+    expect(normalizeShipxPhone('50000000')).toBeNull();
+    expect(normalizeShipxPhone('+44 7700900')).toBeNull();
+    expect(normalizeShipxPhone('abc500000000')).toBeNull();
   });
 
   it('splits names and street lines', () => {
@@ -110,31 +128,39 @@ describe('ShipX domain', () => {
   });
 
   it('builds a locker request without an address and a courier request with one', () => {
-    const locker = buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping(), sender, parcelTemplate: 'small' });
+    const locker = buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping(), sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order', parcelTemplate: 'small' });
     expect(locker).toEqual({
       ok: true,
       value: {
-        reference: 'order-1', service: 'inpost_locker_standard', parcelTemplate: 'small', targetPoint: 'WAW01M', sender,
+        reference: 'order-1', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'small', targetPoint: 'WAW01M', sender,
         receiver: { firstName: 'Jane Maria', lastName: 'Buyer', email: 'buyer@example.org', phone: '500000000', address: null },
       },
     });
-    const courier = buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping({ pickupPoint: null }), sender, parcelTemplate: 'medium' });
+    const courier = buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping({ pickupPoint: null }), sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', parcelTemplate: 'medium' });
     expect(courier).toMatchObject({
       ok: true,
       value: {
-        service: 'inpost_courier_standard', targetPoint: null,
+        service: 'inpost_courier_standard', sendingMethod: 'pop', targetPoint: null,
         receiver: { address: { street: 'ul. Dluga', buildingNumber: '12/4', city: 'Warsaw', postCode: '00-950', countryCode: 'PL' } },
       },
     });
   });
 
   it('builds a request without a sender when the workspace saved none', () => {
-    expect(buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping(), sender: null, parcelTemplate: 'small' }))
+    expect(buildShipxShipmentRequest({ orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping(), sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', parcelTemplate: 'small' }))
       .toMatchObject({ ok: true, value: { sender: null, receiver: { phone: '500000000' } } });
   });
 
+  it('uses the point drop-off default for a courier request', () => {
+    const request = buildShipxShipmentRequest({
+      orderId: 'order-1', memberEmail: 'buyer@example.org', shipping: shipping({ pickupPoint: null }), sender,
+      lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', parcelTemplate: 'medium',
+    });
+    expect(request).toMatchObject({ ok: true, value: { service: 'inpost_courier_standard', sendingMethod: 'pop', targetPoint: null } });
+  });
+
   it('refuses requests ShipX cannot accept', () => {
-    const input = { orderId: 'order-1', memberEmail: 'buyer@example.org', sender, parcelTemplate: 'small' as const };
+    const input = { orderId: 'order-1', memberEmail: 'buyer@example.org', sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', parcelTemplate: 'small' } as const;
     expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ phone: null }) })).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(buildShipxShipmentRequest({ ...input, shipping: shipping({ carrier: 'other' }) })).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(buildShipxShipmentRequest({
@@ -147,6 +173,14 @@ describe('ShipX domain', () => {
     expect(shipxShipmentBought(remote({ status: 'confirmed', trackingNumber: '6001' }))).toBe(true);
     expect(shipxShipmentBought(remote({ status: 'offer_selected', trackingNumber: '6001' }))).toBe(false);
     expect(shipxShipmentBought(remote({ status: 'confirmed' }))).toBe(false);
+  });
+
+  it('keeps a canceled label bought but not usable', () => {
+    const canceled = remote({ status: 'canceled', trackingNumber: '6001' });
+    expect(shipxShipmentBought(canceled)).toBe(true);
+    expect(shipxLabelUsable(canceled)).toBe(false);
+    expect(shipxLabelUsable({ ...canceled, status: 'confirmed' })).toBe(true);
+    expect(shipxLabelUsable({ ...canceled, status: 'offer_selected' })).toBe(false);
   });
 
   it('chooses an offer to buy only when no purchase is running', () => {
@@ -231,6 +265,14 @@ describe('ShipX domain', () => {
     expect(shipxSenderSchema.safeParse({ ...sender, postCode: '00001' }).success).toBe(false);
     expect(configureShipxInputSchema.safeParse({ production: { organizationId: '12a' } }).success).toBe(false);
     expect(configureShipxInputSchema.safeParse({ unexpected: true }).success).toBe(false);
+    expect(configureShipxInputSchema.safeParse({ sendingMethod: 'pop' }).success).toBe(false);
+    expect(configureShipxInputSchema.safeParse({ lockerSendingMethod: 'branch' }).success).toBe(false);
+    expect(configureShipxInputSchema.safeParse({ lockerSendingMethod: null }).success).toBe(false);
+    expect(configureShipxInputSchema.safeParse({ courierSendingMethod: 'parcel_locker' }).success).toBe(false);
+    expect(configureShipxInputSchema.safeParse({ courierSendingMethod: null }).success).toBe(false);
+    expect(configureShipxInputSchema.parse({ lockerSendingMethod: 'pop', courierSendingMethod: 'pop' }))
+      .toEqual({ lockerSendingMethod: 'pop', courierSendingMethod: 'pop' });
+    expect(configureShipxInputSchema.parse({})).toEqual({});
     expect(configureShipxInputSchema.safeParse({ sandbox: { environment: 'production' } }).success).toBe(false);
     expect(configureShipxInputSchema.parse({ sandbox: { organizationId: ' 1234 ', token: ' abc ' } })).toEqual({ sandbox: { organizationId: '1234', token: 'abc' } });
     expect(configureShipxInputSchema.parse({ sender: null, production: { clearCredentials: true } })).toEqual({ sender: null, production: { clearCredentials: true } });

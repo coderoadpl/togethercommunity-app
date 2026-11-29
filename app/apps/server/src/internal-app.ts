@@ -11,6 +11,7 @@ import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
+import { registerListLayoutRoutes } from './list-layout-routes.js';
 import { telemetryStoreInputSchema } from '#core/contract/index.js';
 import { campaignWithoutStatistics, sendWithoutEngagement } from '#core/domain/telemetry-report.js';
 import { telemetryDeliveryEngagementHidden, telemetryReportsHidden, getTelemetryStore, connectTelemetryStore, probeTelemetryStore, disconnectTelemetryStore } from '#core/server/usecases/telemetry-store.js';
@@ -24,6 +25,7 @@ import { registerSessionMarketingSignupRoutes } from './marketing-signup-routes.
 import { marketingCampaignAudienceInputSchema } from '#core/contract/index.js';
 import { setMarketingCampaignAudience, returnMarketingCampaignToDraft } from '#core/server/index.js';
 import { marketingSnsRetryInputSchema, API_ROUTES } from '#core/contract/index.js';
+import { emailSendPersonContextSchema } from '#core/domain/index.js';
 import { listMarketingSnsInbox, retryMarketingSnsInbox } from '#core/server/index.js';
 import { registerM2mMarketingContactRoutes, registerSessionMarketingContactRoutes, registerMarketingImportWorkerRoute } from './marketing-contact-routes.js';
 import { type Context, type Hono, type HonoRequest } from 'hono';
@@ -202,7 +204,7 @@ import {
   type MemberCourseProgress,
   type ProgressView,
   type Result,
-  type AppError
+  type AppError,
 } from '#core/domain/index.js';
 import {
   markLessonEdition, unmarkLessonEdition,
@@ -478,6 +480,8 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   ORDER_REFUND_CRON_TICK_MAX_JOBS,
   ORDER_REFUND_JOB_WORST_CASE_MS,
   ORDER_REFUND_TICK_BUDGET_MS,
@@ -1041,6 +1045,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       const body: unknown = await readJson(c.req.raw);
       const parsed = simulatePurchaseInputSchema.safeParse(body);
       if (!parsed.success) return respond(err(validation('Invalid purchase payload', parsed.error.flatten())));
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return respond(invoiceRequest);
+      const invoiceRequested = invoiceRequest.value;
 
       const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
       if (!selection.ok) return respond(selection);
@@ -1067,6 +1074,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             email: parsed.data.email,
             productId: parsed.data.productId,
             ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
+            ...(invoiceRequested === null ? {} : { invoiceRequested }),
           },
           selection.value,
           deps,
@@ -1112,15 +1120,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             const captureId = deps.ids.nextId();
             await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
               id: captureId,
-              capture: {
-                termsAccepted: parsed.data.termsAccepted === true,
-                selectedDefinitionIds: parsed.data.marketingConsentDefinitionIds,
+              capture: buildCheckoutConsentCapture(parsed.data, {
                 attachedDefinitionIds,
                 collectedAt: deps.clock.nowIso(),
                 confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
                 ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-                ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
-              },
+              }),
               createdAt: deps.clock.nowIso(),
             });
             await deps.couponCheckoutSessions.create(tenant.value.tenant.id, {
@@ -1434,6 +1439,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerSessionMarketingContactRoutes(app, deps);
   registerSessionMarketingSignupRoutes(app, deps);
   registerSurveyRoutes(app, deps);
+  registerListLayoutRoutes(app, deps);
   registerSalesLinkRoutes(app, deps);
   registerOrderVerificationRoutes(app, deps);
   registerMetaCapiRoutes(app, deps);
@@ -1836,9 +1842,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
     const kind = z.enum(['transactional', 'marketing']).safeParse(c.req.param('kind'));
     if (!kind.success) return respond(err(validation('Invalid e-mail kind', kind.error.flatten())));
+    const personContext = emailSendPersonContextSchema.safeParse(c.req.query());
+    if (!personContext.success) return respond(err(validation('Invalid e-mail send context', personContext.error.flatten())));
     const result = await getEmailSend(
       ctxOf(c),
-      { kind: kind.data, id: c.req.param('id') },
+      { kind: kind.data, id: c.req.param('id'), context: personContext.data },
       { sends: deps.marketing.emailSends, events: deps.marketing.events },
     );
     const hidden = await telemetryDeliveryEngagementHidden(ctxOf(c), deps.telemetryStore);
@@ -2962,6 +2970,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('couponId') === undefined ? {} : { couponId: c.req.query('couponId') }),
       ...(c.req.query('fulfilmentStatus') === undefined ? {} : { fulfilmentStatus: c.req.query('fulfilmentStatus') }),
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
+      ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
+      ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
+      ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
+      ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
       ...(c.req.query('page') === undefined ? {} : { page: c.req.query('page') }),
       ...(c.req.query('pageSize') === undefined ? {} : { pageSize: c.req.query('pageSize') }),
     };
@@ -3007,6 +3020,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('couponId') === undefined ? {} : { couponId: c.req.query('couponId') }),
       ...(c.req.query('fulfilmentStatus') === undefined ? {} : { fulfilmentStatus: c.req.query('fulfilmentStatus') }),
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
+      ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
+      ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
+      ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
+      ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
     };
     const parsed = ordersExportQuerySchema.safeParse(query);
     if (!parsed.success) return respond(err(validation('Invalid orders export query', parsed.error.flatten())));

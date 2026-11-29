@@ -171,6 +171,16 @@ shows any failure of that step as
 `failed: check (service container: step "Start service container: postgres")`;
 the verdict stays red.
 
+`app/ci/job-images.json` lists additional images by CI job. The service container
+action restores them separately and uses the same archive and image ID checks.
+Job-image errors are non-fatal: the Caddyfile test runs the verified local
+image when present and otherwise pulls the pinned reference with its own
+retries. A stalled cache restore can still fail the calling step at its
+six-minute limit. To change the Caddy pin, update `app/docker-compose.yml`,
+then update `app/ci/service-images.json` with the new reference and both the
+platform manifest and image config IDs for each architecture, and replace the
+reference in `app/ci/job-images.json`.
+
 The `check` job runs each sub-gate of `pnpm run check` as its own step named
 after the command, so the gate can name the failing one. `pnpm run check`
 stays the documented local static gate;

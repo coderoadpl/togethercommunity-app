@@ -6,7 +6,7 @@ import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.j
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { contactForAddress, contactForMember, memberForAuthUser, resolveAddressOwner, sendRedaction } from './email-send-ownership.js';
+import { contactForAddress, contactForMember, memberForAuthUser, ownedSendRedaction, resolveAddressOwner } from './email-send-ownership.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
@@ -320,7 +320,7 @@ export const createEmailOutboxRepository = (
         }).where(eq(emailOutbox.id, input.id)).returning({
           tenantId: emailOutbox.tenantId,
           ownerMemberId: emailOutbox.ownerMemberId,
-          redacted: sendRedaction(tx, emailOutbox).redacted,
+          redacted: ownedSendRedaction(tx, emailOutbox),
           source: emailOutbox.kind,
           payload: emailOutbox.payload,
         });

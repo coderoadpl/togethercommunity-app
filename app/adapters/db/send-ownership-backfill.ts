@@ -5,8 +5,8 @@ import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { buyerNoticeOrderId, buyerRefundNoticeMatch, erasedSendConsent, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
-import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders, orderStaffRefunds } from './schema.js';
+import { buyerNoticeOrderId, erasedSendConsent, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
+import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
 type Cursor = string | undefined;
@@ -38,9 +38,8 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
   consentErased: sql<boolean>`false`,
   redactedAt: emailOutbox.redactedAt,
 }).from(emailOutbox)
-  .leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
   .leftJoin(orders, and(
-    eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId),
+    eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId(db)),
     eq(emailOutbox.kind, sql<string>`${emailOutbox.payload}->>'kind'`),
   ))
   .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, orders.memberId)))

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, exists, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, renderEmailOutboxPayload, type EmailOutboxPayload } from '#core/domain/index.js';
@@ -6,6 +6,7 @@ import { exportEmailSends, getEmailSend, listMemberTimeline, sendMarketingMessag
 
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
+import { sendBuyerOrders } from './email-send-ownership.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
 import { createDeliveryFixture, deliveryCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
@@ -154,4 +155,15 @@ it('marks a marketing send with an owner supplied by its consent', async () => {
   const after = await fixture.db.query.campaignSends.findFirst({ where: and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.email, email)) });
   expect(after).toMatchObject({ redactedAt: expect.any(String) });
   expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ subject: 'marketing-campaign', subjectRedacted: true }]);
+});
+
+it('looks up buyer notices by tenant and order id through an index', async () => {
+  const lookup = fixture.db.select({ buyer: exists(sendBuyerOrders(fixture.db, sql`true`)) }).from(emailOutbox);
+  await fixture.db.transaction(async (tx) => {
+    await tx.execute(sql`set local enable_seqscan = off`);
+    const plan = await tx.execute(sql`explain ${lookup}`);
+    const text = JSON.stringify(plan.rows);
+    expect(text).toMatch(/Index (Only )?Scan using orders_tenant_id_uidx/);
+    expect(text).toMatch(/Index Cond: .*tenant_id = email_outbox\.tenant_id.*id = /);
+  });
 });

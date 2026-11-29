@@ -1,5 +1,5 @@
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
+import { contactForConsentingMember, contactForMember, finishSendRedaction, isOwnerlessSend, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql } from 'drizzle-orm';
 
@@ -455,7 +455,8 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
 const marketingMessageRows = (db: Db, tenantId: string, redaction = sendRedaction(db, campaignSends)) => db.select({
   send: campaignSends,
   campaignName: campaigns.name,
-  ...redaction,
+  redacted: redaction,
+  ownerless: isOwnerlessSend(campaignSends),
 }).from(campaignSends)
   .leftJoin(campaigns, and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId)));
 
@@ -543,7 +544,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       await lockEmailEventErasure(tx, tenantId);
       const [row] = await tx.update(campaignSends).set({ unsubscribeTokenId: preparation.unsubscribeTokenId, subject: preparation.subject })
         .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId),
-          not(sendRedaction(tx, campaignSends).redacted))).returning({ id: campaignSends.id });
+          not(sendRedaction(tx, campaignSends)))).returning({ id: campaignSends.id });
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
@@ -554,7 +555,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       await lockEmailEventErasure(tx, tenantId);
       const [row] = await tx.update(campaignSends).set(sendDeliverySchema.parse(send))
         .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id)))
-        .returning({ ...getTableColumns(campaignSends), redacted: sendRedaction(tx, campaignSends).redacted });
+        .returning({ ...getTableColumns(campaignSends), redacted: sendRedaction(tx, campaignSends) });
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
@@ -613,7 +614,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
     if (query.campaignId !== undefined) filters.push(eq(campaignSends.campaignId, query.campaignId));
     const email = query.email === undefined ? undefined : normalizeEmail(query.email);
     const redaction = sendRedaction(db, campaignSends, email === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, email) });
-    if (email !== undefined) filters.push(eq(campaignSends.email, email), not(redaction.redacted));
+    if (email !== undefined) filters.push(eq(campaignSends.email, email), not(redaction));
     if (query.status !== undefined) filters.push(eq(campaignSends.status, query.status));
     if (query.cursor !== undefined) filters.push(gt(campaignSends.id, query.cursor));
     const rows = await marketingMessageRows(db, tenantId, redaction).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);

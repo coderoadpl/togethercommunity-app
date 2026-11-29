@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, isNull, ne, not, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac, EmailSendOwner } from '#core/server/ports.js';
@@ -18,12 +18,16 @@ export const buyerRefundNoticeMatch = (tenantId: string | SendTable['tenantId'])
   eq(orderStaffRefunds.id, sql`substring(${emailOutbox.id}, ${refundNoticePrefix.length + 1}::int)`),
 );
 
-export const buyerNoticeOrderId = sql<string>`case ${emailOutbox.payload}->>'kind'
-  when 'order-shipped' then ${emailOutbox.payload}#>>'{shipment,orderNumber}'
-  when 'welcome-sign-in' then ${emailOutbox.payload}#>>'{purchase,orderNumber}'
-  when 'order-sold-out-refund' then ${emailOutbox.payload}->>'orderId'
-  when 'm2m-transactional' then ${orderStaffRefunds.orderId}
-end`;
+export const buyerNoticeOrderId = (db: Db) => {
+  const refundOrder = db.select({ orderId: orderStaffRefunds.orderId }).from(orderStaffRefunds)
+    .where(buyerRefundNoticeMatch(emailOutbox.tenantId));
+  return sql<string>`(select case ${emailOutbox.payload}->>'kind'
+    when 'order-shipped' then ${emailOutbox.payload}#>>'{shipment,orderNumber}'
+    when 'welcome-sign-in' then ${emailOutbox.payload}#>>'{purchase,orderNumber}'
+    when 'order-sold-out-refund' then ${emailOutbox.payload}->>'orderId'
+    when 'm2m-transactional' then (${refundOrder})
+  end)`;
+};
 
 export const contactForAddress = async (db: Db, tenantId: string, address: string) => {
   const [row] = await db.select({ id: marketingContacts.id, memberId: marketingContacts.memberId })
@@ -107,34 +111,29 @@ export const erasedSendConsent = (db: Db) => exists(db.select({ id: marketingCon
   .where(and(eq(marketingConsents.tenantId, campaignSends.tenantId), eq(marketingConsents.id, campaignSends.consentRowId), isNotNull(members.deletedAt))));
 
 export const sendBuyerOrders = (db: Db, buyerCondition: SQL) => db.select({ id: orders.id }).from(orders)
-  .leftJoin(orderStaffRefunds, and(buyerRefundNoticeMatch(emailOutbox.tenantId), eq(orderStaffRefunds.orderId, orders.id)))
-  .where(and(eq(orders.tenantId, emailOutbox.tenantId), eq(orders.id, buyerNoticeOrderId), buyerCondition));
+  .where(and(eq(orders.tenantId, emailOutbox.tenantId), eq(orders.id, buyerNoticeOrderId(db)), buyerCondition));
 
-export const sendRedaction = (db: Db, send: SendTable, { recipientHmac }: { recipientHmac?: string } = {}): {
-  redacted: SQL<boolean>;
-  addressProofPending: SQL<boolean>;
-} => {
-  const ownerless = isOwnerlessSend(send);
-  const ownedErasure = and(isNotNull(send.ownerRecordedAt), or(
-    erasedMember(db, send, send.ownerMemberId), erasedContact(db, send, send.ownerContactId, false),
-  ));
+export const ownedSendRedaction = (db: Db, send: SendTable): SQL<boolean> =>
+  sql<boolean>`(${isNotNull(send.redactedAt)} or (${isNotNull(send.ownerRecordedAt)} and (
+    ${erasedMember(db, send, send.ownerMemberId)} or ${erasedContact(db, send, send.ownerContactId, false)}
+  )))`;
+
+export const sendRedaction = (db: Db, send: SendTable, { recipientHmac }: { recipientHmac?: string } = {}): SQL<boolean> => {
   const addressErasure = recipientHmac === undefined ? undefined
     : exists(erasedAddressHmacProofs(db, send.tenantId, [recipientHmac]));
   const legacyErasure = send === campaignSends
     ? or(erasedMember(db, send, send.memberId), erasedContact(db, send, send.contactId, true), erasedSendConsent(db))
     : exists(sendBuyerOrders(db, erasedMember(db, send, orders.memberId)));
   const address = 'to' in send ? send.to : send.email;
-  const ownerlessErasure = and(ownerless, or(erasurePlaceholder(address), legacyErasure, addressErasure));
-  const redacted = sql<boolean>`(${isNotNull(send.redactedAt)} or ${ownedErasure} or ${ownerlessErasure})`;
-  const addressProofPending = recipientHmac === undefined ? sql<boolean>`(${ownerless} and ${not(redacted)})` : sql<boolean>`false`;
-  return { redacted, addressProofPending };
+  const ownerlessErasure = and(isOwnerlessSend(send), or(erasurePlaceholder(address), legacyErasure, addressErasure));
+  return sql<boolean>`(${ownedSendRedaction(db, send)} or ${ownerlessErasure})`;
 };
 
 export const finishSendRedaction = async <T>(
   db: Db, hmac: EmailHmac, tenantId: string,
-  rows: { send: T; addressProofPending: boolean }[], recipient: (send: T) => string,
+  rows: { send: T; ownerless: boolean; redacted: boolean }[], recipient: (send: T) => string,
 ) => {
-  const hashes = new Map(rows.filter(({ addressProofPending }) => addressProofPending)
+  const hashes = new Map(rows.filter(({ ownerless, redacted }) => ownerless && !redacted)
     .map(({ send }) => [send, hmac.compute(tenantId, recipient(send))]));
   const erased = await findErasedAddressHmacs(db, tenantId, [...new Set(hashes.values())]);
   return (send: T) => erased.has(hashes.get(send) ?? '');

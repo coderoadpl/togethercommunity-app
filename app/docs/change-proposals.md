@@ -2887,11 +2887,16 @@ checked at its approval and ends `failed` when its list fails it, as does a
 `product.create` proposal stored before the check existed.
 
 The check is a point-in-time check. It reads the courses, modules and lessons
-when the list is written, and the write locks only the courses (`FOR UPDATE`)
-until it commits; modules and lessons are not locked, so nothing prevents a
-module detach, chapter edit or lesson move during or after the check, and a
-list that passed can later name a module or lesson its course no longer
-reaches. The access issues report (`GET /api/products/access-issues`)
+when the list is written. Of the rows the check reads, only the courses are
+locked (`FOR UPDATE`) until the write commits; modules and lessons are not. The
+write also locks the product row it writes. A staff module detach
+locks the course row first, so it waits while the write or an approval holds
+that course. The owner's editor runs the check before its write takes the
+course locks, so a detach can still commit between the check and the lock,
+and any detach can run after the commit. A chapter edit or lesson move takes
+no course lock, so it can run during or after the check. A list that passed
+can therefore later name a module or lesson its course no longer reaches. The
+access issues report (`GET /api/products/access-issues`)
 lists a stored module of a `modules` item or lesson of a `lessons` item that the
 item's course does not reach.
 
@@ -3304,6 +3309,6 @@ effect and compares it with `targetCourse`.
 Approval locks the target row and compares effects, so it never applies
 something different from what the owner saw. A live writer (an owner tab or a
 direct-mode key) that read the row before the approval took its lock can still
-overwrite the applied change afterwards. That lost update exists today between
-any two writers of the same row; closing it needs a revision column and is out
-of scope.
+overwrite the applied change afterwards. That lost update exists between two
+writers that replace the same field from an older read; closing it needs a
+revision column and is out of scope.

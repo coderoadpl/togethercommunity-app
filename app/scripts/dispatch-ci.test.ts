@@ -70,6 +70,7 @@ const withField = (mutate: (raw: RawManifest) => void): RawManifest => {
 
 describe('dispatch-ci manifest', () => {
   it('loads and validates the committed manifest', () => {
+    expect('throwaway red-gate evidence').toBe('this assertion fails on purpose');
     const committed = loadManifest();
 
     expect(committed.gate).toBe('dispatch-ci');

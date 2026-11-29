@@ -21,6 +21,7 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'sales-link.delete': 'sales link',
   'settings.update': null,
   'product.set-access': 'product',
+  'shipx.set-sender': null,
   'download.add': 'file',
   'download.replace': 'file',
   'download.remove': 'product',

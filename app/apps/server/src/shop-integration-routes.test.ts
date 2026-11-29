@@ -1,20 +1,21 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { shopManagementKeyEvents, tenantAdmins, tenants } from '#adapters/db/schema.js';
+import { changeProposals, shopManagementKeyEvents, tenantAdmins, tenants } from '#adapters/db/schema.js';
 import {
   API_PATHS,
   API_ROUTES,
   apiKeysShopManagementCreateOutputSchema,
+  changeProposalProposedOutputSchema,
   SHOP_INTEGRATION_ROUTES,
   shopIntegrationContracts,
 } from '#core/contract/index.js';
 import { err, integrationUnavailable, ok, type StorageConfiguration, type TenantSecretKey } from '#core/domain/index.js';
 
 import { buildApp } from './app.js';
-import { createDeps } from './composition.js';
+import { createDeps, type AppDeps } from './composition.js';
 import { envSchema } from './env.js';
 
 const baseUrl = 'http://localhost:48730';
@@ -567,5 +568,131 @@ describe('shop management key history of keyed integration writes', () => {
       { method: 'DELETE', route: SHOP_INTEGRATION_ROUTES.deleteSecret.path, resourceId: null },
     ]));
     expect(JSON.stringify(rows)).not.toContain(credential);
+  });
+});
+
+describe('the InPost sender routes', () => {
+  const proposed = {
+    name: 'Acme Studio', company: null, email: 'parcels@acme.example.test', phone: '600000001',
+    street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001',
+  };
+  const createProposeKey = async (scopes: string[], host = acmeHost) => {
+    const response = await ownerRequest(API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
+      name: `Proposer ${scopes.join(' ')}`, scopes, expiresAt, mode: 'propose',
+    }, host);
+    expect(response.status).toBe(200);
+    return envelope(apiKeysShopManagementCreateOutputSchema).parse(await response.json()).data;
+  };
+  const storedSender = async (tenantId: string): Promise<unknown> =>
+    (await database.db.select({ id: tenants.id, sender: tenants.shipxSender }).from(tenants)).find((row) => row.id === tenantId)?.sender ?? null;
+  const proposalRows = async (apiKeyId: string) => (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === apiKeyId);
+  const requests = async (apiKeyId: string) => (await database.db.select().from(shopManagementKeyEvents))
+    .filter((event) => event.apiKeyId === apiKeyId && event.kind === 'request');
+
+  it('gives a write-only propose-mode key the narrow sender read and the sender proposal and refuses every other integration route', async () => {
+    const { apiKey, secret } = await createProposeKey([WRITE]);
+    const secretsBefore = await deps.tenantSecrets.listByTenant('acme');
+    for (const path of readRoutes) {
+      const response = await keyed(secret, 'GET', path);
+      expect(response.status, path).toBe(403);
+      expect(await response.text(), path).not.toMatch(/maskedPreview|stripe/u);
+    }
+    for (const [method, path, body] of writeRoutes) {
+      const response = await keyed(secret, method, path, body);
+      expect(response.status, `${method} ${path}`).toBe(403);
+    }
+    const read = await keyed(secret, 'GET', SHOP_INTEGRATION_ROUTES.shipxSender.path);
+    expect(read.status).toBe(200);
+    const view = envelope(shopIntegrationContracts.shipxSender.output).parse(await read.json()).data;
+    expect(Object.keys(view).sort()).toEqual(['connections', 'sender']);
+    expect(Object.keys(view.connections).sort()).toEqual(['production', 'sandbox']);
+    expect(Object.keys(view.connections.production)).toEqual(['configured']);
+    const before = await storedSender('acme');
+    const submitted = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: { ...proposed, phone: '+48 600 000 001' } });
+    expect(submitted.status).toBe(202);
+    const receipt = envelope(changeProposalProposedOutputSchema).parse(await submitted.json()).data.proposal;
+    expect(receipt).toMatchObject({ operation: 'shipx.set-sender', status: 'pending', input: { sender: proposed }, target: { kind: 'settings', id: null } });
+    expect(await storedSender('acme')).toEqual(before);
+    expect(await deps.tenantSecrets.listByTenant('acme')).toEqual(secretsBefore);
+    expect((await proposalRows(apiKey.id)).map((row) => row.operation)).toEqual(['shipx.set-sender']);
+    expect((await requests(apiKey.id)).find((row) => row.route === SHOP_INTEGRATION_ROUTES.shipxSetSender.path)?.resourceId).toBeNull();
+  });
+
+  it('keeps the reads of a propose-mode key that holds the integrations read scope only, and refuses it the sender routes', async () => {
+    const { secret } = await createProposeKey([READ]);
+    for (const path of readRoutes) expect((await keyed(secret, 'GET', path)).status, path).toBe(200);
+    expect((await keyed(secret, 'GET', SHOP_INTEGRATION_ROUTES.shipxSender.path)).status).toBe(403);
+    expect((await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: proposed })).status).toBe(403);
+  });
+
+  it('saves the sender alone for a direct-mode key and refuses it the narrow read', async () => {
+    const { secret } = await createShopKey([READ, WRITE]);
+    const secretsBefore = await deps.tenantSecrets.listByTenant('acme');
+    const saved = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: { ...proposed, city: 'Gdansk' } });
+    expect(saved.status).toBe(200);
+    expect(envelope(shopIntegrationContracts.shipxSetSender.output).parse(await saved.json()).data).toEqual({ sender: { ...proposed, city: 'Gdansk' } });
+    expect(await storedSender('acme')).toEqual({ ...proposed, city: 'Gdansk' });
+    expect(await deps.tenantSecrets.listByTenant('acme')).toEqual(secretsBefore);
+    expect((await keyed(secret, 'GET', SHOP_INTEGRATION_ROUTES.shipxSender.path)).status).toBe(403);
+    expect(await storedSender('studio')).not.toEqual({ ...proposed, city: 'Gdansk' });
+  });
+
+  it.each(['direct', 'propose'] as const)('leaves no canary of a refused %s-mode body in the key history, the proposals, the answer or the logs', async (mode) => {
+    const { apiKey, secret } = mode === 'direct' ? await createShopKey([WRITE]) : await createProposeKey([WRITE]);
+    const canary = `canary-${mode}-7f3e9b1c`;
+    const written: string[] = [];
+    const capture = (chunk: unknown) => { written.push(String(chunk)); return true; };
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(capture);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(capture);
+    const consoleCalls = (['log', 'info', 'warn', 'error'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { written.push(args.map(String).join(' ')); }));
+    const answers: string[] = [];
+    try {
+      for (const body of [
+        { id: canary, sender: proposed },
+        { sender: { ...proposed, note: canary } },
+        { sender: proposed, production: { token: canary, organizationId: canary } },
+      ]) {
+        const response = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, body);
+        expect(response.status).toBe(400);
+        answers.push(await response.text());
+      }
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      for (const spy of consoleCalls) spy.mockRestore();
+    }
+    expect(answers.join('\n')).not.toContain(canary);
+    expect(written.join('\n')).not.toContain(canary);
+    expect(JSON.stringify(await requests(apiKey.id))).not.toContain(canary);
+    expect((await requests(apiKey.id)).map((row) => row.resourceId)).toEqual([null, null, null]);
+    expect(JSON.stringify(await database.db.select().from(changeProposals))).not.toContain(canary);
+  });
+
+  it('answers that InPost ShipX is unavailable on both routes in both modes when the deployment has no ShipX integration', async () => {
+    const withoutShipx: AppDeps = { ...deps };
+    delete withoutShipx.shipxIntegration;
+    const bare = buildApp(withoutShipx);
+    const direct = await createShopKey([WRITE]);
+    const proposer = await createProposeKey([WRITE]);
+    for (const { secret } of [direct, proposer]) {
+      for (const [method, body] of [['GET', undefined], ['POST', { sender: proposed }]] as const) {
+        const response = await bare.request(`${baseUrl}${SHOP_INTEGRATION_ROUTES.shipxSender.path}`, {
+          method,
+          headers: { host: acmeHost, 'x-api-key': secret, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        expect(response.status, method).toBe(500);
+        expect(await errorOf(response)).toEqual({ code: 'internal', message: 'InPost ShipX is unavailable' });
+      }
+    }
+    expect(await proposalRows(proposer.apiKey.id)).toEqual([]);
+  });
+
+  it('never reaches another workspace', async () => {
+    const studioBefore = await storedSender('studio');
+    const { secret } = await createProposeKey([WRITE]);
+    expect((await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: { ...proposed, city: 'Lodz' } }, studioHost)).status).toBe(401);
+    expect(await storedSender('studio')).toEqual(studioBefore);
   });
 });

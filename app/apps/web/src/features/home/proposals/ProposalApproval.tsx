@@ -211,6 +211,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   const fallback: ApprovalSentence = { text: t.approveFallback({ operation: operationTitle(t, proposal.operation) }), names: [] };
   if (operation === null) return fallback;
   if (operation === 'settings.update') return { text: t.approveSettingsChange({ count: rows.length }), names: 'every-row' };
+  if (operation === 'shipx.set-sender') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

@@ -3315,6 +3315,7 @@ const proposable = {
   addProductDownload: proposableOutputSchema(shopDownloadContracts.addProductDownload.output),
   replaceProductDownload: proposableOutputSchema(shopDownloadContracts.replaceProductDownload.output),
   removeProductDownload: proposableOutputSchema(shopDownloadContracts.removeProductDownload.output),
+  setShipxSender: proposableOutputSchema(shopIntegrationContracts.shipxSetSender.output),
 };
 
 const shopProposalMethods = (options: ApiClientOptions) => {
@@ -3450,7 +3451,7 @@ const shopDownloadMethods = (options: ApiClientOptions) => {
   };
 };
 
-type ShopIntegrationInput<K extends 'setSecret' | 'deleteSecret' | 'stripeConfigure' | 'stripeProbe' | 'storageConfigure' | 'shipxConfigure'> =
+type ShopIntegrationInput<K extends 'setSecret' | 'deleteSecret' | 'stripeConfigure' | 'stripeProbe' | 'storageConfigure' | 'shipxConfigure' | 'shipxSetSender'> =
   z.input<(typeof shopIntegrationContracts)[K]['input']>;
 
 const shopIntegrationMethods = (options: ApiClientOptions) => {
@@ -3473,6 +3474,10 @@ const shopIntegrationMethods = (options: ApiClientOptions) => {
       request(options, routes.shipxSettings.method, routes.shipxSettings.path, contracts.shipxSettings.output, undefined, signal),
     configureShipx: (input: ShopIntegrationInput<'shipxConfigure'>, signal?: AbortSignal) =>
       request(options, routes.shipxConfigure.method, routes.shipxConfigure.path, contracts.shipxConfigure.output, input, signal),
+    getShipxSender: (signal?: AbortSignal) =>
+      request(options, routes.shipxSender.method, routes.shipxSender.path, contracts.shipxSender.output, undefined, signal),
+    setShipxSender: (input: ShopIntegrationInput<'shipxSetSender'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.shipxSetSender.method, routes.shipxSetSender.path, proposable.setShipxSender, input, signal, proposalHeaders(proposal)),
   };
 };
 

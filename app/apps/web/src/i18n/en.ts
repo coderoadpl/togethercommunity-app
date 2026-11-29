@@ -685,6 +685,7 @@ export const en: Messages = {
       'sales-link.delete': 'Delete sales link',
       'settings.update': 'Shop settings',
       'product.set-access': 'What a product grants',
+      'shipx.set-sender': 'InPost sender',
       'download.add': 'New download file',
       'download.replace': 'New version of a download file',
       'download.remove': 'Remove a download file',

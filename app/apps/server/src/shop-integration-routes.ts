@@ -1,18 +1,24 @@
+import type { Context } from 'hono';
+
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
-import { err, internal, ok, shopIntegrationSecretKeySchema, validation, type Tenant } from '#core/domain/index.js';
+import { err, internal, ok, shopIntegrationSecretKeySchema, validation, type AppError, type Result, type Tenant } from '#core/domain/index.js';
 import {
   configureShipx,
   configureStorageConnection,
   configureStripe,
   customDomainOrigin,
   deleteShopIntegrationSecret,
+  getShipxSenderSettings,
   getShipxSettings,
   getShopIntegrationSecrets,
+  parseShipxSetSenderInput,
   probeStripePermissions,
+  saveShipxSender,
   setShopIntegrationSecret,
   tenantUrl,
 } from '#core/server/index.js';
 
+import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
 import { readJson } from './read-json.js';
 import { respond } from './respond.js';
@@ -29,7 +35,12 @@ const storageCorsOrigins = async (tenant: Tenant, deps: AppDeps): Promise<string
   ])];
 };
 
-const shipxUnavailable = () => respond(err(internal('InPost ShipX is unavailable')));
+const shipxUnavailableError = () => internal('InPost ShipX is unavailable');
+
+const shipxUnavailable = () => respond(err(shipxUnavailableError()));
+
+const shipxSetSenderInput = async (c: Context<AppVars>, deps: AppDeps): Promise<Result<unknown, AppError>> =>
+  deps.shipxIntegration === undefined ? err(shipxUnavailableError()) : parseShipxSetSenderInput(await readJson(c.req.raw));
 
 export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   {
@@ -110,6 +121,25 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
         ids: deps.ids,
         clock: deps.clock,
       }));
+    },
+  },
+  {
+    ...SHOP_INTEGRATION_ROUTES.shipxSender,
+    handler: async (_c, { ctx }) => deps.shipxIntegration === undefined
+      ? shipxUnavailable()
+      : respond(await getShipxSenderSettings(ctx, {
+        shipxSender: deps.shipxIntegration.shipxSender,
+        shipxSettings: deps.shipxIntegration.shipxSettings,
+        tenantSecrets: deps.tenantSecrets,
+      })),
+  },
+  {
+    ...SHOP_INTEGRATION_ROUTES.shipxSetSender,
+    proposeMode: { kind: 'proposal', operation: 'shipx.set-sender', toInput: (c) => shipxSetSenderInput(c, deps) },
+    recordsResourceId: false,
+    handler: async (c, { ctx }) => {
+      if (deps.shipxIntegration === undefined) return shipxUnavailable();
+      return respond(await saveShipxSender(ctx, await readJson(c.req.raw), { shipxSender: deps.shipxIntegration.shipxSender }));
     },
   },
 ];

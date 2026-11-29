@@ -17,8 +17,8 @@ const root = join(import.meta.dirname, '..');
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(562);
-    expect(inventory.useCases).toHaveLength(425);
+    expect(inventory.routes).toHaveLength(564);
+    expect(inventory.useCases).toHaveLength(428);
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
@@ -43,9 +43,9 @@ describe('permission inventory', () => {
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(62);
+    expect(shopRoutes).toHaveLength(64);
     for (const row of shopRoutes) {
-      const isAccessRoute = row.subject === 'POST /api/m2m/shop/products/access';
+      const isAccessRoute = row.subject === 'POST /api/m2m/shop/products/access' || row.subject === 'GET /api/m2m/shop/integrations/shipx/sender';
       const principals = isAccessRoute || row.subject.includes(' /api/m2m/shop/proposals')
         ? [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]
         : row.subject.startsWith('GET ') && row.modes === undefined
@@ -286,7 +286,7 @@ describe('permission inventory', () => {
       expect(liveWrites, row.subject).not.toContain(row.capability);
     }
     const modeRows = inventory.routes.filter((row) => row.modes !== undefined);
-    expect(modeRows).toHaveLength(13);
+    expect(modeRows).toHaveLength(15);
     for (const row of modeRows) {
       expect(row.subject, row.subject).toMatch(/^[A-Z]+ \/api\/m2m\/shop\//u);
       expect(row.modes?.propose.capabilities.filter((capability) => liveWrites.includes(capability)), row.subject).toEqual([]);
@@ -383,11 +383,13 @@ describe('permission inventory', () => {
       ['POST /api/m2m/shop/products/downloads', 'product:write', 'proposal:submit:catalog + product:read'],
       ['POST /api/m2m/shop/products/downloads/replace', 'product:write', 'proposal:submit:catalog + product:read'],
       ['POST /api/m2m/shop/products/downloads/remove', 'product:write', 'proposal:submit:catalog + product:read'],
+      ['GET /api/m2m/shop/integrations/shipx/sender', 'integration:settings:read', 'integration:settings:read'],
+      ['POST /api/m2m/shop/integrations/shipx/sender', 'tenant:secret:write', 'proposal:submit:integrations + integration:settings:read'],
     ] as const) {
       const row = routes.get(route);
       const directRow = row?.modes?.direct;
       const proposeRow = row?.modes?.propose;
-      const isAccessRoute = route === 'POST /api/m2m/shop/products/access';
+      const isAccessRoute = route === 'POST /api/m2m/shop/products/access' || route === 'GET /api/m2m/shop/integrations/shipx/sender';
       const directPrincipals = isAccessRoute ? [] : directKey;
       expect(directRow, route).toMatchObject({ capability: direct.split(' + ')[0], capabilities: direct.split(' + '), before: directPrincipals, after: directPrincipals });
       expect(directRow?.evidence, route).toMatch(new RegExp(`^Shop management key, direct mode: ${direct.replaceAll('+', '\\+')}; `, 'u'));
@@ -404,9 +406,19 @@ describe('permission inventory', () => {
       ['POST /api/m2m/shop/products/downloads', 'download.add'],
       ['POST /api/m2m/shop/products/downloads/replace', 'download.replace'],
       ['POST /api/m2m/shop/products/downloads/remove', 'download.remove'],
+      ['POST /api/m2m/shop/integrations/shipx/sender', 'shipx.set-sender'],
     ] as const) {
       expect(routes.get(route)?.modes?.propose.evidence, route).toContain(`stores a ${operation} proposal, which only an owner approval applies`);
     }
+  });
+
+  it('gives the sender read to the propose-mode key, the sender-only save to the direct-mode key and the proposal run to the owner', () => {
+    const useCases = collectPermissionInventory().useCases.filter((row) => row.subject.startsWith('shipx-sender.ts#'));
+    expect(useCases.map(({ subject, capability, after }) => [subject.replace('shipx-sender.ts#', ''), capability, after])).toEqual([
+      ['getShipxSenderSettings', 'integration:settings:read', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]],
+      ['applyShipxSender', 'tenant:secret:write', ['owner']],
+      ['saveShipxSender', 'tenant:secret:write', [SHOP_MANAGEMENT_KEY_PRINCIPAL]],
+    ]);
   });
 
   it('lists each key mode of the staging use-cases with the capabilities their guard authorizes', () => {

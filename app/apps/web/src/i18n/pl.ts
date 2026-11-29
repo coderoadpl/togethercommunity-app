@@ -692,6 +692,7 @@ export const pl: Messages = {
       'sales-link.delete': 'Usunięcie linku sprzedażowego',
       'settings.update': 'Ustawienia sklepu',
       'product.set-access': 'Dostęp, który daje produkt',
+      'shipx.set-sender': 'Nadawca przesyłek InPost',
       'download.add': 'Nowy plik do pobrania',
       'download.replace': 'Nowa wersja pliku do pobrania',
       'download.remove': 'Usunięcie pliku do pobrania',

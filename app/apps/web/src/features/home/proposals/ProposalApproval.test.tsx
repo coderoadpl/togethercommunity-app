@@ -100,6 +100,11 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     effect: { accessItems: { before: [], after: [{ level: 'course', courseId: 'course-intro' }] } },
     accessLabels: { courses: [{ id: 'course-intro', title: 'Intro course' }], modules: [], lessons: [] },
   },
+  'shipx.set-sender': {
+    ...product, operation: 'shipx.set-sender', target: { kind: 'settings', id: null }, targetLabel: null,
+    input: { sender: { name: 'Acme Studio', company: null, email: 'parcels@acme.example.test', phone: '600000001', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' } },
+    effect: { senderPhone: { before: '600000000', after: '600000001' } },
+  },
   'download.add': {
     ...product, operation: 'download.add', input: { productId: 'product-mug', stagedFileId: careSheet.id },
     effect: { files: { before: [mugGuide], after: [mugGuide, careSheet] } },
@@ -130,16 +135,25 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
+const FALLBACK_SENTENCE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['shipx.set-sender']);
+
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(18);
-    for (const operation of registeredChangeProposalOperationSchema.options) {
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(19);
+    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !FALLBACK_SENTENCE.has(candidate))) {
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
     }
   });
 
+  it('names no row in the fallback sentence of the sender and counts every changed field instead', () => {
+    for (const operation of FALLBACK_SENTENCE) {
+      expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveFieldCount({ count: 1 })}$`, 'u'));
+      expect(summaryOf(withUnnamedRow(samples[operation])), operation).toMatch(new RegExp(`${t.approveFieldCount({ count: 2 })}$`, 'u'));
+    }
+  });
+
   it('never claims nothing else changes while an effect row is left unnamed', () => {
-    for (const operation of registeredChangeProposalOperationSchema.options) {
+    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !FALLBACK_SENTENCE.has(candidate))) {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));

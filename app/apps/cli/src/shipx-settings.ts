@@ -6,6 +6,8 @@ import {
   type AppError,
   type Result,
   type ShipxEnvironment,
+  type ShipxSender,
+  type ShipxSenderSettingsView,
   type ShipxSettingsView,
 } from '#core/domain/index.js';
 
@@ -41,10 +43,18 @@ export const shipxSlotPatch = async (options: ShipxSlotOptions): Promise<Result<
   } });
 };
 
+export const shipxSenderLine = (sender: ShipxSender | null): string =>
+  `sender: ${sender === null ? '(not set; InPost uses the organization data)' : `${sender.name}, ${sender.street} ${sender.buildingNumber}, ${sender.postCode} ${sender.city}`}`;
+
 export const shipxSettingsLines = (view: ShipxSettingsView): string => [
   ...SHIPX_ENVIRONMENTS.map((slot) => {
     const connection = view[slot];
     return `${slot}: ${connection.configured ? 'connected' : 'not connected'}, organization id ${connection.organizationId?.maskedPreview ?? '(not set)'}, token ${connection.token?.maskedPreview ?? '(not set)'}`;
   }),
-  `sender: ${view.sender === null ? '(not set; InPost uses the organization data)' : `${view.sender.name}, ${view.sender.street} ${view.sender.buildingNumber}, ${view.sender.postCode} ${view.sender.city}`}`,
+  shipxSenderLine(view.sender),
+].join('\n');
+
+export const shipxSenderSettingsLines = (view: ShipxSenderSettingsView): string => [
+  ...SHIPX_ENVIRONMENTS.map((slot) => `${slot}: ${view.connections[slot].configured ? 'configured' : 'not configured'}`),
+  shipxSenderLine(view.sender),
 ].join('\n');

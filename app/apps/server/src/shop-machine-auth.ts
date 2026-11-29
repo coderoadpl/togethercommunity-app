@@ -72,6 +72,8 @@ type ShopMachineMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 interface ShopMachineRouteFields {
   path: string;
+  /** False for a route whose body holds no resource id, so the key history never copies a value from it. */
+  recordsResourceId?: false;
   resourceIdField?: string;
   resourceIdSchema?: z.ZodType<string>;
   handler: (c: Context<AppVars>, request: ShopMachineRequest) => Response | Promise<Response>;
@@ -137,6 +139,7 @@ const routeResourceId = (route: ShopMachineRoute, candidate: string | undefined)
 };
 
 const resourceIdOf = async (c: Context<AppVars>, route: ShopMachineRoute, body: Request): Promise<string | null> => {
+  if (route.recordsResourceId === false) return null;
   const fromPath = pathParamNames(route.path).map((name) => c.req.param(name)).find((value) => value !== undefined && value.length > 0);
   if (fromPath !== undefined) return routeResourceId(route, fromPath);
   const parsed = requestBodySchema.safeParse(await body.json().catch(() => null));

@@ -3,6 +3,7 @@ import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 
 import {
   changeProposalAccessChange,
+  changeProposalCreatedProductAccess,
   stockAdjustmentEventType,
   type ChangeProposalOwnerView,
   type ChangeProposalTargetKind,
@@ -26,7 +27,8 @@ import {
   type GroupReferences,
 } from './proposal-display.js';
 import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-text.js';
-import { AccessChangeRow } from './ProposedAccess.js';
+import { AccessChangeRow, AccessList } from './ProposedAccess.js';
+import { CourseName, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
 import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
@@ -242,7 +244,7 @@ interface NewRecordEntry {
   value: ReactNode;
 }
 
-const NewRecord = ({ entries }: { entries: readonly NewRecordEntry[] }) => {
+const NewRecord = ({ entries, note }: { entries: readonly NewRecordEntry[]; note?: string | null }) => {
   const t = useTranslations().changeProposals;
   return (
     <Paper variant="outlined" sx={{ p: '1rem' }} data-testid="proposal-new-record">
@@ -269,6 +271,7 @@ const NewRecord = ({ entries }: { entries: readonly NewRecordEntry[] }) => {
           </Box>
         ))}
       </Box>
+      {note === undefined || note === null ? null : <Typography variant="body2" sx={{ mt: '0.75rem' }} data-testid="proposal-new-record-note">{note}</Typography>}
     </Paper>
   );
 };
@@ -281,7 +284,7 @@ export const ProposalFieldRows = ({
   labelComponent = 'h3',
   pendingProposalId = null,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels'>>;
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
   references?: GroupReferences;
   stockNow?: StockNow | undefined;
@@ -293,28 +296,46 @@ export const ProposalFieldRows = ({
   const files = proposalFileChanges(proposal);
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
   const sender = senderReviewOf(proposal);
+  const course = courseSummaryOf(proposal);
+  const creates = proposalCreatesRecord(proposal) || course?.operation === 'course.create';
+  const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)
-    .filter((row) => (files?.complete !== true || row.field !== 'files') && (access === null || row.field !== 'accessItems')
-      && (sender === null || !isSenderEffectField(row.field)));
+    .filter((row) => (files?.complete !== true || row.field !== 'files') && ((access === null && grants === null) || row.field !== 'accessItems')
+      && (sender === null || !isSenderEffectField(row.field)) && (course === null || !course.reviewedFields.includes(row.field)));
   const removal = proposalRemovesRecord(proposal);
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {
     return <NewRecord entries={[{ field: 'price', label: t.fields.priceCents, value: <FieldDiffText breakAnywhere>{priceTerms(t, newPrice, language)}</FieldDiffText> }]} />;
   }
-  if (rows.length === 0 && files === null && access === null && sender === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
-  if (proposalCreatesRecord(proposal)) {
-    const entries = rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
-      ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
-      : []);
-    return <NewRecord entries={entries} />;
+  if (rows.length === 0 && files === null && access === null && sender === null && course === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
+  if (creates) {
+    const entries = [
+      ...rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
+        ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
+        : []),
+      ...(grants === null ? [] : [{
+        field: 'accessItems',
+        label: fieldLabel(t, 'accessItems', targetKind),
+        value: <AccessList items={grants} labels={proposal.accessLabels} references={references} />,
+      }]),
+    ];
+    if (course?.operation !== 'course.create') return <NewRecord entries={entries} />;
+    return (
+      <NewRecord
+        entries={[{ field: 'name', label: t.fields.courseName, value: <CourseName name={course.name} /> }, ...entries]}
+        note={course.privateAndEmpty && pendingProposalId !== null ? t.courseCreatePrivate : null}
+      />
+    );
   }
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
       {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
+      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} /> : null}
       {access === null ? null : (
         <AccessChangeRow
           change={access}
           labels={proposal.accessLabels}
+          references={references}
           label={fieldLabel(t, 'accessItems', targetKind)}
           labelComponent={labelComponent}
           pending={pendingProposalId !== null}

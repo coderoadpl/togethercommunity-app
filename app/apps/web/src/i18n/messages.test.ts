@@ -164,6 +164,29 @@ describe('i18n dictionaries', () => {
     expect(polish.approveSenderCutover).not.toBe(en.changeProposals.approveSenderCutover);
   });
 
+  it('words the course review and its confirmation in every language with the names in place and without gendered Polish', () => {
+    for (const messages of Object.values(dictionaries)) {
+      const t = messages.changeProposals;
+      expect(t.approveCourseCreate({ name: 'NAME' })).toContain('NAME');
+      expect(t.approveCourseRename({ before: 'BEFORE', after: 'AFTER' })).toMatch(/BEFORE.*AFTER/u);
+      expect(t.accessCreatedCourse({ name: 'NAME', position: 2 })).toMatch(/NAME.*2/u);
+      expect(t.accessCreatedCourseUnnamed({ position: 2 })).toContain('2');
+      expect(new Set([t.courseRenameSeen, t.courseRenamePublic, t.courseRenameMaybePublic]).size).toBe(3);
+      for (const text of [t.approveCourseCreate({ name: 'NAME' }), t.approveCourseRename({ before: 'A', after: 'B' })]) expect(text).not.toMatch(/\{\w+\}/u);
+    }
+    const polish = pl.changeProposals;
+    const english = en.changeProposals;
+    const polishTexts = [
+      polish.courseCreatePrivate, polish.courseRenameSeen, polish.courseRenamePublic, polish.courseRenameMaybePublic,
+      polish.approveCourseCreate({ name: 'NAME' }), polish.approveCourseRename({ before: 'A', after: 'B' }),
+      polish.accessCreatedCourse({ name: 'NAME', position: 1 }), polish.accessCreatedCourseUnnamed({ position: 1 }),
+      polish.operation['course.create'], polish.operation['course.update'],
+    ];
+    expect(polishTexts.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+    expect(polish.courseCreatePrivate).not.toBe(english.courseCreatePrivate);
+    expect(english.courseCreatePrivate).toBe('It is private and empty: nobody can see it until it is made public or a product grants it.');
+  });
+
   it('share an identical key structure across every language', () => {
     expect(keyShape(dictionaries.en)).toEqual(keyShape(dictionaries.pl));
   });

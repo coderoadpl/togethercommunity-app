@@ -4,8 +4,11 @@ import { Typography } from '@mui/material';
 import { SHIPX_SENDER_EFFECT_FIELDS } from '#core/client/index.js';
 import {
   changeProposalAccessChange,
+  changeProposalCreatedProductAccess,
+  changeProposalReference,
   changeProposalStagedFileIds,
   registeredChangeProposalOperation,
+  type ChangeProposalAccessChange,
   type ChangeProposalOwnerView,
   type ChangeProposalProposedFile,
 } from '#core/domain/index.js';
@@ -30,13 +33,14 @@ import {
   type TargetDisplay,
 } from './proposal-display.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
+import { CourseApprovalText, courseSummaryOf } from './ProposedCourse.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
 import { fileTypeLabel, Isolated, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
 
 export type ApprovalFacts = Pick<
   ChangeProposalOwnerView,
-  'id' | 'operation' | 'target' | 'targetLabel' | 'targetPrice' | 'input' | 'effect' | 'appliedResourceId' | 'proposedFiles' | 'accessLabels'
+  'id' | 'operation' | 'target' | 'targetLabel' | 'targetPrice' | 'input' | 'effect' | 'appliedResourceId' | 'proposedFiles' | 'accessLabels' | 'targetCourse'
 >;
 
 type CopySource = ChangeProposalProposedFile['copiedFrom'];
@@ -217,6 +221,10 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
     const review = senderReviewOf(proposal);
     return review === null ? fallback : { text: <SenderApprovalText review={review} />, names: SHIPX_SENDER_EFFECT_FIELDS };
   }
+  if (operation === 'course.create' || operation === 'course.update') {
+    const course = courseSummaryOf(proposal);
+    return course === null ? fallback : { text: <CourseApprovalText summary={course} />, names: course.reviewedFields };
+  }
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>
@@ -233,8 +241,11 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         [delta.field],
       );
     }
-    case 'product.create':
-      return wholeRecord((target) => t.approveProductCreate({ target }), proposalCreatesRecord(proposal));
+    case 'product.create': {
+      const created = wholeRecord((target) => t.approveProductCreate({ target }), proposalCreatesRecord(proposal));
+      const grants = changeProposalCreatedProductAccess(proposal);
+      return grants === null ? created : { ...created, text: <>{created.text}{' '}<CreatedAccessText target={name} items={grants} labels={proposal.accessLabels} /></> };
+    }
     case 'product.delete-draft':
       return wholeRecord((target) => t.approveProductDeleteDraft({ target }), proposalRemovesRecord(proposal));
     case 'sales-link.create':
@@ -285,10 +296,33 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         ? fallback
         : { text: <FileApprovalText change={change} target={name} copiedFrom={copySourceOf(proposal, change)} newProduct={false} />, names: ['files'] };
     }
-    case 'course.create':
-    case 'course.update':
-      return fallback;
   }
+};
+
+const CreatedAccessText = ({
+  target,
+  items,
+  labels,
+  references,
+}: {
+  target: string;
+  items: ChangeProposalAccessChange['after'];
+  labels: ApprovalFacts['accessLabels'];
+  references?: GroupReferences;
+}) => {
+  const change = { before: [], after: items };
+  const { refused } = accessFacts(change, labels, references);
+  return (
+    <AccessApprovalText
+      target={target}
+      change={change}
+      labels={labels}
+      references={references}
+      newProduct
+      group={references !== undefined}
+      refused={refused}
+    />
+  );
 };
 
 const FILE_OPERATIONS: ReadonlySet<string> = new Set(['download.add', 'download.replace', 'download.remove']);
@@ -398,10 +432,13 @@ const mergedAccessLabels = (steps: readonly ApprovalFacts[]): ApprovalFacts['acc
   };
 };
 
-const stepRefused = (step: ApprovalFacts): boolean => {
+const stepRefused = (step: ApprovalFacts, references: GroupReferences): boolean => {
   const change = changeProposalAccessChange(step);
-  return change !== null && accessFacts(change, step.accessLabels).refused;
+  return change !== null && accessFacts(change, step.accessLabels, references).refused;
 };
+
+const grantedLaterInGroup = (items: readonly ApprovalFacts[], created: ApprovalFacts): boolean =>
+  items.some((later) => later.operation === 'product.set-access' && later.target.id === changeProposalReference(created.id));
 
 const deletedLater = (items: readonly ApprovalFacts[], last: ApprovalFacts): boolean =>
   last.target.id !== null && items.slice(items.indexOf(last) + 1).some(
@@ -410,6 +447,14 @@ const deletedLater = (items: readonly ApprovalFacts[], last: ApprovalFacts): boo
 
 export const GroupAccessSentences = ({ items, references }: { items: readonly ApprovalFacts[]; references: GroupReferences }) => {
   const t = useTranslations().changeProposals;
+  const created = items.flatMap((item) => {
+    const grants = changeProposalCreatedProductAccess(item);
+    const target = targetName(proposalTarget(item, references));
+    if (grants === null || grantedLaterInGroup(items, item) || deletedLater(items, { ...item, target: { ...item.target, id: changeProposalReference(item.id) } })) return [];
+    return [{ item, text: target === null
+      ? t.approveFallback({ operation: operationTitle(t, item.operation) })
+      : <CreatedAccessText target={target} items={grants} labels={item.accessLabels} references={references} /> }];
+  });
   const sentences = accessStepsByProduct(items).flatMap((steps) => {
     const [first] = steps;
     const item = steps.at(-1);
@@ -418,7 +463,7 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
     const after = changeProposalAccessChange(item);
     const shownTarget = proposalTarget(item, references);
     const target = targetName(shownTarget);
-    const refused = steps.some(stepRefused);
+    const refused = steps.some((step) => stepRefused(step, references));
     if (target !== null && deletedLater(items, item)) {
       return refused
         ? [{ item, text: <Isolated sentence={(slot) => t.approveGroupProductSetAccessRefusedDeleted({ target: slot })} value={target} /> }]
@@ -431,6 +476,7 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
           target={target}
           change={{ before: before.before, after: after.after }}
           labels={mergedAccessLabels(steps)}
+          references={references}
           newProduct={shownTarget.kind === 'reference'}
           group
           refused={refused}
@@ -439,7 +485,7 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
   });
   return (
     <>
-      {sentences.map(({ item, text }) => (
+      {[...created, ...sentences].map(({ item, text }) => (
         <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-access-${item.id}`}>{text}</WrapAnywhereText>
       ))}
     </>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { changeProposalGroupItems } from '../../../test/change-proposal-fixtures.js';
+import { courseCreateProposal, courseGroupProposals } from '../../../test/course-proposal-fixtures.js';
 import {
   groupReferences,
   imageFingerprint,
@@ -9,6 +10,7 @@ import {
   proposalRows,
   proposalTarget,
   proposedImagePaths,
+  referencedItem,
   shortProposedImagePath,
   stockAdjustmentProductId,
 } from './proposal-display.js';
@@ -168,5 +170,14 @@ describe('proposal display', () => {
     expect(proposalFileChanges({ effect: { files: { before: 'none', after: [first] } } })).toBeNull();
     expect(proposalFileChanges({ effect: { title: { before: 'a', after: 'b' } } })).toBeNull();
     expect(proposalFileChanges({ effect: { files: { before: null, after: [added] } } })).toEqual({ changes: [{ kind: 'added', file: added }], complete: true, leavesNoFile: false });
+  });
+
+  it('labels a course a group creates by its proposed name and resolves a reference to it as a course', () => {
+    const references = groupReferences(courseGroupProposals);
+    expect(referencedItem('$proposal:proposal-ink-course', references)).toEqual({ thing: 'course', position: 1, label: 'Ink and wash' });
+    expect(referencedItem('$proposal:proposal-elsewhere', references)).toBeNull();
+    expect(referencedItem('course-studio-drafts', references)).toBeNull();
+    expect(proposalTarget(courseCreateProposal)).toEqual({ kind: 'pending', label: 'Watercolour basics' });
+    expect(proposalTarget({ ...courseCreateProposal, operation: 'product.update' })).toEqual({ kind: 'pending', label: null });
   });
 });

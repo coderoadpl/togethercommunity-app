@@ -54,6 +54,14 @@ import {
   senderPhoneProposal,
   senderUnreadableProposal,
 } from '../../../test/sender-proposal-fixtures.js';
+import {
+  COURSE_GROUP_ID,
+  courseChangeProposalGroup,
+  courseCreateProposal,
+  courseGroupProposals,
+  coursePublicRenameProposal,
+  courseRenameProposal,
+} from '../../../test/course-proposal-fixtures.js';
 import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
@@ -1523,5 +1531,119 @@ describe('ProposalsPanel', () => {
     expect(await within(row).findByText(t.outcomeStaleUnconfirmed)).toBeInTheDocument();
     expect(row).not.toHaveTextContent(t.outcomeStale);
     expect(within(row).getByTestId('proposal-history-status')).toHaveTextContent(t.status.stale);
+  });
+});
+
+describe('ProposalsPanel course proposals', () => {
+  it('shows a new course as one framed record with its name, says it is private and empty, and confirms exactly that', async () => {
+    usePending([courseCreateProposal]);
+    const approved: string[] = [];
+    server.use(http.post('/api/change-proposals/:id/approve', ({ params }) => {
+      approved.push(String(params['id']));
+      return HttpResponse.json({ ok: true, data: { proposal: settledView(courseCreateProposal, { status: 'applied', appliedResourceId: 'course-new' }) } });
+    }));
+
+    renderPanel();
+
+    const card = await screen.findByTestId(`proposal-card-${courseCreateProposal.id}`);
+    expect(within(card).getByText(t.operation['course.create'])).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(`${t.targetKind.course}: Watercolour basics`);
+    const record = within(card).getByTestId('proposal-new-record');
+    expect(within(record).getByTestId('proposal-field-name')).toHaveTextContent(`${t.fields.courseName}Watercolour basics`);
+    expect(within(record).getByTestId('proposal-new-record-note')).toHaveTextContent(t.courseCreatePrivate);
+    for (const field of ['description', 'publiclyVisible', 'archived', 'moduleOrder']) expect(within(record).queryByTestId(`proposal-field-${field}`)).toBeNull();
+    expect(within(card).queryByTestId('proposal-unknown-operation')).toBeNull();
+
+    await userEvent.click(within(card).getByTestId('proposal-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? ''))
+      .toBe(`${t.approveCourseCreate({ name: 'Watercolour basics' })} ${t.courseCreatePrivate} ${t.approveNothingElse}`);
+    await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
+
+    expect(await screen.findByText(t.outcomeApplied)).toBeInTheDocument();
+    expect(approved).toEqual([courseCreateProposal.id]);
+  });
+
+  it('shows the name now and after a rename, and says only of a public course that its public page shows the new name', async () => {
+    usePending([courseRenameProposal, coursePublicRenameProposal]);
+
+    renderPanel();
+
+    const card = await screen.findByTestId(`proposal-card-${courseRenameProposal.id}`);
+    expect(within(card).getByText(t.operation['course.update'])).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(`${t.targetKind.course}: Ink drafts`);
+    const row = within(card).getByTestId('proposal-course-name');
+    expect(row).toHaveTextContent(`${t.columnNow}Ink drafts`);
+    expect(row).toHaveTextContent(`${t.columnAfter}Ink drawing drafts`);
+    expect(within(card).queryByTestId('proposal-field-name')).toBeNull();
+    expect(within(card).getByTestId('proposal-course-seen')).toHaveTextContent(t.courseRenameSeen);
+    expect(within(card).queryByTestId('proposal-course-public')).toBeNull();
+
+    const publicCard = screen.getByTestId(`proposal-card-${coursePublicRenameProposal.id}`);
+    expect(within(publicCard).getByTestId('proposal-course-public')).toHaveTextContent(t.courseRenamePublic);
+
+    await userEvent.click(within(publicCard).getByTestId('proposal-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? '')).toBe([
+      t.approveCourseRename({ before: 'Sketching from life', after: 'Sketching from life, second edition' }),
+      t.courseRenameSeen, t.courseRenamePublic, t.approveNothingElse,
+    ].join(' '));
+  });
+
+  it('names a course the group creates by its proposed name in the access of the product that grants it, and confirms both steps', async () => {
+    usePending(courseGroupProposals, courseChangeProposalGroup);
+    let body: unknown;
+    server.use(http.post('/api/change-proposals/groups/:id/approve', async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json({
+        ok: true,
+        data: { group: { ...courseChangeProposalGroup, status: 'applied', items: courseChangeProposalGroup.items.map((item) => ({ ...item, status: 'applied' })) } },
+      });
+    }));
+
+    renderPanel();
+
+    const group = await screen.findByTestId(`proposal-group-card-${COURSE_GROUP_ID}`);
+    const course = await within(group).findByTestId('proposal-group-item-proposal-ink-course');
+    expect(course).toHaveTextContent(t.groupStep({ position: 1, operation: t.operation['course.create'] }));
+    expect(within(course).getByTestId('proposal-new-record-note')).toHaveTextContent(t.courseCreatePrivate);
+    const pack = within(group).getByTestId('proposal-group-item-proposal-ink-course-pack');
+    const access = within(pack).getByTestId('proposal-field-accessItems');
+    const named = t.accessWholeCourse({ course: t.accessCreatedCourse({ name: 'Ink and wash', position: 1 }) });
+    expect(normalized(access.textContent ?? '')).toBe(`${t.fields.accessItems}${named}`);
+    expect(pack).not.toHaveTextContent('$proposal:');
+
+    await userEvent.click(within(group).getByRole('button', { name: t.approveGroup({ count: 2 }) }));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(normalized(within(dialog).getByTestId('proposal-approve-course-proposal-ink-course').textContent ?? ''))
+      .toBe(`${t.approveCourseCreate({ name: 'Ink and wash' })} ${t.courseCreatePrivate}`);
+    expect(normalized(within(dialog).getByTestId('proposal-approve-access-proposal-ink-course-pack').textContent ?? ''))
+      .toBe(t.approveProductSetAccessNewProduct({ target: 'Ink and wash pack', access: named }));
+    await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
+
+    await waitFor(() => expect(body).toEqual({ itemIds: courseChangeProposalGroup.items.map((item) => item.id) }));
+  });
+
+  it('keeps the review rows of a decided course proposal without the notes of a pending one', () => {
+    const { unmount } = renderWithProviders(<ProposalFieldRows proposal={courseCreateProposal} pendingProposalId={null} />);
+    expect(screen.getByTestId('proposal-field-name')).toHaveTextContent('Watercolour basics');
+    expect(screen.queryByTestId('proposal-new-record-note')).toBeNull();
+    unmount();
+    renderWithProviders(<ProposalFieldRows proposal={coursePublicRenameProposal} pendingProposalId={null} />);
+    expect(screen.getByTestId('proposal-course-name')).toHaveTextContent('Sketching from life, second edition');
+    expect(screen.queryByTestId('proposal-course-seen')).toBeNull();
+    expect(screen.queryByTestId('proposal-course-public')).toBeNull();
+  });
+
+  it('shows a new course and a public rename in Polish', () => {
+    languagePreference.save('pl');
+    const polish = pl.changeProposals;
+    const { unmount } = renderWithProviders(<LanguageProvider><ProposalFieldRows proposal={courseCreateProposal} pendingProposalId={courseCreateProposal.id} /></LanguageProvider>);
+    expect(screen.getByTestId('proposal-field-name')).toHaveTextContent(polish.fields.courseName);
+    expect(screen.getByTestId('proposal-new-record-note')).toHaveTextContent(polish.courseCreatePrivate);
+    unmount();
+    renderWithProviders(<LanguageProvider><ProposalFieldRows proposal={coursePublicRenameProposal} pendingProposalId={coursePublicRenameProposal.id} /></LanguageProvider>);
+    expect(screen.getByTestId('proposal-course-public')).toHaveTextContent(polish.courseRenamePublic);
+    expect(screen.getByTestId('proposal-course-name')).toHaveTextContent(polish.columnNow);
   });
 });

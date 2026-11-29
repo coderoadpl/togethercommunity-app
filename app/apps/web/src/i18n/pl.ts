@@ -934,6 +934,8 @@ export const pl: Messages = {
     accessArchived: ({ name }) => format('„{name}” (zarchiwizowany)', { name }),
     accessNameWithId: ({ name, id }) => format('„{name}” ({id})', { name, id }),
     accessArchivedWithId: ({ name, id }) => format('„{name}” ({id}) (zarchiwizowany)', { name, id }),
+    accessCreatedCourse: ({ name, position }) => format('„{name}” (nowy, z kroku {position})', { name, position }),
+    accessCreatedCourseUnnamed: ({ position }) => format('(nowy, z kroku {position})', { position }),
     accessListRefused:
       'Przy obecnym stanie sklepu lista po zatwierdzeniu nie przechodzi kontroli sklepu: czegoś z niej już nie ma albo któryś z jej kursów jest zarchiwizowany. Zatwierdzenie niczego by nie zmieniło, chyba że zmieni się to przed zatwierdzeniem.',
     approveProductSetAccess: ({ target, access }) => format(
@@ -999,6 +1001,12 @@ export const pl: Messages = {
     approveSenderRemove: 'Nadawca przesyłek InPost zostanie usunięty, więc InPost użyje danych Twojej organizacji.',
     approveSenderCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione. Jeśli przewoźnik odrzuci nowego nadawcę, etykieta nie zostanie utworzona. Aby tworzenie etykiet się powiodło, trzeba poprawić nadawcę.',
     approveSenderRemoveCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione.',
+    courseCreatePrivate: 'Jest prywatny i pusty: nikt go nie zobaczy, dopóki nie stanie się publiczny albo nie udostępni go produkt.',
+    courseRenameSeen: 'Każdy, kto może otworzyć ten kurs, zobaczy nową nazwę.',
+    courseRenamePublic: 'Ten kurs jest publiczny, więc jego strona publiczna pokaże nową nazwę.',
+    courseRenameMaybePublic: 'Jeśli w chwili zatwierdzenia ten kurs będzie publiczny, jego strona publiczna pokaże nową nazwę.',
+    approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
+    approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',
     rejectGroupTitle: 'Odrzucić całą grupę?',

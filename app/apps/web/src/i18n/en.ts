@@ -891,6 +891,8 @@ export const en: Messages = {
     accessArchived: ({ name }) => format('“{name}” (archived)', { name }),
     accessNameWithId: ({ name, id }) => format('“{name}” ({id})', { name, id }),
     accessArchivedWithId: ({ name, id }) => format('“{name}” ({id}) (archived)', { name, id }),
+    accessCreatedCourse: ({ name, position }) => format('“{name}” (new, from step {position})', { name, position }),
+    accessCreatedCourseUnnamed: ({ position }) => format('(new, from step {position})', { position }),
     accessListRefused:
       'As the shop is now, the list after approval does not pass the shop’s check: something on it no longer exists or a course on it is archived. Approving would change nothing unless that changes before you approve.',
     approveProductSetAccess: ({ target, access }) => format(
@@ -953,6 +955,12 @@ export const en: Messages = {
     approveSenderRemove: 'The InPost sender will be removed, so InPost uses your organization’s data.',
     approveSenderCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten. If the carrier refuses the new sender, that label creation fails, and the sender has to be corrected for label creation to succeed.',
     approveSenderRemoveCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.',
+    courseCreatePrivate: 'It is private and empty: nobody can see it until it is made public or a product grants it.',
+    courseRenameSeen: 'Everyone who can open this course sees the new name.',
+    courseRenamePublic: 'This course is public, so its public page shows the new name.',
+    courseRenameMaybePublic: 'If this course is public when you approve, its public page shows the new name.',
+    approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
+    approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',
     rejectGroupTitle: 'Reject the whole group?',

@@ -149,10 +149,12 @@ const fileOf = (record: { [key: string]: JsonValue }): DisplayValue | null => {
   return fileName === null ? null : { kind: 'file', fileName, sizeBytes: numberField(record, 'sizeBytes') };
 };
 
+export const referencedItem = (value: string, references: GroupReferences): GroupItemReference | null =>
+  isChangeProposalReference(value) ? references.get(value.slice(REFERENCE_PREFIX_LENGTH)) ?? null : null;
+
 const referenceOf = (value: string, references: GroupReferences): DisplayValue | null => {
-  if (!isChangeProposalReference(value)) return null;
-  const item = references.get(value.slice(REFERENCE_PREFIX_LENGTH));
-  return item === undefined ? null : { kind: 'reference', ...item };
+  const item = referencedItem(value, references);
+  return item === null ? null : { kind: 'reference', ...item };
 };
 
 const stringValue = (field: string, value: string, context: ValueContext, image: boolean): DisplayValue => {
@@ -262,8 +264,11 @@ export const proposalRows = (
 export const stockAdjustmentReason = (proposal: Pick<ChangeProposalOwnerView, 'input'>): string | null =>
   stringField(proposal.input, 'reason');
 
-const itemLabel = (item: Pick<ChangeProposalOwnerView, 'input' | 'targetLabel'>): string | null =>
-  stringField(item.input, 'title') ?? stringField(item.input, 'heading') ?? item.targetLabel;
+type LabelFacts = Pick<ChangeProposalOwnerView, 'input' | 'targetLabel'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>;
+
+const itemLabel = (item: LabelFacts): string | null =>
+  stringField(item.input, 'title') ?? stringField(item.input, 'heading')
+  ?? (item.operation === 'course.create' ? stringField(item.input, 'name') : null) ?? item.targetLabel;
 
 export const groupReferences = (
   items: readonly Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'targetLabel' | 'groupPosition'>[],
@@ -279,7 +284,7 @@ export type TargetDisplay =
   | { kind: 'pending'; label: string | null }
   | { kind: 'gone' };
 
-export type TargetFacts = Pick<ChangeProposalOwnerView, 'target' | 'targetLabel' | 'input' | 'appliedResourceId'>;
+export type TargetFacts = Pick<ChangeProposalOwnerView, 'target' | 'targetLabel' | 'input' | 'appliedResourceId'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>;
 
 export const proposalTarget = (proposal: TargetFacts, references: GroupReferences = NO_REFERENCES): TargetDisplay => {
   const { id } = proposal.target;
@@ -291,7 +296,7 @@ export const proposalTarget = (proposal: TargetFacts, references: GroupReference
   if (proposal.targetLabel !== null) return { kind: 'label', label: proposal.targetLabel };
   const created = id === null && proposal.appliedResourceId !== null;
   if ((id !== null && !reference) || created) return { kind: 'gone' };
-  return { kind: 'pending', label: itemLabel({ input: proposal.input, targetLabel: null }) };
+  return { kind: 'pending', label: itemLabel({ ...proposal, targetLabel: null }) };
 };
 
 const isStockAdjustment = (proposal: Pick<ChangeProposalOwnerView, 'operation'>): boolean =>

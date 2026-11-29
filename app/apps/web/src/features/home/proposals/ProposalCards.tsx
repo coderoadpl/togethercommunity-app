@@ -28,6 +28,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
+import { GroupCourseSentences } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -245,7 +246,7 @@ export const ProposalBody = ({
   live,
   labelComponent,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels'>;
+  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
@@ -661,6 +662,7 @@ export const GroupProposalCard = ({
         approveBody={(
           <>
             <Typography variant="body2">{t.changeProposals.approveGroupBody({ count: shownIds.length })}</Typography>
+            <GroupCourseSentences items={shownItems} />
             <GroupAccessSentences items={shownItems} references={references} />
             <GroupFileSentences items={shownItems} references={references} />
             <GroupSenderSentences items={shownItems} />

@@ -807,6 +807,8 @@ export interface Messages {
     accessArchived: (params: { name: string }) => string;
     accessNameWithId: (params: { name: string; id: string }) => string;
     accessArchivedWithId: (params: { name: string; id: string }) => string;
+    accessCreatedCourse: (params: { name: string; position: number }) => string;
+    accessCreatedCourseUnnamed: (params: { position: number }) => string;
     accessListRefused: string;
     approveProductSetAccess: (params: { target: string; access: string }) => string;
     approveProductSetAccessNothing: (params: { target: string }) => string;
@@ -832,6 +834,12 @@ export interface Messages {
     approveSenderRemove: string;
     approveSenderCutover: string;
     approveSenderRemoveCutover: string;
+    courseCreatePrivate: string;
+    courseRenameSeen: string;
+    courseRenamePublic: string;
+    courseRenameMaybePublic: string;
+    approveCourseCreate: (params: { name: string }) => string;
+    approveCourseRename: (params: { before: string; after: string }) => string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;

@@ -10,6 +10,7 @@ import { formatPrice } from '../../../lib/format.js';
 import { groupReferences } from './proposal-display.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences, type ApprovalFacts } from './ProposalApproval.js';
 import { AccessChangeRow } from './ProposedAccess.js';
+import { GroupCourseSentences } from './ProposedCourse.js';
 
 const t = en.changeProposals;
 
@@ -118,7 +119,10 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     effect: { files: { before: [mugGuide], after: [] } },
   },  'course.create': {
     ...product, operation: 'course.create', target: { kind: 'course', id: null }, targetLabel: null, input: { name: 'Intro course' },
-    effect: { exists: { before: false, after: true }, name: { before: null, after: 'Intro course' }, publiclyVisible: { before: null, after: false } },
+    effect: {
+      exists: { before: false, after: true }, name: { before: null, after: 'Intro course' }, description: { before: null, after: '' },
+      publiclyVisible: { before: null, after: false }, archived: { before: null, after: false }, moduleOrder: { before: null, after: [] },
+    },
   },
   'course.update': {
     ...product, operation: 'course.update', target: { kind: 'course', id: 'course-intro' }, targetLabel: 'Intro course',
@@ -142,24 +146,30 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
-const GENERIC_SENTENCE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['course.create', 'course.update']);
-
-const genericSummary = (proposal: ApprovalFacts, operation: RegisteredChangeProposalOperation): string =>
-  `${t.approveFallback({ operation: t.operation[operation] })} ${t.approveFieldCount({ count: Object.keys(proposal.effect).filter((field) => field !== 'exists').length })}`;
-
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(21);
-    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !GENERIC_SENTENCE.has(candidate))) {
+    for (const operation of registeredChangeProposalOperationSchema.options) {
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
+      expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
     }
   });
 
-  it('counts every row of a course proposal in the generic sentence and never claims nothing else changes', () => {
-    for (const operation of GENERIC_SENTENCE) {
-      expect(summaryOf(samples[operation]), operation).toBe(genericSummary(samples[operation], operation));
-      expect(summaryOf(withUnnamedRow(samples[operation])), operation).toBe(genericSummary(withUnnamedRow(samples[operation]), operation));
-    }
+  it('words a new course with its name and as private and empty, and a rename with the names before and after', () => {
+    expect(summaryOf(samples['course.create'])).toBe(`${t.approveCourseCreate({ name: 'Intro course' })} ${t.courseCreatePrivate} ${t.approveNothingElse}`);
+    const rename = samples['course.update'];
+    const renamed = `${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen}`;
+    expect(summaryOf(rename)).toBe(`${renamed} ${t.courseRenameMaybePublic} ${t.approveNothingElse}`);
+    expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: true, archived: false } })).toBe(`${renamed} ${t.courseRenamePublic} ${t.approveNothingElse}`);
+    expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: false, archived: false } })).toBe(`${renamed} ${t.approveNothingElse}`);
+  });
+
+  it('never calls a new course private and empty when its effect says otherwise, and names the fields it leaves out', () => {
+    const effect = samples['course.create'].effect;
+    const visible = { ...samples['course.create'], effect: { ...effect, publiclyVisible: { before: null, after: true } } };
+    const summary = summaryOf(visible);
+    expect(summary).not.toContain(t.courseCreatePrivate);
+    expect(summary).toBe(`${t.approveCourseCreate({ name: 'Intro course' })} ${t.approveOtherFields({ count: 4 })}`);
   });
 
   it('names the changed sender fields instead of the fallback sentence', () => {
@@ -168,7 +178,7 @@ describe('the approval confirmation', () => {
   });
 
   it('never claims nothing else changes while an effect row is left unnamed', () => {
-    for (const operation of registeredChangeProposalOperationSchema.options.filter((candidate) => !GENERIC_SENTENCE.has(candidate))) {
+    for (const operation of registeredChangeProposalOperationSchema.options) {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
@@ -802,5 +812,71 @@ describe('the approval confirmation of what a product grants', () => {
     expect(polish.approveProductSetAccess({ target: 'TARGET', access: 'ACCESS' })).toMatch(/„TARGET”[^.]*: ACCESS\. /u);
     expect(polish.approveProductSetAccessNewProduct({ target: 'TARGET', access: 'ACCESS' })).toMatch(/„TARGET”[^.]*: ACCESS\.$/u);
     expect(polish.accessNothing).not.toBe(t.accessNothing);
+  });
+});
+
+const newCourse: ApprovalFacts = { ...samples['course.create'], id: 'item-course', input: { name: 'Field course' }, effect: {
+  ...samples['course.create'].effect, name: { before: null, after: 'Field course' },
+} };
+
+const courseReference = '$proposal:item-course';
+
+const grantingProduct: ApprovalFacts = {
+  ...samples['product.create'], id: 'item-pack', input: { title: 'Field pack', accessItems: [{ level: 'course', courseId: courseReference }] },
+  effect: {
+    exists: { before: false, after: true }, title: { before: null, after: 'Field pack' },
+    accessItems: { before: null, after: [{ level: 'course', courseId: courseReference }] },
+  },
+};
+
+const courseGroup = [{ ...newCourse, groupPosition: 1 }, { ...grantingProduct, groupPosition: 2 }];
+
+describe('the approval confirmation of a course proposal', () => {
+  it('names a course created earlier in the group by its proposed name, marked as new, where a new product grants it', () => {
+    const references = groupReferences(courseGroup);
+    const text = dialogText(<GroupAccessSentences items={courseGroup} references={references} />);
+    const course = t.accessCreatedCourse({ name: 'Field course', position: 1 });
+    expect(text).toBe(t.approveProductSetAccessNewProduct({ target: 'Field pack', access: t.accessWholeCourse({ course }) }));
+    expect(text).not.toContain(courseReference);
+    expect(text).not.toContain(t.approveGroupProductSetAccessRefused({ target: 'Field pack' }));
+  });
+
+  it('names the created course where a later step sets what a new product grants, and does not repeat the new product', () => {
+    const access = {
+      ...samples['product.set-access'], id: 'item-access', groupPosition: 3, target: { kind: 'product' as const, id: '$proposal:item-pack' }, targetLabel: null,
+      input: { id: '$proposal:item-pack', accessItems: [{ level: 'course', courseId: courseReference }] },
+      effect: { accessItems: { before: [], after: [{ level: 'course', courseId: courseReference }] } },
+      accessLabels: { courses: [{ id: courseReference, title: null }], modules: [], lessons: [] },
+    };
+    const items = [...courseGroup, access];
+    const text = dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    expect(text).toBe(t.approveProductSetAccessNewProduct({
+      target: 'Field pack', access: t.accessWholeCourse({ course: t.accessCreatedCourse({ name: 'Field course', position: 1 }) }),
+    }));
+  });
+
+  it('says what a single new product grants after the sentence that creates it', () => {
+    const live = { ...grantingProduct, input: { title: 'Field pack' }, effect: { ...grantingProduct.effect, accessItems: { before: null, after: [{ level: 'course', courseId: 'course-intro' }] } } };
+    expect(summaryOf(live)).toBe(
+      `${t.approveProductCreate({ target: 'Field pack' })} ${t.approveProductSetAccessNewProduct({ target: 'Field pack', access: t.accessWholeCourse({ course: t.accessName({ name: 'course-intro' }) }) })} ${t.approveNothingElse}`,
+    );
+  });
+
+  it('repeats every course step of the group in its own sentence', () => {
+    const rename = { ...samples['course.update'], id: 'item-rename', targetCourse: { publiclyVisible: true, archived: false } };
+    const text = dialogText(<GroupCourseSentences items={[newCourse, rename, samples['product.publish']]} />);
+    expect(text).toBe([
+      `${t.approveCourseCreate({ name: 'Field course' })} ${t.courseCreatePrivate}`,
+      `${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen} ${t.courseRenamePublic}`,
+    ].join(''));
+    const created = { ...samples['course.update'], id: 'item-rename-created', target: { kind: 'course' as const, id: courseReference }, input: { id: courseReference, name: 'Basics course' } };
+    expect(dialogText(<GroupCourseSentences items={[created]} />)).toBe(`${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen}`);
+  });
+
+  it('isolates a course name written by a key in the sentences', () => {
+    const name = 'Field \u202ecourse';
+    const { container, unmount } = render(<GroupCourseSentences items={[{ ...newCourse, effect: { ...newCourse.effect, name: { before: null, after: name } } }]} />);
+    expect([...container.querySelectorAll('bdi')].map((element) => element.textContent)).toEqual([name]);
+    unmount();
   });
 });

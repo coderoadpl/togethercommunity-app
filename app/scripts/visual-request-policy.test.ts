@@ -5,13 +5,14 @@ import { fixtureKey } from '../apps/web/src/stories/fixture-key.js';
 import { visualRequestPolicy } from './visual-request-policy.js';
 
 describe('shared visual request policy', () => {
-  it('aborts mount mutations before allowing local requests and stubs only external images', () => {
+  it('aborts mount mutations before allowing local requests and stubs external images and frame documents', () => {
     expect(visualRequestPolicy(new URL(`http://studio.localhost${API_PATHS.studentLastViewed}`), 'fetch')).toBe('abort');
     expect(visualRequestPolicy(new URL(`http://studio.localhost${API_PATHS.spaceSeen.replace(':spaceId', 'space-studio-community')}`), 'fetch')).toBe('abort');
     expect(visualRequestPolicy(new URL('http://studio.localhost/api/me'), 'fetch')).toBe('continue');
     expect(visualRequestPolicy(new URL('https://www.gravatar.com/avatar/test'), 'image')).toBe('placeholder');
     expect(visualRequestPolicy(new URL('https://images.example.test/test.png'), 'image')).toBe('placeholder');
-    expect(visualRequestPolicy(new URL('https://video.example.test/embed'), 'document')).toBe('abort');
+    expect(visualRequestPolicy(new URL('https://video.example.test/embed'), 'document')).toBe('blank-frame');
+    expect(visualRequestPolicy(new URL('https://video.example.test/player.js'), 'script')).toBe('abort');
   });
 
   it('returns the real client transport failure even if a fixture contains mutation success', async () => {

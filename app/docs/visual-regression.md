@@ -75,9 +75,13 @@ frame navigation, so capture readiness does not use its network-idle wait.
 It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
-animation freezing. Each story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle, and data grids finish sizing their content to their
-measured rows before screenshots. Panel stories load their shell
+animation freezing. The request policy answers an external image with a fixed
+placeholder and an external frame document with a blank black local document,
+so an embedded player never shows the browser's own error page, whose layout
+depends on when the frame was sized; other external requests are aborted. Each
+story must finish its fixture calls and queries before capture; fonts and
+image decoding also settle, every child frame finishes loading and paints, and
+data grids finish sizing their content to their measured rows before screenshots. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public
 sidebar icons and editor upload control before the screenshot: repeated runs of
@@ -234,8 +238,8 @@ password and magic-link sign-in establish creator and member sessions. The boot
 splash holds `/api/me`, waits for public branding, captures the pending state,
 then releases the request and requires the dashboard to replace the splash.
 The lesson requires the server's HTTPS frame policy and script nonce and a real
-HTTPS media embed. External media delivery remains blocked by the shared request
-policy; provider uptime is outside this gate.
+HTTPS media embed. The shared request policy replaces the external embed with a
+blank local document, so provider uptime is outside this gate.
 
 This e2e subset asserts live behavior and retains screenshots in
 `out/visual-app/current`. Pixel comparison belongs to the Storybook gate, so

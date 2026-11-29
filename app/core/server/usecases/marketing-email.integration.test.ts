@@ -1148,7 +1148,7 @@ describe('marketing e-mail use-case integration', () => {
     const memberErasure = {
       pseudonymize: async (tenantId: string, input: { memberId: string; tombstoneEmail: string }) => {
         await deps.sends.pseudonymizeMember(tenantId, { memberId: input.memberId, email: member.email, tombstoneEmail: input.tombstoneEmail });
-        await deps.suppressions.record(tenantId, { id: ids.nextId(), tenantId, email: null, emailHmac: deps.hmac.compute(tenantId, member.email), reason: 'erasure', sourceRef: input.memberId, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null });
+        deps.suppressions.seedErasure({ id: ids.nextId(), tenantId, email: null, emailHmac: deps.hmac.compute(tenantId, member.email), sourceRef: input.memberId, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null });
         return {
           alreadyDeleted: false,
           authUserErased: true,

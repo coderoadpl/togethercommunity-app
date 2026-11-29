@@ -800,8 +800,12 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
 
   constructor(private readonly events?: InMemoryEmailEventRepository) {}
 
-  async record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean> {
-    if (!sameTenant(tenantId, suppression)) return false;
+  seedErasure(suppression: Omit<Suppression, 'reason'>): void {
+    this.rows.push(structuredClone({ ...suppression, reason: 'erasure' }));
+  }
+
+  async record(tenantId: string, suppression: Suppression, event?: EmailEvent, options?: { erasedTransactionalBounceOutboxId: string }): Promise<boolean> {
+    if (!sameTenant(tenantId, suppression) || suppression.reason === 'erasure' || options !== undefined) return false;
     const activeIndex = this.rows.findIndex((row) => row.tenantId === tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
     if (activeIndex >= 0) {
       const active = this.rows[activeIndex];
@@ -814,7 +818,7 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
       if (
         active === undefined
         || !['manual', 'unsubscribe_global'].includes(active.reason)
-        || !['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)
+        || !['hard_bounce', 'complaint'].includes(suppression.reason)
       ) return false;
       this.rows[activeIndex] = {
         ...active,

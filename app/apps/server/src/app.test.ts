@@ -1,3 +1,6 @@
+import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
+import { suppressions, tenants } from '#adapters/db/schema.js';
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -1472,6 +1475,7 @@ const transactionalM2mApp = (options: {
   scopes?: readonly ('enrollment' | 'marketing' | 'transactional')[];
   transport?: boolean;
   perMinute?: number;
+  emailOutbox?: AppDeps['emailOutbox'];
 } = {}) => {
   const configured = deps();
   const marketing = marketingDeps();
@@ -1480,7 +1484,7 @@ const transactionalM2mApp = (options: {
   const outbox = new InMemoryEmailOutboxRepository(events);
   const counts = new Map<string, number>();
   configured.marketing = marketing;
-  configured.emailOutbox = outbox;
+  configured.emailOutbox = options.emailOutbox ?? outbox;
   configured.tenantApiKeys = {
     listByTenant: async () => [],
     create: async () => undefined,
@@ -2366,6 +2370,30 @@ describe('marketing HTTP surfaces', () => {
     expect(await response.json()).toMatchObject({ ok: false, error: { code } });
     expect(outbox.items).toHaveLength(0);
   });
+
+  it('returns 422 for a new transactional message to an erased address without a live member', async () => {
+    const database = await createTestDatabase('together_m2m_erasure', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+    try {
+      const tenantId = 't-acme';
+      const to = 'erased-buyer@example.test';
+      const createdAt = '1998-07-11T00:00:00.000Z';
+      await database.db.insert(tenants).values({ id: tenantId, slug: 'acme', name: 'Example', createdAt });
+      await database.db.insert(suppressions).values({
+        id: 'erased-buyer', tenantId, reason: 'erasure', emailHmac: new FakeEmailHmac().compute(tenantId, to), createdAt,
+      });
+      const { app } = transactionalM2mApp({ emailOutbox: createEmailOutboxRepository(database.db) });
+      const response = await app.request('/api/m2m/transactional/messages', {
+        method: 'POST',
+        headers: { host: 'acme.localhost:48730', 'x-api-key': 'transactional-key', 'content-type': 'application/json' },
+        body: JSON.stringify({ to, subject: 'Receipt', text: 'Paid', idempotencyKey: 'erased-buyer' }),
+      });
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+      expect(await database.db.query.emailOutbox.findMany()).toEqual([]);
+    } finally {
+      await database.close();
+    }
+  }, 60_000);
 
   it('returns suppression details and rate-limit Retry-After for transactional M2M mail', async () => {
     const suppressed = transactionalM2mApp();

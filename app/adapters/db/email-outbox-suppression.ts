@@ -1,9 +1,9 @@
-import { and, eq, isNull, lt, lte, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, lt, max, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
 import { emailEventSchema, isTransactionalSuppressionReason, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { emailEvents, emailOutbox, members, suppressions } from './schema.js';
+import { emailEvents, emailOutbox, erasedMemberImports, members, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
 export const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
@@ -17,10 +17,20 @@ export const claimableOutboxRows = (attemptsCap: number) => and(
   belowTerminalOutboxAttempts,
 );
 
+export const queuedAtOrBeforeErasure = (db: Db, tenantId: string, emailHmac: string) => {
+  const latestImport = db.select({ erasedAt: sql`max(${erasedMemberImports.erasedAt}::timestamptz)` })
+    .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, emailHmac)));
+  const latestSuppression = db.select({ createdAt: max(suppressions.createdAt) })
+    .from(suppressions).where(and(
+      eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), eq(suppressions.reason, 'erasure'),
+    ));
+  return sql<boolean>`coalesce(${emailOutbox.createdAt} <= greatest((${latestImport}), (${latestSuppression})), false)`;
+};
+
 export const findTransactionalSuppression = async (
   db: Db,
   tenantId: string,
-  input: { emailHmac: string; to: string; createdAt: string },
+  input: { emailHmac: string; to: string },
 ) => {
   const [active] = await db.select({ reason: suppressions.reason }).from(suppressions).where(and(
     eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), isNull(suppressions.liftedAt),
@@ -32,7 +42,6 @@ export const findTransactionalSuppression = async (
     eq(members.tenantId, tenantId),
     isNull(members.deletedAt),
     eq(sql<string>`lower(btrim(${members.email}))`, normalizeEmail(input.to)),
-    lte(sql`${members.createdAt}::timestamptz`, sql`${input.createdAt}::timestamptz`),
   )).limit(1);
   return liveMember === undefined ? active.reason : null;
 };

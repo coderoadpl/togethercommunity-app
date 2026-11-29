@@ -1,6 +1,6 @@
 {
-  "hash": "9ea112f49a397bdd9bf4677dccbca3d16032351b6565e6d3233af071357e5f15",
-  "shortId": "9ea112f49a39",
+  "hash": "4ec1b588c10f7f18179ab4dd2d0bac33289cb1adc714e5af25ebbf6fe85bfee6",
+  "shortId": "4ec1b588c10f",
   "schema": {
     "constraints": [
       {
@@ -3626,6 +3626,11 @@
         "definition": "CREATE INDEX stock_reservations_tenant_status_expires_idx ON stock_reservations USING btree (tenant_id, status, expires_at)",
         "name": "stock_reservations_tenant_status_expires_idx",
         "table": "stock_reservations"
+      },
+      {
+        "definition": "CREATE INDEX suppressions_tenant_email_hmac_idx ON suppressions USING btree (tenant_id, email_hmac)",
+        "name": "suppressions_tenant_email_hmac_idx",
+        "table": "suppressions"
       },
       {
         "definition": "CREATE INDEX survey_responses_page_idx ON survey_responses USING btree (tenant_id, survey_id, updated_at, id)",

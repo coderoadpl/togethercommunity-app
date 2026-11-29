@@ -7,6 +7,7 @@ import { dispatchEmailBatch, type EmailHmac, type TransactionalEmailSender } fro
 import { createEmailHmac } from '../crypto/email-hmac.js';
 
 import { closeDb, createDb, type Db } from './client.js';
+import { queuedAtOrBeforeErasure } from './email-outbox-suppression.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from './email-outbox.js';
@@ -16,12 +17,13 @@ import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents, createMemberEventRepository } from './member-events.js';
 import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
-import { emailEvents, emailOutbox, marketingContacts, memberEvents, members, productGrants, products, schedulerRuns, tenantTransactionalEmailPools, tenants, user } from './schema.js';
+import { emailEvents, emailOutbox, erasedMemberImports, marketingContacts, memberEvents, members, productGrants, products, schedulerRuns, suppressions, tenantTransactionalEmailPools, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 
 const NOW = '2026-07-21T12:00:00.000Z';
+const AFTER = '2026-07-21T12:01:00.000Z';
 let db: Db;
 let dbUrl: string;
 let closeTestDatabase: () => Promise<void>;
@@ -44,6 +46,9 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.delete(emailOutbox);
+  await db.delete(emailEvents);
+  await db.delete(erasedMemberImports);
+  await db.delete(suppressions);
   await db.delete(tenantTransactionalEmailPools);
   await db.delete(schedulerRuns);
   await db.delete(productGrants);
@@ -77,10 +82,10 @@ const transactionalRow = (id: string, to: string, tenantId = 'tenant-outbox') =>
   payload: { kind: 'm2m-transactional' as const, subject: 'Receipt', text: 'Paid' },
   nextAttemptAt: NOW, createdAt: NOW, tenantTransportRequired: true,
 });
-const dispatch = (send: TransactionalEmailSender['send'], attemptsCap = 5) => {
+const dispatch = (send: TransactionalEmailSender['send'], attemptsCap = 5, now = NOW) => {
   const deps = {
     emailOutbox: createEmailOutboxRepository(db, attemptsCap), events: createEmailEventRepository(db), email: { send }, hmac,
-    clock: { nowIso: () => NOW }, logger: console, batchSize: 20, attemptsCap,
+    clock: { nowIso: () => now }, logger: console, batchSize: 20, attemptsCap,
     backoffBaseMs: 1000, backoffCapMs: 10000, ...instrumentation(),
   };
   return dispatchEmailBatch(deps);
@@ -95,10 +100,10 @@ const expectSkipped = async (id: string, reason: string) => {
     .toContainEqual(expect.objectContaining({ type: 'skipped', meta: { reason: `suppressed:${reason}` } }));
 };
 
-const recordSuppression = async (email: string, reason: 'complaint' | 'manual' | 'hard_bounce' | 'erasure') => {
+const recordSuppression = async (email: string, reason: 'complaint' | 'manual' | 'hard_bounce' | 'erasure', createdAt = NOW) => {
   expect(await createSuppressionRepository(db).record('tenant-outbox', {
     id: crypto.randomUUID(), tenantId: 'tenant-outbox', email, emailHmac: hmac.compute('tenant-outbox', email), reason,
-    sourceRef: null, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null,
+    sourceRef: null, meta: null, createdAt, liftedAt: null, liftedBy: null,
   })).toBe(true);
 };
 
@@ -180,12 +185,37 @@ describe('email outbox database adapter', () => {
     if (active === null) throw new Error('Expected active erasure suppression');
     expect(await suppressions.lift(tenantId, { ...active, liftedAt: NOW, liftedBy: 'operator' })).not.toBeNull();
     const fresh = transactionalRow('after-lift', email);
-    expect(await createEmailOutboxRepository(db).enqueue({ ...fresh, now: NOW, recipientSuppressionHmac: active.emailHmac }))
+    expect(await createEmailOutboxRepository(db).enqueue({ ...fresh, now: AFTER, recipientSuppressionHmac: active.emailHmac }))
       .toEqual(ok({ id: fresh.id }));
     send.mockClear();
-    expect(await dispatch(send, 3)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(await dispatch(send, 3, AFTER)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
     await expectSkipped('erase-queued', 'erasure');
+  });
+
+  it('uses tenant and address indexes for both sides of the erasure boundary', async () => {
+    const tenantId = 'tenant-outbox';
+    const candidate = transactionalRow('boundary-plan', 'boundary-plan@example.test');
+    const emailHmac = hmac.compute(tenantId, candidate.to);
+    await db.insert(emailOutbox).values(candidate);
+    await db.insert(suppressions).values({ id: 'boundary-plan', tenantId, emailHmac, reason: 'erasure', createdAt: NOW, liftedAt: AFTER });
+    await db.insert(erasedMemberImports).values({ memberId: 'boundary-plan', tenantId, emailHmac, erasedAt: NOW });
+    await db.execute(sql`
+      insert into suppressions (id, tenant_id, email_hmac, reason, created_at, lifted_at)
+      select 'plan-suppression-' || n, ${tenantId}, md5(n::text), 'erasure', ${NOW}::timestamptz, ${AFTER}::timestamptz
+      from generate_series(1, 10000) as n
+    `);
+    await db.execute(sql`
+      insert into erased_member_imports (member_id, tenant_id, email_hmac, erased_at)
+      select 'plan-erasure-' || n, ${tenantId}, md5(n::text), ${NOW} from generate_series(1, 10000) as n
+    `);
+    await db.execute(sql`analyze ${suppressions}`);
+    await db.execute(sql`analyze ${erasedMemberImports}`);
+    const lookup = db.select({ predatesErasure: queuedAtOrBeforeErasure(db, tenantId, emailHmac) })
+      .from(emailOutbox).where(eq(emailOutbox.id, candidate.id)).for('update');
+    const plan = JSON.stringify(await db.execute(sql`explain (format json) ${lookup}`));
+    expect(plan).toContain('suppressions_tenant_email_hmac_idx');
+    expect(plan).toContain('erased_member_imports_tenant_email_hmac_idx');
   });
 
   it('settles direct auth metadata independently from dispatch attempts', async () => {
@@ -231,9 +261,9 @@ describe('email outbox database adapter', () => {
     }
     const id = 'return-welcome';
     const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Together', actionUrl: 'https://example.test/welcome', productType: 'course' as const };
-    expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: email, payload: welcome, now: NOW })).toEqual(ok({ id }));
+    expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: email, payload: welcome, now: AFTER })).toEqual(ok({ id }));
     const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
-    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(await dispatch(send, 5, AFTER)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
 
     await recordSuppression(email, 'erasure');
@@ -349,7 +379,93 @@ describe('email outbox database adapter', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('sends fresh welcome and shipment mail but not mail queued before a live member returned', async () => {
+  it.each(['rejoin', 'backdated-rejoin', 'email-update'] as const)('skips a stale claim and sends fresh mail after %s', async (path) => {
+    const tenantId = 'tenant-outbox';
+    const to = `${path}@example.test`;
+    const oldId = `old-${path}`;
+    const freshId = `fresh-${path}`;
+    const oldMemberId = `old-member-${path}`;
+    const newMemberId = `new-member-${path}`;
+    const queuedAt = '2026-07-21T11:00:00.000Z';
+    const erasedAt = '2026-07-21T11:30:00.000Z';
+    const outbox = createEmailOutboxRepository(db);
+    const membersRepo = createMemberRepository(db, hmac);
+    const createMember = (id: string, email: string, createdAt: string) => membersRepo.create(tenantId, memberSchema.parse({
+      id, tenantId, userId: id, email, displayName: null, tags: [], marketingConsents: {},
+      externalCustomerIds: {}, createdAt, deletedAt: null,
+    }));
+    await db.insert(user).values({ id: oldMemberId, name: 'Previous member', email: to });
+    await createMember(oldMemberId, to, queuedAt);
+    if (path === 'email-update') await createMember(newMemberId, 'previous-address@example.test', queuedAt);
+    const recipientSuppressionHmac = hmac.compute(tenantId, to);
+    expect(await outbox.enqueue({ ...transactionalRow(oldId, to), now: queuedAt, recipientSuppressionHmac })).toEqual(ok({ id: oldId }));
+    expect(await outbox.claimBatch({ now: queuedAt, limit: 1, attemptsCap: 5, runId: 'abandoned' }))
+      .toMatchObject({ ok: true, value: [{ id: oldId }] });
+    const tombstone = memberTombstone(oldMemberId);
+    expect(await createMemberErasureRepository(db, hmac).pseudonymize(tenantId, {
+      memberId: oldMemberId, deletedAt: erasedAt, tombstoneEmail: tombstone.email,
+      severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).toMatchObject({ alreadyDeleted: false });
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, oldId) })).toMatchObject({ status: 'sending' });
+    const suppressionRepo = createSuppressionRepository(db);
+    if (path === 'email-update') {
+      expect(await membersRepo.updateEmail(tenantId, newMemberId, to)).toMatchObject({ email: to });
+      expect(await suppressionRepo.findActive(tenantId, recipientSuppressionHmac)).toMatchObject({ reason: 'erasure' });
+    } else {
+      await createMember(newMemberId, to, path === 'rejoin' ? NOW : queuedAt);
+      expect(await suppressionRepo.findActive(tenantId, recipientSuppressionHmac)).toBeNull();
+    }
+    expect(await outbox.enqueue({ ...transactionalRow(freshId, to), now: NOW, recipientSuppressionHmac })).toEqual(ok({ id: freshId }));
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }));
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, freshId) })).toMatchObject({ status: 'sent' });
+    await expectSkipped(oldId, 'erasure');
+  });
+
+  it('skips old mail against the latest import erasure when only manual suppression remains', async () => {
+    const tenantId = 'tenant-outbox';
+    const to = 'historical-erasure@example.test';
+    const emailHmac = hmac.compute(tenantId, to);
+    const old = transactionalRow('historical-old-mail', to);
+    await recordSuppression(to, 'manual');
+    await db.insert(erasedMemberImports).values([
+      { memberId: 'earlier-erasure', tenantId, emailHmac, erasedAt: '2026-07-21T11:00:00.000Z' },
+      { memberId: 'latest-erasure', tenantId, emailHmac, erasedAt: '2026-07-21T11:59:00.000Z' },
+      { memberId: 'other-tenant-erasure', tenantId: 'other-outbox', emailHmac, erasedAt: NOW },
+    ]);
+    await db.insert(emailOutbox).values([
+      { ...old, createdAt: '2026-07-21T11:30:00.000Z' },
+      transactionalRow('historical-fresh-mail', to),
+    ]);
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, 'historical-fresh-mail') })).toMatchObject({ status: 'sent' });
+    await expectSkipped(old.id, 'erasure');
+  });
+
+  it('skips a timestamp tie with the newest lifted erasure and sends mail one microsecond later', async () => {
+    const tenantId = 'tenant-outbox';
+    const to = 'erasure-tie@example.test';
+    const emailHmac = hmac.compute(tenantId, to);
+    const boundary = '2026-07-21T11:59:00.000001Z';
+    await db.insert(suppressions).values(['2026-07-21T11:00:00.000Z', boundary].map((createdAt) => ({
+      id: `lifted-erasure-${createdAt}`, tenantId, emailHmac, reason: 'erasure' as const, createdAt, liftedAt: NOW,
+    })));
+    await db.insert(erasedMemberImports).values({ memberId: 'tie-import', tenantId, emailHmac, erasedAt: '2026-07-21T11:30:00.000Z' });
+    const tied = transactionalRow('tied-mail', to);
+    const fresh = transactionalRow('later-mail', to);
+    await db.insert(emailOutbox).values([
+      { ...tied, createdAt: boundary },
+      { ...fresh, createdAt: '2026-07-21T11:59:00.000002Z' },
+    ]);
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, fresh.id) })).toMatchObject({ status: 'sent' });
+    await expectSkipped(tied.id, 'erasure');
+  });
+
+  it.each(['2026-07-21T13:59:00.000+02:00', AFTER])('sends fresh mail to a live member with recorded creation time %s', async (createdAt) => {
     const tenantId = 'tenant-outbox';
     const to = 'rejoined@example.test';
     const recipientSuppressionHmac = hmac.compute(tenantId, to);
@@ -363,8 +479,8 @@ describe('email outbox database adapter', () => {
     };
     expect(await outbox.enqueue({ id: 'old-welcome', tenantId, to, payload: welcome, now: '2026-07-21T11:58:00.000Z' }))
       .toEqual(ok({ id: 'old-welcome' }));
-    await recordSuppression(to, 'erasure');
-    await db.insert(members).values({ id: 'rejoined', tenantId, userId: 'rejoined', email: to.toUpperCase(), createdAt: '2026-07-21T13:59:00.000+02:00' });
+    await recordSuppression(to, 'erasure', '2026-07-21T11:58:30.000Z');
+    await db.insert(members).values({ id: 'rejoined', tenantId, userId: 'rejoined', email: to.toUpperCase(), createdAt });
 
     expect(await outbox.enqueue({ id: 'new-welcome', tenantId, to, payload: welcome, now: NOW })).toEqual(ok({ id: 'new-welcome' }));
     expect(await outbox.enqueue({ id: 'new-shipment', tenantId, to, payload: shipment, now: NOW })).toEqual(ok({ id: 'new-shipment' }));

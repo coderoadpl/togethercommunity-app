@@ -2112,7 +2112,7 @@ export interface EmailOutboxRepository {
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
   markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>>;
-  correlateBySesMessageId?(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null>;
+  correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;
     id: string;
@@ -2458,12 +2458,12 @@ export interface EmailLayoutRepository {
 export interface CampaignSendRepository {
   results(tenantId: string, campaignIds: string[]): Promise<Map<string, CampaignResults>>;
   progressStats(tenantId: string, campaignIds: string[]): Promise<Map<string, { queued: number; unresolved: number }>>;
-  claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<boolean>;
+  claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[], hmac?: EmailHmac): Promise<boolean>;
   recordPreparation(tenantId: string, sendId: string, preparation: { unsubscribeTokenId: string; subject?: string }, events?: EmailEvent[]): Promise<void>;
-  findById(tenantId: string, sendId: string): Promise<CampaignSend | null>;
+  findById(tenantId: string, sendId: string, hmac?: EmailHmac): Promise<(CampaignSend & { redacted?: boolean }) | null>;
   findForApi(tenantId: string, sendId: string, hmac: EmailHmac): Promise<MarketingMessageDto | null>;
   update(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<CampaignSend | null>;
-  correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<CampaignSend | null>;
+  correlateBySesMessageId(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(CampaignSend & { redacted?: boolean }) | null>;
   listByCampaign(tenantId: string, campaignId: string): Promise<CampaignSend[]>;
   listAll(tenantId: string): Promise<CampaignSend[]>;
   engagementStats(

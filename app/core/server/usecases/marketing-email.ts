@@ -1027,7 +1027,7 @@ const enqueueMarketingMessagesExecution = async (
           'skipped',
           { reason: initial.eligibility.reason },
         ),
-      ]);
+      ], deps.hmac);
       if (!claimed) { results.push({ to: skipped.email, sendId: null, status: 'deduplicated' }); continue; }
       results.push({ to: normalizeEmail(input.to), sendId: skippedId, status: 'skipped', reason: initial.eligibility.reason });
       continue;
@@ -1047,7 +1047,7 @@ const enqueueMarketingMessagesExecution = async (
     if (!await deps.sends.claimRecipient(tenantId.value, send, [
       lifecycleEvent(deps, tenantId.value, 'marketing', send.id, 'queued', null),
       lifecycleEvent(deps, tenantId.value, 'marketing', send.id, 'claimed', null),
-    ])) {
+    ], deps.hmac)) {
       results.push({ to: send.email, sendId: null, status: 'deduplicated' });
       continue;
     }
@@ -1568,9 +1568,9 @@ export const applyVerifiedSesEvent = async (
     const value = lifecycleEvent(...args);
     return erased ? scrubErasedEmailEvent(value) : value;
   };
-  let send = await deps.sends.correlateBySesMessageId(tenantId.value, event.messageId);
-  if (send === null && event.campaignSendId !== undefined) send = await deps.sends.findById(tenantId.value, event.campaignSendId);
-  if (send !== null) erased = await deps.suppressions.isErased(tenantId.value, {
+  let send = await deps.sends.correlateBySesMessageId(tenantId.value, event.messageId, deps.hmac);
+  if (send === null && event.campaignSendId !== undefined) send = await deps.sends.findById(tenantId.value, event.campaignSendId, deps.hmac);
+  if (send !== null) erased = send.redacted ?? await deps.suppressions.isErased(tenantId.value, {
     email: send.email, emailHmac: deps.hmac.compute(tenantId.value, send.email), memberId: send.memberId, contactId: send.contactId ?? null,
   });
   if (send !== null && send.sesMessageId !== null && send.sesMessageId !== event.messageId) return ok({ kind: 'ignored', reason: 'Provider message does not match the correlated send' });
@@ -1587,10 +1587,10 @@ export const applyVerifiedSesEvent = async (
       if (deps.outbox.correlateBySesMessageId === undefined || deps.outbox.markDelivery === undefined) {
         return ok({ kind: 'awaiting_correlation' });
       }
-      const outbox = await deps.outbox.correlateBySesMessageId(tenantId.value, event.messageId);
+      const outbox = await deps.outbox.correlateBySesMessageId(tenantId.value, event.messageId, deps.hmac);
       if (outbox === null) return ok({ kind: 'awaiting_correlation' });
       if (!recipientMatches(outbox.to)) return ok({ kind: 'ignored', reason: 'Recipient does not match the transactional send' });
-      erased = await addressErased(outbox.to);
+      erased = outbox.redacted ?? await addressErased(outbox.to);
       const classification = event.kind === 'delivery'
         ? null
         : classifySesEvent(event);
@@ -1633,7 +1633,7 @@ export const applyVerifiedSesEvent = async (
         ),
       });
       if (!marked.ok) return marked;
-      if (!erased && classification !== null && bounceAction(classification).suppress) {
+      if (classification !== null && bounceAction(classification).suppress) {
         const reason =
           classification === 'complaint' ? 'complaint' : 'hard_bounce';
         await deps.suppressions.record(
@@ -1641,11 +1641,11 @@ export const applyVerifiedSesEvent = async (
           {
             id: deps.ids.nextId(),
             tenantId: tenantId.value,
-            email: outbox.to,
+            email: erased ? null : outbox.to,
             emailHmac: deps.hmac.compute(tenantId.value, outbox.to),
             reason,
             sourceRef: outbox.id,
-            meta: event.raw,
+            meta: erased ? null : event.raw,
             createdAt: deps.clock.nowIso(),
             liftedAt: null,
             liftedBy: null,
@@ -1719,17 +1719,17 @@ export const applyVerifiedSesEvent = async (
         event.occurredAt,
       )],
     );
-    if (!erased && bounceAction(classification).suppress) {
+    if (bounceAction(classification).suppress) {
       await deps.suppressions.record(
         tenantId.value,
         {
           id: deps.ids.nextId(),
           tenantId: tenantId.value,
-          email: send.email,
-          emailHmac: deps.hmac.compute(tenantId.value, send.email),
+          email: erased ? null : send.email,
+          emailHmac: event.recipientHmac ?? deps.hmac.compute(tenantId.value, event.recipient ?? send.email),
           reason: classification === 'complaint' ? 'complaint' : 'hard_bounce',
           sourceRef: send.id,
-          meta: event.raw,
+          meta: erased ? null : event.raw,
           createdAt: deps.clock.nowIso(),
           liftedAt: null,
           liftedBy: null,

@@ -17,11 +17,13 @@ beforeAll(async () => {
   await database.db.insert(tenants).values([tenantId, 'workspace-b'].map((id) => ({ id, slug: id, name: 'Workspace', createdAt: at })));
   await database.db.insert(members).values([
     { id: 'alice', tenantId, userId: 'u1', email: 'Alice@example.org', createdAt: at },
+    { id: 'bob', tenantId, userId: 'u4', email: 'bob@example.org', createdAt: at },
     { id: 'duplicate-1', tenantId, userId: 'u2', email: 'shared@example.org', createdAt: at },
     { id: 'duplicate-2', tenantId, userId: 'u3', email: 'shared@example.org', createdAt: at },
   ]);
   await database.db.insert(marketingContacts).values([
     { id: 'contact-alice', tenantId, memberId: 'alice', email: 'alice@example.org', emailHmac: 'one', createdAt: at, updatedAt: at },
+    { id: 'contact-conflict', tenantId, memberId: 'duplicate-1', email: 'bob@example.org', emailHmac: 'three', createdAt: at, updatedAt: at },
     { id: 'contact-only', tenantId, email: 'contact@example.org', emailHmac: 'two', createdAt: at, updatedAt: at },
   ]);
 });
@@ -31,6 +33,7 @@ afterAll(async () => { await database?.close(); });
 describe('transactional send ownership at enqueue', () => {
   it.each([
     ['alice@example.org', 'alice', 'contact-alice'],
+    ['bob@example.org', 'bob', null],
     ['shared@example.org', null, null],
     ['contact@example.org', null, 'contact-only'],
     ['unknown@example.org', null, null],
@@ -41,14 +44,18 @@ describe('transactional send ownership at enqueue', () => {
     expect(row).toMatchObject({ ownerMemberId, ownerContactId, ownerRecordedAt: expect.any(String), payload });
   });
 
-  it.each([[null, 'contact-only'], ['alice', 'contact-alice']])('resolves a consent confirmation contact for member %s', async (memberId, ownerContactId) => {
+  it.each([
+    [null, 'contact@example.org', null, 'contact-only'],
+    ['alice', 'alice@example.org', 'alice', 'contact-alice'],
+    ['alice', 'bob@example.org', null, null],
+  ])('verifies the consent confirmation owner %s against %s', async (memberId, to, ownerMemberId, ownerContactId) => {
     const { db } = database;
-    const id = `consent-confirmation:${memberId ?? 'guest'}`;
-    expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: 'contact@example.org', now: at, owner: { memberId, contactId: null },
+    const id = `consent-confirmation:${to}`;
+    expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId, to, now: at, owner: { memberId, contactId: null },
       payload: { kind: 'marketing-consent-confirmation', language: 'en', wording: 'Updates', confirmationUrl: 'https://example.org/confirm' },
     })).toEqual({ ok: true, value: { id } });
     const [row] = await db.select().from(emailOutbox).where(eq(emailOutbox.id, id));
-    expect(row).toMatchObject({ ownerMemberId: memberId, ownerContactId, ownerRecordedAt: expect.any(String) });
+    expect(row).toMatchObject({ ownerMemberId, ownerContactId, ownerRecordedAt: expect.any(String) });
   });
 
   it('does not infer an owner for operator mail or global mail', async () => {

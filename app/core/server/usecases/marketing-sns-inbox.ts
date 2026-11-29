@@ -22,13 +22,13 @@ const scrubErasedReceipt = async (row: MarketingSnsInbox, repos: MarketingDelive
   if (row.messageType !== 'Notification') return row;
   const addressErased = (email: string) => repos.suppressions.isErased(row.tenantId, { email, emailHmac: hmac.compute(row.tenantId, email) });
   for (const event of readStoredMarketingSesCorrelations(row.rawBody, row.topicArn)) {
-    let send = await repos.sends.correlateBySesMessageId(row.tenantId, event.messageId);
-    if (send === null && event.campaignSendId !== undefined) send = await repos.sends.findById(row.tenantId, event.campaignSendId);
-    const outbox = await repos.outbox.correlateBySesMessageId?.(row.tenantId, event.messageId);
+    let send = await repos.sends.correlateBySesMessageId(row.tenantId, event.messageId, hmac);
+    if (send === null && event.campaignSendId !== undefined) send = await repos.sends.findById(row.tenantId, event.campaignSendId, hmac);
+    const outbox = await repos.outbox.correlateBySesMessageId?.(row.tenantId, event.messageId, hmac);
     const erasedAddresses = await Promise.all(event.recipients.map(addressErased));
-    if ((send !== null && await repos.suppressions.isErased(row.tenantId, {
+    if ((send !== null && (send.redacted ?? await repos.suppressions.isErased(row.tenantId, {
       email: send.email, emailHmac: hmac.compute(row.tenantId, send.email), memberId: send.memberId, contactId: send.contactId ?? null,
-    })) || (outbox != null && await addressErased(outbox.to)) || erasedAddresses.some(Boolean)) {
+    }))) || (outbox != null && (outbox.redacted ?? await addressErased(outbox.to))) || erasedAddresses.some(Boolean)) {
       return { ...row, rawBody: scrubErasedMarketingSnsBody(row.rawBody, row.topicArn, (email) => hmac.compute(row.tenantId, email)) };
     }
   }

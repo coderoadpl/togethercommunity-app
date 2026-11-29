@@ -1,8 +1,10 @@
-import { lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 
 import type { ConsentEvidenceRetentionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { createMarketingContactImportRepository } from './marketing-contact-import-repository.js';
 import { consents, marketingConsents } from './schema.js';
 
@@ -44,20 +46,19 @@ export const createConsentEvidenceRetentionRepository = (
     return [...new Set([...termsTenants, ...marketingTenants].map((row) => row.tenantId))].sort();
   },
   purgeExpired: async (tenantId, retentionStartedBefore, options) => {
-    const marketing = await purgeBatches(options, async () => {
-      const result = await db.execute(sql`
-        WITH batch AS (
-          SELECT ctid FROM ${marketingConsents}
-          WHERE ${marketingConsents.tenantId} = ${tenantId}
-            AND ${marketingConsents.retentionStartedAt} < ${retentionStartedBefore}
-          LIMIT ${options.batchSize}
-          FOR UPDATE SKIP LOCKED
-        )
-        DELETE FROM ${marketingConsents}
-        WHERE ctid IN (SELECT ctid FROM batch)
-      `);
-      return rowCount(result);
-    });
+    const marketing = await purgeBatches(options, () => db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const batch = await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+        eq(marketingConsents.tenantId, tenantId), lt(marketingConsents.retentionStartedAt, retentionStartedBefore),
+      )).limit(options.batchSize).for('update', { skipLocked: true });
+      const ids = batch.map(({ id }) => id);
+      if (ids.length === 0) return 0;
+      await persistErasedConsentSendRedactions(tx, tenantId, ids, new Date().toISOString());
+      const deleted = await tx.delete(marketingConsents).where(and(
+        eq(marketingConsents.tenantId, tenantId), inArray(marketingConsents.id, ids),
+      )).returning({ id: marketingConsents.id });
+      return deleted.length;
+    }));
     const terms = await purgeBatches(options, async () => {
       const result = await db.execute(sql`
         WITH batch AS (

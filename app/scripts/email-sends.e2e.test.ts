@@ -6,13 +6,13 @@ import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailOutboxRepository } from '#adapters/db/email-outbox.js';
 import { createContactCampaignFixture } from '#adapters/db/marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
-import { deliveryCtx, DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
+import { deliveryCtx, deliveryWebhookCtx, DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
 import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, memberSubscriptions, members, orders, orderStaffRefunds, productPrices, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { memberTombstone, ok, tenantSettingsSchema, type EmailOutboxPayload } from '#core/domain/index.js';
-import { dispatchEmailBatch, fulfillStripeWebhook, liftMarketingSuppression, queueEnrollmentWelcome, sendMarketingMessages, sendSupportMessage } from '#core/server/index.js';
+import { applyVerifiedSesEvent, dispatchEmailBatch, fulfillStripeWebhook, liftMarketingSuppression, queueEnrollmentWelcome, sendMarketingMessages, sendSupportMessage } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { createDeps } from '../apps/server/src/composition.js';
@@ -404,6 +404,30 @@ describe('machine email read models', () => {
     expect(marketingBody).not.toContain(privateSubject);
     expect(marketingBody).not.toMatch(hiddenColumns);
     expect(JSON.stringify(liveBody)).not.toMatch(hiddenColumns);
+  });
+
+  it('does not expose the old recipient or raw metadata from a late SES complaint in the suppression API', async () => {
+    const id = 'late-suppression-api-send';
+    const memberId = 'late-suppression-api-member';
+    const email = 'late-suppression-old@example.test';
+    const sesMessageId = 'late-suppression-api-ses';
+    await addMember(memberId, email);
+    await fixture.db.insert(campaignSends).values({ id, tenantId, email, source: 'api', subject: privateSubject, status: 'sent',
+      ownerMemberId: memberId, ownerRecordedAt: DELIVERY_NOW, sesMessageId, createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW });
+    await createMemberRepository(fixture.db).updateEmail(tenantId, memberId, 'late-suppression-new@example.test');
+    directoryValue(await api.removeMember({ memberId }));
+    directoryValue(await fixture.deps.delivery.run(tenantId, (repos) => applyVerifiedSesEvent(deliveryWebhookCtx(), {
+      kind: 'complaint', messageId: sesMessageId, topicArn: 'topic-a', occurredAt: DELIVERY_NOW, recipient: email,
+      raw: { mail: { messageId: sesMessageId, destination: [email], commonHeaders: { subject: privateSubject } } },
+    }, { ...fixture.deps, ...repos })));
+    const response = await requestM2m('/api/m2m/marketing/suppressions');
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({ ok: true, data: { suppressions: expect.arrayContaining([
+      expect.objectContaining({ sourceRef: id, reason: 'complaint', email: null, meta: null }),
+    ]) } });
+    expect(JSON.stringify(body)).not.toContain(email);
+    expect(JSON.stringify(body)).not.toContain(privateSubject);
   });
 
   it('masks address-only marketing sends after erasure without assigning an owner', async () => {

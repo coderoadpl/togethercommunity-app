@@ -76,7 +76,24 @@ export const resolveAddressOwner = async (db: Db, tenantId: string, address: str
   const contact = await contactForAddress(db, tenantId, address);
   const memberId = candidates.length === 1 ? candidates[0]?.id ?? null
     : candidates.length === 0 ? contact?.memberId ?? null : null;
-  return { memberId, contactId: contact?.id ?? null };
+  return { memberId, contactId: contact !== null && (contact.memberId === null || contact.memberId === memberId) ? contact.id : null };
+};
+
+export const resolveConsentConfirmationOwner = async (
+  db: Db, tenantId: string, address: string, owner: EmailSendOwner,
+): Promise<EmailSendOwner> => {
+  if (owner.memberId !== null) {
+    const [member] = await db.select({ id: members.id }).from(members).where(and(
+      eq(members.tenantId, tenantId), eq(members.id, owner.memberId), isNull(members.deletedAt),
+      eq(sql<string>`lower(btrim(${members.email}))`, normalizeEmail(address)),
+    )).limit(1);
+    if (member === undefined) return { memberId: null, contactId: null };
+  }
+  const contact = await contactForAddress(db, tenantId, address);
+  return {
+    memberId: owner.memberId,
+    contactId: contact !== null && (contact.memberId === null || contact.memberId === owner.memberId) ? contact.id : null,
+  };
 };
 
 export const isOwnerlessSend = (send: SendTable): SQL<boolean> =>

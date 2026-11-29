@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, memberTombstone, renderEmailOutboxPayload, type EmailOutboxPayload } from '#core/domain/index.js';
 import { exportEmailSends, getEmailSend, listMemberTimeline, sendMarketingMessages } from '#core/server/index.js';
 
+import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { sendBuyerOrders } from './email-send-ownership.js';
@@ -12,7 +13,7 @@ import { directoryValue } from './marketing-contact-test-fixture.js';
 import { createDeliveryFixture, deliveryCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createCourseLessonRepository, createCourseRepository, createMemberErasureRepository, createMemberRepository } from './repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, memberEvents, members, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, marketingConsents, marketingContacts, memberEvents, members, user } from './schema.js';
 
 const tenantId = 'delivery-a';
 const at = DELIVERY_NOW;
@@ -166,4 +167,45 @@ it('looks up buyer notices by tenant and order id through an index', async () =>
     expect(text).toMatch(/Index (Only )?Scan using orders_tenant_id_uidx/);
     expect(text).toMatch(/Index Cond: .*tenant_id = email_outbox\.tenant_id.*id = /);
   });
+});
+
+
+it('keeps a new and a legacy consent-only send masked when its evidence expires', async () => {
+  const email = 'expired-evidence@example.test';
+  const memberId = 'expired-evidence';
+  const subject = 'Private evidence subject';
+  await addMember(memberId, email);
+  await fixture.consent(email, memberId);
+  await fixture.db.update(members).set({ email: 'new-evidence@example.test' }).where(eq(members.id, memberId));
+  await erase(memberId);
+  const [consent] = await fixture.db.select().from(marketingConsents).where(eq(marketingConsents.memberId, memberId));
+  if (consent === undefined) throw new Error('Missing consent fixture');
+  const [result] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: email, memberId: null, campaignId: null,
+    source: 'api', consentDefinitionId: 'consent', subject, bodyHtml: '<p>Message</p>', data: {} }], fixture.deps));
+  if (result?.sendId == null) throw new Error('Missing send fixture');
+  const ids = [result.sendId, 'legacy-evidence'] as const;
+  await fixture.db.insert(campaignSends).values({ id: ids[1], tenantId, email, subject, source: 'api', status: 'sent', createdAt: at, consentRowId: consent.id });
+  const before = await fixture.db.select().from(campaignSends).where(eq(campaignSends.id, result.sendId));
+  expect(before).toMatchObject([{ redactedAt: expect.any(String), ownerMemberId: null, ownerContactId: null }]);
+  await fixture.db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
+  expect(await createConsentEvidenceRetentionRepository(fixture.db).purgeExpired(tenantId, '2001-01-01T00:00:00.000Z', {
+    batchSize: 10, deadlineMs: Date.now() + 10000,
+  })).toBe(1);
+  expect(await fixture.deps.consents.findById(tenantId, consent.id)).toBeNull();
+  for (const id of ids) {
+    expect(await fixture.deps.sends.findForApi(tenantId, id, fixture.deps.hmac)).toMatchObject({ subjectRedacted: true });
+    expect(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subjectRedacted: true });
+  }
+  expect((await fixture.deps.sends.listPage(tenantId, { email, limit: 30 }, fixture.deps.hmac)).sends).toEqual([]);
+  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject(ids.map(() => ({ subjectRedacted: true })));
+});
+
+it('sets a marker when a transactional send is enqueued for an erased recorded owner', async () => {
+  const memberId = 'erased-before-enqueue';
+  const email = 'erased-before-enqueue@example.test';
+  await addMember(memberId, email);
+  await erase(memberId);
+  await enqueue(memberId, email, memberId);
+  const [row] = await fixture.db.select().from(emailOutbox).where(eq(emailOutbox.id, memberId));
+  expect(row).toMatchObject({ ownerMemberId: memberId, redactedAt: expect.any(String) });
 });

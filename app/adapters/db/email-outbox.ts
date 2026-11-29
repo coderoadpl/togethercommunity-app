@@ -6,7 +6,7 @@ import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.j
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { contactForAddress, contactForMember, memberForAuthUser, ownedSendRedaction, resolveAddressOwner } from './email-send-ownership.js';
+import { contactForMember, finishSendRedaction, isOwnerlessSend, memberForAuthUser, ownedSendRedaction, resolveAddressOwner, resolveConsentConfirmationOwner, sendRedaction } from './email-send-ownership.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
@@ -158,8 +158,8 @@ export const createEmailOutboxRepository = (
       return await db.transaction(async (tx) => {
         const { tenantId, to } = input;
         const addressHmac = 'addressHmac' in input.owner ? input.owner.addressHmac : null;
+        if (tenantId !== null) await lockEmailEventErasure(tx, tenantId);
         if (tenantId !== null && addressHmac !== null) {
-          await lockEmailEventErasure(tx, tenantId);
           const suppression = await createSuppressionRepository(tx).findActive(tenantId, addressHmac);
           if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
             return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: suppression.reason }));
@@ -167,14 +167,11 @@ export const createEmailOutboxRepository = (
         }
         const owner = tenantId === null ? null : 'addressHmac' in input.owner
           ? await resolveAddressOwner(tx, tenantId, to)
-          : input.owner;
-        const ownerContactId = owner === null || input.tenantId === null ? null : owner.contactId ?? (
-          owner.memberId !== null
-            ? await contactForMember(tx, input.tenantId, owner.memberId)
-            : payload.kind === 'marketing-consent-confirmation'
-              ? (await contactForAddress(tx, input.tenantId, input.to))?.id ?? null
-              : null
-        );
+          : payload.kind === 'marketing-consent-confirmation'
+            ? await resolveConsentConfirmationOwner(tx, tenantId, to, input.owner)
+            : { memberId: input.owner.memberId, contactId: input.owner.contactId ?? (
+              input.owner.memberId === null ? null : await contactForMember(tx, tenantId, input.owner.memberId)
+            ) };
         const inserted = await tx.insert(emailOutbox).values({
           id: input.id,
           tenantId: input.tenantId,
@@ -184,7 +181,7 @@ export const createEmailOutboxRepository = (
           nextAttemptAt: input.now,
           createdAt: input.now,
           ownerMemberId: owner?.memberId ?? null,
-          ownerContactId,
+          ownerContactId: owner?.contactId ?? null,
           ownerRecordedAt: owner === null ? null : input.now,
           sourceApp: input.sourceApp ?? null,
           tenantTransportRequired: input.tenantTransportRequired ?? false,
@@ -202,6 +199,10 @@ export const createEmailOutboxRepository = (
           if (existing === undefined) throw new Error('Email id is already used for a different message');
         }
         if (inserted.length > 0 && input.tenantId !== null) {
+          await tx.update(emailOutbox).set({ redactedAt: input.now }).where(and(
+            eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id),
+            sendRedaction(tx, emailOutbox, addressHmac === null ? undefined : { recipientHmac: addressHmac }),
+          ));
           await tx.insert(emailEvents).values(emailEventSchema.parse({
             id: `${input.id}:queued`,
             tenantId: input.tenantId,
@@ -391,28 +392,36 @@ export const createEmailOutboxRepository = (
       return { ok: false, error: internal(`Could not mark email failed: ${safeErrorMessage(cause)}`) };
     }
   },
-  correlateBySesMessageId: async (tenantId, sesMessageId) => {
+  correlateBySesMessageId: async (tenantId, sesMessageId, hmac) => {
     const [row] = await db.select({
-      id: emailOutbox.id,
-      tenantId: emailOutbox.tenantId,
-      to: emailOutbox.to,
-      payload: emailOutbox.payload,
-      attempts: emailOutbox.attempts,
-      sesMessageId: emailOutbox.sesMessageId,
-      transport: emailOutbox.transport,
-      deliveryStatus: emailOutbox.deliveryStatus,
-      deliveryOccurredAt: emailOutbox.deliveryOccurredAt,
-      sourceApp: emailOutbox.sourceApp,
-      tenantTransportRequired: emailOutbox.tenantTransportRequired,
+      send: {
+        id: emailOutbox.id,
+        tenantId: emailOutbox.tenantId,
+        to: emailOutbox.to,
+        payload: emailOutbox.payload,
+        attempts: emailOutbox.attempts,
+        sesMessageId: emailOutbox.sesMessageId,
+        transport: emailOutbox.transport,
+        deliveryStatus: emailOutbox.deliveryStatus,
+        deliveryOccurredAt: emailOutbox.deliveryOccurredAt,
+        sourceApp: emailOutbox.sourceApp,
+        tenantTransportRequired: emailOutbox.tenantTransportRequired,
+      },
+      redacted: sendRedaction(db, emailOutbox),
+      ownerless: isOwnerlessSend(emailOutbox),
     }).from(emailOutbox).where(and(
       eq(emailOutbox.tenantId, tenantId),
       eq(emailOutbox.sesMessageId, sesMessageId),
     )).limit(1);
-    return row === undefined ? null : {
-      ...row,
-      deliveryOccurredAt: row.deliveryOccurredAt === null
-        ? null
-        : new Date(row.deliveryOccurredAt).toISOString(),
+    if (row === undefined) return null;
+    const { send } = row;
+    const addressErased = hmac !== undefined && (await finishSendRedaction(db, hmac, tenantId, [row], (item) => item.to))(send);
+    const redacted = row.redacted || addressErased || (row.ownerless && hmac !== undefined
+      && await createSuppressionRepository(db).isErased(tenantId, { email: send.to, emailHmac: hmac.compute(tenantId, send.to) }));
+    return {
+      ...send,
+      redacted,
+      deliveryOccurredAt: send.deliveryOccurredAt === null ? null : new Date(send.deliveryOccurredAt).toISOString(),
     };
   },
   markDelivery: async (input) => {

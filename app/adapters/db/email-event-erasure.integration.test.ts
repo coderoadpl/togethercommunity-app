@@ -111,6 +111,23 @@ it('keeps late feedback scrubbed for both transports and never writes new person
     .toMatchObject([{ reason: 'erasure', email: null }]);
 });
 
+it.each(['marketing', 'transactional'] as const)('stores only an address HMAC for late %s complaints after an address change', async (mailKind) => {
+  const tenantId = `late-changed-${mailKind}`;
+  const memberId = `${tenantId}-member`;
+  await seed(tenantId);
+  await database.db.update(members).set({ email: 'new@example.test' }).where(eq(members.id, memberId));
+  await database.db.update(campaignSends).set({ memberId: null, ownerMemberId: memberId, ownerRecordedAt: now }).where(eq(campaignSends.tenantId, tenantId));
+  await database.db.update(emailOutbox).set({ ownerMemberId: memberId, ownerRecordedAt: now }).where(eq(emailOutbox.tenantId, tenantId));
+  await erase(tenantId);
+  const existing = new Set((await rows(tenantId)).map((row) => row.id));
+  expect(await apply(tenantId, feedback(tenantId, mailKind, 'complaint'))).toEqual(ok({ kind: 'applied' }));
+  assertScrubbed((await rows(tenantId)).filter((row) => !existing.has(row.id)));
+  const repository = createSuppressionRepository(database.db);
+  const emailHmac = hmac.compute(tenantId, address);
+  expect(await repository.isSuppressed(tenantId, emailHmac)).toBe(true);
+  expect(await repository.list(tenantId, { emailHmac, limit: 10 })).toMatchObject({ suppressions: [{ reason: 'complaint', email: null, meta: null }] });
+});
+
 it('scrubs feedback for an address tombstone even without a deleted-member marker', async () => {
   await seed('tombstone');
   await database.db.insert(suppressions).values({

@@ -666,28 +666,41 @@ scopes on every shop key.
 - **Course write scope.** `shop:courses:write` grants nothing live in any
   mode. Key creation refuses it on a direct-mode key, the default mode
   included, a database check (`shop_management_keys_direct_courses_write_check`)
-  refuses such a row, and the two course write routes
-  (`POST /api/m2m/shop/courses` and `POST /api/m2m/shop/courses/:id`) refuse a
-  direct-mode key with `403` before any handler runs; the server refuses to
+  refuses such a row, and the five course write routes
+  (`POST /api/m2m/shop/courses`, `POST /api/m2m/shop/courses/:id` and its
+  `update`, `archive` and `restore` routes) refuse a direct-mode key with
+  `403` before any handler runs; the server refuses to
   start when a route that needs the scope lacks that refusal. On a
   propose-mode key it grants only `proposal:submit:courses`, needs
   `shop:courses:read` (creation and a database check), and its proposals are
   authorized with `course:catalog:read` through the same family function as
-  every other proposal. A key proposes only a new course by its name, created
+  every other proposal. A key proposes a new course by its name, created
   private, not archived and without modules or lessons, and off the public
   course list, or a new name for a course of the workspace; staff see a new
   course in the panel at once, and a signed-in member of the workspace who has
-  its id can read its name. The approving owner's session applies it, and the
+  its id can read its name. It also proposes who can see a course: making it
+  public, which, unless the course is archived, opens its page, outline and
+  preview lessons to anyone on the internet, or private, a sales address the page's offer link sends visitors
+  to, and archiving or restoring it; keys issued with the scope earlier can
+  propose these too. The approving owner's session applies each, and the
   approval of a rename writes the name and no other column. A rename of a
   course that is publicly visible and not archived changes its public page:
   the effect records both facts as they were at submission, the review states
   the public page only then, and an approval ends `stale` when the stored
-  name or either fact at approval differs from the one recorded. A course id
-  of another workspace answers the same `404` as an id that does not exist and
-  is never touched.
+  name or either fact at approval differs from the one recorded. A proposal
+  of who can see a course records every fact its review states, the modules
+  and preview lessons that would open with the page included, and its
+  approval compares them after locking the course row and its module rows, so
+  the owner approves exactly what the review stated or nothing; a proposed
+  sales address must be an `https` address without a user name or password,
+  and a stored address the rule refuses cannot become active without a new
+  one in the same item ([Course reach](change-proposals.md#course-reach)). The
+  key's receipt and errors carry none of those facts, no product id, title or
+  count, and no module or lesson it did not send. A course id of another workspace answers
+  the same `404` as an id that does not exist and is never touched.
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need
-  it, and so do the two course proposal routes, where it is the read
+  it, and so do the five course proposal routes, where it is the read
   capability of the courses family checked beside `proposal:submit:courses`.
   The use-cases of the five read routes refuse every caller that is not a
   shop management key, an owner, admin or member session and a view as a
@@ -906,7 +919,7 @@ scopes on every shop key.
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
   routes, the settings update, the three product file write routes, the
-  InPost sender route and the two course write routes store a
+  InPost sender route and the five course write routes store a
   [change proposal](change-proposals.md) instead of running their handler,
   the four product cover and branding image routes and the four download file
   staging routes (class `direct`) run their handler: the image routes upload
@@ -1162,7 +1175,11 @@ scopes on every shop key.
   `shop:courses:write` as stored and grants nothing for it, and it ends a
   `course.create` or `course.update` proposal `stale` before any target lock
   ([Release order](shop-management-keys.md#course-structure-routes),
-  [Rollback](shop-management-keys.md#rollback)).
+  [Rollback](shop-management-keys.md#rollback)). `ed68e6e77`, the release
+  before the proposals of who can see a course, refuses their inputs of
+  `course.update` by its strict schema and does not know `course.archive` and
+  `course.restore`, so it applies none of them
+  ([Rolling back](change-proposals.md#rolling-back)).
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

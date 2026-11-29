@@ -81,13 +81,13 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included ([Course write routes](#course-write-routes)). Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it, which keys issued with the scope before these proposals existed can propose too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
 (`400`, also when the mode is left at its default), the database refuses such
-a row (`shop_management_keys_direct_courses_write_check`), and both course
-write routes refuse a direct-mode key with `403` before any handler runs.
+a row (`shop_management_keys_direct_courses_write_check`), and every course
+write route refuses a direct-mode key with `403` before any handler runs.
 A direct-mode key with
 `shop:integrations:write` carries financial and configuration power: keep it
 short-lived and separate from catalog or warehouse keys. On a propose-mode key
@@ -203,7 +203,7 @@ A key is created in one of two modes, fixed for its lifetime:
   as described in the rest of this guide.
 - `propose`: the key's writes never change live state. A write to one of the
   eleven catalogue routes, the three sales-link write routes, the settings
-  update, the three product file write routes or the two course write routes
+  update, the three product file write routes or the five course write routes
   is dry-run, stored as a
   [change proposal](change-proposals.md) with its field-level effect, and
   answered `202` with a receipt; the owner then approves or rejects it in
@@ -748,26 +748,31 @@ production, and once a key with `shop:courses:write` exists, no release before
 ## Course write routes
 
 A propose-mode key with `shop:courses:write` and `shop:courses:read` proposes
-a new course or a new name for a course. Both routes only ever store a
-[change proposal](change-proposals.md#courses) and answer `202` with its
+a new course, a new name for a course, and changes of who can see a course:
+making it public or private, its sales address, archiving and restoring it.
+Keys issued with the scope before the last three existed can propose them as
+well. Every route only ever stores a
+[change proposal](change-proposals.md#courses) and answers `202` with its
 receipt; nothing changes until the workspace owner approves it. A direct-mode
-key never holds the scope and is refused on both routes with `403` before any
-handler runs.
+key never holds the scope and is refused on every one of these routes with
+`403` before any handler runs.
 
 | Method and path | Scope | Body | Operation |
 |---|---|---|---|
 | `POST /api/m2m/shop/courses` | `shop:courses:write` | `{ "name": "…" }` | `course.create` |
 | `POST /api/m2m/shop/courses/:id` | `shop:courses:write` | `{ "name": "…" }` | `course.update` of the course in the path |
+| `POST /api/m2m/shop/courses/:id/update` | `shop:courses:write` | at least one of `name`, `publiclyVisible` (`true` or `false`) and `salesUrl` (an address or `null`) | `course.update` of the course in the path |
+| `POST /api/m2m/shop/courses/:id/archive` | `shop:courses:write` | `{}` | `course.archive` of the course in the path |
+| `POST /api/m2m/shop/courses/:id/restore` | `shop:courses:write` | `{}` | `course.restore` of the course in the path |
 
 The name as sent must be well-formed Unicode on one line, without control,
 bidirectional formatting or line separator characters; it is then trimmed and
 must not be empty, the live course name rule. The rename body is checked with
 the same schema as the body of a new course. The id in the path of a rename
 follows the id rule of the course read routes (at most 200 characters, no
-NUL, well-formed Unicode) and answers `400` otherwise. The body takes `name`
-and nothing else: a description, an image, a
-sales address, the visibility, the archive state or the modules of a course
-cannot be proposed (`400`). A new course is created private, not archived,
+NUL, well-formed Unicode) and answers `400` otherwise. The rename body takes
+`name` and nothing else (`400` otherwise); a description, an image or the
+modules of a course cannot be proposed on any of these routes. A new course is created private, not archived,
 with no modules or lessons, no description, no image and no sales address, and
 is not on the public course list; staff see it in the panel at once, and a
 signed-in member of the workspace who has its id can read its name. A rename
@@ -792,26 +797,79 @@ curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course"}' "$SHOP/courses"
 curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course, second edition"}' "$SHOP/courses/<course-id>"
 ```
 
-The typed client calls are `proposeCourse(input, signal?, options?)` and
-`proposeCourseRename(id, input, signal?, options?)`, where `input` is
-`{ name }` and `options` is `{ groupId }`: the options come after the optional
+The update, archive and restore routes propose who can see a course
+([Course reach](change-proposals.md#course-reach)). A proposed `salesUrl` is an
+`https` address with no user name or password, at most 2,000 characters,
+without whitespace, control or bidirectional formatting characters, stored as
+sent; `null` removes the address. A body with only `name` is a rename, as on
+the rename route. The archive and restore routes take a live course id only,
+never a `$proposal:` reference. The owner's review states what becomes public
+or closes, where the sales address leads and what members keep; the key's
+receipt carries only its own input. An archive is refused with `400` while a
+product's access list names the course, with a message that names no product.
+The stored effect records, besides the proposed change and only for the
+owner, every fact the review states: the visibility, the archive state, the
+sales address and, where the review names them, the modules placed in the
+course, its preview lessons and the preview lessons another public course
+keeps open. The submission and the approval lock the course row
+`FOR UPDATE` and then the rows of its placed modules `FOR SHARE`, in id order,
+before reading those facts; no lesson and no product row is locked. A course
+that places more than 200 modules or more than 2,000 lesson placements is
+refused with `409`, `details.changeProposalCap` `course_reach_size`, and an
+approval after the course grew past those counts ends `stale`. A group holds
+at most one of these items per course (`409` otherwise). An approval of such a
+proposal guarantees three things:
+
+1. It applies exactly the stored effect or nothing.
+2. Every fact the review states is stored and compared after the approval
+   locked the course row and the module rows placed in it; a moved fact ends
+   the approval `stale`, with nothing applied.
+3. Writers of the course row and of those module rows, such as the course
+   editor, attaching or detaching a module and editing a placed module, wait
+   for those locks and cannot commit between that comparison and the commit.
+   Writers of other rows can: a new module created with the course in its
+   course list, a change of a lesson's preview flag, and a change of another
+   course that decides whether a shared preview stays open. Such a write
+   counts as made after the approval.
+
+```bash
+curl -s -H "$KEY" -H "$JSON" -d '{"publiclyVisible":true}' "$SHOP/courses/<course-id>/update"
+curl -s -H "$KEY" -H "$JSON" -d '{"salesUrl":"https://acme.example.test/field"}' "$SHOP/courses/<course-id>/update"
+curl -s -H "$KEY" -H "$JSON" -d '{}' "$SHOP/courses/<course-id>/archive"
+```
+
+The typed client calls are `proposeCourse(input, signal?, options?)`,
+`proposeCourseRename(id, input, signal?, options?)`,
+`proposeCourseUpdate(id, input, signal?, options?)`,
+`proposeCourseArchive(id, signal?, options?)` and
+`proposeCourseRestore(id, signal?, options?)`, where `input` is `{ name }`
+(for an update, at least one of `name`, `publiclyVisible` and `salesUrl`) and
+`options` is `{ groupId }`: the options come after the optional
 `AbortSignal`, so a call without one passes `undefined` there, as in
 `proposeCourse({ name: 'Field course' }, undefined, { groupId })`. Each
 resolves to a `Result`: `{ ok: true, value: { outcome: 'proposed', proposal,
 group? } }`, with `group`, the group receipt, on a grouped submission, or
-`{ ok: false, error }`; `proposeCourseRename` answers an id that breaks the id
-rule above with a `validation` error without sending a request. The CLI
-commands are `shop courses create --name <name>` and
-`shop courses rename <id> --name <name>`, with `--group <id>`:
+`{ ok: false, error }`; each call that takes an id answers an id that breaks
+the id rule above with a `validation` error without sending a request. The CLI
+commands are `shop courses create --name <name>`,
+`shop courses rename <id> --name <name>`,
+`shop courses update <id> [--name <name>] [--public | --private] [--sales-url <url> | --clear-sales-url]`,
+`shop courses archive <id>` and `shop courses restore <id>`, each with
+`--group <id>`:
 
 ```bash
 pnpm --silent run cli --tenant acme shop courses create --name 'Field course'
 pnpm --silent run cli --tenant acme shop courses rename <course-id> --name 'Field course, second edition' --group <group-id>
+pnpm --silent run cli --tenant acme shop courses update <course-id> --public --sales-url 'https://acme.example.test/field'
+pnpm --silent run cli --tenant acme shop courses archive <course-id>
 ```
 
 The owner's `api-key shop-management create` help names what a key with
-`shop:courses:write` can propose, that it needs `shop:courses:read`, and who
-can see a new course, and its text output repeats it after the
+`shop:courses:write` can propose, that it needs `shop:courses:read`, who can
+see a new course, that the key can propose making a course public or private,
+its sales address, archiving and restoring it, that keys issued with the scope
+earlier can propose these too, and that nothing changes until the owner
+approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to
 standard error.
 
@@ -2341,8 +2399,25 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Since `6befddc8`, every release reads
 them this way.
 
-A retreat from this release to `d5857f06`, the build it was made on, needs no
-data step. Migration `0178_shop_courses_write_scope` replaces the check
+A retreat from this release to `ed68e6e77`, the course shells build the
+[proposals of who can see a course](change-proposals.md#course-reach) were
+made on, needs no data step and no migration step: those proposals add none.
+`ed68e6e77` grants `shop:courses:write` exactly what this release grants. It
+refuses the input of a `course.update` that names `publiclyVisible` or
+`salesUrl` by its strict schema and does not know `course.archive` and
+`course.restore`, so its approval step ends such a proposal `stale` before any
+course or target lock, and a group that holds one applies none of its items;
+it reviews a name with a sales address as a rename, leaving the address to its
+generic rows, and shows every entry of a reach proposal without a name change,
+kept ones included, as generic rows.
+`scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts` asserts these
+statements on literal copies of that build's code and models of its approval
+step and group approval, over proposals this release stored
+([Rolling back](change-proposals.md#rolling-back) lists what it copies and
+the query that counts the pending reach proposals).
+
+A retreat from the course shells to `d5857f06`, the build they were made on,
+needs no data step. Migration `0178_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces

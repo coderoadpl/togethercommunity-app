@@ -4,8 +4,8 @@ A change proposal is a write that a machine asked for and the workspace owner
 has not yet decided on. It comes from a [shop management key](shop-management-keys.md)
 created in **propose mode**: such a key reads what its read scopes allow, and
 every catalogue, sales-link and settings write it sends, the files of digital
-products, the InPost sender and new courses and course names included, is
-stored as a proposal instead of changing the live shop.
+products, the InPost sender and course changes included, is stored as a
+proposal instead of changing the live shop.
 The owner reads each proposal with
 a field-level before/after and approves or rejects it. An approval applies
 exactly the effect the owner saw, or applies nothing.
@@ -30,6 +30,7 @@ exactly the effect the owner saw, or applies nothing.
 | The InPost sender: a narrow read and the sender proposal `shipx.set-sender` for a key with `shop:integrations:write` ([Integration data](#integration-data)) | Available |
 | A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
 | Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
+| Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, the review sentences in the owner CLI and the generic change list in the owner panel ([Course reach](#course-reach)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -39,8 +40,10 @@ A proposal stores two things:
 - **The command**: an `operation` name from the list below and its `input`,
   parsed by the operation's strict proposal validator (an unknown key at any
   depth is refused), with every default filled in. Most operations take the
-  live route's validation; `course.create` and `course.update` take only a
-  name and, for a rename, an id ([Courses](#courses)). The stored input is what an
+  live route's validation; `course.create` takes only a name, `course.update`
+  an id with a name, a visibility or a sales address, and `course.archive` and
+  `course.restore` only a course id ([Courses](#courses),
+  [Course reach](#course-reach)). The stored input is what an
   approval will run, never a re-read of the original request. The list of
   operations lives in the domain (`core/domain/change-proposal.ts`); the
   database checks only the shape of the name (a lowercase family, a dot, a
@@ -51,7 +54,8 @@ A proposal stores two things:
   the live use-case runs inside one database transaction, on the target row
   locked against concurrent writes (a product, price, sales link or the
   settings `FOR NO KEY UPDATE`, so a live stock write that inserts its event
-  still proceeds; a course `FOR UPDATE`; a draft deletion and the file
+  still proceeds; a course `FOR UPDATE`, with the rows of its modules
+  `FOR SHARE` for a [reach operation](#course-reach); a draft deletion and the file
   operations take the stronger locks their sections describe), acting as the owner who issued
   the key, and the
   transaction is always rolled back. The effect is the field-level difference
@@ -66,7 +70,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the twenty-one operations below.
+holds the twenty-three operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -74,8 +78,8 @@ are dropped with the rollback. Everything the dry run reads, the storage
 credentials of a draft deletion included, is read through the transaction's
 own connection; it never takes a second database connection. A domain error from the dry run is returned to
 the key as the live route returns it (`400`, `404`, `409`), except that a
-rename of a course that is missing from the workspace answers the course
-read's fixed `404 Course not found`; no proposal is stored.
+course operation on a course that is missing from the workspace answers the
+course read's fixed `404 Course not found`; no proposal is stored.
 
 | Operation | Shop route | Target |
 |---|---|---|
@@ -99,7 +103,9 @@ read's fixed `404 Course not found`; no proposal is stored.
 | `download.remove` | `POST /api/m2m/shop/products/downloads/remove` | product |
 | `shipx.set-sender` | `POST /api/m2m/shop/integrations/shipx/sender` | the InPost sender, stored on the workspace row ([Integration data](#integration-data)) |
 | `course.create` | `POST /api/m2m/shop/courses` | a new course ([Courses](#courses)) |
-| `course.update` | `POST /api/m2m/shop/courses/:id` | course ([Courses](#courses)) |
+| `course.update` | `POST /api/m2m/shop/courses/:id` (a name) and `POST /api/m2m/shop/courses/:id/update` | course ([Courses](#courses), [Course reach](#course-reach)) |
+| `course.archive` | `POST /api/m2m/shop/courses/:id/archive` | course ([Course reach](#course-reach)) |
+| `course.restore` | `POST /api/m2m/shop/courses/:id/restore` | course ([Course reach](#course-reach)) |
 
 A draft deletion has its own effect: it lists everything the deletion
 destroys, not only the product fields. Besides the product fields it holds
@@ -412,13 +418,58 @@ select count(*) from change_proposals where status = 'pending' and target_kind =
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
+Rolling back to `ed68e6e77`, the course shells build the
+[reach proposals](#course-reach) were made on and the one their rollback test
+checks: the reach proposals add no migration. The names `course.archive` and
+`course.restore` have the shape the check on `change_proposals.operation`
+allows, their target kind `course` is allowed since
+`0178_shop_courses_write_scope`, and their inputs and effects are JSON objects
+like every other. `scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts`
+holds literal copies of that build's strict inputs of `course.create` and
+`course.update` with the helpers they use, its stored operation shape, its
+operation registry with its applicability checks, and its course review and
+summary; around them it models that build's approval step up to the target
+lock and its group approval, which replays the items in one savepoint that
+rolls back once an item does not apply. It does not run that build. Over
+proposals this release stored, its assertions show:
+
+- the copied strict input of `course.update` refuses every input that names
+  `publiclyVisible` or `salesUrl`, so the modelled approval step ends such a
+  proposal `stale` before any course or target lock, and the modelled group
+  course lock takes none of its courses;
+- the copied registry knows neither `course.archive` nor `course.restore`,
+  whose rows have the copied stored operation shape and the `course` target
+  kind, so the modelled step ends them `stale` with the copied
+  unknown-operation note before any lock;
+- the copied summary reviews a `course.update` of a name with a sales address
+  by `name`, `publiclyVisible` and `archived`, which leaves `salesUrl` to the
+  generic rows, and has no review for a visibility change or an archive, so
+  every entry of those, the kept ones included, reaches the generic rows;
+- a name-only `course.update` this release stores passes the copied input,
+  carries the effect that build stores (the name, with `publiclyVisible` and
+  `archived` kept) and runs to its lock as on that build;
+- for a group of a `course.create` and a reach `course.update` of the course
+  it creates, and for a group of a rename and a `course.archive`, the modelled
+  group approval stops at the reach item and applies nothing, the earlier item
+  included.
+
+The test makes no claim about the terminal status each item of such a group
+ends with. Before such a rollback, count the pending reach proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and (operation in ('course.archive', 'course.restore')
+    or (operation = 'course.update' and (input ? 'publiclyVisible' or input ? 'salesUrl')))
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
 `apps/server/src/shop-machine-auth.ts`; the server refuses to start when a
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
-key is unaffected on every route except the two course write routes, which
+key is unaffected on every route except the five course write routes, which
 refuse it with `403` before any handler runs; the server also refuses to start
 when a route that needs `shop:courses:write`, which a direct-mode key cannot
 hold, lacks that refusal.
@@ -512,8 +563,8 @@ error and sends no request
 ([Course write routes](shop-management-keys.md#course-write-routes)). The
 keyed CLI commands (`shop products|prices|stock …`, `shop settings set`,
 `shop sales-links create|update|delete`, `shop files upload|copy|remove`,
-`shop integrations shipx sender set`, `shop courses create|rename`) print the
-receipt and exit `0` on a `202`.
+`shop integrations shipx sender set`, `shop courses create|rename|update|archive|restore`)
+print the receipt and exit `0` on a `202`.
 
 ## Routes
 
@@ -571,7 +622,7 @@ the panel reads one page and makes no further call per item:
 | `proposedBy` | `keyId`, `keyName`, `keyState`, `issuerUserId`, `issuerEmail`, `issuerIsVerifiedOwner` (whether that account is still a verified owner of the workspace, the check a key request makes) and `issuerIsFormerTeamMember` |
 | `createdAt`, `expiresAt`, `status` | the times and the derived status |
 | `decidedAt`, `decidedByUserId`, `decidedByEmail`, `decidedByIsFormerTeamMember`, `decisionNote`, `failureCode`, `failureMessage`, `appliedResourceId` | the decision of a settled proposal |
-| `accessLabels` | only on a `product.set-access`, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }` for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after, read from live state at read time; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either list ([Product access](#product-access)) |
+| `accessLabels` | only on a `product.set-access` and on a [reach proposal](#course-reach) whose effect records the modules and preview lessons of its course, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }`, read from live state at read time: for a `product.set-access`, for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after; for a reach proposal, no course, and the modules placed in the course and its preview lessons as the effect records them; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either access list ([Product access](#product-access)) |
 | `targetCourse` | only on a proposal whose target is a course that exists when the view is read (for an applied `course.create`, or an applied rename of a course its group created, the created course), absent on every other proposal, a pending creation included: `{ publiclyVisible, archived }` of that course, read at read time for display only ([Courses](#courses)) |
 | `proposedFiles` | only on a `download.add` or `download.replace`, absent on every other proposal: `[{ id, available, copiedFrom }]` for the staged file it attaches, read at read time: `available` says whether the proposal still holds that staged file, and `copiedFrom` is `{ productId, productTitle, versionNumber }` for a server-side copy (`productTitle` `null` when that product is gone), `null` for an upload or once the staged file is gone ([Download files](#download-files)) |
 
@@ -755,8 +806,10 @@ product grants") shows its two access lists in words; its row and confirmation
 are described under [Product access](#product-access). A change of the InPost
 sender ("InPost sender") has its own review, described under
 [InPost sender review](#inpost-sender-review). A new course ("New course") and
-a new course name ("New course name") have their own review, described under
-[Course review](#course-review).
+a rename ("Course change") have their own review, described under
+[Course review](#course-review). A reach proposal ("Course change" with a
+visibility or a sales address, "Archive course", "Restore course") shows the
+generic change list of its changed entries ([Course reach](#course-reach)).
 
 A single proposal has **Approve** and **Reject**; a group has **Approve all N
 changes** ("Approve the change" for a group of one) and **Reject group**.
@@ -778,8 +831,9 @@ longer exists nothing is changed (for a group: none of the changes is applied). 
 item, adds the sentences described under [Download files](#download-files),
 and a product access proposal, alone or as a group item, the sentence described
 under [Product access](#product-access). A sender proposal has its own sentences,
-described under [InPost sender review](#inpost-sender-review), and so has a
-course proposal ([Course review](#course-review)).
+described under [InPost sender review](#inpost-sender-review), and so have a
+new course and a rename ([Course review](#course-review)); a
+[reach proposal](#course-reach) gets the general sentence.
 Reject opens a
 dialog with an optional comment that is shown to the proposer.
 
@@ -970,7 +1024,7 @@ once, and a signed-in member of this workspace who has its id can read its
 name.". Otherwise every field of the effect other than the name is a row of the
 record, and that sentence is not shown. A field outside those is always a row.
 
-A `course.update` proposal is titled "New course name". Its target line names
+A `course.update` proposal of a name alone is titled "Course change". Its target line names
 the course by its live name or, in a group, a course an earlier item creates
 as "the course from step 1" with that step's proposed name. Its card shows one
 row, "Course name", with the name now and after approval. While the proposal is
@@ -991,7 +1045,9 @@ neither the line nor a public page notice and warns instead "This course was
 made public or private, or archived or restored, after this change was
 proposed, so approving it changes nothing." A rename of a course an earlier
 item of the group
-creates has neither notice: that course is private. The two recorded fields
+creates is reviewed by the reach its step recorded: such a course is private,
+so it has neither notice, unless an earlier item of the group made it public.
+The two recorded fields
 get no row of their own; any other field of the effect follows as a generic
 row.
 
@@ -1300,7 +1356,7 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the two course write routes refuse a direct-mode key whatever the
+live; the five course write routes refuse a direct-mode key whatever the
 header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
 an open group (`409` otherwise).
@@ -3186,8 +3242,9 @@ and the modules and products whose exclusions close again, with the query in
 ## Courses
 
 A propose-mode key with `shop:courses:write` (which needs `shop:courses:read`)
-proposes two kinds of course change, each through its own route
-([Course write routes](shop-management-keys.md#course-write-routes)). Both
+proposes a new course and a new course name, each through its own route
+([Course write routes](shop-management-keys.md#course-write-routes)), and
+changes of who can see a course ([Course reach](#course-reach)). All of them
 belong to the courses family: the submission needs `proposal:submit:courses`
 and `course:catalog:read`, checked by the same `authorizeProposalFamily` as
 every other family, for a single and a grouped proposal alike.
@@ -3197,9 +3254,10 @@ every other family, for a single and a grouped proposal alike.
 | `course.create` | `{ name }` | a new course | creates a course with that name, private (`publiclyVisible: false`), not archived, with no modules, no description, no image and no sales address |
 | `course.update` | `{ id, name }` | the course `id` | changes the name of that course and nothing else; an archived course can be renamed |
 
-The input is strict: any other key is refused with `400`, so a proposal can
-never set the visibility, the sales address, the description, the image, the
-modules or the archive state of a course. The name as sent must be
+This section describes `course.update` with a name alone, a rename; with a
+visibility or a sales address it is a [reach item](#course-reach). The input
+is strict: any other key is refused with `400`, so a proposal can never set
+the description, the image or the modules of a course. The name as sent must be
 well-formed Unicode on one line, without control, bidirectional formatting or
 line separator characters, as the fields of a sender proposal; it is then
 trimmed and must not be empty, the live course name rule, and it follows the
@@ -3254,23 +3312,193 @@ the product item fails, no course remains.
 **Owner view.** For a target course that exists when the view is read, the
 owner view of a course proposal carries the course's live name as
 `targetLabel` and `targetCourse` with whether it is publicly visible and
-whether it is archived: the course of a rename, and the created course of an
+whether it is archived: the course of a rename or of a
+[reach item](#course-reach), and the created course of an
 applied `course.create` or of an applied rename of a course its group
 created. A pending `course.create` and a pending rename of a course its group
 creates carry neither (`targetLabel` is `null`). `changeProposalCourseReview`
 in `core/domain` reads the proposed name of a `course.create`, and the names
 before and after of a `course.update` with the live visibility of
-`targetCourse`, `null` when no live course is read. The owner panel and the
-owner CLI show a course proposal as its own review
-([Course review](#course-review)), which takes the reach of a rename from its
+`targetCourse`, `null` when no live course is read, and has no review for a
+reach item. The owner panel and the owner CLI show a new course and a rename
+as their own review ([Course review](#course-review)), which takes the reach of a rename from its
 effect and compares it with `targetCourse`.
+
+## Course reach
+
+A propose-mode key with `shop:courses:write` also proposes changes of who can
+see a course: making it public or private and its sales address, with
+`course.update`, and archiving and restoring it, with `course.archive` and
+`course.restore`, each through its own route
+([Course write routes](shop-management-keys.md#course-write-routes)). Keys
+issued with that scope before these operations existed can propose them as
+well. As with every proposal, nothing changes until the owner approves.
+
+| Operation | Input | What the approval does |
+|---|---|---|
+| `course.update` | `{ id, name?, publiclyVisible?, salesUrl? }` with at least one of the three; `salesUrl: null` removes the address | writes the columns the input names and no other |
+| `course.archive` | `{ courseId }` | archives the course |
+| `course.restore` | `{ courseId }` | restores an archived course |
+
+A `course.update` that names `publiclyVisible` or `salesUrl`, a
+`course.archive` and a `course.restore` are **reach items**; a `course.update`
+of a name alone is a rename and stays as [Courses](#courses) describes it. The
+input is strict: any other key, a description for one, is refused with `400`.
+The id of a `course.update` may be a `$proposal:` reference to a course an
+earlier item of the group creates; the `courseId` of an archive or a restore is
+a live course id only, and a reference there is refused with `400`, in a group
+and outside one. A course id that names no course of the workspace is refused
+with `404 Course not found`.
+
+**Sales address.** A proposed `salesUrl` must parse as an `https` address with
+no user name and no password, hold at most 2,000 characters and contain no
+whitespace, control or bidirectional formatting character; it is stored as
+sent. An address already stored is compared and shown exactly as stored. When
+an approval would open the public page of a course (it becomes public while not
+archived, or is restored while public) and the item proposes no `salesUrl`, a
+stored address that the rule for a proposed one refuses fails the submission
+with `400` and a message asking to propose a new `salesUrl`, or `null`, in the
+same item.
+
+**Kept facts.** The effect of a reach item records the fields it changes and,
+as entries whose `before` equals `after`, every fact its review states, also
+when the input repeats a current value:
+
+| Item | Kept entries |
+|---|---|
+| `course.update` naming `publiclyVisible` | `publiclyVisible`, `archived`, `salesUrl`, `placedModuleIds`, `previewLessonIds`, `previewsOpenElsewhere`, each unless the item changes it |
+| `course.update` naming `salesUrl` but not `publiclyVisible` | `publiclyVisible`, `archived`, `salesUrl` unless the item changes it |
+| `course.archive` | `publiclyVisible`, `previewLessonIds`, `previewsOpenElsewhere` |
+| `course.restore` | `publiclyVisible`, `salesUrl`, `placedModuleIds`, `previewLessonIds`, `previewsOpenElsewhere` |
+
+`placedModuleIds` lists the modules of the workspace whose course list names
+the course, `previewLessonIds` the preview lessons their chapters place, and
+`previewsOpenElsewhere` each such lesson with every other course of the
+workspace that is public, not archived and places it. The lists are
+deduplicated and ordered by code unit order. They are read as ids and flags
+from the rows of the course's own workspace; no lesson content is read. The
+name, the visibility, the archive state and the sales address are read as
+stored. Only the changed entries count as a change: an item whose changed
+entries are empty is refused with `400` as a change of nothing, whatever it
+keeps. The approval compares every entry, kept ones included, and ends `stale`
+when one moved. The kept entries are part of the stored effect, which only the
+owner reads: the key's receipt, status and errors carry none of them, and a
+stale reach item answers the key the same `stale` as any other.
+
+**Locks and bound.** A reach item locks the course row `FOR UPDATE` and then
+the rows of the modules that place the course `FOR SHARE`, in id order, before
+it reads its facts, at submission and at approval; it locks no lesson and no
+product row. A course that places more than 200 modules, or whose modules
+hold more than 2,000 lesson placements, is refused at submission with `409`,
+`details.changeProposalCap` `course_reach_size`; at approval the same counts
+end the proposal `stale` with a note that the course grew too large to review
+in one step.
+
+**What an approval guarantees.**
+
+1. An approval applies exactly the stored effect or nothing.
+2. Every fact a review sentence states is stored as a kept entry and compared
+   at approval after the approval locked the course row and the module rows
+   placed in it; a moved fact ends the approval `stale`, with nothing applied.
+3. Writers of the course row and of those module rows cannot commit between
+   that comparison and the commit: they wait for the row locks. Among them are
+   the course editor and the history restore of a course, a live archive or
+   restore, attaching or detaching a module of the course, and an edit of a
+   module placed in it. Writers of other rows can commit meanwhile: a new
+   module created with the course in its course list, and a change of the
+   preview flag of a lesson, a lesson the course places included; so can a
+   change of another course that decides whether a shared preview stays open.
+   Such a write counts as made after the approval.
+
+No workspace-wide lock and no request deadline are part of this; a reach item
+runs inside the transaction bounds of every other operation. A live write by
+staff that lands on the course after the approval commits is the
+[residual lost update](#residual-lost-update) every approval has.
+
+**Writes.** Each operation runs a use-case of
+`core/server/usecases/course-management.ts` on repositories bound to the
+proposal transaction, under the identity of the owner who issued the key in
+the dry run and of the approving owner at the approval: `course.update`
+`updateCourseReach`, and `course.archive` and `course.restore`
+`changeCourseArchiveInScope`. Both write the version of the previous course
+that the editor writes, authored by that owner. `updateCourseReach` writes only
+the columns the input names, so a stored name or sales address the item does
+not name keeps its bytes; it moves the public content version when it changes
+the public flag, or when the course is public after the item and the item
+changes its name or its sales address. `changeCourseArchiveInScope` writes the
+archive state and moves the public content version once, as the live archive
+and restore do. An archive is refused while the access list of a product of
+the workspace names the course, as the live archive is, with `400` at
+submission and `failed` at approval, and with the message "A product's access
+list names this course, so it cannot be archived until no product names it",
+which names no product and counts none.
+
+**Groups.** A group holds at most one reach item per course, compared by the
+live id or by the `$proposal:` reference of the course; a second one is
+refused with `409 conflict`, "A group changes who can see a course at most
+once; put every change of this course into one item; nothing was stored", and
+a name-only `course.update` of the same course may follow. A `course.update`
+may make a course an earlier `course.create` of the group creates public, or
+set its sales address. Its kept facts are read from that course inside the
+group's transaction, after the earlier items ran: it is private, not archived,
+without a stored sales address and without modules or preview lessons, so its
+lists are empty. When a preview lesson stays open
+through another public course that another reach item of the same group
+changes, the review states the lesson's state after the whole group,
+computed from the group's own items (`courseReachGroupSummary` in
+`core/domain/course-reach.ts`), instead of the item's own sentence about that
+shared preview; an append is refused with `409` when an earlier reach item's
+effect cannot be read for that summary. The one-item rule is checked before
+the dry run and the summary after it, and both again under the group lock.
+
+**Review.** `courseReachSentences` in `core/domain/course-reach.ts` builds the
+review of a reach item from its stored effect alone, as a list of typed
+sentences, per dimension from the transition each kept fact records; module
+and lesson titles come from the owner view's `accessLabels`. The owner CLI's
+`proposals show` and `proposals group show` print `course (now -> after
+approval):` with each changed entry, then `once approved:` (`what the approval
+stated:` once decided) with one line per sentence:
+
+- a page that opens names its outline with the modules it places and the
+  preview lessons that become open to anyone with their content as they are at
+  approval, and says that a different set of modules or preview lessons at
+  approval applies nothing, while their text is not part of that check;
+  preview lessons another public course keeps open are named as already open;
+- a page that closes says it leaves the public course list, names the preview
+  lessons that stop being open to anyone and those another public course keeps
+  open;
+- without a page before and after, visitors see no change, and for an archived
+  course whose visibility changes, whether a later restore opens its page;
+- a sales address is printed as stored with its site, and also in ASCII when
+  the site holds other characters: on a shown page as the target of its offer
+  link, which the page shows only while it offers no product of the shop, and
+  otherwise as an address nobody is sent to now; a removed address takes the
+  offer link off a shown page;
+- for members: an archive takes the course off their course lists, a restore
+  returns it to the course lists of members who can open one of its lessons
+  through a product they hold, a visibility or address change leaves member
+  access unchanged, and a course left without a public page is not on the
+  public course list (archived, on no member's list either) while its lessons
+  still open only through a grant, a preview lesson to every signed-in member,
+  and a signed-in member who has its address can still see its name and
+  outline;
+- in a group, the state after the whole group of each shared preview lesson
+  the summary covers.
+
+A name, a title or an address is printed with control, bidirectional
+formatting and line separator characters as visible escapes. The owner panel
+shows the changed entries of a reach item as the generic change list, without
+its kept entries, and confirms its approval with the general sentence ("This
+change will be applied: …") and the count of changed fields.
 
 ## Not yet available
 
-- **Other course changes.** The visibility, the sales address, the
-  description and the image of a course, archiving and restoring a course,
-  and modules and lessons cannot be proposed; an owner session sets them as
-  before.
+- **Other course changes.** The description and the image of a course, and
+  modules, lesson placements and preview flags cannot be proposed; an owner
+  session sets them as before.
+- **Reach sentences in the owner panel.** The owner panel shows a reach
+  proposal as the generic change list of its changed entries; the review
+  sentences are printed by the owner CLI only ([Course reach](#course-reach)).
 
 - **Product gallery images.** The product gallery image upload and completion
   routes refuse a propose-mode key. A `product.create` or `product.update` that

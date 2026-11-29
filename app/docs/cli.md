@@ -299,8 +299,11 @@ note on what such a key can propose: a key that also holds
 existing course of the workspace, archived ones included; a new course is
 created private, not archived, without modules or lessons and off the public
 course list, staff see it in the panel at once, and a signed-in member of the
-workspace who has its id can read its name; nothing changes until the owner
-approves; the `--scope` help says the same.
+workspace who has its id can read its name; the key can also propose making a
+course public or private, a new sales address for a course or its removal, and
+archiving or restoring a course, and keys issued with the scope earlier can
+propose these too; nothing changes until the owner approves; the `--scope`
+help says the same.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
@@ -373,6 +376,13 @@ the id rule of the course reads before sending anything, print the proposal
 receipt, accept `--group <id>`, and in a
 group the course of `rename` may be a `'$proposal:<id>'` of an earlier
 `shop courses create` item ([Course write routes](shop-management-keys.md#course-write-routes)).
+`shop courses update <id> [--name <name>] [--public | --private] [--sales-url <url> | --clear-sales-url]`
+proposes making a course public or private, a new sales address or its
+removal, with or without a new name, and `shop courses archive <id>` and
+`shop courses restore <id>` propose archiving and restoring it; they refuse
+both flags of a pair, an update that names nothing, and a sales address or an
+id the server would refuse before sending anything, print the receipt and
+accept `--group <id>` ([Course reach](change-proposals.md#course-reach)).
 `shop integrations shipx sender show` prints the narrow read a propose-mode key
 with `shop:integrations:write` holds: one line per carrier connection
 (`sandbox: configured` or `sandbox: not configured`, then the same for
@@ -403,7 +413,12 @@ a line that approving changes nothing, as
 [Course review](change-proposals.md#course-review) describes; a stored name is
 printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`, in place of the fields of its raw
-effect that the review accounts for.
+effect that the review accounts for. They print a proposal that changes who
+can see a course as `course (now -> after approval):` with each changed entry,
+then, under `once approved:` (`what the approval stated:` once decided), one
+line per sentence of its review and no kept entry as a change; a group adds
+the state after the whole group of a preview lesson that courses it changes
+share ([Course reach](change-proposals.md#course-reach)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

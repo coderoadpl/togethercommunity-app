@@ -38,9 +38,9 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.
 
-`proposal:submit:courses` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/courses` and `POST /api/m2m/shop/courses/:id` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:courses:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `course.create` or `course.update` proposal, which runs `course-management.ts#createCourse` or `course-management.ts#updateCourse` in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner; those use-cases need `course:write`, which the owner holds.
+`proposal:submit:courses` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/courses` and `POST /api/m2m/shop/courses/:id` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:courses:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `course.create` or `course.update` proposal, which runs `course-management.ts#createCourse` or `course-management.ts#renameCourse` in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner; those use-cases need `course:write`, which the owner holds.
 
-Closed capability count: 149. Route rows: 588. Exported `Ctx` use-case rows: 438.
+Closed capability count: 149. Route rows: 588. Exported `Ctx` use-case rows: 439.
 
 ## Human-readable diff
 
@@ -712,6 +712,7 @@ no changes
 | `course-management.ts#listLessons` | course:read | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#createCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
+| `course-management.ts#renameCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#createModule` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateModule` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#createLesson` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |

@@ -271,7 +271,7 @@ export const createCourse = async (
 export const updateCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseWriteDeps & { courses: Pick<CourseRepository, 'findById' | 'update'>; modules: Pick<CourseModuleRepository, 'list'> },
+  deps: CourseManagementDeps,
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;

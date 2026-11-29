@@ -233,7 +233,8 @@ live state are made under those locks; whatever else a writer reads, such as
 the workspace's modules for a module order, it reads after them. Each writer
 updates only the columns it needs: a course save the fields it was sent (the
 details form of the Studio course editor sends only the fields whose value
-differs from the one the form was loaded with or last saved), attach and
+differs from the one the form was loaded with or the value a successful save
+last sent for that field), attach and
 detach the course's module order and the module's course list, and a module
 edit the title, prefix and chapters it was sent. Attach and detach commit or
 roll back the list changes they need as a unit. A write that waited for a lock

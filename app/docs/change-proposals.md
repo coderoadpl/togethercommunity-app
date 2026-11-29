@@ -2213,8 +2213,9 @@ checked at its approval and ends `failed` when its list fails it, as does a
 `product.create` proposal stored before the check existed.
 
 The check is a point-in-time check. It reads the courses, modules and lessons
-when the list is written, and the write locks only the courses (`FOR UPDATE`)
-until it commits; modules and lessons are not locked. A staff module detach
+when the list is written. Of the rows the check reads, only the courses are
+locked (`FOR UPDATE`) until the write commits; modules and lessons are not. The
+write also locks the product row it writes. A staff module detach
 locks the course row first, so it waits while the write or an approval holds
 that course. The owner's editor runs the check before its write takes the
 course locks, so a detach can still commit between the check and the lock,

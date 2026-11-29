@@ -284,11 +284,7 @@ const restoreProduct = (
   );
 };
 
-/**
- * Re-applies a stored snapshot through the ordinary update use-cases, so the
- * restore is validated like any other save and appends a new version instead
- * of rewriting the trail.
- */
+/** A restore appends a new version instead of rewriting the trail. */
 export const restoreContentVersion = async (
   ctx: Ctx,
   input: unknown,

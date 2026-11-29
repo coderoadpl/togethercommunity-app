@@ -539,6 +539,23 @@ describe('change proposal target locks', () => {
     expect(await locks.lock(TENANT, { kind: 'settings', id: null })).toBe(true);
   });
 
+  it('refuses a target kind this release does not know, even for the id of an existing product, and locks nothing', async () => {
+    const refused = await database.db.transaction(async (tx) => {
+      const locks = createChangeProposalTargetLocks(tx);
+      const answers = [];
+      for (const kind of ['course', 'Product', 'products']) {
+        for (const purpose of ['change', 'delete', 'files'] as const) answers.push(await locks.lock(TENANT, { kind, id: 'product-1' }, purpose));
+        answers.push(await locks.lock(TENANT, { kind, id: null }));
+      }
+      const probe = await database.db.transaction(async (other) =>
+        other.select({ id: products.id }).from(products).where(eq(products.id, 'product-1')).for('update', { noWait: true }).then(() => 'acquired', () => 'blocked'));
+      return { answers, probe };
+    });
+    expect(refused.answers.every((answer) => !answer)).toBe(true);
+    expect(refused.answers).toHaveLength(12);
+    expect(refused.probe).toBe('acquired');
+  });
+
   it('holds the product row until the surrounding transaction ends', async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });

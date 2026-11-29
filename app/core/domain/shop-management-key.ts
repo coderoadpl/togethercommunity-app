@@ -17,6 +17,12 @@ export const shopManagementScopeSchema = z.enum([
 
 export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
 
+export const isKnownShopManagementScope = (scope: string): scope is ShopManagementScope =>
+  shopManagementScopeSchema.safeParse(scope).success;
+
+// A later release may store a scope this one does not know; the key must still read, list and revoke.
+const storedShopManagementScopeSchema = z.string().min(1);
+
 export const shopManagementKeyModeSchema = z.enum(['direct', 'propose']);
 
 export type ShopManagementKeyMode = z.output<typeof shopManagementKeyModeSchema>;
@@ -49,7 +55,7 @@ export const shopManagementKeySchema = z.object({
   tenantId: z.string().min(1),
   name: z.string(),
   keyHash: z.string().min(1),
-  scopes: z.array(shopManagementScopeSchema).min(1),
+  scopes: z.array(storedShopManagementScopeSchema).min(1),
   mode: shopManagementKeyModeSchema,
   issuedByUserId: z.string().min(1),
   createdAt: z.string().datetime(),
@@ -58,6 +64,10 @@ export const shopManagementKeySchema = z.object({
 });
 
 export type ShopManagementKey = z.infer<typeof shopManagementKeySchema>;
+
+export const issuableShopManagementKeySchema = shopManagementKeySchema.extend({
+  scopes: z.array(shopManagementScopeSchema).min(1),
+});
 
 export const shopManagementKeyPublicSchema = shopManagementKeySchema.omit({ keyHash: true });
 
@@ -145,11 +155,11 @@ const scopeIndependentCapabilitiesByMode: Record<ShopManagementKeyMode, readonly
 };
 
 export const shopManagementCapabilities = (
-  scopes: readonly ShopManagementScope[],
+  scopes: readonly string[],
   mode: ShopManagementKeyMode,
 ): readonly Capability[] =>
   [...new Set([
-    ...scopes.flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
+    ...scopes.filter(isKnownShopManagementScope).flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
     ...scopeIndependentCapabilitiesByMode[mode],
   ])];
 

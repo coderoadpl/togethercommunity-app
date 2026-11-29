@@ -67,7 +67,7 @@ import {
 
 import { changeProposalAppliedLine } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
-import { emit, orderStatusLabel } from './output.js';
+import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSenderLine, shipxSenderSettingsLines, shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
@@ -527,8 +527,8 @@ const shopProductAccessItems = (options: z.output<typeof productAccessSchema>): 
 };
 
 const receiptLines = (proposal: ChangeProposalKeyReceipt): string => [
-  `proposal ${proposal.id}: ${proposal.operation} [${proposal.status}]`,
-  `target: ${proposal.target.kind}${proposal.target.id === null ? ' (new)' : ` ${proposal.target.id}`}`,
+  `proposal ${proposal.id}: ${terminalSafeText(proposal.operation)} [${proposal.status}]`,
+  `target: ${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
   ...(proposal.status === 'applied' ? [changeProposalAppliedLine(proposal.operation, proposal.appliedResourceId)] : []),
@@ -537,7 +537,7 @@ const receiptLines = (proposal: ChangeProposalKeyReceipt): string => [
 ].join('\n');
 
 const receiptLine = (proposal: ChangeProposalKeyReceipt): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${proposal.operation}\t${proposal.target.kind}:${proposal.target.id ?? '(new)'}\t${proposal.groupId === null ? '-' : `group:${proposal.groupId}`}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${terminalSafeText(proposal.operation)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${proposal.groupId === null ? '-' : `group:${proposal.groupId}`}\t(${proposal.id})`;
 
 const referenceHint = (operation: string, proposalId: string, lead: string): string =>
   changeProposalCreatedKind(operation) === null ? '' : `${lead}$proposal:${proposalId}`;
@@ -547,7 +547,7 @@ const groupReceiptLines = (group: ChangeProposalGroupKeyReceipt): string => [
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,
   `items: ${String(group.items.length)}`,
-  ...group.items.map((item, index) => `  ${String(index + 1)}. ${item.operation} [${item.status}] ${item.target.kind}:${item.target.id ?? '(new)'} (${item.id})${referenceHint(item.operation, item.id, '; refer to what it creates as ')}`),
+  ...group.items.map((item, index) => `  ${String(index + 1)}. ${terminalSafeText(item.operation)} [${item.status}] ${terminalSafeText(item.target.kind)}:${terminalSafeText(item.target.id ?? '(new)')} (${item.id})${referenceHint(item.operation, item.id, '; refer to what it creates as ')}`),
 ].join('\n');
 
 const proposedLines = (value: ChangeProposalProposedOutput): string => [

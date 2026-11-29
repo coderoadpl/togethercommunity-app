@@ -2,6 +2,7 @@ import {
   changeProposalFileMissingNote,
   changeProposalFileUnavailable,
   changeProposalImageMissingNote,
+  changeProposalApplicable,
   changeProposalCapExceeded,
   changeProposalExpired,
   changeProposalExpiresAt,
@@ -413,9 +414,10 @@ export const approveChangeProposal = async (
     }
     return err(recorded.kind === 'busy' ? changeProposalsBusy() : settledConflict(proposal, now));
   }
-  const fileChecks = await checkApprovalFiles(tenantId, [proposal], deps);
+  const preparedProposals = changeProposalApplicable(proposal) ? [proposal] : [];
+  const fileChecks = await checkApprovalFiles(tenantId, preparedProposals, deps);
   if (!fileChecks.ok) return fileChecks;
-  const publication = await recordApprovalPublications(tenantId, [proposal], deps);
+  const publication = await recordApprovalPublications(tenantId, preparedProposals, deps);
   if (!publication.ok) return publication;
   const writes = noApprovalImageWrites();
   const approve = () => deps.changeProposalTransaction.run(tenantId, async (scope): Promise<Result<ApprovalDecision, AppError>> => {
@@ -427,11 +429,11 @@ export const approveChangeProposal = async (
     }
     if (locked.groupId !== null) return err(groupedChangeProposalDecisionRefused(locked));
     const expired = changeProposalExpired(locked, deps.clock.nowIso());
-    const images = expired
+    const images = expired || !changeProposalApplicable(locked)
       ? { kind: 'ready' as const, images: [], configuration: null }
       : await prepareApprovalImages(tenantId, [locked], publication.value, scope, deps);
     if (images.kind === 'failed') return err(images.error);
-    const files = expired || images.kind === 'missing'
+    const files = expired || !changeProposalApplicable(locked) || images.kind === 'missing'
       ? { kind: 'ready' as const }
       : await prepareApprovalFiles(tenantId, [locked], fileChecks.value, scope);
     const outcome: ApprovalOutcome = images.kind === 'missing'

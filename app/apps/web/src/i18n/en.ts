@@ -693,6 +693,9 @@ export const en: Messages = {
     unknownOperation: 'Change of an unknown kind',
     unknownOperationName: ({ operation }) => format('Technical name: {operation}', { operation }),
     unknownOperationNotApprovable: 'This version of the app cannot apply this kind of change, so it can only be rejected here.',
+    unknownOperationNotApprovableInGroup: 'This version of the app cannot apply this kind of change, so this group can only be rejected as a whole.',
+    unknownTargetKind: ({ kind }) => format('Unknown kind of item: {kind}', { kind }),
+    unknownTargetKindName: ({ kind }) => format('Technical item kind: {kind}', { kind }),
     targetKind: {
       product: 'Product',
       price: 'Price',
@@ -722,6 +725,7 @@ export const en: Messages = {
     columnRemoved: 'Now (will be removed)',
     newRecordCaption: 'Will be created with:',
     imageNotShown: 'This image could not be shown.',
+    imageUnavailableInThisVersion: 'This image is not available in this version of the app.',
     proposedImageAlt: 'Proposed image',
     proposedImageLoading: 'Loading the proposed image…',
     proposedImageFailed: 'The proposed image could not be loaded. If it no longer exists, approving changes nothing and the image has to be uploaded and proposed again. Otherwise, try again in a moment.',
@@ -961,6 +965,8 @@ export const en: Messages = {
     outcomeStale: 'The shop changed since this was proposed, so nothing was applied. The proposer can send it again.',
     outcomeImageUnavailable: 'The proposed image is no longer available, so nothing was changed. It has to be uploaded and proposed again.',
     outcomeStaleUnconfirmed: 'Nothing was applied: the shop changed since this was proposed, or a proposed image or file is no longer available. Its history shows which.',
+    outcomeStaleNotApplicable: 'This version of the app cannot apply this kind of change, so nothing was applied.',
+    outcomeStaleUndetermined: 'Nothing was applied.',
     outcomeFileUnavailable: 'The proposed file is no longer available, so nothing was changed. It has to be staged and proposed again.',
     outcomeFailed: ({ reason }) => format('The shop refused this change, so nothing was applied: {reason}', { reason }),
     refusal: {
@@ -1012,6 +1018,10 @@ export const en: Messages = {
     eventStaleImageUnavailable: 'Not applied: the proposed image was no longer available',
     statusStaleFileUnavailable: 'Not applied: file no longer available',
     eventStaleFileUnavailable: 'Not applied: the proposed file was no longer available',
+    statusStaleNotApplicable: 'Not applied: not supported by this version',
+    eventStaleNotApplicable: 'Not applied: this version of the app cannot apply it',
+    statusStaleUndetermined: 'Not applied',
+    eventStaleUndetermined: 'Not applied',
     fields: {
       type: 'Product type',
       slug: 'Web address',

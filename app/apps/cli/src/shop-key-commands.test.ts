@@ -1039,6 +1039,36 @@ describe('shop key CLI with a propose-mode key', () => {
     expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/proposals?groupId=group-1']);
     expect(logSpy).toHaveBeenCalledWith('2026-11-15T10:00:00.000Z\tpending\tstock.adjust\tproduct:product-1\tgroup:group-1\t(proposal-1)');
   });
+
+  describe('of a target kind this version does not know, holding control and direction characters', () => {
+    const opaque = { ...receipt, operation: 'course.update', target: { kind: 'course\u001b[2J\u202e', id: 'lesson\u001b\u202e-1' } };
+
+    it.each([
+      ['list', ['shop', 'proposals', 'list'], { proposals: [opaque], nextCursor: null },
+        '2026-11-15T10:00:00.000Z\tpending\tcourse.update\tcourse\\u001b[2J\\u202e:lesson\\u001b\\u202e-1\t-\t(proposal-1)'],
+      ['detail', ['shop', 'proposals', 'show', 'proposal-1'], { proposal: opaque }, [
+        'proposal proposal-1: course.update [pending]',
+        'target: course\\u001b[2J\\u202e lesson\\u001b\\u202e-1',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+      ].join('\n')],
+      ['group receipt', ['shop', 'proposals', 'group', 'show', 'group-1'], { group: groupReceipt([{ ...opaque, groupId: 'group-1' }]) }, [
+        'group group-1: Spring launch [open]',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+        'items: 1',
+        '  1. course.update [pending] course\\u001b[2J\\u202e:lesson\\u001b\\u202e-1 (proposal-1)',
+      ].join('\n')],
+    ])('prints the %s with the stored kind and id as visible escapes, and keeps them in JSON', async (_label, args, data, printed) => {
+      h.fetchImpl = async () => Response.json({ ok: true, data });
+      await runPlain(...args);
+      expect(logSpy).toHaveBeenCalledWith(printed);
+
+      logSpy.mockClear();
+      await run(...args);
+      expect(soleJson()).toEqual({ ok: true, data });
+    });
+  });
 });
 
 const groupReceipt = (items: unknown[]) => ({

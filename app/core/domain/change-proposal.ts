@@ -9,6 +9,11 @@ const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link',
 
 export type ChangeProposalTargetKind = z.output<typeof changeProposalTargetKindSchema>;
 
+export const knownChangeProposalTargetKind = (kind: string): ChangeProposalTargetKind | null => {
+  const known = changeProposalTargetKindSchema.safeParse(kind);
+  return known.success ? known.data : null;
+};
+
 export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations';
 
 interface ChangeProposalOperationDefinition {
@@ -91,7 +96,7 @@ export const registeredChangeProposalOperation = (operation: string): Registered
   return known.success ? known.data : null;
 };
 
-export const unknownChangeProposalOperationNote = (operation: string): string =>
+const unknownChangeProposalOperationNote = (operation: string): string =>
   `This release does not know the operation "${operation}", so the proposal cannot be applied; nothing was changed`;
 
 const operationDefinition = (operation: RegisteredChangeProposalOperation): ChangeProposalOperationDefinition => {
@@ -111,6 +116,26 @@ export const changeProposalFamily = (operation: RegisteredChangeProposalOperatio
 
 export const changeProposalTargetKind = (operation: RegisteredChangeProposalOperation): ChangeProposalTargetKind =>
   operationDefinition(operation).targetKind;
+
+const NOTE_TARGET_KIND_MAX_CODE_POINTS = 64;
+
+const noteTargetKind = (kind: string): string => {
+  const codePoints = Array.from(kind);
+  return codePoints.length <= NOTE_TARGET_KIND_MAX_CODE_POINTS ? kind : `${codePoints.slice(0, NOTE_TARGET_KIND_MAX_CODE_POINTS).join('')}...`;
+};
+
+const foreignTargetKindNote = (operation: string, expected: ChangeProposalTargetKind, stored: string): string =>
+  `This release applies the operation "${operation}" only to a ${expected} target, not to a "${noteTargetKind(stored)}" target, so the proposal cannot be applied; nothing was changed`;
+
+export const changeProposalNotApplicableNote = (proposal: { operation: string; target: { kind: string } }): string | null => {
+  const known = registeredChangeProposalOperation(proposal.operation);
+  if (known === null) return unknownChangeProposalOperationNote(proposal.operation);
+  const expected = changeProposalTargetKind(known);
+  return proposal.target.kind === expected ? null : foreignTargetKindNote(proposal.operation, expected, proposal.target.kind);
+};
+
+export const changeProposalApplicable = (proposal: { operation: string; target: { kind: string } }): boolean =>
+  changeProposalNotApplicableNote(proposal) === null;
 
 export const changeProposalSubmitCapability = (operation: RegisteredChangeProposalOperation): Capability =>
   CHANGE_PROPOSAL_FAMILY_CAPABILITIES[changeProposalFamily(operation)].submit;
@@ -237,7 +262,15 @@ const changeProposalTargetSchema = z.object({
 
 export type ChangeProposalTarget = z.output<typeof changeProposalTargetSchema>;
 
-export const changeProposalSchema = z.object({
+// A later release may store a target kind this one does not know, and the database counts its length in characters, not in code units.
+const changeProposalStoredTargetSchema = z.object({
+  kind: z.string().min(1),
+  id: changeProposalIdentifierSchema.nullable(),
+}).strict();
+
+export type ChangeProposalStoredTarget = z.output<typeof changeProposalStoredTargetSchema>;
+
+const changeProposalRowShape = {
   id: changeProposalIdentifierSchema,
   tenantId: z.string().min(1),
   groupId: changeProposalIdentifierSchema.nullable(),
@@ -245,7 +278,7 @@ export const changeProposalSchema = z.object({
   operation: changeProposalStoredOperationSchema,
   input: changeProposalInputSchema,
   effect: changeProposalEffectSchema,
-  target: changeProposalTargetSchema,
+  target: changeProposalStoredTargetSchema,
   status: changeProposalStatusSchema,
   proposedByKeyId: changeProposalIdentifierSchema,
   proposedByKeyName: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.keyNameMaxLength),
@@ -258,17 +291,31 @@ export const changeProposalSchema = z.object({
   appliedResourceId: changeProposalIdentifierSchema.nullable(),
   failureCode: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.failureCodeMaxLength).nullable(),
   failureMessage: z.string().max(CHANGE_PROPOSAL_LIMITS.failureMessageMaxLength).nullable(),
-}).strict().superRefine((proposal, context) => {
+};
+
+const groupPositionNeedsGroup = (proposal: { groupId: string | null; groupPosition: number | null }, context: z.RefinementCtx): void => {
   if ((proposal.groupId === null) !== (proposal.groupPosition === null)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['groupPosition'], message: 'A group position needs a group and a group needs a position' });
   }
-  const expectedKind = REGISTERED_OPERATION_DEFINITIONS.find((definition) => definition.operation === proposal.operation)?.targetKind;
-  if (expectedKind !== undefined && proposal.target.kind !== expectedKind) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['target', 'kind'], message: `${proposal.operation} targets a ${String(expectedKind)}` });
+};
+
+export const storedChangeProposalSchema = z.object(changeProposalRowShape).strict().superRefine(groupPositionNeedsGroup);
+
+export type ChangeProposal = z.output<typeof storedChangeProposalSchema>;
+
+export const changeProposalSchema = z.object({
+  ...changeProposalRowShape,
+  operation: registeredChangeProposalOperationSchema,
+  target: changeProposalTargetSchema,
+}).strict().superRefine((proposal, context) => {
+  groupPositionNeedsGroup(proposal, context);
+  const expectedKind = changeProposalTargetKind(proposal.operation);
+  if (proposal.target.kind !== expectedKind) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['target', 'kind'], message: `${proposal.operation} targets a ${expectedKind}` });
   }
 });
 
-export type ChangeProposal = z.output<typeof changeProposalSchema>;
+export type NewChangeProposal = z.output<typeof changeProposalSchema>;
 
 export const changeProposalEventSchema = z.object({
   id: changeProposalIdentifierSchema,
@@ -374,7 +421,7 @@ export const changeProposalOwnerViewSchema = z.object({
   groupTitle: z.string().nullable(),
   groupPosition: z.number().int().nullable(),
   operation: changeProposalStoredOperationSchema,
-  target: changeProposalTargetSchema,
+  target: changeProposalStoredTargetSchema,
   targetLabel: z.string().nullable(),
   targetPrice: changeProposalTargetPriceSchema.nullable(),
   input: changeProposalInputSchema,
@@ -411,7 +458,7 @@ export const changeProposalKeyReceiptSchema = z.object({
   id: z.string(),
   status: changeProposalDisplayStatusSchema,
   operation: changeProposalStoredOperationSchema,
-  target: changeProposalTargetSchema,
+  target: changeProposalStoredTargetSchema,
   groupId: z.string().nullable(),
   createdAt: z.string(),
   expiresAt: z.string(),

@@ -8,6 +8,7 @@ import {
   changeProposalGroupOpen,
   changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
+  knownChangeProposalTargetKind,
   proposalImagePublicPath,
   err,
   sameProposalImage,
@@ -24,7 +25,7 @@ import {
   type ChangeProposalEvent,
   type ChangeProposalEventKind,
   type ChangeProposalGroup,
-  type ChangeProposalTarget,
+  type ChangeProposalStoredTarget,
   type ChangeProposalTargetPrice,
   type Course,
   type CourseLesson,
@@ -232,7 +233,7 @@ interface FakeCourseLock {
 const catalogRepositoriesOver = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
-  locks: ChangeProposalTarget[],
+  locks: ChangeProposalStoredTarget[],
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
 ): ChangeProposalRepositories => {
@@ -355,10 +356,19 @@ const catalogRepositoriesOver = (
     targets: {
       lock: async (tenantId, target) => {
         locks.push(target);
-        if (target.id === null) return target.kind !== 'price';
-        if (target.kind === 'price') return state.prices.some((price) => price.tenantId === tenantId && price.id === target.id);
-        if (target.kind === 'sales-link') return state.salesLinks.some((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted);
-        return product(tenantId, target.id) !== null;
+        const kind = knownChangeProposalTargetKind(target.kind);
+        if (kind === null) return false;
+        const { id } = target;
+        switch (kind) {
+          case 'settings':
+            return true;
+          case 'price':
+            return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
+          case 'sales-link':
+            return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
+          case 'product':
+            return id === null || product(tenantId, id) !== null;
+        }
       },
       lockCourses: async (_tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });
@@ -938,7 +948,7 @@ export const failingSalesLinkSaves = (transaction: ChangeProposalTransaction, er
 export interface FakeChangeProposalTransaction extends ChangeProposalTransaction {
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
-  locks: ChangeProposalTarget[];
+  locks: ChangeProposalStoredTarget[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
   deferredDropped: number;
@@ -953,7 +963,7 @@ export const createChangeProposalTransactionFake = (
 ): FakeChangeProposalTransaction => {
   const calls: Array<'run' | 'dryRun'> = [];
   const dryRunGroups: Array<string | null> = [];
-  const locks: ChangeProposalTarget[] = [];
+  const locks: ChangeProposalStoredTarget[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };

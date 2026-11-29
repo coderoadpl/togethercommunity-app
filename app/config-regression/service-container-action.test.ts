@@ -299,7 +299,7 @@ describe('registry-login composite action', () => {
           'role-to-assume': '${{ inputs.role-arn }}',
           'aws-region': 'us-east-1',
           'role-session-name': 'ci-registry-login',
-          'mask-aws-account-id': true,
+          'retry-max-attempts': 3,
           'role-duration-seconds': 900,
           'output-credentials': true,
           'output-env-credentials': false,

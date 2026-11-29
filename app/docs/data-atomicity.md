@@ -33,11 +33,14 @@ at all.
   `CourseRepository.update`, `CourseArchiveRepository.setArchived`,
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
-- Course structure: `CourseWriteTransaction.run` runs a course editor save, a
-  course history restore, a module attach or detach, a module edit, and a
-  course archive or restore as one transaction with the previous version it
-  records. Attach and detach write the module's course list and the course's
-  module order together or not at all.
+- Course structure: `CourseWriteTransaction.run` groups the live writes of a
+  course editor save, a course history restore, a module attach or detach, a
+  module edit, and a course archive or restore with the previous version each
+  write records in one transaction. For a history restore that is the course
+  write only: the version lookup before it and the audit event after it run
+  outside the transaction. Attach and detach commit or roll back the changes
+  they need to the module's course list and the course's module order as a
+  unit.
 - Product-draft deletion: `ProductDraftRepository.deleteDraft` holds the
   tenant-scoped product row lock with `FOR UPDATE` while checking eligibility
   and deleting download assets, prices, and the product with its embedded access
@@ -223,17 +226,21 @@ of different numbers preserve both editions in distinct version rows; a stale
 mark or duplicate number returns the existing `conflict` error.
 
 Course structure writes (`CourseWriteTransaction.run`) are one `READ COMMITTED`
-transaction that locks the tenant-scoped `courses` row with `FOR UPDATE` first
-and then the `course_modules` row, reads whatever else the decision needs after
-the locks, and writes only the columns the request names: a course save only
-the fields it was sent (the details form of the Studio course editor sends
-only the fields that differ from the course it loaded), attach and detach only
-the course's module order and the module's course list, and a module edit only
-the title, prefix and chapters it was sent. A
-write that waited for the lock therefore keeps a change another writer committed
-meanwhile to a column it does not write. Two writers of the same column still
-end with the later value, so a form opened before another person saved the same
-field overwrites that field. Archive and restore decide whether anything
+transaction that locks with `FOR UPDATE` the tenant-scoped rows the writer
+names: the `courses` row before the `course_modules` row when it names both,
+and no module row when the named course does not exist. Decisions about the
+live state are made under those locks; whatever else a writer reads, such as
+the workspace's modules for a module order, it reads after them. Each writer
+updates only the columns it needs: a course save the fields it was sent (the
+details form of the Studio course editor sends only the fields whose value
+differs from the one the form was loaded with or last saved), attach and
+detach the course's module order and the module's course list, and a module
+edit the title, prefix and chapters it was sent. Attach and detach commit or
+roll back the list changes they need as a unit. A write that waited for a lock
+therefore keeps a change another writer committed meanwhile to a column it
+does not write. Two requests that both send a value for the same field end
+with the later one, so a form opened before another person saved that field
+overwrites it when it sends that field. Archive and restore decide whether anything
 changes, and build the previous version, from the locked row, and a history
 restore of a course keeps the stored module order only for modules attached
 when it holds the lock. The content version bump runs after the commit.

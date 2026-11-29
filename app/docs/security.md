@@ -942,8 +942,8 @@ scopes on every shop key.
   it. The database checks only the shape of a stored operation name; a
   row whose operation the running release does not know stays readable and is
   never applied. A writer that read the row before the approval took its lock can
-  still overwrite the applied change afterwards, as between any two writers
-  today. A retention purge of settled proposals is a follow-up. The owner
+  still overwrite the applied change afterwards, as between two writers that
+  replace the same field from an older read. A retention purge of settled proposals is a follow-up. The owner
   panel's summary (`GET /api/change-proposals/summary`) is owner-only like the
   list and returns `{ pending, pendingGroups, hasProposals }`: the pending and
   pending-group counts and whether the workspace holds any proposal at all,

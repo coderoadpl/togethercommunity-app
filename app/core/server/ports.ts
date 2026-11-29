@@ -374,10 +374,6 @@ interface CourseWriteLocks {
   module: CourseModule | null;
 }
 
-/**
- * One READ COMMITTED transaction: locks the named course row, then the named module row, of this workspace
- * `FOR UPDATE`, hands the locked rows to `operation`, commits an ok result and rolls back an error.
- */
 export interface CourseWriteTransaction {
   run<T>(
     tenantId: string,

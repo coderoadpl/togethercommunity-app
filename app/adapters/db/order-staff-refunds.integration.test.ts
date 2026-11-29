@@ -1,7 +1,7 @@
 import { and, asc, eq, like, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ok,
@@ -32,6 +32,7 @@ import {
 import { createRefundProviderFake, type RefundProviderStep } from '#core/server/testing/refund-provider-fake.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { deadlockDetected, uniqueViolation } from './pg-errors.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
@@ -1003,6 +1004,43 @@ describe('staff refunds against a real database', () => {
     expect(watched?.lastError).toBe('waiting_for_other_refund');
     expect(h.provider.created).toStrictEqual([]);
     expect(h.logs.filter((line) => line.includes('settlement not saved'))).toStrictEqual([]);
+  });
+
+  it('waits for erasure before locking the order when releasing with only staff alerts', async () => {
+    const h = harness();
+    const tenantId = 'tenant-a';
+    const orderId = 'order-1';
+    const now = minutes(1);
+    const { refund } = unwrap(await h.refund(orderId, { requestKey: 'lock-order', expectedAmountCents: 4099 }));
+    const queue = createRefundJobQueue(database.db);
+    const claimed = await queue.claimDue({ now, leaseMs: 60_000 });
+    if (claimed === null || !('source' in claimed.lease)) throw new Error('The staff refund was not claimed');
+    let announceLock: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { announceLock = resolve; });
+    const holder = database.db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      announceLock();
+      return vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`select exists (
+          select 1 from pg_locks as taken
+          where taken.pid = waiting.pid and taken.granted and taken.relation = 'orders'::regclass and taken.mode = 'RowShareLock'
+        ) as "orderLock" from pg_locks as waiting
+        where waiting.locktype = 'advisory' and not waiting.granted and pg_backend_pid() = any(pg_blocking_pids(waiting.pid))`);
+        expect(waiting).toMatchObject({ rows: [{ orderLock: expect.any(Boolean) }] });
+        return waiting;
+      });
+    });
+    await Promise.race([held, holder]);
+    const released = queue.release(tenantId, refund.id, claimed.lease, { status: 'failed', nextAttemptAt: null, now }, [{
+      id: `order-refund-alert:${refund.id}:failed:1:0`, tenantId, to: 'owner@example.test', now, sourceApp: 'staff-refunds',
+      owner: { memberId: null, contactId: null },
+      payload: { kind: 'm2m-transactional', subject: 'Staff refund failed', html: '<p>Staff refund failed</p>', text: 'Staff refund failed' },
+    }]);
+    const [locks, settled] = await Promise.all([holder, released]);
+    expect(locks).toMatchObject({ rows: [{ orderLock: false }] });
+    expect(settled).toMatchObject({ id: refund.id, status: 'failed' });
+    expect(await alertPayloads()).toMatchObject([{ alert: 'failed', sourceApp: 'staff-refunds' }]);
+    expect(await buyerEmails()).toEqual([]);
   });
 
   it('renders the staff alert of a staff refund in each recipient\'s language and stores it in the shape every release renders', async () => {

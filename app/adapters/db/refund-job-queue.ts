@@ -97,7 +97,7 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
     }
     const { now, ...fields } = update;
     return db.transaction(async (tx) => {
-      if (buyerNotice !== undefined) await lockEmailEventErasure(tx, tenantId);
+      if (buyerNotice !== undefined || staffAlerts.length !== 0) await lockEmailEventErasure(tx, tenantId);
       const [owner] = await tx.select({ orderId: orderStaffRefunds.orderId }).from(orderStaffRefunds)
         .where(and(eq(orderStaffRefunds.tenantId, tenantId), eq(orderStaffRefunds.id, jobId)));
       if (owner === undefined) return null;

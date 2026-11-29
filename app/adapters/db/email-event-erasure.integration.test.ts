@@ -101,7 +101,7 @@ it('keeps late feedback scrubbed for both transports and never writes new person
   expect(events).toHaveLength(count + 8);
   assertScrubbed(events);
   expect(await database.db.select().from(suppressions).where(eq(suppressions.tenantId, 'late')))
-    .toMatchObject([{ reason: 'erasure', email: null }]);
+    .toMatchObject([{ reason: 'erasure', email: null, meta: null, emailHmac: hmac.compute('late', address) }]);
 });
 
 it('scrubs feedback for an address tombstone even without a deleted-member marker', async () => {
@@ -164,8 +164,10 @@ it('serializes a concurrent erasure with feedback, including a pre-existing hard
   await Promise.all([gate, erasure, receipt]);
   assertScrubbed(await rows('race'));
   const late = await apply('race', feedback('race', 'transactional', 'bounce'));
-  expect(late.ok).toBe(true);
+  expect(late).toEqual({ ok: true, value: { kind: 'applied' } });
   assertScrubbed(await rows('race'));
+  expect(await database.db.select().from(suppressions).where(eq(suppressions.tenantId, 'race')))
+    .toMatchObject([{ id: 'race-bounce', email: null, meta: null, emailHmac: hmac.compute('race', address), liftedAt: null }]);
 });
 
 it.each(['member', 'address'] as const)('follows the contact %s linkage before and after erasure', async (linkage) => {

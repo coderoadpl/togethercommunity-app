@@ -5,7 +5,7 @@ export interface ShopCourseCatalogPage {
   limit: number;
 }
 
-export interface ShopCourseCatalogAttachedModule {
+interface ShopCourseCatalogAttachedModule {
   id: string;
   courseIds: string[];
   createdAt: string;

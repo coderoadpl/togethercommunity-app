@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
 import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
@@ -6,6 +6,7 @@ import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.j
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { redactedOutboxPayload } from './email-send-erasure.js';
 import { contactForMember, finishSendRedaction, isOwnerlessSend, memberForAuthUser, ownedSendRedaction, resolveAddressOwner, resolveConsentConfirmationOwner, sendRedaction } from './email-send-ownership.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
@@ -318,6 +319,7 @@ export const createEmailOutboxRepository = (
           sesMessageId: input.sesMessageId,
           transport: input.transport,
           lastError: null,
+          payload: redactedOutboxPayload(isNotNull(emailOutbox.redactedAt)),
         }).where(eq(emailOutbox.id, input.id)).returning({
           tenantId: emailOutbox.tenantId,
           ownerMemberId: emailOutbox.ownerMemberId,

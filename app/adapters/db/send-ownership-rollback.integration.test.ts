@@ -3,10 +3,12 @@ import { bigserial, boolean, integer, jsonb, pgTable, text, timestamp } from 'dr
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
-import { emailOutboxPayloadSchema, renderEmailOutboxPayload } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, emailOutboxPayloadSchema, memberTombstone, renderEmailOutboxPayload } from '#core/domain/index.js';
 
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { markOwnerlessSendsRedacted } from './email-send-erasure.js';
-import { campaignSends, campaigns, consentDefinitions, emailOutbox, marketingConsents, members, schedulerRuns, suppressions, tenants } from './schema.js';
+import { createMemberErasureRepository } from './repositories.js';
+import { campaignSends, campaigns, consentDefinitions, emailOutbox, marketingConsents, members, schedulerRuns, suppressions, tenants, user } from './schema.js';
 import { backfillSendOwnership } from './send-ownership-backfill.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -227,6 +229,35 @@ describe('send ownership schema compatibility', () => {
     const marker = await db.query.campaignSends.findFirst({ columns: { redactedAt: true }, where: eq(campaignSends.id, 'backfill-marked-campaign') });
     expect(new Date(marker?.redactedAt ?? '').toISOString()).toBe(at);
     expect(await backfillSendOwnership(db, tenantId, hmac, options)).toEqual({ transactional: { linked: 0, redacted: 0 }, marketing: { linked: 0, redacted: 0 } });
+  });
+
+  it('replaces the stored subject at completion when erasure marked a send in progress', async () => {
+    const { db } = database;
+    const memberId = 'inflight-owner';
+    const to = 'inflight@example.test';
+    const outbox = createEmailOutboxRepository(db);
+    const hmac = createEmailHmac(Buffer.alloc(32, 4).toString('base64'));
+    await db.insert(user).values({ id: memberId, email: 'inflight-auth@example.test', name: 'Member' });
+    await db.insert(members).values({ id: memberId, tenantId, userId: memberId, email: to, createdAt: at });
+    const sending = { ...outboxRow, to, status: 'sending', ownerRecordedAt: at } as const;
+    const rows = [
+      { ...sending, id: 'inflight-owned', ownerMemberId: memberId },
+      { ...sending, id: 'inflight-ownerless' },
+      { ...sending, id: 'inflight-unmarked', to: 'unmarked@example.test' },
+    ];
+    await db.insert(emailOutbox).values(rows);
+    const tombstone = memberTombstone(memberId);
+    expect(await createMemberErasureRepository(db, hmac).pseudonymize(tenantId, {
+      memberId, deletedAt: at, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).not.toBeNull();
+    for (const { id } of rows) {
+      const [current] = await db.select().from(emailOutbox).where(eq(emailOutbox.id, id));
+      expect(current).toMatchObject({ status: 'sending', payload, redactedAt: id === 'inflight-unmarked' ? null : expect.any(String) });
+      expect(await outbox.markSent({ id, sentAt: at, sesMessageId: `ses-${id}`, transport: 'platform', runId: 'run' })).toEqual({ ok: true, value: undefined });
+      const [previous] = await db.select().from(previousEmailOutbox).where(and(eq(previousEmailOutbox.tenantId, tenantId), eq(previousEmailOutbox.id, id)));
+      expect(previous?.status).toBe('sent');
+      expect.soft(release050TransactionalSubject(previous?.payload, false)?.subject).toBe(id === 'inflight-unmarked' ? payload.subject : payload.kind);
+    }
   });
 
   it('rejects owner identifiers from another workspace', async () => {

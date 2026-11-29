@@ -155,7 +155,7 @@ import type {
   ChangeProposalListStatus,
   ChangeProposalEvent,
   ChangeProposalGroup,
-  ChangeProposalTarget,
+  ChangeProposalStoredTarget,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -1159,6 +1159,10 @@ export interface SecretCrypto {
 
 export interface TenantSecretResolver {
   resolve(tenantId: string, key: TenantSecretKey): Promise<Result<string, AppError>>;
+}
+
+export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
+  readonly scope: 'workspace';
 }
 
 export interface PaymentWebhookEvent {
@@ -2923,6 +2927,19 @@ export interface EffectiveTenantConfigReader {
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
 }
 
+export interface OrganizationPaymentConfig {
+  source: 'organization';
+  keyPresent: boolean;
+  webhookReady: boolean;
+  keyMode: StripeMode | null;
+}
+
+export type PaymentSource = { source: 'workspace' } | OrganizationPaymentConfig;
+
+export interface PaymentSourceReader {
+  read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
+}
+
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
 
 type OrganizationMemberChangeResult<Done extends string> =
@@ -3355,11 +3372,11 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
-   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
-  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
 }

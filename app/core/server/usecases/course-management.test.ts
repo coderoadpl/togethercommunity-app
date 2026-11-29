@@ -39,8 +39,9 @@ import {
   updateLesson,
   updateModule,
   updateProductAccessItems,
-  type CourseManagementDeps,
+  type CourseWriteDeps,
 } from './course-management.js';
+import { fakeCourseWriteTransaction } from '../testing/course-write-fake.js';
 
 const now = '2026-07-12T00:00:00.000Z';
 
@@ -274,15 +275,19 @@ const deps = (input: {
   removedObjects?: string[];
   storageDeleteFails?: boolean;
   errors?: string[];
-} = {}): CourseManagementDeps & { courses: CourseRepository & CourseArchiveRepository; lessons: CourseLessonRepository & CourseLessonIdLookup } => {
+} = {}): CourseWriteDeps & { courses: CourseRepository & CourseArchiveRepository; lessons: CourseLessonRepository & CourseLessonIdLookup } => {
   const ids = input.ids ?? ['generated-id'];
   const versions = input.versions ?? [];
   const attachments = input.attachments ?? [];
+  const courses = courseRepo(input.courses ?? [], versions, input.products);
+  const modules = moduleRepo(input.modules ?? [], versions);
+  const lessons = lessonRepo(input.lessons ?? [], versions);
   return {
     logger: { error: (message) => input.errors?.push(message) },
-    courses: courseRepo(input.courses ?? [], versions, input.products),
-    modules: moduleRepo(input.modules ?? [], versions),
-    lessons: lessonRepo(input.lessons ?? [], versions),
+    courses,
+    modules,
+    lessons,
+    courseWrites: fakeCourseWriteTransaction({ courses, modules, lessons }),
     products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
     progress: progressRepo(input.progress ?? []),
     attachments: {

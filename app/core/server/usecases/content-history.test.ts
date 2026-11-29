@@ -26,6 +26,7 @@ import {
   type ContentHistoryDeps,
   type ContentRestoreDeps,
 } from './content-history.js';
+import { fakeCourseWriteTransaction } from '../testing/course-write-fake.js';
 
 const identity = (tenantId: string | null, staffRole: StaffRole | null): Identity => ({
   userId: 'u1',
@@ -241,6 +242,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
+    courseWrites: fakeCourseWriteTransaction({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,

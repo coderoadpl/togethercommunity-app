@@ -320,13 +320,13 @@ const parseLesson = (
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
 
-const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
+export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
     ...module,
     name: computeCourseModuleName(module.prefix, module.title),
   });
 
-const parseCourse = (course: Course): Course => courseSchema.parse({
+export const parseCourse = (course: Course): Course => courseSchema.parse({
   ...course,
   archivedAt: course.archivedAt ? new Date(course.archivedAt).toISOString() : null,
 });

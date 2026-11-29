@@ -183,18 +183,25 @@ describe('alert-gate composite action', () => {
       readCase: 'digest-mismatch', expected: 'unreadable', extracted: false, downloadId: 123,
       artifacts: [{ ...recordedArtifact, digest: mismatchedDigest }],
     },
+    {
+      readCase: 'digest-mismatch-in-uppercase', expected: 'unreadable', extracted: false, downloadId: 123,
+      artifacts: [{ ...recordedArtifact, digest: `sha256:${'A'.repeat(64)}` }],
+    },
+    {
+      readCase: 'digest-matches-in-uppercase', expected: 'downloaded', extracted: true, downloadId: 123,
+      artifacts: [{ ...recordedArtifact, digest: recordedArtifact.digest.toUpperCase() }],
+    },
     { readCase: 'checksum-fails', expected: 'unreadable', extracted: false, downloadId: 123, checksumFails: true },
     {
       readCase: 'digest-malformed', expected: 'downloaded', extracted: true, downloadId: 123,
       artifacts: [{ ...recordedArtifact, digest: ` ${mismatchedDigest}` }], checksumFails: true,
     },
-    { readCase: 'unzip-fails', expected: 'unreadable', extracted: false, downloadId: 123, unzipExit: 9 },
     {
       readCase: 'unzip-warns', expected: 'downloaded', extracted: true, downloadId: 123, unzipExit: 1,
       artifacts: [{ id: 123, expired: false }], checksumFails: true,
     },
     { readCase: 'all-succeed', expected: 'downloaded', extracted: true, downloadId: 123 },
-    ...[2, 3, 51, 81, 82].map((unzipExit) => ({
+    ...[2, 3, 9, 51, 81, 82].map((unzipExit) => ({
       readCase: `unzip-reports-a-bad-archive-${unzipExit}`, expected: 'downloaded' as const,
       extracted: false, downloadId: 123, unzipExit,
     })),

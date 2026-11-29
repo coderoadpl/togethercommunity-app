@@ -54,8 +54,8 @@ for, and the names cleared to page (every check that has been green here at leas
 once). The artifact is overwritten by every run that records state and kept for
 the repository's artifact retention period.
 
-If the artifact list confirms there is no unexpired state, the gate starts in
-observe-only. If it reads the recorded state, it uses it and records the next
+If the artifact list answers and its newest entries hold no unexpired state, the
+gate starts in observe-only. If it reads the recorded state, it uses it and records the next
 state. The gate checks the downloaded archive against the digest GitHub reports
 for the artifact and holds if they differ or it cannot compute the digest. If
 GitHub reports no usable digest, the gate skips the comparison.

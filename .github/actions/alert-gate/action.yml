@@ -72,6 +72,7 @@ runs:
         if artifact_info=$(gh api "repos/$REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
           --jq '[.artifacts[] | select(.expired == false)][0] | select(.id != null and .id != "") | [.id, (.digest | if type == "string" then . else "" end)] | @tsv'); then
           IFS=$'\t' read -r id digest <<< "$artifact_info"
+          digest="${digest,,}"
           if [ -z "$id" ]; then
             state_read=absent
           elif gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" > "$archive"; then
@@ -81,7 +82,7 @@ runs:
               unzip -o -q "$archive" -d "$directory/previous" || unzip_status=$?
               case "$unzip_status" in
                 0|1) state_read=downloaded ;;
-                2|3|51|81|82)
+                2|3|9|51|81|82)
                   if rm -f -- "$state_file"; then state_read=downloaded; fi ;;
                 *) rm -f -- "$state_file" || true ;;
               esac

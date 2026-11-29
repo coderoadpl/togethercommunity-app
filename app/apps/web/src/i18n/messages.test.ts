@@ -146,16 +146,20 @@ describe('i18n dictionaries', () => {
     for (const messages of Object.values(dictionaries)) {
       expect(Object.keys(messages.changeProposals.senderField)).toEqual([...SHIPX_SENDER_FIELDS]);
       expect(new Set(Object.values(messages.changeProposals.senderChange)).size).toBe(5);
-      const sender = { name: 'Acme Studio', street: 'Main', building: '1', postCode: '00-001', city: 'Warsaw' };
-      for (const text of [messages.changeProposals.approveSenderSet(sender), messages.changeProposals.approveSenderReplaceUnreadable(sender)]) {
+      const sender = { name: 'Acme Studio', company: 'Acme Press', email: 'parcels@acme.example.test', phone: '600000001', street: 'Main', building: '1', postCode: '00-001', city: 'Warsaw' };
+      for (const build of [messages.changeProposals.approveSenderSet, messages.changeProposals.approveSenderReplaceUnreadable]) {
+        const text = build(sender);
         for (const value of Object.values(sender)) expect(text).toContain(value);
+        const withoutCompany = build({ ...sender, company: null });
+        expect(withoutCompany).not.toContain('Acme Press');
+        expect(withoutCompany).not.toMatch(/\{\w+\}|, ,/u);
       }
       expect(messages.changeProposals.approveSenderCutover.startsWith(messages.changeProposals.approveSenderRemoveCutover)).toBe(true);
     }
     const polish = pl.changeProposals;
     expect([
       polish.senderUnreadablePending, polish.senderUnreadableDecided, polish.senderSharedNote, polish.approveSenderRemove,
-      polish.approveSenderCutover, polish.approveSenderChange({ fields: polish.senderField.phone }),
+      polish.approveSenderCutover, polish.approveSenderChange({ fields: polish.senderField.phone }), polish.approveSenderNoVisibleChange,
     ].filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
     expect(polish.approveSenderCutover).not.toBe(en.changeProposals.approveSenderCutover);
   });

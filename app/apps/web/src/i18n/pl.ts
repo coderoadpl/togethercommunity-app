@@ -979,15 +979,18 @@ export const pl: Messages = {
     senderUnreadableDecided: 'Zapisanego nadawcy przesyłek InPost nie dało się odczytać w chwili złożenia propozycji, więc jego dane nie są tu pokazane.',
     senderSharedNote: 'Połączenie sandboksowe i produkcyjne z InPost korzystają z tego samego nadawcy. Dane dostępowe InPost nie są częścią tej zmiany.',
     approveSenderChange: ({ fields }) => format('Zmieni się nadawca przesyłek InPost: {fields}.', { fields }),
-    approveSenderSet: ({ name, street, building, postCode, city }) =>
-      format('Nadawcą przesyłek InPost zostanie {name}, {street} {building}, {postCode} {city}.', { name, street, building, postCode, city }),
-    approveSenderReplaceUnreadable: ({ name, street, building, postCode, city }) => format(
-      'Zapisany nadawca przesyłek InPost, którego nie dało się odczytać, zostanie zastąpiony danymi: {name}, {street} {building}, {postCode} {city}.',
-      { name, street, building, postCode, city },
+    approveSenderSet: ({ company, ...rest }) => format(
+      `Nadawcą przesyłek InPost zostanie {name}${company === null ? '' : ', {company}'}, e-mail {email}, telefon {phone}, {street} {building}, {postCode} {city}.`,
+      { ...rest, company: company ?? '' },
     ),
+    approveSenderReplaceUnreadable: ({ company, ...rest }) => format(
+      `Zapisany nadawca przesyłek InPost, którego nie dało się odczytać, zostanie zastąpiony danymi: {name}${company === null ? '' : ', {company}'}, e-mail {email}, telefon {phone}, {street} {building}, {postCode} {city}.`,
+      { ...rest, company: company ?? '' },
+    ),
+    approveSenderNoVisibleChange: 'Ta propozycja nie zmienia żadnej wartości nadawcy przesyłek InPost.',
     approveSenderRemove: 'Nadawca przesyłek InPost zostanie usunięty, więc InPost użyje danych Twojej organizacji.',
-    approveSenderCutover: 'Dotyczy to przesyłek utworzonych u przewoźnika po zatwierdzeniu. Etykieta w trakcie tworzenia, niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika zachowują poprzedniego nadawcę. Jeśli przewoźnik odrzuci nowego nadawcę, nie da się utworzyć żadnej nowej etykiety, dopóki nadawca nie zostanie poprawiony.',
-    approveSenderRemoveCutover: 'Dotyczy to przesyłek utworzonych u przewoźnika po zatwierdzeniu. Etykieta w trakcie tworzenia, niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika zachowują poprzedniego nadawcę.',
+    approveSenderCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione. Jeśli przewoźnik odrzuci nowego nadawcę, tworzenie etykiet będzie kończyć się błędem, dopóki nadawca nie zostanie poprawiony.',
+    approveSenderRemoveCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione.',
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',
     rejectGroupTitle: 'Odrzucić całą grupę?',

@@ -933,15 +933,18 @@ export const en: Messages = {
     senderUnreadableDecided: 'The InPost sender stored when this was proposed could not be read, so its values are not shown.',
     senderSharedNote: 'The sandbox and the production InPost connection use the same sender. The InPost credentials are not part of this change.',
     approveSenderChange: ({ fields }) => format('The InPost sender will change: {fields}.', { fields }),
-    approveSenderSet: ({ name, street, building, postCode, city }) =>
-      format('The InPost sender will be set to {name}, {street} {building}, {postCode} {city}.', { name, street, building, postCode, city }),
-    approveSenderReplaceUnreadable: ({ name, street, building, postCode, city }) => format(
-      'The stored InPost sender, which could not be read, will be replaced with {name}, {street} {building}, {postCode} {city}.',
-      { name, street, building, postCode, city },
+    approveSenderSet: ({ company, ...rest }) => format(
+      `The InPost sender will be set to {name}${company === null ? '' : ', {company}'}, e-mail {email}, phone {phone}, {street} {building}, {postCode} {city}.`,
+      { ...rest, company: company ?? '' },
     ),
+    approveSenderReplaceUnreadable: ({ company, ...rest }) => format(
+      `The stored InPost sender, which could not be read, will be replaced with {name}${company === null ? '' : ', {company}'}, e-mail {email}, phone {phone}, {street} {building}, {postCode} {city}.`,
+      { ...rest, company: company ?? '' },
+    ),
+    approveSenderNoVisibleChange: 'This proposal changes none of the InPost sender values.',
     approveSenderRemove: 'The InPost sender will be removed, so InPost uses your organization’s data.',
-    approveSenderCutover: 'This applies to carrier shipments created after approval. A label already being created, an unconfirmed attempt adopted later and a shipment already created at the carrier keep the previous sender. If the carrier refuses the new sender, no new label can be created until the sender is corrected.',
-    approveSenderRemoveCutover: 'This applies to carrier shipments created after approval. A label already being created, an unconfirmed attempt adopted later and a shipment already created at the carrier keep the previous sender.',
+    approveSenderCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten. If the carrier refuses the new sender, label creation fails until the sender is corrected.',
+    approveSenderRemoveCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.',
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',
     rejectGroupTitle: 'Reject the whole group?',

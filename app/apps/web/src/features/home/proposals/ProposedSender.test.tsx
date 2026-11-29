@@ -159,23 +159,67 @@ describe('the sender confirmation', () => {
       summary: `${t.approveSenderChange({ fields: t.senderField.phone })} ${t.approveNothingElse}`,
       note: t.approveSenderCutover,
     });
-    expect(t.approveSenderCutover).toContain('carrier shipments created after approval');
-    expect(t.approveSenderCutover).toContain('A label already being created, an unconfirmed attempt adopted later and a shipment already created at the carrier keep the previous sender.');
-    expect(t.approveSenderCutover).toContain('If the carrier refuses the new sender, no new label can be created until the sender is corrected.');
+    expect(t.approveSenderCutover).toContain('every label creation that reads the sender after approval');
+    expect(t.approveSenderCutover).toContain('A request that has already read the sender keeps it.');
+    expect(t.approveSenderCutover).toContain('An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.');
+    expect(t.approveSenderCutover).toContain('If the carrier refuses the new sender, label creation fails until the sender is corrected.');
   });
 
-  it('names the whole new sender, isolating each value, and replaces an unreadable one in words', () => {
-    expect(summaryOf(senderFirstProposal).summary).toBe(`${t.approveSenderSet({
-      name: storedSender.name, street: storedSender.street, building: storedSender.buildingNumber, postCode: storedSender.postCode, city: storedSender.city,
-    })} ${t.approveNothingElse}`);
-    expect(summaryOf(senderUnreadableProposal).summary).toBe(`${t.approveSenderReplaceUnreadable({
-      name: storedSender.name, street: storedSender.street, building: storedSender.buildingNumber, postCode: storedSender.postCode, city: storedSender.city,
-    })} ${t.approveNothingElse}`);
-    render(<ApprovalSummary proposal={senderFirstProposal} />);
-    const summary = screen.getByTestId('proposal-approve-summary');
-    expect(Array.from(summary.querySelectorAll('bdi')).map((bdi) => bdi.textContent)).toEqual([
-      storedSender.name, storedSender.street, storedSender.buildingNumber, storedSender.postCode, storedSender.city,
+  const sentenceOf = (sender: typeof storedSender | typeof senderFirstProposal.input.sender) => {
+    if (sender === null || typeof sender === 'string') throw new Error('The fixture holds a whole sender');
+    return {
+      name: sender.name, company: sender.company, email: sender.email, phone: sender.phone,
+      street: sender.street, building: sender.buildingNumber, postCode: sender.postCode, city: sender.city,
+    };
+  };
+  const firstWithCompany = { ...senderFirstProposal, input: { sender: storedSender } };
+  const isolatedValues = (proposal: ChangeProposalOwnerView): (string | null)[] => {
+    const { unmount } = render(<ApprovalSummary proposal={proposal} />);
+    const values = Array.from(screen.getByTestId('proposal-approve-summary').querySelectorAll('bdi')).map((bdi) => bdi.textContent);
+    unmount();
+    return values;
+  };
+
+  it('names the whole new sender, the company only when set, isolating each value, and replaces an unreadable one in words', () => {
+    expect(summaryOf(senderFirstProposal).summary).toBe(`${t.approveSenderSet(sentenceOf(senderFirstProposal.input.sender))} ${t.approveNothingElse}`);
+    expect(summaryOf(firstWithCompany).summary).toBe(`${t.approveSenderSet(sentenceOf(storedSender))} ${t.approveNothingElse}`);
+    expect(summaryOf(senderUnreadableProposal).summary).toBe(`${t.approveSenderReplaceUnreadable(sentenceOf(storedSender))} ${t.approveNothingElse}`);
+    for (const proposal of [firstWithCompany, senderUnreadableProposal]) {
+      const summary = summaryOf(proposal).summary;
+      for (const value of [storedSender.name, storedSender.company, storedSender.email, storedSender.phone, storedSender.street, storedSender.buildingNumber, storedSender.postCode, storedSender.city]) {
+        expect(summary).toContain(value);
+      }
+      expect(isolatedValues(proposal)).toEqual([
+        storedSender.name, storedSender.company, storedSender.email, storedSender.phone, storedSender.street, storedSender.buildingNumber, storedSender.postCode, storedSender.city,
+      ]);
+    }
+    expect(summaryOf(senderFirstProposal).summary).not.toContain(storedSender.company);
+    expect(isolatedValues(senderFirstProposal)).toEqual([
+      storedSender.name, storedSender.email, storedSender.phone, storedSender.street, storedSender.buildingNumber, storedSender.postCode, storedSender.city,
     ]);
+  });
+
+  it('names the whole new sender with its company in Polish', () => {
+    languagePreference.save('pl');
+    const polish = pl.changeProposals;
+    for (const [proposal, build] of [[firstWithCompany, polish.approveSenderSet], [senderUnreadableProposal, polish.approveSenderReplaceUnreadable]] as const) {
+      const { unmount } = renderWithProviders(<LanguageProvider><ApprovalSummary proposal={proposal} /></LanguageProvider>);
+      expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toBe(`${build(sentenceOf(storedSender))} ${polish.approveNothingElse}`);
+      expect(screen.getByTestId('proposal-approve-summary')).toHaveTextContent(storedSender.company);
+      unmount();
+    }
+    languagePreference.save('en');
+  });
+
+  it('never confirms an empty list of changed fields', () => {
+    const sameValues = { ...senderPhoneProposal, input: { sender: storedSender }, effect: { senderDigest: { before: 'digest-a', after: 'digest-b' } } };
+    expect(summaryOf(sameValues).summary).toBe(`${t.approveSenderNoVisibleChange} ${t.approveNothingElse}`);
+    expect(summaryOf(sameValues).summary).not.toContain(t.approveSenderChange({ fields: '' }));
+    languagePreference.save('pl');
+    const { unmount } = renderWithProviders(<LanguageProvider><ApprovalSummary proposal={sameValues} /></LanguageProvider>);
+    expect(screen.getByTestId('proposal-approve-summary')).toHaveTextContent(pl.changeProposals.approveSenderNoVisibleChange);
+    unmount();
+    languagePreference.save('en');
   });
 
   it('confirms a removal without the refusal sentence that only a new sender needs', () => {

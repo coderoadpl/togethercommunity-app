@@ -23,6 +23,17 @@ import type {
 
 export type MessageParams = Record<string, string | number>;
 
+export interface SenderSentenceParams {
+  name: string;
+  company: string | null;
+  email: string;
+  phone: string;
+  street: string;
+  building: string;
+  postCode: string;
+  city: string;
+}
+
 export const format = (template: string, params: MessageParams): string =>
   template.replace(/\{(\w+)\}/g, (_match, key: string) =>
     Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : `{${key}}`,
@@ -810,8 +821,9 @@ export interface Messages {
     senderUnreadableDecided: string;
     senderSharedNote: string;
     approveSenderChange: (params: { fields: string }) => string;
-    approveSenderSet: (params: { name: string; street: string; building: string; postCode: string; city: string }) => string;
-    approveSenderReplaceUnreadable: (params: { name: string; street: string; building: string; postCode: string; city: string }) => string;
+    approveSenderSet: (params: SenderSentenceParams) => string;
+    approveSenderReplaceUnreadable: (params: SenderSentenceParams) => string;
+    approveSenderNoVisibleChange: string;
     approveSenderRemove: string;
     approveSenderCutover: string;
     approveSenderRemoveCutover: string;

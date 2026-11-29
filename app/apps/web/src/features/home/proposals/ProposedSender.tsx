@@ -78,11 +78,16 @@ export const SenderApprovalText = ({ review }: { review: ShipxSenderReview }) =>
   if (sender === null) return <>{t.approveSenderRemove}</>;
   if (review.storedBefore !== 'readable') {
     const build = review.storedUnreadable ? t.approveSenderReplaceUnreadable : t.approveSenderSet;
+    const hasCompany = sender.company !== null;
     return (
       <Sentence
-        text={(name, street, building, postCode, city) => build({ name, street, building, postCode, city })}
+        text={(name, company, email, phone, street, building, postCode, city) =>
+          build({ name, company: hasCompany ? company : null, email, phone, street, building, postCode, city })}
         parts={[
           <bdi key="name">{sender.name}</bdi>,
+          <bdi key="company">{sender.company}</bdi>,
+          <bdi key="email">{sender.email}</bdi>,
+          <bdi key="phone">{sender.phone}</bdi>,
           <bdi key="street">{sender.street}</bdi>,
           <bdi key="building">{sender.buildingNumber}</bdi>,
           <bdi key="postCode">{sender.postCode}</bdi>,
@@ -92,6 +97,7 @@ export const SenderApprovalText = ({ review }: { review: ShipxSenderReview }) =>
     );
   }
   const fields = review.rows.filter((row) => row.change !== 'unchanged').map((row) => t.senderField[row.field]);
+  if (fields.length === 0) return <>{t.approveSenderNoVisibleChange}</>;
   return <>{t.approveSenderChange({ fields: fields.join(', ') })}</>;
 };
 

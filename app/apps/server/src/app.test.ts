@@ -404,6 +404,7 @@ const deps = (input: {
     quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
+    shopCourseCatalog: { listCourses: async () => [], findCourse: async () => null, listModules: async () => [], listLessons: async () => [], findLesson: async () => null },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',

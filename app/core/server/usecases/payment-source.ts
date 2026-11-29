@@ -6,7 +6,7 @@ export const organizationPaymentsReady = (config: OrganizationPaymentConfig): bo
   config.keyPresent && config.webhookReady;
 
 export const organizationCheckoutReady = (config: OrganizationPaymentConfig, mode: StripeMode): boolean =>
-  organizationPaymentsReady(config) && (config.keyMode === null || config.keyMode === mode);
+  organizationPaymentsReady(config) && config.keyMode === mode;
 
 export const memoizedPaymentSource = (reader: PaymentSourceReader): PaymentSourceReader => {
   const answers = new Map<string, Promise<PaymentSource>>();

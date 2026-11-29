@@ -11,7 +11,7 @@ const organization = (overrides: Partial<OrganizationPaymentConfig>): Organizati
 describe('organization payment readiness', () => {
   it.each<{ config: OrganizationPaymentConfig; mode: StripeMode; ready: boolean; checkout: boolean }>([
     { config: organization({}), mode: 'live', ready: true, checkout: true },
-    { config: organization({ keyMode: null }), mode: 'live', ready: true, checkout: true },
+    { config: organization({ keyMode: null }), mode: 'live', ready: true, checkout: false },
     { config: organization({ keyMode: 'test' }), mode: 'live', ready: true, checkout: false },
     { config: organization({ webhookReady: false }), mode: 'live', ready: false, checkout: false },
     { config: organization({ keyPresent: false }), mode: 'test', ready: false, checkout: false },

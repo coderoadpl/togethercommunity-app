@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql, TransactionRollbackError } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { buildSnapshot, type Identity } from '#core/domain/index.js';
@@ -144,6 +144,21 @@ const holdingRowLock = async <T>(
   }
 };
 
+const overTransactions = (
+  db: Db,
+  transaction: (...args: Parameters<Db['transaction']>) => Promise<unknown>,
+): Db => new Proxy(db, {
+  get: (target, property, receiver): unknown => property === 'transaction' ? transaction : Reflect.get(target, property, receiver),
+});
+
+const boundedLockWaits = (): CourseWriteTransaction => createCourseWriteTransaction(overTransactions(
+  database.db,
+  (operation, config) => database.db.transaction(async (tx) => {
+    await tx.execute(sql`set local lock_timeout = '5s'`);
+    return operation(tx);
+  }, config),
+));
+
 const lockModuleWithoutWaiting = async (holder: pg.Client, tenantId: string, id: string): Promise<void> => {
   await holder.query('SELECT id FROM course_modules WHERE tenant_id = $1 AND id = $2 FOR UPDATE NOWAIT', [tenantId, id]);
 };
@@ -231,7 +246,7 @@ describe('course writes wait for the row lock and keep concurrent changes', () =
     const write = action === 'attach' ? attachModuleToCourse : detachModuleFromCourse;
     const result = await holdingRowLock(
       { table: 'course_modules', tenantId: ACME, id: `held-${action}-module` },
-      () => write(staff(ACME), { courseId: 'missing-course', moduleId: `held-${action}-module` }, deps()),
+      () => write(staff(ACME), { courseId: 'missing-course', moduleId: `held-${action}-module` }, deps(boundedLockWaits())),
     );
     expect(result).toMatchObject({ ok: false, error: { code: 'not_found', message: 'No course "missing-course" in this tenant' } });
     expect(await moduleRow(ACME, `held-${action}-module`)).toEqual(before);
@@ -408,14 +423,13 @@ describe('course writes write only what they change', () => {
   });
 
   it('lets a database failure during the rollback of an error result escape', async () => {
-    const rollbackFails: Db = new Proxy(database.db, {
-      get: (target, property, receiver): unknown => property === 'transaction'
-        ? async (...args: Parameters<Db['transaction']>) => {
-          await target.transaction(...args).catch(() => undefined);
-          throw new Error('Connection lost during rollback');
-        }
-        : Reflect.get(target, property, receiver),
-    });
+    const rollbackFails = overTransactions(database.db, (...args) => database.db.transaction(...args).then(
+      () => { throw new Error('Expected the transaction to roll back'); },
+      (cause: unknown) => {
+        if (cause instanceof TransactionRollbackError) throw new Error('Connection lost during rollback');
+        throw cause;
+      },
+    ));
     await expect(updateCourse(staff(ACME), { id: 'rollback-missing', name: 'Renamed' }, deps(createCourseWriteTransaction(rollbackFails))))
       .rejects.toThrow('Connection lost during rollback');
   });
@@ -495,16 +509,17 @@ describe('course writes write only what they change', () => {
     await seedModule(STUDIO, 'studio-module', { courseIds: ['studio-course'] });
     const holder = new pg.Client({ connectionString: database.url });
     await holder.connect();
+    const bounded = () => deps(boundedLockWaits());
     try {
       await holder.query('BEGIN');
       await holder.query('SELECT id FROM courses WHERE tenant_id = $1 FOR UPDATE', [STUDIO]);
       await holder.query('SELECT id FROM course_modules WHERE tenant_id = $1 FOR UPDATE', [STUDIO]);
-      expect(await updateCourse(staff(ACME), { id: 'shared-course', name: 'Acme only' }, deps())).toMatchObject({ ok: true });
-      expect(await updateCourse(staff(ACME), { id: 'studio-course', name: 'Stolen' }, deps())).toMatchObject({ ok: false, error: { code: 'not_found' } });
-      expect(await updateModule(staff(ACME), { id: 'studio-module', title: 'Stolen' }, deps())).toMatchObject({ ok: false, error: { code: 'not_found' } });
-      expect(await attachModuleToCourse(staff(ACME), { courseId: 'shared-course', moduleId: 'studio-module' }, deps())).toMatchObject({ ok: false, error: { code: 'not_found' } });
-      expect(await detachModuleFromCourse(staff(ACME), { courseId: 'studio-course', moduleId: 'studio-module' }, deps())).toMatchObject({ ok: false, error: { code: 'not_found' } });
-      expect(await archiveCourse(staff(ACME), { courseId: 'studio-course' }, deps())).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(await updateCourse(staff(ACME), { id: 'shared-course', name: 'Acme only' }, bounded())).toMatchObject({ ok: true });
+      expect(await updateCourse(staff(ACME), { id: 'studio-course', name: 'Stolen' }, bounded())).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(await updateModule(staff(ACME), { id: 'studio-module', title: 'Stolen' }, bounded())).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(await attachModuleToCourse(staff(ACME), { courseId: 'shared-course', moduleId: 'studio-module' }, bounded())).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(await detachModuleFromCourse(staff(ACME), { courseId: 'studio-course', moduleId: 'studio-module' }, bounded())).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(await archiveCourse(staff(ACME), { courseId: 'studio-course' }, bounded())).toMatchObject({ ok: false, error: { code: 'not_found' } });
     } finally {
       await holder.query('COMMIT');
       await holder.end();

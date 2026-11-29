@@ -1,6 +1,6 @@
 import { furgonetkaTrackingStateSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { z } from 'zod';
-import { furgonetkaPackageIdSchema, furgonetkaRegulationSchema, furgonetkaSendingCodeSchema } from '#core/domain/furgonetka-fulfilment.js';
+import { furgonetkaPackageIdSchema, furgonetkaPackageStateSchema, furgonetkaRegulationSchema, furgonetkaSendingCodeSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { trackingNumberSchema } from '#core/domain/index.js';
 import { furgonetkaCarrierCodeSchema, furgonetkaCompanyIdSchema, furgonetkaServiceSchema, furgonetkaTokensSchema } from '#core/domain/furgonetka.js';
 
@@ -46,11 +46,26 @@ export const orderResultSchema = orderCommandIdSchema.extend({
   status: z.enum(['queueing', 'running', 'successful', 'partial_success', 'error']),
   successfully_ordered_packages: z.array(packageId).max(100).nullish(),
 });
+const nullableText = z.string().trim().max(300).nullish();
+const draftPartySchema = z.object({
+  name: nullableText, company: nullableText, street: nullableText, postcode: nullableText, city: nullableText,
+  country_code: nullableText, email: nullableText, phone: nullableText, point: nullableText,
+  county: nullableText, building_number: nullableText, flat_number: nullableText,
+  point_data: z.object({ code: nullableText }).nullish(),
+  phone_number_data: z.object({ prefix: nullableText, phone_number: nullableText, country_code: nullableText }).nullish(),
+});
+export const draftParcelSchema = z.object({
+  type: z.literal('package'), height: z.number().positive().int(), width: z.number().positive().int(),
+  depth: z.number().positive().int(), weight: z.number().positive().finite(), quantity: z.literal(1).nullish(), description: nullableText,
+});
 export const packageDetailsSchema = z.object({
   package_id: packageId, service_id: furgonetkaCompanyIdSchema.nullish(),
   user_reference_number: z.string().max(256).nullish(), datetime_add: z.string().nullish(),
-  state: z.string().max(50).nullish(), pricing: z.object({ price_gross: z.number().finite().nullish() }).nullish(),
-  parcels: z.array(z.object({ package_no: trackingNumberSchema.regex(/^[A-Za-z0-9 _-]+$/).nullish().catch(null) })).max(100).nullish(),
+  state: furgonetkaPackageStateSchema.nullish().catch(null),
+  pickup: draftPartySchema.nullish().catch(null), receiver: draftPartySchema.nullish().catch(null),
+  additional_services: z.unknown(),
+  pricing: z.object({ price_gross: z.number().finite().nullish() }).nullish(),
+  parcels: z.array(z.object({ package_no: trackingNumberSchema.regex(/^[A-Za-z0-9 _-]+$/).nullish().catch(null) }).passthrough()).max(100).nullish(),
   digital_label: z.array(z.object({ type: z.string(), value: z.string().max(4096).nullish() })).max(100).nullish(),
 }).transform((row) => {
   const codes = row.digital_label?.filter(({ type }) => type === 'code') ?? [];

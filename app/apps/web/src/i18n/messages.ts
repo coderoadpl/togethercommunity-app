@@ -1077,7 +1077,7 @@ export interface Messages {
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
-    | 'buyAfterTerms' | 'reconciliation_required' | 'charge_pending' | 'charge_failed' | 'bought' | 'staged' | 'trackingStatus', string> & { trackingStates: Record<FurgonetkaTrackingObservation['trackingState'], string> };
+    | 'buyAfterTerms' | 'packageId' | 'reconcilePackage' | 'invalidPackageId' | 'reconciliation_required' | 'charge_pending' | 'charge_failed' | 'bought' | 'staged' | 'trackingStatus', string> & { trackingStates: Record<FurgonetkaTrackingObservation['trackingState'], string> };
 
   shipx: {
     settingsHeading: string;

@@ -1,6 +1,6 @@
 import type { FulfilmentStatus, OrderShipping, StripeMode } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaChargeIntent, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
+import type { FurgonetkaChargeIntent, FurgonetkaConsentIntent, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
 type FurgonetkaLockedOrder = { status: string; fulfilmentStatus: FulfilmentStatus | null; mode: StripeMode; provider: string; shipping: OrderShipping | null };
 
@@ -8,6 +8,7 @@ export type FurgonetkaShipmentRecord = {
   orderId: string; slot: FurgonetkaSlot; companyId: number; packageId: string | null;
   stage: FurgonetkaStageIntent | null; charge: FurgonetkaChargeIntent | null;
   token: string | null; stageAttemptedAt: string | null; boughtAt: string | null;
+  consent: FurgonetkaConsentIntent | null;
   trackingNumber: string | null;
   tracking: FurgonetkaTrackingObservation | null;
 };
@@ -26,10 +27,13 @@ export interface FurgonetkaShipmentRepository {
   beginStage(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaStageIntent): Promise<boolean>;
   recordPackage(tenantId: string, claim: FurgonetkaClaim, packageId: string, adopted: boolean): Promise<boolean>;
   beginCharge(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaChargeIntent): Promise<boolean>;
-  releaseRejectedCharge(tenantId: string, claim: FurgonetkaClaim, uuid: string): Promise<boolean>;
+  failCharge(tenantId: string, claim: FurgonetkaClaim, uuid: string): Promise<boolean>;
+  releaseRejectedCharge(tenantId: string, claim: FurgonetkaClaim, uuid: string, previous: FurgonetkaChargeIntent | null): Promise<boolean>;
   confirmBought(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
   recordTracking(tenantId: string, claim: FurgonetkaClaim, trackingNumber: string): Promise<boolean>;
   recordTrackingStatus(tenantId: string, claim: FurgonetkaClaim, observation: FurgonetkaTrackingObservation, generation: string): Promise<boolean>;
-  finish(tenantId: string, claim: FurgonetkaClaim, regulations?: readonly { service: string; version: number }[]): Promise<boolean>;
+  beginConsent(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaConsentIntent): Promise<boolean>;
+  confirmConsent(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaConsentIntent, evidence: 'response' | 'readback'): Promise<boolean>;
+  finish(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
   discard(tenantId: string, orderId: string, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>): Promise<boolean>;
 }

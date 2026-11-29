@@ -1247,6 +1247,13 @@
       "when": 1795824000002,
       "tag": "0177_furgonetka_tracking_webhook",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1795910400000,
+      "tag": "0178_furgonetka_regulation_intents",
+      "breakpoints": true
     }
   ]
 }

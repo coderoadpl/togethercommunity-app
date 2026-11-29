@@ -42,7 +42,8 @@ export const createFakeFurgonetkaProvider = (): FurgonetkaProvider & FurgonetkaF
     calculateGrossCents: async () => ok(1549),
     stage: async (account, slot, payload, reference) => {
       const id = String(++sequence);
-      const row = { id, reference, serviceId: payload.service_id, grossCents: 1549, ordered: false,
+      const row: FurgonetkaPackage & { digital: boolean } = { id, reference, serviceId: payload.service_id, grossCents: 1549,
+        state: 'waiting', addedAt: new Date().toISOString(), draft: structuredClone(payload),
         trackingNumber: null, sendingCode: null, digital: payload.additional_services?.digital_label === true };
       packages.set(key(slot, account, id), row);
       return ok(row);
@@ -56,10 +57,12 @@ export const createFakeFurgonetkaProvider = (): FurgonetkaProvider & FurgonetkaF
       const row = packages.get(key(slot, account, id));
       return row === undefined ? err('denied') : ok(row);
     },
-    tracking: async (account, slot, id) => packages.get(key(slot, account, id))?.ordered === true
+    tracking: async (account, slot, id) => packages.get(key(slot, account, id))?.state === 'ordered'
       ? ok({ trackingState: 'ordered', trackingObservedAt: '2026-01-01T00:00:00.000Z' }) : ok(null),
     regulations: async (account, slot, id) => packages.has(key(slot, account, id))
       ? ok(accepted.has(bucket(slot, account)) ? [] : [structuredClone(terms)]) : err('denied'),
+    regulationsAccepted: async (account, slot, versions) => ok(accepted.has(bucket(slot, account))
+      && versions.every(({ service, version }) => service === terms.service && version === terms.version)),
     acceptRegulations: async (account, slot, regulations) => {
       if (regulations.length !== 1 || regulations[0]?.service !== terms.service || regulations[0].version !== terms.version) return err('denied');
       accepted.add(bucket(slot, account));
@@ -70,15 +73,15 @@ export const createFakeFurgonetkaProvider = (): FurgonetkaProvider & FurgonetkaF
       const commandKey = key(slot, account, uuid);
       const row = packages.get(packageKey);
       if (commands.get(commandKey) === id) return ok(null);
-      if (row === undefined || row.ordered || !accepted.has(bucket(slot, account)) || row.digital !== (format === 'digital')) return err('denied');
+      if (row === undefined || row.state !== 'waiting' || !accepted.has(bucket(slot, account)) || row.digital !== (format === 'digital')) return err('denied');
       commands.set(commandKey, id);
-      packages.set(packageKey, { ...row, format, ordered: true, trackingNumber: `FAKE${id}`, sendingCode: row.digital ? `CODE${id}` : null });
+      packages.set(packageKey, { ...row, format, state: 'ordered', trackingNumber: `FAKE${id}`, sendingCode: row.digital ? `CODE${id}` : null });
       return ok(null);
     },
     orderResult: async (account, slot, uuid, id) => commands.get(key(slot, account, uuid)) === id ? ok('bought') : err('retryable'),
     label: async (account, slot, id, format) => {
       const row = packages.get(key(slot, account, id));
-      if (row?.format !== format || !row.ordered) return ok(null);
+      if (row?.format !== format || row.state !== 'ordered') return ok(null);
       const pdf = format === 'pdf_a6';
       return ok({ bytes: new TextEncoder().encode(pdf ? '%PDF-1.4\n%%EOF' : '^XA^FO10,10^FDExample^FS^XZ'),
         filename: `furgonetka-${id}.${pdf ? 'pdf' : 'zpl'}`, contentType: pdf ? 'application/pdf' : 'text/plain; charset=utf-8' });

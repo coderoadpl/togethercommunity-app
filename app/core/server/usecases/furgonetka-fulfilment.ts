@@ -4,12 +4,13 @@ import { buildFurgonetkaPackage, furgonetkaSendingAlias, furgonetkaGrossCentsSch
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { FurgonetkaAccount, FurgonetkaFailure, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner } from '../furgonetka-ports.js';
+import type { FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import type { Clock, OrderDetailRepository } from '../ports.js';
 import { withFurgonetkaReadAccount, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
 
 const QUOTE_TTL_MS = 5 * 60_000;
 const signatureMessage = (binding: FurgonetkaQuoteBinding, expiresAt: number, grossCents: number) =>
-  JSON.stringify([binding.tenantId, binding.orderId, binding.slot, binding.companyId, binding.serviceId, binding.fingerprint, binding.format, expiresAt, grossCents]);
+  JSON.stringify([binding.tenantId, binding.orderId, binding.slot, binding.companyId, binding.serviceId, binding.fingerprint, binding.format, expiresAt, grossCents, ...(binding.failedChargeUuid === undefined ? [] : [binding.failedChargeUuid])]);
 
 const quoteHandle = (binding: FurgonetkaQuoteBinding, grossCents: number, now: number, signer: FurgonetkaQuoteSigner) => {
   const expiresAt = now + QUOTE_TTL_MS;
@@ -31,7 +32,7 @@ export const confirmFurgonetkaQuote = (handle: string, binding: FurgonetkaQuoteB
 export const furgonetkaQuoteError = (failure: FurgonetkaFailure) => failure === 'denied' ? validation('Furgonetka rejected the shipment details; check the sender, receiver, parcel and label mode')
   : failure === 'unauthorized' ? integrationAuth('Reconnect Furgonetka in Studio.') : integrationUnavailable('Furgonetka did not confirm a quote.');
 
-export type FurgonetkaQuoteDeps = { orderDetails: Pick<OrderDetailRepository, 'findById'>; settings: FurgonetkaSettingsDeps; provider: FurgonetkaQuoteProvider; signer: FurgonetkaQuoteSigner; clock: Clock };
+export type FurgonetkaQuoteDeps = { orderDetails: Pick<OrderDetailRepository, 'findById'>; settings: FurgonetkaSettingsDeps; shipments: Pick<FurgonetkaShipmentRepository, 'findByOrder'>; provider: FurgonetkaQuoteProvider; signer: FurgonetkaQuoteSigner; clock: Clock };
 
 export const furgonetkaSlotFor = (order: { mode: string; provider: string }): FurgonetkaSlot =>
   order.mode === 'test' || order.provider === 'simulated' ? 'sandbox' : 'production';
@@ -65,6 +66,7 @@ export const quoteFurgonetkaShipment = async (ctx: Ctx, input: unknown, deps: Fu
   const service = order.shipping?.furgonetka;
   if (order.shipping?.carrier !== 'furgonetka' || service === undefined) return err(validation('This order does not use a Furgonetka delivery option', { field: 'shipping' }));
   const slot = furgonetkaSlotFor(order);
+  const charge = (await deps.shipments.findByOrder(tenant.value, order.id))?.charge;
   return withFurgonetkaReadAccount(tenant.value, slot, service.companyId, deps.settings, async (account, defaults) => {
     if (defaults === null) return ok(err(integrationNotConfigured('Configure the Furgonetka sender and parcel defaults in Studio.')));
     const built = buildFurgonetkaPackage(order, defaults, parsed.data);
@@ -74,7 +76,8 @@ export const quoteFurgonetkaShipment = async (ctx: Ctx, input: unknown, deps: Fu
     if (!price.ok) return price;
     if (!price.value.ok) return ok(price.value);
     const binding = furgonetkaQuoteBindingSchema.parse({ tenantId: tenant.value, orderId: order.id, slot, companyId: service.companyId,
-      serviceId: service.serviceId, fingerprint: deps.signer.fingerprint(JSON.stringify(payload)), format });
+      serviceId: service.serviceId, fingerprint: deps.signer.fingerprint(JSON.stringify(payload)), format,
+      ...(charge?.failed === true ? { failedChargeUuid: charge.uuid } : {}) });
     return ok(ok(quoteHandle(binding, price.value.value, Date.parse(deps.clock.nowIso()), deps.signer)));
   }, furgonetkaQuoteError);
 };

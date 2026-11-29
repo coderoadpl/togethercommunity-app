@@ -48,7 +48,7 @@ export const createFurgonetkaTrackingRepository = (db: Db): FurgonetkaTrackingRe
   listDue: async (now) => {
     const rows = await db.select({ tenantId: shipments.tenantId, orderId: shipments.orderId, ...bindingFields }).from(shipments)
       .innerJoin(slots, and(eq(slots.tenantId, shipments.tenantId), eq(slots.slot, shipments.environment), sql`${slots.companyId}::text = ${shipments.organizationId}`))
-      .where(and(activeWebhook, carrier, recent(now), lte(shipments.trackingRefreshDueAt, now),
+      .where(and(activeWebhook, carrier, lte(shipments.trackingRefreshDueAt, now),
         or(isNull(shipments.operationStartedAt), lte(shipments.operationStartedAt, shift(now, -90_000)))))
       .orderBy(asc(shipments.trackingRefreshDueAt), asc(shipments.id)).limit(4);
     return rows.flatMap(({ tenantId, orderId, companyId, slot, generation }) => companyId === null ? [] : [{ tenantId, orderId, binding: { companyId, slot, generation } }]);

@@ -7,7 +7,7 @@ import { createAuthE2eClient, sessionCookieOf } from '#adapters/auth/e2e-http.js
 import { FAKE_FURGONETKA_POINT } from '#adapters/furgonetka/fake.js';
 import {
   API_PATHS, API_ROUTES, EXIT_CODE_BY_ERROR_CODE, checkoutSessionOutputSchema, looseEnvelopeSchema,
-  orderFulfilmentContracts, ordersListOutputSchema, publicPaymentConfigOutputSchema, shipxContracts, simulatePurchaseOutputSchema,
+  ordersListOutputSchema, publicPaymentConfigOutputSchema, shipxContracts, simulatePurchaseOutputSchema,
 } from '#core/contract/index.js';
 import { FURGONETKA_PATHS, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
 import { checkoutShippingSnapshotSchema, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, SMOKE_TENANT_SLUG, type ShippingRate } from '#core/domain/index.js';
@@ -39,7 +39,7 @@ const cliOk = <S extends z.ZodType>(schema: S, result: RunResult, step: string):
   assert(result.code === 0, `${step} failed (CLI exit ${result.code})`);
   return readOk(schema, JSON.parse(result.stdout), step);
 };
-const cliError = (result: RunResult, code: 'validation' | 'fulfilment_conflict', step: string): void => {
+const cliError = (result: RunResult, code: 'validation', step: string): void => {
   const envelope = looseEnvelopeSchema.safeParse(JSON.parse(result.stdout));
   assert(result.code === EXIT_CODE_BY_ERROR_CODE[code] && envelope.success && !envelope.data.ok && envelope.data.error.code === code,
     `${step} did not return ${code}`);
@@ -184,13 +184,17 @@ export const runFurgonetkaSmoke = async ({ url, databaseUrl, productId, productC
     assert(readOk(furgonetkaOrderContracts.furgonetkaSendingCode.output, await code.json(), 'read sending code').code !== null, 'digital order did not return a sending code');
     for (const [order, expected] of [[live, printed], [test, digital]] as const) {
       assert(expected.trackingNumber !== null, 'tracking was not available for dispatch');
-      const tracking = expected.trackingNumber;
-      const ship = () => cli(['orders', 'ship', order.id, '--carrier', 'furgonetka', '--tracking', tracking], 'owner');
-      const shipped = cliOk(orderFulfilmentContracts.shipOrder.output, await ship(), 'record manual dispatch');
-      assert(shipped.order.fulfilmentStatus === 'shipped' && shipped.order.shipment?.carrier === 'furgonetka', 'manual dispatch lost the carrier');
-      cliError(await ship(), 'fulfilment_conflict', 'repeat manual dispatch');
-      const refreshed = cliOk(furgonetkaOrderContracts.furgonetkaRefresh.output, await cli(['orders', 'furgonetka', 'refresh', order.id, '--mark-shipped'], 'owner'), 'reconcile dispatch');
-      assert(refreshed.state === 'bought' && refreshed.trackingNumber === expected.trackingNumber, 'dispatch changed the confirmed tracking number');
+      const dispatch = async () => {
+        const refreshed = cliOk(furgonetkaOrderContracts.furgonetkaRefresh.output,
+          await cli(['orders', 'furgonetka', 'refresh', order.id, '--mark-shipped'], 'owner'), 'dispatch through Furgonetka');
+        assert(refreshed.state === 'bought' && refreshed.trackingNumber === expected.trackingNumber, 'dispatch changed the confirmed tracking number');
+        const shipped = cliOk(ordersListOutputSchema, await cli(['orders', 'list', '--fulfilment', 'shipped'], 'owner'), 'read shipped orders')
+          .orders.find((candidate) => candidate.id === order.id);
+        assert(shipped?.fulfilmentStatus === 'shipped' && shipped.shipment?.carrier === 'furgonetka' && shipped.shipment.trackingNumber === expected.trackingNumber,
+          'Furgonetka did not dispatch the order with its confirmed tracking number');
+      };
+      await dispatch();
+      await dispatch();
     }
     const mail = (recipient: string) => db.query(`select payload from email_outbox where tenant_id = $1 and "to" = $2 and kind = 'order-shipped'`, [SMOKE_TENANT_ID, recipient]);
     const liveMail = z.array(shipmentMailRow).parse((await mail(pointBuyer)).rows);

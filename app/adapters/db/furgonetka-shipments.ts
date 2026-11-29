@@ -1,6 +1,7 @@
 import { and, eq, gt, isNotNull, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { furgonetkaCompanyIdSchema } from '#core/domain/furgonetka.js';
-import { furgonetkaChargeIntentSchema, furgonetkaPackageIdSchema, furgonetkaStageIntentSchema, furgonetkaTrackingStateSchema } from '#core/domain/furgonetka-fulfilment.js';
+import { furgonetkaChargeIntentSchema, furgonetkaConsentIntentSchema, furgonetkaPackageIdSchema, furgonetkaStageIntentSchema, furgonetkaTrackingStateSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { orderShipmentAllowed, orderShippingSchema } from '#core/domain/index.js';
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '#core/server/furgonetka-shipment-ports.js';
 import { orders } from './app-schema.js';
@@ -18,6 +19,7 @@ const toShipment = (row: typeof rows.$inferSelect): FurgonetkaShipmentRecord => 
   stage: furgonetkaStageIntentSchema.nullable().parse(row.furgonetkaStage),
   charge: furgonetkaChargeIntentSchema.nullable().parse(row.furgonetkaCharge),
   token: row.operationToken, stageAttemptedAt: iso(row.createAttemptedAt), boughtAt: iso(row.boughtAt),
+  consent: furgonetkaConsentIntentSchema.nullable().parse(row.furgonetkaConsent),
   trackingNumber: row.trackingNumber,
   tracking: row.trackingObservedAt === null ? null : {
     trackingState: furgonetkaTrackingStateSchema.parse(row.status), trackingObservedAt: new Date(row.trackingObservedAt).toISOString(),
@@ -33,15 +35,16 @@ const beforeStage = and(isNull(rows.furgonetkaStage), isNull(rows.createAttempte
 
 type EventType = typeof orderShipmentEvents.$inferInsert.type;
 const event = async (tx: Db, row: typeof rows.$inferSelect, type: EventType, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>, token: string | null, details?: typeof orderShipmentEvents.$inferInsert.details) => {
+  const charge = row.furgonetkaCharge;
   await tx.insert(orderShipmentEvents).values({
     tenantId: row.tenantId, orderId: row.orderId, provider: 'furgonetka', providerShipmentId: row.providerShipmentId,
     type, actorUserId: audit.actorUserId, operationToken: token, createdAt: audit.now,
-    details: type === 'attempt_marked' ? row.furgonetkaStage : type === 'charge_intended' ? row.furgonetkaCharge : details === undefined ? null : { ...details, slot: row.environment, companyId: row.organizationId },
+    details: type === 'attempt_marked' ? row.furgonetkaStage : type === 'charge_intended' && charge !== null ? { uuid: charge.uuid, grossCents: charge.grossCents } : details === undefined ? null : { ...details, slot: row.environment, companyId: row.organizationId },
   });
 };
 
 export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRepository => {
-  const step = (tenantId: string, claim: FurgonetkaClaim, expected: SQL | undefined, patch: Partial<typeof rows.$inferInsert>, type: EventType, details?: typeof orderShipmentEvents.$inferInsert.details) => db.transaction(async (tx) => {
+  const step = (tenantId: string, claim: FurgonetkaClaim, expected: SQL | undefined, patch: PgUpdateSetSource<typeof rows>, type: EventType, details?: typeof orderShipmentEvents.$inferInsert.details) => db.transaction(async (tx) => {
     if (type === 'attempt_marked' || type === 'charge_intended') {
       const [order] = await tx.select({ status: orders.status, fulfilmentStatus: orders.fulfilmentStatus })
         .from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, claim.orderId))).for('update');
@@ -52,6 +55,9 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
     await event(tx, row, type, claim, claim.token, details);
     return true;
   });
+  const sameGeneration = (tenantId: string, generation: string) => sql`EXISTS (SELECT 1 FROM ${furgonetkaSlots} WHERE ${furgonetkaSlots.tenantId} = ${tenantId}
+    AND ${furgonetkaSlots.slot} = ${rows.environment} AND ${furgonetkaSlots.generation} = ${generation}
+    AND ${furgonetkaSlots.companyId}::text = ${rows.organizationId})`;
   return {
     findByOrder: async (tenantId, orderId) => {
       const [row] = await db.select().from(rows).where(byProvider(tenantId, orderId)).limit(1);
@@ -89,22 +95,29 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       { furgonetkaStage: furgonetkaStageIntentSchema.parse(intent), createAttemptedAt: claim.now, status: 'unconfirmed' }, 'attempt_marked'),
     recordPackage: (tenantId, claim, packageId, adopted) => step(tenantId, claim, and(isNotNull(rows.furgonetkaStage), isNull(rows.providerShipmentId)),
       { providerShipmentId: furgonetkaPackageIdSchema.parse(packageId), status: 'staged' }, adopted ? 'shipment_adopted' : 'shipment_created'),
-    beginCharge: (tenantId, claim, intent) => step(tenantId, claim, and(isNotNull(rows.providerShipmentId), isNotNull(rows.furgonetkaStage), isNull(rows.furgonetkaCharge), isNull(rows.boughtAt)),
+    failCharge: (tenantId, claim, uuid) => step(tenantId, claim, and(isNull(rows.boughtAt), sql`${rows.furgonetkaCharge}->>'uuid' = ${uuid}`,
+      sql`${rows.furgonetkaCharge}->>'failed' IS NULL`),
+      { furgonetkaCharge: sql`${rows.furgonetkaCharge} || '{"failed":true}'::jsonb`, status: 'charge_failed' }, 'payment_failed', { uuid, reason: 'terminal_unpaid' }),
+    beginCharge: (tenantId, claim, intent) => step(tenantId, claim, and(isNotNull(rows.providerShipmentId), isNotNull(rows.furgonetkaStage),
+      or(isNull(rows.furgonetkaCharge), sql`${rows.furgonetkaCharge}->>'failed' = 'true'`), isNull(rows.boughtAt), isNull(rows.furgonetkaConsent)),
       { furgonetkaCharge: furgonetkaChargeIntentSchema.parse(intent), status: 'charge_pending' }, 'charge_intended'),
-    releaseRejectedCharge: (tenantId, claim, uuid) => step(tenantId, claim, and(isNull(rows.boughtAt), sql`${rows.furgonetkaCharge}->>'uuid' = ${uuid}`),
-      { furgonetkaCharge: null, status: 'staged' }, 'payment_failed', { uuid, reason: 'regulations_required' }),
-    confirmBought: (tenantId, claim) => step(tenantId, claim, and(isNotNull(rows.furgonetkaCharge), isNull(rows.boughtAt)),
+    releaseRejectedCharge: (tenantId, claim, uuid, previous) => step(tenantId, claim, and(isNull(rows.boughtAt), sql`${rows.furgonetkaCharge}->>'uuid' = ${uuid}`),
+      { furgonetkaCharge: previous, status: previous === null ? 'staged' : 'charge_failed' }, 'payment_failed', { uuid, reason: 'regulations_required' }),
+    confirmBought: (tenantId, claim) => step(tenantId, claim, and(isNotNull(rows.furgonetkaCharge), isNull(rows.boughtAt), sql`${rows.furgonetkaCharge}->>'failed' IS NULL`),
       { boughtAt: claim.now, status: 'bought' }, 'offer_bought'),
     recordTracking: (tenantId, claim, trackingNumber) => step(tenantId, claim, and(isNotNull(rows.boughtAt), isNull(rows.trackingNumber)),
       { trackingNumber }, 'status_refreshed'),
     recordTrackingStatus: (tenantId, claim, observation, generation) => step(tenantId, claim, and(isNotNull(rows.boughtAt),
       or(isNull(rows.trackingObservedAt), lt(rows.trackingObservedAt, observation.trackingObservedAt)),
-      sql`EXISTS (SELECT 1 FROM ${furgonetkaSlots} WHERE ${furgonetkaSlots.tenantId} = ${tenantId}
-        AND ${furgonetkaSlots.slot} = ${rows.environment} AND ${furgonetkaSlots.generation} = ${generation}
-        AND ${furgonetkaSlots.companyId}::text = ${rows.organizationId})`),
+      sameGeneration(tenantId, generation)),
       { status: observation.trackingState, trackingObservedAt: observation.trackingObservedAt }, 'status_refreshed', observation),
-    finish: (tenantId, claim, regulations) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished',
-      regulations === undefined ? undefined : { acceptedRegulations: JSON.stringify(regulations) }),
+    beginConsent: (tenantId, claim, intent) => step(tenantId, claim,
+      and(isNotNull(rows.providerShipmentId), isNull(rows.boughtAt), isNull(rows.furgonetkaConsent), sameGeneration(tenantId, intent.generation)),
+      { furgonetkaConsent: furgonetkaConsentIntentSchema.parse(intent) }, 'regulations_intended', { terms: JSON.stringify(intent.terms), intent: intent.token }),
+    confirmConsent: (tenantId, claim, intent, evidence) => step(tenantId, { ...claim, actorUserId: intent.actorUserId },
+      and(sql`${rows.furgonetkaConsent}->>'token' = ${intent.token}`, sameGeneration(tenantId, intent.generation)),
+      { furgonetkaConsent: null }, 'regulations_accepted', { terms: JSON.stringify(intent.terms), intent: intent.token, requestedAt: intent.requestedAt, evidence }),
+    finish: (tenantId, claim) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished'),
     discard: (tenantId, orderId, audit) => db.transaction(async (tx) => {
       const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
       if (order === undefined) return false;

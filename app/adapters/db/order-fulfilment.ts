@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
+import { appError, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { orders } from './app-schema.js';
@@ -7,6 +7,7 @@ import { createEmailOutboxRepository } from './email-outbox.js';
 import { orderFulfilmentEvents } from './order-fulfilment-schema.js';
 import { normalizeOrderDates } from './order-dates.js';
 import { createOrderRepository } from './repositories.js';
+import { orderShipments } from './shipx-schema.js';
 
 export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentRepository => {
   const details = createOrderRepository(db);
@@ -19,6 +20,13 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
         const lockedOrder = orderSchema.parse(normalizeOrderDates(row));
         const allowed = orderShipmentAllowed(lockedOrder);
         if (!allowed.ok) return allowed;
+        if (lockedOrder.shipping?.carrier === 'furgonetka' || input.shipment.carrier === 'furgonetka') {
+          const [label] = await tx.select({ status: orderShipments.status }).from(orderShipments).where(and(
+            eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId),
+            eq(orderShipments.provider, 'furgonetka'), eq(orderShipments.trackingNumber, input.shipment.trackingNumber),
+          )).for('share');
+          if (label?.status === 'canceled') return err(appError('fulfilment_conflict', 'The Furgonetka shipment was canceled.'));
+        }
         if (input.email !== null && lockedOrder.shipping == null) return err(validation('Order has no delivery details'));
         await tx.update(orders).set({ fulfilmentStatus: 'shipped', shipment: input.shipment })
           .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId)));

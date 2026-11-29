@@ -7,7 +7,7 @@ import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, f
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
-import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
+import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, getFurgonetkaSendingCode, getFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
 import { dispatchFurgonetkaTracking, readFurgonetkaWebhook, receiveFurgonetkaWebhook, rotateFurgonetkaWebhook } from './furgonetka-webhook.js';
 import type { FurgonetkaTrackingBinding, FurgonetkaTrackingRepository } from '../furgonetka-tracking-ports.js';
@@ -251,7 +251,7 @@ const setupQuote = async () => {
     return signature;
   };
   const signer: FurgonetkaQuoteSigner = { fingerprint: sign, sign, verify: (message, signature) => signatures.get(message) === signature };
-  const deps = { settings: h.deps, clock: h.deps.clock, orderDetails: { findById: vi.fn().mockResolvedValue(quoteOrder) }, provider, signer };
+  const deps = { settings: h.deps, clock: h.deps.clock, orderDetails: { findById: vi.fn().mockResolvedValue(quoteOrder) }, provider, signer, shipments: { findByOrder: async () => null } };
   return { h, deps, quote: () => quoteFurgonetkaShipment(ctx, { orderId: quoteOrder.id }, deps) };
 };
 
@@ -296,11 +296,11 @@ describe('Furgonetka quote confirmation', () => {
 });
 
 const setupPurchase = async () => {
-  const { deps, quote, h } = await setupQuote();
+  const { deps, h } = await setupQuote();
   let shipment: FurgonetkaShipmentRecord | null = null;
   let currentOrder = quoteOrder;
   const initial: FurgonetkaShipmentRecord = { orderId: quoteOrder.id, slot: sandbox, companyId: 42, packageId: null, stage: null, charge: null,
-    token: null, stageAttemptedAt: null, boughtAt: null, trackingNumber: null, tracking: null };
+    token: null, stageAttemptedAt: null, boughtAt: null, trackingNumber: null, tracking: null, consent: null };
   const changeShipment = (claim: FurgonetkaClaim, patch: Partial<FurgonetkaShipmentRecord>) => {
     if (shipment?.token !== claim.token) return false;
     shipment = { ...shipment, ...patch };
@@ -316,20 +316,27 @@ const setupPurchase = async () => {
     beginStage: async (_tenant, claim, stage) => changeShipment(claim, { stage, stageAttemptedAt: claim.now }),
     recordPackage: async (_tenant, claim, packageId) => changeShipment(claim, { packageId }),
     beginCharge: async (_tenant, claim, charge) => changeShipment(claim, { charge }),
-    releaseRejectedCharge: async (_tenant, claim) => changeShipment(claim, { charge: null }),
+    failCharge: async (_tenant, claim, chargeId) => {
+      const charge = shipment?.charge;
+      return charge?.uuid === chargeId && charge.failed !== true ? changeShipment(claim, { charge: { ...charge, failed: true } }) : false;
+    },
+    beginConsent: async (_tenant, claim, consent) => changeShipment(claim, { consent }),
+    confirmConsent: vi.fn(async (_tenant, claim) => changeShipment(claim, { consent: null })),
+    releaseRejectedCharge: async (_tenant, claim, _uuid, charge) => changeShipment(claim, { charge }),
     confirmBought: async (_tenant, claim) => changeShipment(claim, { boughtAt: claim.now }),
     recordTracking: async (_tenant, claim, trackingNumber) => changeShipment(claim, { trackingNumber }),
     recordTrackingStatus: async (_tenant, claim, tracking) => changeShipment(claim, { tracking }),
     finish: vi.fn(async (_tenant, claim) => changeShipment(claim, { token: null })),
     discard: async () => false,
   };
-  const remote: FurgonetkaPackage = { id: '47001', reference: 'a'.repeat(22), serviceId: 101, grossCents: 1199, ordered: false, trackingNumber: null, sendingCode: null };
+  const remote: FurgonetkaPackage = { id: '47001', reference: 'a'.repeat(22), serviceId: 101, grossCents: 1199, state: 'waiting',
+    addedAt: deps.clock.nowIso(), draft: null, trackingNumber: null, sendingCode: null };
   const defaults: FurgonetkaFulfilmentProvider = {
-    ...deps.provider, stage: async () => ok(remote), recoverPackage: async () => ok(remote), packageDetails: async () => ok(remote),
-    regulations: async () => ok([]), acceptRegulations: async () => ok(null), order: async () => ok(null), orderResult: async () => ok('pending'),
+    ...deps.provider, stage: async (_account, _slot, payload) => { remote.draft = structuredClone(payload); return ok(remote); }, recoverPackage: async () => ok(remote), packageDetails: async () => ok(remote),
+    regulations: async () => ok([]), regulationsAccepted: async () => ok(false), acceptRegulations: async () => ok(null), order: async () => ok(null), orderResult: async () => ok('pending'),
     label: async () => ok(null), tracking: async () => ok(null),
   };
-  const provider = { ...defaults, stage: vi.fn(defaults.stage), recoverPackage: vi.fn(defaults.recoverPackage), order: vi.fn(defaults.order),
+  const provider = { ...defaults, regulationsAccepted: vi.fn(defaults.regulationsAccepted), stage: vi.fn(defaults.stage), recoverPackage: vi.fn(defaults.recoverPackage), order: vi.fn(defaults.order),
     orderResult: vi.fn(defaults.orderResult), regulations: vi.fn(defaults.regulations), acceptRegulations: vi.fn(defaults.acceptRegulations),
     tracking: vi.fn(defaults.tracking), packageDetails: vi.fn(defaults.packageDetails), label: vi.fn(defaults.label) };
   const orderDetails = { findById: async () => currentOrder };
@@ -345,8 +352,9 @@ const setupPurchase = async () => {
       ids: h.deps.ids, clock: deps.clock, dispatchEmail },
   };
   const input = { orderId: quoteOrder.id };
+  const quote = (extra: Record<string, unknown> = {}) => quoteFurgonetkaShipment(ctx, { ...input, ...extra }, purchase);
   const confirmation = value(await quote()).handle;
-  return { deps, purchase, provider, shipments, remote, fulfilment, dispatchEmail, input, confirmation,
+  return { deps, purchase, provider, shipments, remote, fulfilment, dispatchEmail, input, confirmation, quote,
     buy: (confirm = confirmation) => buyFurgonetkaShipment(ctx, { ...input, confirmation: confirm }, purchase), row: () => shipment };
 };
 
@@ -358,7 +366,7 @@ describe('Furgonetka purchase reconciliation', () => {
     expect(value(await h.buy()).state).toBe('charge_pending');
     expect(h.row()?.charge?.uuid).toBe(uuid);
     h.provider.orderResult.mockResolvedValue(ok('bought'));
-    h.provider.packageDetails.mockResolvedValue(ok({ ...h.remote, ordered: true, trackingNumber: 'TRACK001' }));
+    h.provider.packageDetails.mockResolvedValue(ok({ ...h.remote, state: 'ordered', trackingNumber: 'TRACK001' }));
     expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase))).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001' });
     expect(value(await h.buy())).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001' });
     expect(h.provider.order).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ companyId: 42 }), sandbox, uuid, h.remote.id, 'pdf_a6');
@@ -400,14 +408,18 @@ describe('Furgonetka purchase reconciliation', () => {
     const updated = value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase));
     expect(value(await acceptFurgonetkaRegulations(ctx, { ...h.input, consent: updated.consent }, browser, h.purchase)).state).toBe('staged');
     expect(h.provider.order).not.toHaveBeenCalled();
-    expect(h.shipments.finish).toHaveBeenLastCalledWith('tenant-one', expect.anything(), [{ service: 'dpd', version: 2 }]);
+    expect(h.shipments.confirmConsent).toHaveBeenCalledWith('tenant-one', expect.anything(),
+      expect.objectContaining({ actorUserId: identity.userId, terms: [{ service: 'dpd', version: 2 }] }), 'response');
   });
 });
 
 it('refreshes after purchase, ignores out-of-order REST events and never dispatches through a tracking refresh', async () => {
   const h = await setupPurchase();
-  h.provider.orderResult.mockResolvedValue(ok('bought'));
-  h.provider.packageDetails.mockResolvedValue(ok({ ...h.remote, ordered: true, trackingNumber: 'TRACK001' }));
+  h.provider.orderResult.mockImplementation(async () => {
+    h.remote.state = 'ordered';
+    h.remote.trackingNumber = 'TRACK001';
+    return ok('bought');
+  });
   h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'transit', trackingObservedAt: '2025-12-01T08:00:00.000Z' }));
   expect(value(await h.buy())).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001', trackingState: 'transit' });
   h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'collected', trackingObservedAt: '2025-11-30T08:00:00.000Z' }));
@@ -468,4 +480,119 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))
     .toMatchObject({ ok: false, error: { code: 'rate_limited' } });
   expect(body).not.toHaveBeenCalled();
+});
+
+it.each(['queued', 'ordered', 'cancelled', null] as const)('reconciles an existing draft in state %s without submitting a charge', async (state) => {
+  const h = await setupPurchase();
+  h.remote.state = state;
+  expect(value(await h.buy()).state).toBe('reconciliation_required');
+  expect(h.provider.order).not.toHaveBeenCalled();
+});
+
+it('rejects a changed recipient even if the carrier package, service and price did not change', async () => {
+  const h = await setupPurchase();
+  const term = { service: 'dpd', name: 'Example terms', version: 1, content: 'Example term', datetime: '2026-11-01T08:00:00Z', documents: [] };
+  h.provider.regulations.mockResolvedValueOnce(ok([term]));
+  expect(value(await h.buy()).state).toBe('regulations_required');
+  if (h.remote.draft === null) throw new Error('Expected saved draft');
+  h.remote.draft.receiver.street = 'Another Example Road 7';
+  const confirmation = value(await h.quote()).handle;
+  expect(await h.buy(confirmation)).toMatchObject({ ok: false, error: { code: 'conflict', message: /draft/u } });
+  expect(h.provider.order).not.toHaveBeenCalled();
+});
+
+it('requires a new quote tied to the failed charge before submitting a fresh command', async () => {
+  const h = await setupPurchase();
+  h.provider.orderResult.mockResolvedValueOnce(ok('failed'));
+  expect(value(await h.buy()).state).toBe('charge_failed');
+  expect(h.row()?.charge).toMatchObject({ uuid, failed: true });
+  expect(value(await getFurgonetkaShipment(ctx, h.input, h.purchase)).state).toBe('charge_failed');
+  expect(await h.buy()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(h.provider.order).toHaveBeenCalledTimes(1);
+  const freshUuid = 'e88f4535-274d-446a-a644-00474a90a6bc';
+  h.purchase.ids = { nextId: () => freshUuid };
+  const confirmation = value(await h.quote()).handle;
+  expect(confirmation).not.toBe(h.confirmation);
+  expect(value(await h.buy(confirmation)).state).toBe('charge_pending');
+  expect(h.provider.order.mock.calls.map(([, , chargeId]) => chargeId)).toEqual([uuid, freshUuid]);
+});
+
+it('retains the pending charge when the terminal failure has no matching unpaid draft', async () => {
+  const h = await setupPurchase();
+  h.provider.orderResult.mockResolvedValue(ok('failed'));
+  h.provider.order.mockImplementation(async () => { h.remote.state = 'queued'; return err('ambiguous'); });
+  expect(value(await h.buy()).state).toBe('charge_pending');
+  expect(value(await h.buy()).state).toBe('charge_pending');
+  expect(h.provider.order).toHaveBeenCalledTimes(1);
+});
+
+it('only adopts the explicitly entered package under its original stage identity and time window', async () => {
+  const h = await setupPurchase();
+  h.provider.stage.mockResolvedValueOnce(err('ambiguous'));
+  h.provider.recoverPackage.mockResolvedValueOnce(ok(null));
+  expect(value(await h.buy()).state).toBe('reconciliation_required');
+  expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).packageId).toBeNull();
+  const known = { ...h.input, reconcilePackageId: h.remote.id };
+  h.provider.packageDetails.mockResolvedValueOnce(ok({ ...h.remote, addedAt: '2026-11-27T23:50:00Z' }));
+  expect(await refreshFurgonetkaShipment(ctx, known, h.purchase)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  h.provider.packageDetails.mockResolvedValueOnce(ok({ ...h.remote, reference: 'b'.repeat(22) }));
+  expect(await refreshFurgonetkaShipment(ctx, known, h.purchase)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(await refreshFurgonetkaShipment(ctx, { ...known, markShipped: true }, h.purchase)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(value(await refreshFurgonetkaShipment(ctx, known, h.purchase))).toMatchObject({ state: 'staged', packageId: h.remote.id });
+  expect(h.provider.packageDetails).toHaveBeenLastCalledWith(expect.objectContaining({ companyId: 42 }), sandbox, h.remote.id);
+  expect(h.provider.order).not.toHaveBeenCalled();
+  expect(h.fulfilment.ship).not.toHaveBeenCalled();
+});
+
+it('reconciles a lost consent response only on proof of the exact audited versions', async () => {
+  const h = await setupPurchase();
+  const term = { service: 'dpd', name: 'Example terms', version: 4, content: 'Example term', datetime: '2026-11-01T08:00:00Z', documents: [] };
+  h.provider.regulations.mockResolvedValueOnce(ok([term])).mockResolvedValueOnce(ok([term]));
+  const displayed = value(await h.buy());
+  h.provider.acceptRegulations.mockImplementation(async () => {
+    expect(h.row()?.consent).toMatchObject({ actorUserId: identity.userId, terms: [{ service: 'dpd', version: 4 }] });
+    return err('ambiguous');
+  });
+  expect(await acceptFurgonetkaRegulations(ctx, { ...h.input, consent: displayed.consent }, browser, h.purchase)).toMatchObject({ ok: false });
+  expect(value(await h.buy()).state).toBe('reconciliation_required');
+  expect(h.provider.order).not.toHaveBeenCalled();
+  expect(h.shipments.confirmConsent).not.toHaveBeenCalled();
+  h.provider.regulationsAccepted.mockResolvedValueOnce(ok(true));
+  expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).state).toBe('staged');
+  expect(h.provider.regulationsAccepted).toHaveBeenLastCalledWith(expect.objectContaining({ companyId: 42 }), sandbox, [{ service: 'dpd', version: 4 }]);
+  expect(h.shipments.confirmConsent).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.anything(),
+    expect.objectContaining({ actorUserId: identity.userId, requestedAt: h.purchase.clock.nowIso(), terms: [{ service: 'dpd', version: 4 }] }), 'readback');
+  expect(h.provider.acceptRegulations).toHaveBeenCalledTimes(1);
+});
+
+it.each(['pdf_a6', 'digital'] as const)('keeps the purchased %s shipment but blocks dispatch, label and sending code after cancellation', async (format) => {
+  const h = await setupPurchase();
+  h.provider.orderResult.mockImplementation(async () => {
+    h.remote.state = 'ordered';
+    h.remote.trackingNumber = 'TRACK001';
+    return ok('bought');
+  });
+  const confirmation = value(await h.quote({ format })).handle;
+  expect(value(await buyFurgonetkaShipment(ctx, { ...h.input, confirmation, format }, h.purchase)).state).toBe('bought');
+  h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'canceled', trackingObservedAt: h.purchase.clock.nowIso() }));
+  expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase))).toMatchObject({ state: 'bought', trackingState: 'canceled' });
+  expect(await refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  const read = format === 'digital' ? getFurgonetkaSendingCode : readFurgonetkaLabel;
+  expect(await read(ctx, h.input, h.purchase)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(h.fulfilment.ship).not.toHaveBeenCalled();
+  expect(h.dispatchEmail).not.toHaveBeenCalled();
+  expect(h.provider.label).not.toHaveBeenCalled();
+});
+
+it('preserves the verified failed attempt when a retry is explicitly rejected for new terms', async () => {
+  const h = await setupPurchase();
+  h.provider.orderResult.mockResolvedValueOnce(ok('failed'));
+  expect(value(await h.buy()).state).toBe('charge_failed');
+  const original = h.row()?.charge;
+  h.purchase.ids = { nextId: () => 'e88f4535-274d-446a-a644-00474a90a6bc' };
+  h.provider.order.mockResolvedValueOnce(err('terms_required'));
+  expect(value(await h.buy(value(await h.quote()).handle)).state).toBe('charge_failed');
+  expect(h.row()?.charge).toEqual(original);
+  expect(await h.buy()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(h.provider.order).toHaveBeenCalledTimes(2);
 });

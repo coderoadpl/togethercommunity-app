@@ -1,7 +1,7 @@
 import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
 
-import type { FurgonetkaLabelFormat, FurgonetkaPackagePayload, FurgonetkaRegulation, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
+import type { FurgonetkaLabelFormat, FurgonetkaPackagePayload, FurgonetkaPackageState, FurgonetkaRegulation, FurgonetkaRegulationVersion, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
 export type FurgonetkaGrant = FurgonetkaTokens & { expiresIn: number };
 export type FurgonetkaAccount = { tenantId: string; accessToken: string; companyId: number };
@@ -82,7 +82,8 @@ export interface FurgonetkaQuoteSigner {
 
 export type FurgonetkaPackage = {
   id: string; reference: string | null; serviceId: number | null; grossCents: number | null;
-  ordered: boolean; trackingNumber: string | null; sendingCode: string | null;
+  state: FurgonetkaPackageState | null; addedAt: string | null; draft: FurgonetkaPackagePayload | null;
+  trackingNumber: string | null; sendingCode: string | null;
 };
 export type FurgonetkaLabelFile = { bytes: Uint8Array; contentType: 'application/pdf' | 'text/plain; charset=utf-8'; filename: string };
 
@@ -92,8 +93,9 @@ export interface FurgonetkaFulfilmentProvider extends FurgonetkaQuoteProvider {
   packageDetails(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string): Promise<FurgonetkaResponse<FurgonetkaPackage>>;
   tracking(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string, trackingNumber: string | null): Promise<FurgonetkaResponse<FurgonetkaTrackingObservation | null>>;
   regulations(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string): Promise<FurgonetkaResponse<FurgonetkaRegulation[]>>;
+  regulationsAccepted(account: FurgonetkaAccount, slot: FurgonetkaSlot, terms: readonly FurgonetkaRegulationVersion[]): Promise<FurgonetkaResponse<boolean>>;
   acceptRegulations(account: FurgonetkaAccount, slot: FurgonetkaSlot, regulations: FurgonetkaRegulation[]): Promise<FurgonetkaResponse<null>>;
   order(account: FurgonetkaAccount, slot: FurgonetkaSlot, uuid: string, id: string, format: FurgonetkaLabelFormat): Promise<FurgonetkaResponse<null>>;
-  orderResult(account: FurgonetkaAccount, slot: FurgonetkaSlot, uuid: string, id: string, timeoutMs: number): Promise<FurgonetkaResponse<'pending' | 'bought' | 'failed'>>;
+  orderResult(account: FurgonetkaAccount, slot: FurgonetkaSlot, uuid: string, id: string, timeoutMs: number): Promise<FurgonetkaResponse<'pending' | 'bought' | 'failed' | 'unknown'>>;
   label(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string, format: Exclude<FurgonetkaLabelFormat, 'digital'>): Promise<FurgonetkaResponse<FurgonetkaLabelFile | null>>;
 }

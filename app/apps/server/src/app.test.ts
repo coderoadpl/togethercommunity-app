@@ -1,3 +1,6 @@
+import { context, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -45,6 +48,7 @@ import {
   myProductsOutputSchema,
   ordersListOutputSchema,
   salesLinkContracts,
+  SHOP_ORDER_ROUTES,
   SCHEDULER_OPERATOR_SECRET_HEADER,
   studentLessonOutputSchema,
   TENANT_HEADER,
@@ -13523,4 +13527,37 @@ describe('saved list layout routes', () => {
     expect((await staff.app.request(path, { method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify({ layout }) })).status).toBe(400);
     expect(member.rows.size + staff.rows.size).toBe(0);
   });
+});
+
+
+it('redacts exceptions from Studio and machine Furgonetka order routes in exported spans', async () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const marker = 'fixture-sender-phone';
+  const fail = async () => { throw new Error(`Failed query params: ${marker}`); };
+  const base = deps({ getAuthenticatedUser: fail });
+  const app = buildApp({ ...base, shopManagementKeys: { ...base.shopManagementKeys, findByHash: fail } });
+  provider.register();
+  try {
+    const cases = [
+      { route: API_ROUTES.furgonetkaQuote, headers: { cookie: 'session=fixture', origin: 'http://acme.localhost:48730' } },
+      { route: SHOP_ORDER_ROUTES.furgonetkaQuote, headers: { 'x-api-key': 'fixture-shop-api-key' } },
+    ];
+    for (const { route, headers } of cases) {
+      exporter.reset();
+      const requestHeaders = new Headers({ host: 'acme.localhost:48730', 'content-type': 'application/json' });
+      for (const [key, value] of Object.entries(headers)) if (value !== undefined) requestHeaders.set(key, value);
+      const response = await app.request(route.path.replace(':orderId', 'test-order'), { method: 'POST', headers: requestHeaders, body: '{}' });
+      expect(response.status).toBe(500);
+      await provider.forceFlush();
+      const errors = exporter.getFinishedSpans().flatMap((span) => span.events).filter((event) => event.name === 'exception');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.attributes).toMatchObject({ 'exception.message': 'Furgonetka request failed' });
+      expect(JSON.stringify(errors)).not.toContain(marker);
+    }
+  } finally {
+    await provider.shutdown();
+    context.disable();
+    trace.disable();
+  }
 });

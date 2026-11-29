@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { bigserial, check, index, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
-import { shipmentProviderSchema, type FurgonetkaChargeIntent, type FurgonetkaStageIntent } from '#core/domain/furgonetka-fulfilment.js';
+import { shipmentProviderSchema, type FurgonetkaChargeIntent, type FurgonetkaConsentIntent, type FurgonetkaStageIntent } from '#core/domain/furgonetka-fulfilment.js';
 import { SHIPX_SHIPMENT_EVENT_TYPES } from '#core/domain/index.js';
 import { tenants } from './app-schema.js';
 
@@ -19,6 +19,7 @@ export const orderShipments = pgTable('order_shipments', {
   operationStartedAt: timestamp('operation_started_at', { withTimezone: true, mode: 'string' }),
   furgonetkaStage: jsonb('furgonetka_stage').$type<FurgonetkaStageIntent>(),
   furgonetkaCharge: jsonb('furgonetka_charge').$type<FurgonetkaChargeIntent>(),
+  furgonetkaConsent: jsonb('furgonetka_consent').$type<FurgonetkaConsentIntent>(),
   trackingRefreshDueAt: timestamp('tracking_refresh_due_at', { withTimezone: true, mode: 'string' }),
   trackingObservedAt: timestamp('tracking_observed_at', { withTimezone: true, mode: 'string' }),
   boughtAt: timestamp('bought_at', { withTimezone: true, mode: 'string' }),
@@ -42,7 +43,7 @@ export const orderShipmentEvents = pgTable('order_shipment_events', {
   orderId: text('order_id').notNull(),
   provider: text('provider', { enum: shipmentProviderSchema.options }).notNull(),
   providerShipmentId: text('provider_shipment_id'),
-  type: text('type', { enum: [...SHIPX_SHIPMENT_EVENT_TYPES, 'charge_intended'] }).notNull(),
+  type: text('type', { enum: [...SHIPX_SHIPMENT_EVENT_TYPES, 'charge_intended', 'regulations_intended', 'regulations_accepted'] }).notNull(),
   actorUserId: text('actor_user_id'),
   operationToken: text('operation_token'),
   details: jsonb('details').$type<Record<string, string | number | null>>(),
@@ -50,5 +51,5 @@ export const orderShipmentEvents = pgTable('order_shipment_events', {
 }, (table) => [
   index('order_shipment_events_tenant_order_created_idx').on(table.tenantId, table.orderId, table.createdAt),
   check('order_shipment_events_provider_check', sql`${table.provider} IN ('inpost_shipx', 'furgonetka')`),
-  check('order_shipment_events_type_check', sql`${table.type} IN ('attempt_claimed', 'attempt_marked', 'shipment_adopted', 'shipment_created', 'offer_bought', 'payment_failed', 'attempt_released', 'attempt_discarded', 'lease_taken_over', 'label_fetched', 'status_refreshed', 'operation_finished', 'charge_intended')`),
+  check('order_shipment_events_type_check', sql`${table.type} IN ('attempt_claimed', 'attempt_marked', 'shipment_adopted', 'shipment_created', 'offer_bought', 'payment_failed', 'attempt_released', 'attempt_discarded', 'lease_taken_over', 'label_fetched', 'status_refreshed', 'operation_finished', 'charge_intended', 'regulations_intended', 'regulations_accepted')`),
 ]);

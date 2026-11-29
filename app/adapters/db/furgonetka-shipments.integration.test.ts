@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { and, asc, eq } from 'drizzle-orm';
 import { orderShippingSchema } from '#core/domain/index.js';
 import { createFurgonetkaShipmentRepository } from './furgonetka-shipments.js';
+import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { furgonetkaSlots } from './furgonetka-schema.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
 import { orders, orderShipmentEvents, tenants } from './schema.js';
@@ -12,6 +13,8 @@ const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@loc
 const now = '2026-11-28T10:00:00.000Z';
 const later = '2026-11-28T10:01:30.000Z';
 const afterChargeLease = '2026-11-28T10:03:00.000Z';
+const binding = { slot: 'sandbox' as const, companyId: 42, generation: 'track-generation' };
+const hash = 'example-capability-hash';
 const shipping = orderShippingSchema.parse({
   carrier: 'furgonetka', label: 'Delivery', rateId: 'rate', amountCents: 499, vatRatePercent: 23, pickupPoint: null,
   furgonetka: { companyId: 42, serviceId: 101, carrierCode: 'dpd', carrierLabel: 'DPD' }, phone: '+48500000000',
@@ -25,7 +28,9 @@ beforeAll(async () => {
     { id: 'workspace', slug: 'workspace', name: 'Example workspace', createdAt: now },
     { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now },
   ]);
-  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking'].map((id) => ({
+  await database.db.insert(furgonetkaSlots).values({ tenantId: 'workspace', ...binding, grant: { ciphertext: 'test-envelope' } });
+  expect(await createFurgonetkaTrackingRepository(database.db).rotateWebhook('workspace', binding, 'example-nonce', hash)).toBe(true);
+  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking', 'old-tracking', 'consent', 'canceled'].map((id) => ({
     id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time' as const, status: 'paid' as const,
     fulfilmentStatus: 'to_pack' as const, amountCents: 1500, currency: 'PLN', provider: 'stripe' as const, mode: 'test' as const, shipping, createdAt: now,
   })));
@@ -103,11 +108,7 @@ it('fences tracking by connection and event time, and does not lose a signal dur
   const { db, furgonetka } = repos();
   const queue = createFurgonetkaTrackingRepository(db);
   const tenantId = 'workspace';
-  const binding = { slot: 'sandbox' as const, companyId: 42, generation: 'track-generation' };
   const job = { tenantId, binding, orderId: 'tracking' };
-  const hash = 'example-capability-hash';
-  await db.insert(furgonetkaSlots).values({ tenantId, ...binding, grant: { ciphertext: 'test-envelope' } });
-  expect(await queue.rotateWebhook(tenantId, binding, 'example-nonce', hash)).toBe(true);
   expect(await queue.findWebhook(hash)).toEqual({ tenantId, binding });
   const created = acquisition(job.orderId, 'purchase');
   expect(await furgonetka.acquire(tenantId, created)).toMatchObject({ kind: 'acquired' });
@@ -140,5 +141,73 @@ it('fences tracking by connection and event time, and does not lose a signal dur
   expect(await furgonetka.acquire(tenantId, { ...final, token: 'duplicate' })).toMatchObject({ kind: 'lease_held' });
   expect(await furgonetka.findByOrder(tenantId, job.orderId)).toMatchObject({ tracking: observation });
   const [order] = await db.select({ fulfilment: orders.fulfilmentStatus }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, job.orderId)));
+  expect(order?.fulfilment).toBe('to_pack');
+});
+
+it('runs a targeted webhook for a 31-day-old shipment but excludes it from unidentified sweeps', async () => {
+  const { db, furgonetka } = repos();
+  const queue = createFurgonetkaTrackingRepository(db);
+  const tenantId = 'workspace';
+  const purchased = acquisition('old-tracking', 'purchase-old', '2026-10-28T09:00:00.000Z');
+  expect(await furgonetka.acquire(tenantId, purchased)).toMatchObject({ kind: 'acquired' });
+  expect(await furgonetka.beginStage(tenantId, purchased, stage)).toBe(true);
+  expect(await furgonetka.recordPackage(tenantId, purchased, '452', false)).toBe(true);
+  expect(await furgonetka.beginCharge(tenantId, purchased, charge)).toBe(true);
+  expect(await furgonetka.confirmBought(tenantId, purchased)).toBe(true);
+  await furgonetka.finish(tenantId, purchased);
+  await queue.enqueue(tenantId, binding, hash, null, now);
+  expect(await queue.listDue(later)).toEqual([]);
+  await queue.enqueue(tenantId, binding, hash, '452', now);
+  const job = { tenantId, binding, orderId: purchased.orderId };
+  expect(await queue.listDue(later)).toEqual([job]);
+  const refresh = { ...acquisition(job.orderId, 'refresh-old', later), trackingOnly: true };
+  expect(await furgonetka.acquire(tenantId, refresh)).toMatchObject({ kind: 'acquired' });
+  await queue.settle(tenantId, job, refresh.token, refresh.now, null);
+  await furgonetka.finish(tenantId, refresh);
+  expect(await queue.listDue(afterChargeLease)).toEqual([]);
+});
+
+it('keeps the original consent actor through a lease takeover and fences charges until readback', async () => {
+  const { db, furgonetka } = repos();
+  const tenantId = 'workspace';
+  const owner = { ...acquisition('consent', 'owner-consent'), actorUserId: 'owner' };
+  const reconciler = acquisition('consent', 'reconciler', later);
+  const consent = { actorUserId: owner.actorUserId, generation: 'track-generation', token: owner.token, requestedAt: owner.now,
+    terms: [{ service: 'dpd', version: 5 }] };
+  expect(await furgonetka.acquire(tenantId, owner)).toMatchObject({ kind: 'acquired' });
+  expect(await furgonetka.beginStage(tenantId, owner, stage)).toBe(true);
+  expect(await furgonetka.recordPackage(tenantId, owner, '453', false)).toBe(true);
+  expect(await furgonetka.beginConsent(tenantId, owner, { ...consent, generation: 'changed' })).toBe(false);
+  expect(await furgonetka.beginConsent(tenantId, owner, consent)).toBe(true);
+  expect(await furgonetka.acquire(tenantId, reconciler)).toMatchObject({ kind: 'acquired', shipment: { consent } });
+  expect(await furgonetka.beginCharge(tenantId, reconciler, charge)).toBe(false);
+  expect(await furgonetka.confirmConsent(tenantId, { ...owner, now: later }, consent, 'readback')).toBe(false);
+  expect(await furgonetka.confirmConsent(tenantId, reconciler, consent, 'readback')).toBe(true);
+  expect(await furgonetka.confirmConsent(tenantId, reconciler, consent, 'readback')).toBe(false);
+  expect(await furgonetka.beginCharge(tenantId, reconciler, charge)).toBe(true);
+  expect(await furgonetka.failCharge(tenantId, reconciler, charge.uuid)).toBe(true);
+  expect(await furgonetka.failCharge(tenantId, reconciler, charge.uuid)).toBe(false);
+  expect(await furgonetka.findByOrder(tenantId, owner.orderId)).toMatchObject({ consent: null, charge: { ...charge, failed: true } });
+  const events = await db.select().from(orderShipmentEvents).where(and(eq(orderShipmentEvents.tenantId, tenantId), eq(orderShipmentEvents.orderId, owner.orderId)));
+  expect(events.filter(({ type }) => type === 'regulations_accepted')).toMatchObject([{ actorUserId: owner.actorUserId, details: { evidence: 'readback', intent: owner.token } }]);
+});
+
+it('refuses manual dispatch with the same canceled tracking number even if another carrier is selected', async () => {
+  const { db, furgonetka } = repos();
+  const tenantId = 'workspace';
+  const purchase = acquisition('canceled', 'purchase-canceled');
+  const trackingNumber = 'TRACKCANCELED01';
+  expect(await furgonetka.acquire(tenantId, purchase)).toMatchObject({ kind: 'acquired' });
+  expect(await furgonetka.beginStage(tenantId, purchase, stage)).toBe(true);
+  expect(await furgonetka.recordPackage(tenantId, purchase, '454', false)).toBe(true);
+  expect(await furgonetka.beginCharge(tenantId, purchase, charge)).toBe(true);
+  expect(await furgonetka.confirmBought(tenantId, purchase)).toBe(true);
+  expect(await furgonetka.recordTracking(tenantId, purchase, trackingNumber)).toBe(true);
+  expect(await furgonetka.recordTrackingStatus(tenantId, purchase, { trackingState: 'canceled', trackingObservedAt: now }, binding.generation)).toBe(true);
+  await furgonetka.finish(tenantId, purchase);
+  const result = await createOrderFulfilmentRepository(db).ship(tenantId, { orderId: purchase.orderId, eventId: 'canceled-dispatch', email: null,
+    shipment: { carrier: 'other', trackingNumber, shippedAt: later, shippedBy: 'staff' } });
+  expect(result).toMatchObject({ ok: false, error: { code: 'fulfilment_conflict' } });
+  const [order] = await db.select({ fulfilment: orders.fulfilmentStatus }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, purchase.orderId)));
   expect(order?.fulfilment).toBe('to_pack');
 });

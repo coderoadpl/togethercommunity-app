@@ -69,7 +69,7 @@ import { changeProposalAppliedLine } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 import { emit, orderStatusLabel } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
-import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
+import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { formatProductStock } from './stock-commands.js';
@@ -813,9 +813,9 @@ export const registerShopKeyCommands = (
     .requiredOption('--confirmation <handle>', 'confirmation from the quote command'))
     .action(run(z.tuple([idSchema, keyOnlySchema.merge(furgonetkaBuyOptions)]), (client, [orderId, { format, receiverCompany, confirmation, markShipped }]) =>
       client.furgonetkaBuy({ orderId, format, receiverCompany, confirmation, markShipped }), furgonetkaShipmentLine));
-  keyed(furgonetkaShipFlag(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again')))
-    .action(run(z.tuple([idSchema, keyOnlySchema.merge(furgonetkaRefreshOptions)]), (client, [orderId, { markShipped }]) =>
-      client.furgonetkaRefresh({ orderId, markShipped }), furgonetkaShipmentLine));
+  keyed(furgonetkaRefreshFlags(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again')))
+    .action(run(z.tuple([idSchema, keyOnlySchema.merge(furgonetkaRefreshOptions)]), (client, [orderId, { markShipped, reconcilePackageId }]) =>
+      client.furgonetkaRefresh({ orderId, markShipped, reconcilePackageId }), furgonetkaShipmentLine));
   keyed(furgonetkaOrders.command('label <orderId>').description('Download the purchased PDF A6 or ZPL label').requiredOption('--out <file>', 'write the label to a new file'))
     .action(run(z.tuple([idSchema, labelSchema]), async (client, [orderId, { out }]) => writeFurgonetkaLabel(await client.furgonetkaLabel({ orderId }), out), furgonetkaLabelLine));
 

@@ -153,7 +153,7 @@ describe('Furgonetka shipment wire', () => {
       .mockResolvedValueOnce(Response.json({ uuid: orderCommand, status: 'partial_success', successfully_ordered_packages: ['47002'] }));
     const provider = createFurgonetkaHttpProvider(fetcher);
     expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: false, error: 'ambiguous' });
-    expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: true, value: 'failed' });
+    expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: true, value: 'unknown' });
   });
 
   it('downloads A6 PDF or ZPL with the matching content type and treats 204 as pending', async () => {
@@ -179,7 +179,7 @@ describe('Furgonetka shipment wire', () => {
     }));
     const provider = createFurgonetkaHttpProvider(fetcher);
     expect(await provider.packageDetails(account, 'sandbox', '47001')).toEqual({ ok: true, value: { id: '47001', reference: null, serviceId: null,
-      grossCents: null, ordered: true, trackingNumber: '0000047001', sendingCode: 'CODE123' } });
+      grossCents: null, state: 'ordered', addedAt: null, draft: null, trackingNumber: '0000047001', sendingCode: 'CODE123' } });
   });
 });
 
@@ -202,4 +202,45 @@ it('reads the matching v2 parcel and chooses status by event time, not array pos
   }));
   fetcher.mockResolvedValueOnce(Response.json({ parcels: { OTHER: { tracking: [{ state: 'canceled', datetime: '2026-11-28T12:00:00Z' }] } } }));
   expect(await provider.tracking(account, 'sandbox', '47001', 'TRACK001')).toEqual({ ok: true, value: null });
+});
+
+it('normalizes documented draft fields and refuses incomplete or unexpected paid services', async () => {
+  const row = { ...payload, receiver: { ...party, phone: null, phone_number_data: { phone_number: '500000000', prefix: '48', country_code: 'PL' } },
+    package_id: '47001', state: 'waiting', parcels: [{ ...payload.parcels[0], quantity: null }] };
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(row))
+    .mockResolvedValueOnce(Response.json({ ...row, receiver: { ...row.receiver, email: undefined } }))
+    .mockResolvedValueOnce(Response.json({ ...row, additional_services: { cod: 19 } }))
+    .mockResolvedValueOnce(Response.json({ ...row, receiver: { ...row.receiver, building_number: '13' } }))
+    .mockResolvedValueOnce(Response.json({ ...row, state: 'future-state' }));
+  const provider = createFurgonetkaHttpProvider(fetcher);
+  expect(await provider.packageDetails(account, 'sandbox', '47001')).toMatchObject({ ok: true, value: { state: 'waiting', draft: payload } });
+  expect(await provider.packageDetails(account, 'sandbox', '47001')).toMatchObject({ ok: true, value: { draft: null } });
+  expect(await provider.packageDetails(account, 'sandbox', '47001')).toMatchObject({ ok: true, value: { draft: null } });
+  expect(await provider.packageDetails(account, 'sandbox', '47001')).toMatchObject({ ok: true, value: { draft: null } });
+  expect(await provider.packageDetails(account, 'sandbox', '47001')).toMatchObject({ ok: true, value: { state: null } });
+});
+
+it('recognizes only a non-contradictory terminal error as a failed command', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ uuid: orderCommand, status: 'error', successfully_ordered_packages: ['47001'] }))
+    .mockResolvedValueOnce(Response.json({ uuid: orderCommand, status: 'error', successfully_ordered_packages: [] }));
+  const provider = createFurgonetkaHttpProvider(fetcher);
+  expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: true, value: 'unknown' });
+  expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: true, value: 'failed' });
+});
+
+it('reads exact accepted regulations for the authenticated company', async () => {
+  const terms = [{ service: 'dpd', version: 3 }];
+  const regulation = { ...terms[0], accepted: true };
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ regulations: [{ ...regulation, version: 4 }] }))
+    .mockResolvedValueOnce(Response.json({ regulations: [regulation, { ...regulation, accepted: false }] }))
+    .mockResolvedValueOnce(Response.json({ regulations: [regulation] }));
+  const provider = createFurgonetkaHttpProvider(fetcher);
+  expect(await provider.regulationsAccepted(account, 'sandbox', terms)).toEqual({ ok: true, value: false });
+  expect(await provider.regulationsAccepted(account, 'sandbox', terms)).toEqual({ ok: true, value: false });
+  expect(await provider.regulationsAccepted(account, 'sandbox', terms)).toEqual({ ok: true, value: true });
+  expect(fetcher).toHaveBeenCalledWith('https://api.sandbox.furgonetka.pl/regulations?companyOwnerRegulations=true',
+    expect.objectContaining({ headers: expect.objectContaining({ 'X-Company-Id': '42' }) }));
 });

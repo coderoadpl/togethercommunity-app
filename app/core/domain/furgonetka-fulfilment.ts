@@ -17,7 +17,7 @@ const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const furgonetkaQuoteBindingSchema = z.object({
   tenantId: z.string().min(1), orderId: z.string().min(1), slot: furgonetkaSlotSchema,
   companyId: furgonetkaCompanyIdSchema, serviceId: furgonetkaCompanyIdSchema,
-  fingerprint: fingerprintSchema, format: furgonetkaLabelFormatSchema,
+  fingerprint: fingerprintSchema, format: furgonetkaLabelFormatSchema, failedChargeUuid: z.string().uuid().optional(),
 }).strict();
 export type FurgonetkaQuoteBinding = z.infer<typeof furgonetkaQuoteBindingSchema>;
 
@@ -29,7 +29,7 @@ export const furgonetkaStageIntentSchema = z.object({
 export type FurgonetkaStageIntent = z.infer<typeof furgonetkaStageIntentSchema>;
 
 export const furgonetkaChargeIntentSchema = z.object({
-  uuid: z.string().uuid(), grossCents: furgonetkaGrossCentsSchema,
+  uuid: z.string().uuid(), grossCents: furgonetkaGrossCentsSchema, failed: z.literal(true).optional(),
 }).strict();
 export type FurgonetkaChargeIntent = z.infer<typeof furgonetkaChargeIntentSchema>;
 export const furgonetkaPackageIdSchema = z.string().regex(/^[1-9][0-9]{0,19}$/);
@@ -37,6 +37,9 @@ export const furgonetkaPackageIdSchema = z.string().regex(/^[1-9][0-9]{0,19}$/);
 const packageHintSchema = z.union([furgonetkaPackageIdSchema, z.number().int().safe().positive().transform(String)]);
 export const furgonetkaWebhookPayloadSchema = z.object({ package_id: packageHintSchema.optional().catch(undefined), packageId: packageHintSchema.optional().catch(undefined) });
 export const furgonetkaWebhookCapabilitySchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const furgonetkaPackageStateSchema = z.enum(['waiting', 'queued', 'ordered', 'cancelled', 'tracking', 'storage', 'auction']);
+export type FurgonetkaPackageState = z.infer<typeof furgonetkaPackageStateSchema>;
 
 export const furgonetkaTrackingStateSchema = z.enum([
   'waiting', 'ordered', 'collect-problem', 'collected', 'transit', 'delivery', 'delivery-problem', 'delivered',
@@ -59,7 +62,9 @@ export const furgonetkaConfirmationSchema = z.string().regex(/^\d{13}\.\d{1,16}\
 export const furgonetkaBuyInputSchema = furgonetkaQuoteInputSchema.extend({
   confirmation: furgonetkaConfirmationSchema, markShipped: z.boolean().optional(),
 });
-export const furgonetkaRefreshInputSchema = furgonetkaOrderInputSchema.extend({ markShipped: z.boolean().optional() });
+export const furgonetkaRefreshInputSchema = furgonetkaOrderInputSchema.extend({
+  markShipped: z.boolean().optional(), reconcilePackageId: furgonetkaPackageIdSchema.optional(),
+}).refine(({ markShipped, reconcilePackageId }) => !markShipped || reconcilePackageId === undefined);
 export const furgonetkaConsentInputSchema = furgonetkaOrderInputSchema.extend({ consent: fingerprintSchema });
 export const furgonetkaQuoteSchema = z.object({ grossCents: furgonetkaGrossCentsSchema, expiresAt: z.string().datetime(), handle: furgonetkaConfirmationSchema });
 export const furgonetkaRegulationSchema = z.object({
@@ -74,6 +79,19 @@ export const furgonetkaRegulationSchema = z.object({
   })).max(30),
 });
 export type FurgonetkaRegulation = z.infer<typeof furgonetkaRegulationSchema>;
+const regulationVersionSchema = furgonetkaRegulationSchema.pick({ service: true, version: true });
+export type FurgonetkaRegulationVersion = z.infer<typeof regulationVersionSchema>;
+export const furgonetkaConsentIntentSchema = z.object({
+  actorUserId: z.string().min(1), generation: z.string().min(1), token: z.string().min(1),
+  requestedAt: z.string().datetime({ offset: true }), terms: z.array(regulationVersionSchema).min(1).max(30),
+}).strict();
+export type FurgonetkaConsentIntent = z.infer<typeof furgonetkaConsentIntentSchema>;
+
+export const furgonetkaPackageWithinStageWindow = (addedAt: string | null, attemptedAt: string): boolean => {
+  const attempted = Date.parse(attemptedAt);
+  const added = Date.parse(addedAt ?? '');
+  return added >= attempted - 60_000 && added <= attempted + 5 * 60_000;
+};
 export const furgonetkaShipmentViewSchema = z.object({
   state: z.enum(['none', 'staging', 'reconciliation_required', 'staged', 'regulations_required', 'charge_pending', 'charge_failed', 'bought']),
   packageId: furgonetkaPackageIdSchema.nullable(), format: furgonetkaLabelFormatSchema.nullable(),

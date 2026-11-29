@@ -1,5 +1,5 @@
 import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
-import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -73,7 +73,9 @@ const apiNotFoundMessage = (routes: RouterRoute[], method: string, requestPath: 
 
 const isFurgonetkaPath = (path: string): boolean =>
   path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || [API_ROUTES.furgonetkaSettings.path, SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path]
-    .some((base) => path === base || path.startsWith(`${base}/`));
+    .some((base) => path === base || path.startsWith(`${base}/`))
+  || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path]
+    .some((base) => routePathMatches(base, path) || routePathMatches(`${base}/*`, path));
 
 export const buildApp = (deps: AppDeps) => {
   const app = new Hono<AppVars>();

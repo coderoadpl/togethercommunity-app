@@ -2,7 +2,7 @@ import { Alert, Button, Link, MenuItem, Stack, TextField, Typography } from '@mu
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { orderShipmentAllowed, type OrderListItem } from '#core/domain/index.js';
-import { furgonetkaQuoteInputSchema, type FurgonetkaShipmentView } from '#core/domain/furgonetka-fulfilment.js';
+import { furgonetkaPackageIdSchema, furgonetkaQuoteInputSchema, type FurgonetkaShipmentView } from '#core/domain/furgonetka-fulfilment.js';
 import { actions } from '../../../api.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { errorCodeOf, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
@@ -22,31 +22,35 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
   const orderId = order.id;
   const query = actions.furgonetka.shipment(orderId);
   const stored = useQuery(query);
-  const [observed, setObserved] = useState<FurgonetkaShipmentView | null>(null);
+  const [terms, setTerms] = useState<Pick<FurgonetkaShipmentView, 'packageId' | 'regulations' | 'consent'> | null>(null);
+  const [packageInput, setPackageInput] = useState('');
   const [quote, setQuote] = useState<{ input: QuoteInput; price: Quote } | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [confirmDispatch, setConfirmDispatch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; severity: 'success' | 'warning' | 'error' } | null>(null);
-  const view = observed ?? stored.data;
-  const state = view?.state;
+  const view = stored.data;
+  const displayedTerms = view?.state === 'staged' && terms?.packageId === view.packageId ? terms : null;
+  const state = displayedTerms === null ? view?.state : 'regulations_required';
+  const canceled = view?.trackingState === 'canceled';
   const quotedPrice = quote === null ? null : formatPrice(quote.price.grossCents, 'PLN', language);
   const disabled = stored.isError && errorCodeOf(stored.error) === 'integration_not_configured';
   if (disabled) return null;
-  const canQuote = canWrite && orderShipmentAllowed(order).ok && (state === 'none' || state === 'staged' || state === 'staging');
-  const canDispatch = canWrite && orderShipmentAllowed(order).ok && state === 'bought' && view?.trackingNumber != null;
+  const canQuote = canWrite && orderShipmentAllowed(order).ok && (state === 'none' || state === 'staged' || state === 'staging' || state === 'charge_failed');
+  const canDispatch = !canceled && canWrite && orderShipmentAllowed(order).ok && state === 'bought' && view?.trackingNumber != null;
   const simulation = order.mode === 'test' || order.provider === 'simulated';
   const setShipment = (data: FurgonetkaShipmentView) => {
-    setObserved(data);
-    queryClient.setQueryData(query.queryKey, data);
+    const { consent, regulations, ...persisted } = data;
+    setTerms(data.state === 'regulations_required' ? { packageId: data.packageId, regulations, consent } : null);
+    queryClient.setQueryData(query.queryKey, { ...persisted, state: data.state === 'regulations_required' ? 'staged' : data.state });
   };
   const run = async (op: () => Promise<void>) => {
     setBusy(true);
     setNotice(null);
-    try { await op(); }
+    try { await queryClient.cancelQueries(query); await op(); }
     catch (error) {
       setNotice({ severity: 'error', text: localizePanelError(error, t) });
-      setObserved(null);
+      setTerms(null);
       await stored.refetch();
     }
     finally { setBusy(false); }
@@ -68,6 +72,16 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
     setShipment(await actions.furgonetka.refresh({ orderId, markShipped }));
     if (markShipped) await queryClient.invalidateQueries(actions.ordersInvalidates());
   });
+  const reconcile = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const parsed = furgonetkaPackageIdSchema.safeParse(packageInput.trim());
+    if (!parsed.success) { setNotice({ severity: 'error', text: m.invalidPackageId }); return; }
+    void run(async () => {
+      setQuote(null);
+      setShipment(await actions.furgonetka.refresh({ orderId, reconcilePackageId: parsed.data }));
+      setPackageInput('');
+    });
+  };
   const buy = (confirmed: NonNullable<typeof quote>) => run(async () => {
     setQuote(null);
     setShipment(await actions.furgonetka.buy({ ...confirmed.input, confirmation: confirmed.price.handle }));
@@ -104,7 +118,7 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
       {state === 'regulations_required' ? <Alert severity="warning">
         <Stack spacing={1}>
           <Typography variant="subtitle2">{m.carrierTerms}</Typography>
-          {view?.regulations?.map((term) => <Stack spacing={0.5} key={`${term.service}-${term.version}`}>
+          {displayedTerms?.regulations?.map((term) => <Stack spacing={0.5} key={`${term.service}-${term.version}`}>
             <Typography>{term.name} · {term.version}</Typography>
             {term.content == null ? null : <Typography variant="body2">{term.content}</Typography>}
             {term.documents.map((document) => <Stack key={`${document.url}-${document.name}`}>
@@ -112,24 +126,31 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
               {document.additionalContent === null ? null : <Typography variant="body2">{document.additionalContent}</Typography>}
             </Stack>)}
           </Stack>)}
-          {canAccept && view?.consent !== undefined ? <>
+          {canAccept && displayedTerms?.consent !== undefined ? <>
             <Typography variant="body2">{m.buyAfterTerms}</Typography>
             <Button disabled={busy} onClick={() => {
-              if (view.consent === undefined) return;
-              const consent = view.consent;
+              if (displayedTerms.consent === undefined) return;
+              const consent = displayedTerms.consent;
               void run(async () => {
                 setQuote(null);
-                setShipment(await actions.furgonetka.accept({ orderId, consent }));
-                setNotice({ severity: 'success', text: m.accepted });
+                const result = await actions.furgonetka.accept({ orderId, consent });
+                setShipment(result);
+                if (result.state === 'staged' || result.state === 'charge_failed') setNotice({ severity: 'success', text: m.accepted });
               });
             }}>{m.accept}</Button>
           </> : <Typography variant="body2">{m.ownerMustAccept}</Typography>}
         </Stack>
       </Alert> : null}
+      {canWrite && state === 'reconciliation_required' && view?.packageId === null ? <form onSubmit={reconcile}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <TextField size="small" label={m.packageId} value={packageInput} onChange={(event) => setPackageInput(event.target.value)} disabled={busy} />
+          <Button type="submit" variant="outlined" disabled={busy || packageInput.trim() === ''}>{m.reconcilePackage}</Button>
+        </Stack>
+      </form> : null}
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         {canWrite && state !== undefined && state !== 'none' ? <Button disabled={busy} onClick={() => void refresh()}>{m.refresh}</Button> : null}
         {canWrite && state === 'staging' ? <Button disabled={busy} onClick={() => void run(async () => { setQuote(null); setShipment(await actions.furgonetka.discard(orderId)); })}>{m.discard}</Button> : null}
-        {canWrite && state === 'bought' ? <Button disabled={busy} onClick={() => void run(async () => {
+        {canWrite && state === 'bought' && !canceled ? <Button disabled={busy} onClick={() => void run(async () => {
           if (view?.format === 'digital') {
             const data = await actions.furgonetka.sendingCode(orderId);
             setCode(data.code);
@@ -142,7 +163,7 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
         })}>{view?.format === 'digital' ? m.showCode : m.label}</Button> : null}
         {canDispatch ? <Button disabled={busy} variant="outlined" onClick={() => setConfirmDispatch(true)}>{m.markShipped}</Button> : null}
       </Stack>
-      {code === null ? null : <Typography component="output">{m.code}: {code}</Typography>}
+      {code === null || canceled ? null : <Typography component="output">{m.code}: {code}</Typography>}
       <ConfirmDialog open={confirmDispatch && canDispatch} title={m.dispatchTitle} body={simulation ? m.dispatchTest : m.dispatchLive}
         cancelLabel={t.common.cancel} confirmLabel={m.markShipped} pending={busy} onClose={() => setConfirmDispatch(false)}
         onConfirm={() => { setConfirmDispatch(false); void refresh(true); }} />

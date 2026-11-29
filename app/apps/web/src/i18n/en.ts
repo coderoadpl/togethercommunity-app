@@ -1260,9 +1260,10 @@ export const en: Messages = {
     quotePrice: 'Carrier price incl. tax', quoteExpired: 'Request a fresh quote if this one expires.',
     carrierTerms: 'Review the carrier terms', ownerMustAccept: 'A workspace owner must review and accept the current terms before you can buy this shipment.',
     accept: 'I accept the listed terms', accepted: 'Terms accepted. Request a fresh quote before buying.', buyAfterTerms: 'Accepting terms does not buy the shipment.',
-    reconciliation_required: 'Furgonetka did not confirm package creation. Refresh this attempt instead of creating another.',
+    packageId: 'Furgonetka package ID', reconcilePackage: 'Match existing package', invalidPackageId: 'Enter a valid numeric Furgonetka package ID.',
+    reconciliation_required: 'Furgonetka did not confirm this operation. Refresh or match the existing package instead of starting another attempt.',
     charge_pending: 'Furgonetka has not confirmed the purchase yet. Refresh this attempt. You will not be charged again.',
-    charge_failed: 'Furgonetka reports an unsuccessful command. Check the existing shipment in Furgonetka before taking further action.',
+    charge_failed: 'Furgonetka confirmed that this attempt did not buy the shipment. Get a fresh quote and confirm it to retry.',
     bought: 'Shipment bought', staged: 'Draft saved in Furgonetka',
   },
 

@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { err, furgonetkaPointCodeSchema, ok, storableText } from '#core/domain/index.js';
-import { furgonetkaRegulationSchema } from '#core/domain/furgonetka-fulfilment.js';
+import { err, furgonetkaPointCodeSchema, normalizeShipxPhone, ok, storableText } from '#core/domain/index.js';
+import { furgonetkaPackageWithinStageWindow, furgonetkaRegulationSchema, type FurgonetkaPackagePayload, type FurgonetkaRegulationVersion } from '#core/domain/furgonetka-fulfilment.js';
 import type { FurgonetkaApp, FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
-import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, orderCommandIdSchema, orderResultSchema, packageDetailsSchema, packageRegulationsSchema, packagesSchema, packageTrackingSchema, pointsSchema, quotePricesSchema, regulationDocumentsSchema, regulationsSchema, servicesSchema } from './wire.js';
+import { companiesSchema, draftParcelSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, orderCommandIdSchema, orderResultSchema, packageDetailsSchema, packageRegulationsSchema, packagesSchema, packageTrackingSchema, pointsSchema, quotePricesSchema, regulationDocumentsSchema, regulationsSchema, servicesSchema } from './wire.js';
 
 const origins = { sandbox: 'https://api.sandbox.furgonetka.pl', production: 'https://api.furgonetka.pl' } as const;
 const v1 = 'application/vnd.furgonetka.v1+json';
@@ -67,11 +67,44 @@ const grossCents = (value: number | null | undefined) => {
   return Number.isSafeInteger(cents) ? cents : null;
 };
 
-const packageView = (row: z.output<typeof packageDetailsSchema>): FurgonetkaPackage => ({
+type PackageDetails = z.output<typeof packageDetailsSchema>;
+const draftParty = (party: PackageDetails['pickup']): FurgonetkaPackagePayload['pickup'] | null => {
+  if (party == null || party.country_code !== 'PL' || !party.email || party.county || party.building_number || party.flat_number
+    || (party.point_data?.code && party.point_data.code !== party.point)) return null;
+  const number = party.phone_number_data;
+  if (number?.prefix != null && number.prefix !== '48' || number?.country_code != null && number.country_code !== 'PL') return null;
+  const phone = normalizeShipxPhone(party.phone ?? number?.phone_number ?? '');
+  if (phone === null || number?.phone_number != null && normalizeShipxPhone(number.phone_number) !== phone) return null;
+  const { name, company, street, postcode, city, point, email } = party;
+  return { country_code: 'PL', email, phone, ...(name ? { name } : {}), ...(company ? { company } : {}),
+    ...(street ? { street } : {}), ...(postcode ? { postcode } : {}), ...(city ? { city } : {}), ...(point ? { point } : {}) };
+};
+const draftServicesSchema = z.record(z.unknown()).nullish();
+const draftDetails = (row: PackageDetails): FurgonetkaPackagePayload | null => {
+  const pickup = draftParty(row.pickup);
+  const receiver = draftParty(row.receiver);
+  const parcel = draftParcelSchema.safeParse(row.parcels?.[0]);
+  const services = draftServicesSchema.safeParse(row.additional_services);
+  if (row.service_id == null || pickup === null || receiver === null || row.parcels?.length !== 1 || !parcel.success || !services.success
+    || Object.entries(services.data ?? {}).some(([key, value]) => value != null && value !== false && (key !== 'digital_label' || value !== true))) return null;
+  const { description, ...dimensions } = parcel.data;
+  return {
+    service_id: row.service_id, pickup, receiver, parcels: [{ ...dimensions, quantity: 1, ...(description ? { description } : {}) }],
+    ...(services.data?.['digital_label'] === true ? { additional_services: { digital_label: true } } : {}),
+  };
+};
+
+const packageView = (row: PackageDetails): FurgonetkaPackage => ({
   id: row.package_id, reference: row.user_reference_number ?? null, serviceId: row.service_id ?? null,
-  grossCents: grossCents(row.pricing?.price_gross), ordered: row.state === 'ordered',
+  grossCents: grossCents(row.pricing?.price_gross), state: row.state ?? null, addedAt: row.datetime_add ?? null, draft: row.state === 'waiting' ? draftDetails(row) : null,
   trackingNumber: row.parcels?.length === 1 ? row.parcels[0]?.package_no ?? null : null, sendingCode: row.sendingCode,
 });
+
+const exactRegulationsAccepted = (rows: z.output<typeof regulationsSchema>['regulations'], terms: readonly FurgonetkaRegulationVersion[]) =>
+  terms.every(({ service, version }) => {
+    const matches = rows.filter((row) => row.service === service && row.version === version && row.marketing !== true);
+    return matches.length === 1 && matches[0]?.accepted === true;
+  });
 
 const responseFailure = (status: number) => {
   if (status === 401) return 'unauthorized';
@@ -125,6 +158,8 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
       'content-type': 'application/x-www-form-urlencoded', accept: 'application/json',
     },
   }, oauthGrantSchema);
+  const companyRegulations = (account: FurgonetkaAccount, slot: FurgonetkaSlot) =>
+    request(slot, '/regulations?companyOwnerRegulations=true', { headers: serviceHeaders(account) }, regulationsSchema, 2_000);
   return {
     authorize: (slot, clientId, redirectUri, state) => `${origins[slot]}/oauth/authorize?${new URLSearchParams({ response_type: 'code', scope: 'api', client_id: clientId, redirect_uri: redirectUri, state })}`,
     exchange: (slot, app, code, redirectUri) => token(slot, app, { grant_type: 'authorization_code', code, redirect_uri: redirectUri }),
@@ -190,9 +225,8 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
         const result = await request(slot, `/packages?${query}`, { headers: { ...serviceHeaders(account), accept: v2 } }, packagesSchema, 2_000);
         if (!result.ok) return result;
         for (const row of result.value.packages) {
-          const added = Date.parse(row.datetime_add ?? '');
           if (row.user_reference_number === intent.reference && row.service_id === intent.serviceId
-            && Number.isFinite(added) && added >= Date.parse(since) - 60_000 && added <= Date.parse(since) + 5 * 60_000) seen.set(row.package_id, packageView(row));
+            && furgonetkaPackageWithinStageWindow(row.datetime_add ?? null, since)) seen.set(row.package_id, packageView(row));
         }
         const last = result.value.packages.at(-1);
         if (last === undefined || result.value.packages.length < 25) break;
@@ -227,7 +261,7 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
       if (!required.ok) return required;
       const services = [...new Set(required.value.servicesRegulation)].sort();
       if (services.length === 0) return ok([]);
-      const current = await request(slot, '/regulations?companyOwnerRegulations=true', { headers: serviceHeaders(account) }, regulationsSchema, 2_000);
+      const current = await companyRegulations(account, slot);
       if (!current.ok) return current;
       const regulations = [];
       for (const service of services) {
@@ -242,13 +276,18 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
       }
       return ok(regulations);
     },
+    regulationsAccepted: async (account, slot, terms) => {
+      const result = await companyRegulations(account, slot);
+      if (!result.ok) return result;
+      return ok(exactRegulationsAccepted(result.value.regulations, terms));
+    },
     acceptRegulations: async (account, slot, regulations) => {
       if (regulations.some(({ datetime }) => datetime === null)) return err('denied');
       const result = await request(slot, '/regulations', jsonPost(account, v1, {
         regulations: regulations.map(({ service, version, datetime }) => ({ service, version, datetime, accepted: true })),
       }), regulationsSchema, 3_000);
       if (!result.ok) return result;
-      return regulations.every(({ service, version }) => result.value.regulations.some((row) => row.service === service && row.version === version && row.accepted === true))
+      return exactRegulationsAccepted(result.value.regulations, regulations)
         ? ok(null) : err('ambiguous');
     },
     order: async (account, slot, uuid, id, format) => {
@@ -265,7 +304,8 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
       if (result.value.uuid !== uuid) return err('ambiguous');
       const { status, successfully_ordered_packages: packages } = result.value;
       if (status === 'queueing' || status === 'running') return ok('pending');
-      return ok((status === 'successful' || status === 'partial_success') && packages?.includes(id) === true ? 'bought' : 'failed');
+      if (packages?.includes(id) === true) return ok(status === 'successful' || status === 'partial_success' ? 'bought' : 'unknown');
+      return ok(status === 'error' && (packages?.length ?? 0) === 0 ? 'failed' : 'unknown');
     },
     label: async (account, slot, id, format) => {
       const pdf = format === 'pdf_a6';

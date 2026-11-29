@@ -1306,9 +1306,10 @@ export const pl: Messages = {
     quotePrice: 'Cena przewoźnika brutto', quoteExpired: 'Jeśli wycena wygaśnie, poproś o nową.',
     carrierTerms: 'Przeczytaj regulaminy przewoźnika', ownerMustAccept: 'Właściciel przestrzeni musi przeczytać i zaakceptować aktualne regulaminy przed zakupem przesyłki.',
     accept: 'Akceptuję wskazane regulaminy', accepted: 'Regulaminy zaakceptowane. Przed zakupem poproś o nową wycenę.', buyAfterTerms: 'Akceptacja regulaminów nie kupuje przesyłki.',
-    reconciliation_required: 'Furgonetka nie potwierdziła utworzenia paczki. Odśwież tę próbę zamiast tworzyć następną.',
+    packageId: 'ID paczki w Furgonetce', reconcilePackage: 'Dopasuj istniejącą paczkę', invalidPackageId: 'Wpisz prawidłowe liczbowe ID paczki z Furgonetki.',
+    reconciliation_required: 'Furgonetka nie potwierdziła tej operacji. Odśwież próbę lub dopasuj istniejącą paczkę, zamiast zaczynać od nowa.',
     charge_pending: 'Furgonetka nie potwierdziła jeszcze zakupu. Odśwież tę próbę. Nie pobierzemy opłaty ponownie.',
-    charge_failed: 'Furgonetka zgłasza nieudane polecenie. Sprawdź istniejącą przesyłkę w Furgonetce, zanim podejmiesz dalsze działania.',
+    charge_failed: 'Furgonetka potwierdziła, że ta próba nie zakończyła się zakupem. Zamów nową wycenę i potwierdź ją, aby spróbować ponownie.',
     bought: 'Przesyłka kupiona', staged: 'Szkic zapisany w Furgonetce',
   },
 

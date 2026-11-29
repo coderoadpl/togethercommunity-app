@@ -1218,13 +1218,19 @@ In a fake-provider run, open a Furgonetka order in **Studio → Sales**. Choose
 **Get quote** to see the gross carrier price, then **Buy shipment** to confirm
 it. If terms are required, a verified workspace owner reviews and accepts them
 on the order page. Get a new quote after acceptance. **Refresh tracking**
-reconciles an existing attempt without charging again. After purchase, download
+reconciles an existing attempt without charging again. If a draft is missing
+locally but appears in Furgonetka, enter its ID under **Match existing package**.
+This checks the account, reference, service and time without buying or
+shipping. If Furgonetka verifies that a failed command did not buy the
+shipment, get and confirm a fresh quote to retry. After purchase, download
 the label or show the sending code for a digital shipment. **Mark shipped**
 is separate from purchase; only live, non-simulated orders send a buyer email.
 
 The CLI equivalents are `orders furgonetka quote`, `buy`, `refresh` and
-`label`. Pass the quote handle with `--confirmation` on `buy`. Use `--out` to
-save a printed label to a new file. Consent and sending codes stay in Studio.
+`label`. Pass the quote handle with `--confirmation` on `buy`. Use
+`refresh --reconcile-package-id <id>` to match a saved draft without dispatch;
+this flag cannot be combined with `--mark-shipped`. Use `--out` to save a
+printed label to a new file. Consent and sending codes stay in Studio.
 
 The CI smoke scenario covers both OAuth slots, point and door checkout,
 immutable order data, purchase, consent, labels and dispatch. The browser E2E

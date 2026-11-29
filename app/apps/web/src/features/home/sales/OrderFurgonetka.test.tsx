@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { FurgonetkaShipmentView } from '#core/domain/furgonetka-fulfilment.js';
@@ -69,4 +69,29 @@ it('refreshes the localized carrier status without requesting dispatch', async (
   await userEvent.click(await screen.findByRole('button', { name: messages.refresh }));
   expect(fake.refresh).toHaveBeenCalledWith({ orderId: order.id, markShipped: false });
   expect(await screen.findByText('Carrier status: Delivered')).toBeInTheDocument();
+});
+
+it.each(['pdf_a6', 'digital'] as const)('shows newer tracking after a local refresh and hides canceled %s shipment actions', async (format) => {
+  const bought = { ...empty, state: 'bought', packageId: '47001', format, trackingNumber: 'TRACK001' } as const;
+  fake.shipment.mockResolvedValue(bought);
+  fake.refresh.mockResolvedValue({ ...bought, trackingState: 'transit', trackingObservedAt: '2026-11-28T10:00:00.000Z' });
+  const { queryClient } = renderWithProviders(<OrderFurgonetka order={order} canWrite canAccept />);
+  await userEvent.click(await screen.findByRole('button', { name: messages.refresh }));
+  expect(await screen.findByText('Carrier status: In transit')).toBeVisible();
+  expect(screen.getByRole('button', { name: messages.markShipped })).toBeVisible();
+  fake.shipment.mockResolvedValue({ ...bought, trackingState: 'canceled', trackingObservedAt: '2026-11-29T09:00:00.000Z' });
+  await act(() => queryClient.invalidateQueries({ queryKey: ['furgonetka-order', order.id] }));
+  expect(await screen.findByText('Carrier status: Canceled by carrier')).toBeVisible();
+  expect(screen.queryByRole('button', { name: messages.markShipped })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: format === 'digital' ? messages.showCode : messages.label })).not.toBeInTheDocument();
+});
+
+it('can match a saved provider draft by ID without buying or dispatching', async () => {
+  fake.shipment.mockResolvedValue({ ...empty, state: 'reconciliation_required' });
+  fake.refresh.mockResolvedValue({ ...empty, state: 'staged', packageId: '47001' });
+  renderWithProviders(<OrderFurgonetka order={order} canWrite canAccept />);
+  await userEvent.type(await screen.findByRole('textbox', { name: messages.packageId }), '47001');
+  await userEvent.click(screen.getByRole('button', { name: messages.reconcilePackage }));
+  expect(await screen.findByText(messages.staged)).toBeVisible();
+  expect(fake.refresh).toHaveBeenLastCalledWith({ orderId: order.id, reconcilePackageId: '47001' });
 });

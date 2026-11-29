@@ -75,7 +75,7 @@ import {
 } from './config.js';
 import { registerReportCommands } from './report-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
-import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
+import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
@@ -2103,7 +2103,7 @@ furgonetkaShipFlag(furgonetkaQuoteFlags(furgonetkaOrders.command('buy <orderId>'
   .action(withInput(z.tuple([z.string().min(1), furgonetkaBuyOptions]), async (ctx, [orderId, options]) => {
     emit(await ctx.api.furgonetkaBuy({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
   }));
-furgonetkaShipFlag(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again'))
+furgonetkaRefreshFlags(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again'))
   .action(withInput(z.tuple([z.string().min(1), furgonetkaRefreshOptions]), async (ctx, [orderId, options]) => {
     emit(await ctx.api.furgonetkaRefresh({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
   }));

@@ -1,6 +1,6 @@
 {
-  "hash": "fdb285d2baeca8ca157fe8ddad923c01925156b737d38f5b576ab91de6178505",
-  "shortId": "fdb285d2baec",
+  "hash": "241dc178302291bd844a35c2739005ccfa8b5ca21f22b9c859ea6c8ef850e138",
+  "shortId": "241dc1783022",
   "schema": {
     "constraints": [
       {
@@ -774,7 +774,7 @@
         "table": "order_fulfilment_events"
       },
       {
-        "definition": "CHECK ((type = ANY (ARRAY['attempt_claimed'::text, 'attempt_marked'::text, 'shipment_adopted'::text, 'shipment_created'::text, 'offer_bought'::text, 'payment_failed'::text, 'attempt_released'::text, 'attempt_discarded'::text, 'lease_taken_over'::text, 'label_fetched'::text, 'status_refreshed'::text, 'operation_finished'::text, 'charge_intended'::text])))",
+        "definition": "CHECK ((type = ANY (ARRAY['attempt_claimed'::text, 'attempt_marked'::text, 'shipment_adopted'::text, 'shipment_created'::text, 'offer_bought'::text, 'payment_failed'::text, 'attempt_released'::text, 'attempt_discarded'::text, 'lease_taken_over'::text, 'label_fetched'::text, 'status_refreshed'::text, 'operation_finished'::text, 'charge_intended'::text, 'regulations_intended'::text, 'regulations_accepted'::text])))",
         "name": "order_shipment_events_type_check",
         "table": "order_shipment_events"
       },
@@ -3826,6 +3826,11 @@
         "definition": "CREATE UNIQUE INDEX furgonetka_oauth_states_tenant_hash_uidx ON furgonetka_oauth_states USING btree (tenant_id, hash)",
         "name": "furgonetka_oauth_states_tenant_hash_uidx",
         "table": "furgonetka_oauth_states"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX furgonetka_slots_webhook_hash_uidx ON furgonetka_slots USING btree (webhook_hash) WHERE (webhook_hash IS NOT NULL)",
+        "name": "furgonetka_slots_webhook_hash_uidx",
+        "table": "furgonetka_slots"
       },
       {
         "definition": "CREATE UNIQUE INDEX invoices_tenant_order_current_uidx ON invoices USING btree (tenant_id, order_id) WHERE (status <> 'failed'::text)",
@@ -9752,6 +9757,30 @@
             "name": "tenant_id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_generation",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_hash",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_nonce",
+            "notNull": false,
+            "type": "text"
           }
         ],
         "name": "furgonetka_slots"
@@ -14661,6 +14690,14 @@
             "generated": "",
             "identity": "",
             "name": "furgonetka_charge",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "furgonetka_consent",
             "notNull": false,
             "type": "jsonb"
           },

@@ -642,6 +642,14 @@ works as before.
    name, optional company, e-mail, phone (a Polish 9-digit number, `+48`
    accepted), street, building number, city and post code (`00-000`). The
    sender country is always `PL`.
+4. The two **Sending method** settings are shared by both connections. They
+   control how the sender hands the parcel over, not how the buyer receives it.
+   - **Locker shipments** (`inpost_locker_standard`): parcel locker drop-off
+     (`parcel_locker`, the default), InPost point drop-off (`pop`) or courier
+     pickup (`dispatch_order`).
+   - **Courier shipments** (`inpost_courier_standard`): InPost point drop-off
+     (`pop`, the default) or courier pickup (`dispatch_order`). InPost does not
+     accept parcel locker drop-off for this service.
 
 Each connection selects its API base URL: `https://api-shipx-pl.easypack24.net/v1`
 for production and `https://sandbox-api-shipx-pl.easypack24.net/v1` for the
@@ -655,9 +663,12 @@ tenant secrets (`shipx.production.organizationId`, `shipx.production.token`,
 Studio and the CLI, which only show a masked preview. They never appear in the
 public payment configuration or in tenant settings, and the server decrypts
 them only for the ShipX call. The sender block is stored on the workspace
-(`tenants.shipx_sender`). Both are read through `GET /api/integrations/shipx`,
+(`tenants.shipx_sender`), as are the sending methods
+(`tenants.shipx_locker_sending_method` and `tenants.shipx_courier_sending_method`).
+These settings are read through `GET /api/integrations/shipx`,
 never through the tenant settings that members can read: the answer carries the
-sender and, per connection, the masked organization id, the masked token and
+sender, `lockerSendingMethod`, `courierSendingMethod` and, per connection, the
+masked organization id, the masked token and
 `configured` (both stored). Reading needs `tenant:secret:read` (owners and
 admins); saving with `POST /api/integrations/shipx/configure` needs
 `tenant:secret:write` (owners). The body is strict:
@@ -665,18 +676,30 @@ admins); saving with `POST /api/integrations/shipx/configure` needs
 ```json
 {
   "sender": { "name": "Anna Sender", "email": "shop@example.com", "phone": "500600700", "street": "Example Street", "buildingNumber": "7", "city": "Warsaw", "postCode": "00-001" },
+  "lockerSendingMethod": "parcel_locker",
+  "courierSendingMethod": "pop",
   "production": { "organizationId": "1234", "token": "<ShipX token>" },
   "sandbox": { "clearCredentials": true }
 }
 ```
 
 Every part is optional and a part left out changes nothing: `sender: null`
-removes the sender, `production` and `sandbox` each take `organizationId`,
+removes the sender, `lockerSendingMethod` and `courierSendingMethod` each set
+one non-null workspace default, and `production` and `sandbox` each take `organizationId`,
 `token` or `clearCredentials: true` (not together with new credentials).
 Saving or clearing one connection never reads, writes or deletes the other
 connection's secrets. The single-connection fields of the earlier body
 (`environment`, top-level `organizationId`, `token` and `clearCredentials`) are
-refused with `validation`.
+refused with `validation`. A shop management key with
+`shop:integrations:write` can also update both sending methods through its
+ShipX configuration route.
+
+On rollback to the previous release, new shipments are again created without
+`sending_method` until this release is restored. The InPost account default
+applies in the meantime and may be courier pickup. The workspace settings stay
+in the database and apply again after rolling forward. The new CLI and typed
+shop-management client need a server of this release for the ShipX settings
+and order shipment views: both responses gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no
@@ -806,6 +829,13 @@ delivery option has the carrier `inpost`, when the staff role has `order:write`
 and the workspace is ready. The service follows the option: a parcel locker
 option sends `inpost_locker_standard` with the locker code as `target_point`,
 an address option sends `inpost_courier_standard` with the delivery address.
+The order page displays the workspace default for the service. The create
+confirmation preselects it and offers only the methods listed for that service
+above. Every new shipment explicitly sends `custom_attributes.sending_method`;
+Together never relies on the carrier account default. The recipient's locker
+code, when applicable, is still sent as `custom_attributes.target_point`.
+([InPost sending methods](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153491)
+and [shipment creation](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731061).)
 The confirmation names the service and parcel size. It offers an unchecked
 **Mark as shipped right away and e-mail the buyer** checkbox (test orders say
 that no e-mail is sent), and **Parcel size for this shipment**: **Automatic** (the largest product
@@ -814,11 +844,16 @@ optional `parcelTemplate` (`small`, `medium` or `large`) in the body of
 `POST /api/orders/<orderId>/shipx`, or with
 `order shipx create <orderId> --parcel-template <size>` in the CLI; another
 value is refused with `validation` before anything is claimed or sent to ShipX.
-Without it the parcel takes the largest product size. The size applies only
-when the request creates the ShipX shipment: a retry that finishes the payment
-of a stored shipment or looks up an unconfirmed attempt keeps the shipment
-ShipX already has, and **Discard the attempt and create again** offers the same
-choice for the new shipment. The receiver is the delivery name (split into
+Without it the parcel takes the largest product size. The same request accepts
+an optional `sendingMethod` (CLI `--sending-method`), including on the shop
+management key route. Both overrides apply only to new shipments. An
+incompatible method returns `400 validation` on a request to create a new
+shipment. If a shipment already exists or an attempt is unconfirmed, a request
+with `sendingMethod` returns `409 conflict` with
+`details.state: 'sending_method_locked'` first. Neither response claims the
+shipment. Omit that field to continue the existing shipment.
+**Discard the attempt and create again** offers
+both choices for the new shipment. The receiver is the delivery name (split into
 first and last name at the last space), the member e-mail and the delivery phone. For courier shipments the
 street line is split into street and building number; an address without a
 building number is refused with a validation message. Staff can
@@ -853,11 +888,10 @@ order id (cut to 100 characters).
    transaction) is paid with the selected or the matching available offer
    (`POST /v1/shipments/<id>/buy`), at most once per request;
 4. stores the tracking number and the purchase time, then returns `{ order,
-   shipment }`. **The default changed: creating a label no longer marks the
-   order as shipped.** The order stays `to_pack`, no fulfilment event is
+   shipment }`. By default, the order stays `to_pack`, no fulfilment event is
    written and no buyer e-mail is queued. `markShipped: true` in the API body
    or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
-   restores the one-step flow: the existing **Mark as shipped** use-case runs
+   opts in to the one-step flow: the existing **Mark as shipped** use-case runs
    with `inpost` and the stored tracking number. Its conditional transaction
    writes the fulfilment event and queues the buyer e-mail. In either create
    mode, if another request dispatched the same InPost label meanwhile, the
@@ -913,7 +947,11 @@ attempt, and the last status, and the order stays to pack. A row that holds
 neither yet (the deadline passed before the create was recorded) is deleted,
 so the next click starts over with the current settings. `GET /api/orders/<orderId>/shipx`
 (`order:read`) returns the readiness and the stored shipment without calling
-ShipX or writing. The stored shipment carries `operationClaimed: true` while a
+ShipX or writing. `sendingMethod` is the default for a new shipment, or `null`
+for a non-InPost order, a stored ShipX shipment or a recorded create attempt.
+For an unconfirmed attempt, `sendingMethodAfterDiscard` gives the default for
+creating a new shipment after the discard. The stored shipment carries
+`operationClaimed: true` while a
 request holds its creation claim; such a shipment blocks a
 [delivery correction](#correct-delivery-details). `POST /api/orders/<orderId>/shipx/refresh` (`order:write`, CLI
 `order shipx refresh <orderId>`) returns the same view after reading the live
@@ -1056,6 +1094,8 @@ paid yet.
 | the connection of the order's mode is not saved | `integration_not_configured` (HTTP 412, CLI exit 8) naming the connection |
 | order not to pack, or already shipped | `validation` or `fulfilment_conflict` |
 | delivery option not InPost, phone not a Polish number, building number missing | `validation` |
+| sending method incompatible with the service for a new shipment | `validation` (HTTP 400); nothing claimed |
+| `sendingMethod` supplied for an existing shipment or unconfirmed attempt | `conflict` (HTTP 409, CLI exit 6) with `details.state: 'sending_method_locked'` and `attempt: 'shipment'` or `'unconfirmed'`; nothing claimed |
 | another request holds the order's claim, or took it over during the request | `fulfilment_conflict` (HTTP 409, CLI exit 27) |
 | another request marked the order as shipped with a different carrier or tracking number while the shipment was bought | `fulfilment_conflict` with `details.state: 'manual_shipped'`, `trackingNumber` and `shipxShipmentId` |
 | the order left the packing list while the shipment was bought | `conflict` with `trackingNumber` and `shipxShipmentId`; cancel the label in Manager Paczek |
@@ -1083,12 +1123,13 @@ connection and a test-mode order:
 - the simplified creation buys the offer within the 20-second deadline; when
   it does not, the order page shows the pending status and a second click
   finishes;
-- ShipX accepts the shipment without `custom_attributes.sending_method` (the
-  documentation requires it only for Allegro services) and uses the
-  organization's default;
 - the receiver phone as 9 digits without `+48` is accepted;
 - courier shipments are priced with the template dimensions and the fixed
   weight of 5 kg;
+- check `parcel_locker`, `pop` and `dispatch_order` for locker shipments, and
+  `pop` and `dispatch_order` for courier shipments. For each service, check
+  whether `dispatch_order` books courier pickup itself or requires placing a
+  separate dispatch order in Manager Paczek;
 - the organization shipments list accepts `sort_by=created_at&sort_order=desc`
   with `per_page=50`, returns the newest shipments first and carries
   `reference` and `created_at` on each item, which the reconciliation of an
@@ -1515,6 +1556,7 @@ pnpm --silent run cli --tenant acme tenant shipx-set --slot production \
   --organization-id 5678 --token-stdin < shipx-production-token.txt
 pnpm --silent run cli --tenant acme tenant shipx-set \
   --sender '{"name":"Anna Sender","email":"shop@example.com","phone":"500600700","street":"Example Street","buildingNumber":"7","city":"Warsaw","postCode":"00-001"}'
+pnpm --silent run cli --tenant acme tenant shipx-set --locker-sending-method parcel_locker --courier-sending-method pop
 pnpm --silent run cli --tenant acme tenant shipx-set --slot sandbox --clear-credentials
 pnpm --silent run cli --tenant acme tenant shipx
 pnpm --silent run cli --tenant acme product update <id> --parcel-template large
@@ -1522,6 +1564,7 @@ pnpm --silent run cli --tenant acme --json order shipx show <orderId>
 pnpm --silent run cli --tenant acme --json order shipx refresh <orderId>
 pnpm --silent run cli --tenant acme --json order shipx create <orderId>
 pnpm --silent run cli --tenant acme --json order shipx create <orderId> --mark-shipped
+pnpm --silent run cli --tenant acme --json order shipx create <orderId> --sending-method pop
 pnpm --silent run cli --tenant acme order shipx label <orderId> --out label.pdf
 pnpm --silent run cli --tenant acme order shipx discard <orderId>
 pnpm --silent run cli --tenant acme product update <id> \
@@ -1583,8 +1626,12 @@ that `--organization-id`, `--token-env`, `--token-stdin` and
 stays as it is. The token is read from the named environment variable or from
 stdin, never from a flag, so it does not reach the shell history.
 `--sender` needs no slot, and `--sender null` removes the sender so InPost uses
-the organization data. `tenant shipx` prints both connections with masked
-credentials and the sender.
+the organization data. Both `tenant shipx-set` and
+`shop integrations shipx configure` accept
+`--locker-sending-method <parcel_locker|pop|dispatch_order>` and
+`--courier-sending-method <pop|dispatch_order>` without a slot; the key command
+requires `shop:integrations:write`. `tenant shipx` prints both methods, the
+sender and both connections with masked credentials.
 
 ## Stock
 
@@ -2379,10 +2426,12 @@ These parts of the shop are not built yet and are handled as described:
 
 - Returns (RMA): there is no return flow. Staff refund the buyer in Stripe and
   put the goods back with a stock adjustment whose reason is `returned`.
-- Carrier labels: only InPost is integrated, without dispatch orders (courier
-  pickup orders), webhooks, return labels or multi-parcel shipments; see
-  [InPost ShipX](#inpost-shipx). Other carriers stay manual: staff buy the label
-  with the carrier and type the tracking number when they mark the order as
-  shipped.
+- Carrier labels: only InPost is integrated, without webhooks, return labels
+  or multi-parcel shipments. Together sends `dispatch_order` as the sending
+  method only when it is saved for the service or chosen for a new shipment.
+  It does not call a separate dispatch-order API; whether the sending method
+  alone books courier pickup is not yet verified. See [InPost ShipX](#inpost-shipx).
+  Other carriers stay manual: staff buy the label with the carrier and type
+  the tracking number when they mark the order as shipped.
 - Parcel-locker map origins: the `connect-src` decision stays as described in
   [Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map).

@@ -100,6 +100,11 @@ export const CHECKOUT_SESSION_EVENT_TYPES = new Set<string>([
   'checkout.session.async_payment_failed',
 ]);
 
+interface PaymentAdjustmentCancellation {
+  orderId: string;
+  input: Parameters<PaymentProvider['cancelSubscription']>[0];
+}
+
 interface EventApplication {
   processed: boolean;
   emailsQueued?: boolean;
@@ -107,6 +112,7 @@ interface EventApplication {
   paidOrder?: Order;
   pendingConsent?: string;
   refundQueued?: boolean;
+  cancellationIntent?: PaymentAdjustmentCancellation;
 }
 
 const ignorePaymentMode = (
@@ -947,6 +953,7 @@ const applyPaymentAdjustment = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
   deps: CheckoutCompletionDeps,
+  settledCancellation?: PaymentAdjustmentCancellation,
 ): Promise<Result<EventApplication, AppError>> => {
   const adjustment = event.adjustment;
   if (!adjustment) return ok({ processed: false });
@@ -970,26 +977,31 @@ const applyPaymentAdjustment = async (
   const providerSubscriptionId = order.providerObjectIds['subscription'];
   const invoiceId = order.providerObjectIds['invoice'];
   let subscriptionToCancel: MemberSubscription | null = null;
+  if (settledCancellation !== undefined &&
+      (settledCancellation.orderId !== order.id || settledCancellation.input.providerSubscriptionId !== providerSubscriptionId)) {
+    return err(appError('conflict', 'The refund no longer matches the canceled subscription'));
+  }
   if (order.kind === 'recurring' && providerSubscriptionId && invoiceId) {
-    const latest = await deps.paymentRefunds.findLatestSubscriptionOrder(
-      tenant.id,
-      providerSubscriptionId,
-    );
+    const latest = settledCancellation === undefined
+      ? await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId)
+      : null;
     if (latest !== null && latest.mode !== order.mode) return ignorePaymentMode(tenant, event, deps, 'latest order mode mismatch');
-    if (latest?.id === order.id) {
-      subscriptionToCancel = await deps.subscriptions.findByProviderSubscriptionId(
-        tenant.id,
-        providerSubscriptionId,
-      );
+    if (settledCancellation !== undefined || latest?.id === order.id) {
+      subscriptionToCancel = await deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId);
       if (subscriptionToCancel !== null && subscriptionToCancel.mode !== order.mode) return ignorePaymentMode(tenant, event, deps, 'adjustment subscription mode mismatch');
-      if (subscriptionToCancel !== null && subscriptionToCancel.status !== 'canceled') {
-        const canceled = await deps.payment.cancelSubscription({
-          tenantId: tenant.id,
-          providerSubscriptionId,
-          mode: order.mode,
-          idempotencyKey: `payment-adjustment-${event.id}-${subscriptionToCancel.id}`,
+      if (settledCancellation === undefined && subscriptionToCancel !== null && subscriptionToCancel.status !== 'canceled') {
+        return ok({
+          processed: false,
+          cancellationIntent: {
+            orderId: order.id,
+            input: {
+              tenantId: tenant.id,
+              providerSubscriptionId,
+              mode: order.mode,
+              idempotencyKey: `payment-adjustment-${event.id}-${subscriptionToCancel.id}`,
+            },
+          },
         });
-        if (!canceled.ok) return canceled;
       }
     }
   }
@@ -1383,9 +1395,8 @@ export const fulfillStripeWebhook = async (
     return err(appError('conflict', 'Payment event is being processed'));
   }
 
-  let applied: Result<EventApplication, AppError>;
-  try {
-    applied = await deps.paymentTransaction.run(async (transactionDeps) => {
+  const runApplication = (settledCancellation?: PaymentAdjustmentCancellation) =>
+    deps.paymentTransaction.run<EventApplication>(async (transactionDeps) => {
       const branchDeps = { ...deps, ...transactionDeps };
       const result: Result<EventApplication, AppError> =
         event.type === 'checkout.session.async_payment_failed'
@@ -1395,7 +1406,7 @@ export const fulfillStripeWebhook = async (
             : event.type === 'invoice.paid' || event.type === 'invoice.payment_failed'
               ? await applyInvoiceEvent(tenant, event, branchDeps)
               : event.type === 'charge.refunded' || event.type === 'charge.dispute.created'
-                ? await applyPaymentAdjustment(tenant, event, branchDeps)
+                ? await applyPaymentAdjustment(tenant, event, branchDeps, settledCancellation)
                 : await applySubscriptionEvent(tenant, event, branchDeps);
       if (result.ok && (result.value.processed || result.value.consumed === true)) {
         if (result.value.processed) await enqueueAutoInvoice(tenant.id, event, deps, transactionDeps);
@@ -1417,6 +1428,15 @@ export const fulfillStripeWebhook = async (
       }
       return result;
     }, tenant.id);
+
+  let applied: Result<EventApplication, AppError>;
+  try {
+    applied = await runApplication();
+    if (applied.ok && applied.value.cancellationIntent !== undefined) {
+      const intent = applied.value.cancellationIntent;
+      const canceled = await deps.payment.cancelSubscription(intent.input);
+      applied = canceled.ok ? await runApplication(intent) : canceled;
+    }
   } catch (cause) {
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
     const error = internal(`Payment fulfillment failed: ${serializeErrorChain(cause)}`);

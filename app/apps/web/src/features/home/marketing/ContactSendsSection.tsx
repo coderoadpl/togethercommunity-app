@@ -32,13 +32,13 @@ const skipReasonLabel = (reason: string, t: Messages): string => {
 const sendHistoryDate = (send: EmailSendProjection, language: string): string =>
   formatDateTime(send.sentAt ?? send.createdAt, language);
 
-export const ContactSendsSection = ({ contactId, email, memberId }: { contactId: string; email: string; memberId: string | null }) => {
+export const ContactSendsSection = ({ contactId, memberId }: { contactId: string; memberId: string | null }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const { tenant } = usePanelContext();
   const [cursor, setCursor] = useState<string | undefined>();
   const sends = useQuery({
-    ...actions.directory.contactSends(tenant.id, memberId, { contactId, recipient: email, ...(cursor ? { cursor } : {}) }),
+    ...actions.directory.contactSends(tenant.id, memberId, { contactId, ...(cursor ? { cursor } : {}) }),
     gcTime: 0,
     staleTime: 0,
   });

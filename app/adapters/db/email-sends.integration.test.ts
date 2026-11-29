@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
 import { createCampaign, getEmailSend, listEmailSends } from '#core/server/index.js';
 
+import { createEmailOutboxRepository } from './email-outbox.js';
+import { backfillSendOwnership } from './send-ownership-backfill.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
@@ -65,7 +67,7 @@ const detail = (kind: 'marketing' | 'transactional', id: string, contactId?: str
 );
 
 describe('contact send history', () => {
-  it('shows only campaign sends owned by the currently linked member', async () => {
+  it('paginates current and masked previous campaign sends on a relinked contact', async () => {
     const address = 'shared@example.test';
     await addMember('shared-first', address);
     await addMember('shared-current', 'shared-current@example.test');
@@ -80,11 +82,14 @@ describe('contact send history', () => {
     await fixture.db.insert(campaignSends).values({
       id: 'current-send', tenantId, source: 'api', memberId: 'shared-current', contactId: 'shared-contact',
       ownerMemberId: 'shared-current', ownerContactId: 'shared-contact', ownerRecordedAt: DELIVERY_NOW,
-      email: address, subject: 'Current update', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
+      email: address, subject: 'Current update', status: 'sent', createdAt: '2026-09-09T10:01:00.000Z', sentAt: DELIVERY_NOW,
     });
     const page = await list({ contactId: 'shared-contact', recipient: address, limit: 1 });
     expect(page.sends.map(({ id }) => id)).toEqual(['current-send']);
-    expect(page.nextCursor).toBeNull();
+    expect(page.nextCursor).not.toBeNull();
+    expect((await list({ contactId: 'shared-contact', cursor: page.nextCursor, limit: 1 })).sends).toMatchObject([
+      { id: 'send-shared-contact', subject: title, subjectRedacted: true },
+    ]);
     expect(await detail('marketing', 'send-shared-contact', 'shared-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(directoryValue(await detail('marketing', 'send-shared-contact')).send.subject).toBe(newsletterSubject);
     expect((await list({ contactId: 'shared-contact' }, 'delivery-b')).sends).toEqual([]);
@@ -102,7 +107,7 @@ describe('contact send history', () => {
     expect((await list({ recipient: address })).sends[0]).not.toHaveProperty('subjectRedacted');
   });
 
-  it('hides an erased member’s send from a reassigned contact and masks the workspace entry', async () => {
+  it('masks an erased member’s send on a reassigned contact and in the workspace', async () => {
     const firstAddress = 'first-buyer@example.test';
     const currentAddress = 'current-buyer@example.test';
     await addMember('first-buyer', firstAddress);
@@ -119,7 +124,9 @@ describe('contact send history', () => {
     })).not.toBeNull();
     expect((await fixture.db.select({ memberId: campaignSends.memberId }).from(campaignSends)
       .where(eq(campaignSends.id, 'send-buyer-contact')))[0]?.memberId).toBeNull();
-    expect((await list({ contactId: 'buyer-contact' })).sends).toEqual([]);
+    expect((await list({ contactId: 'buyer-contact' })).sends).toMatchObject([
+      { id: 'send-buyer-contact', subject: title, subjectRedacted: true },
+    ]);
     expect(directoryValue(await detail('marketing', 'send-buyer-contact')).send).toMatchObject({ subject: title, subjectRedacted: true });
   });
 
@@ -165,6 +172,8 @@ describe('contact send history', () => {
     await addOutboxSend('separate-send', 'separate@example.test', { kind: 'm2m-transactional', subject: 'Separate update', html: '<p>Update</p>' });
     await fixture.db.update(emailOutbox).set({ lastError: 'Recipient-specific diagnostic' }).where(eq(emailOutbox.id, 'automatic-send'));
 
+    await addOutboxSend('legacy-buyer-send', address, { kind: 'order-sold-out-refund', orderId: 'order-first-purchase', language: 'en', tenantName: 'Example', amountCents: 1000, currency: 'PLN', productTitles: ['Printed item'], shopUrl: 'https://example.test/' });
+    await fixture.db.insert(campaignSends).values({ id: 'legacy-buyer-campaign', tenantId, source: 'api', memberId: 'order-first', email: address, subject: 'Previous buyer update', status: 'sent', createdAt: DELIVERY_NOW });
     await fixture.db.update(emailOutbox).set({ ownerMemberId: 'order-first', ownerContactId: 'order-contact', ownerRecordedAt: DELIVERY_NOW })
       .where(inArray(emailOutbox.id, ['sold-out-send', 'shipment-send', 'purchase-send', 'order-refund-issued:refund']));
     const page = await list({ contactId: 'order-contact', kind: 'transactional' });
@@ -172,17 +181,58 @@ describe('contact send history', () => {
       'sold-out-send', 'shipment-send', 'purchase-send', 'order-refund-issued:refund',
     ]);
     expect(page.sends.filter((send) => send.subjectRedacted)).toMatchObject([
+      { id: 'legacy-buyer-send', subject: 'order-sold-out-refund', subjectRedacted: true },
       { id: 'automatic-send', subject: 'm2m-transactional', failureMessage: null },
     ]);
     expect((await list({ contactId: 'order-contact', recipient: 'separate@example.test' })).sends).toEqual([]);
     expect(directoryValue(await detail('transactional', 'order-refund-issued:refund', 'order-contact')).send.subject).toBe('Refund update');
     await fixture.db.update(marketingContacts).set({ memberId: 'order-current' }).where(eq(marketingContacts.id, 'order-contact'));
-    expect((await list({ contactId: 'order-contact', recipient: address })).sends.map(({ id }) => id)).toEqual(['automatic-send']);
+    expect((await list({ contactId: 'order-contact', recipient: address })).sends.map(({ id, subjectRedacted }) => [id, subjectRedacted])).toEqual([
+      ['sold-out-send', true], ['shipment-send', true], ['purchase-send', true], ['order-refund-issued:refund', true], ['automatic-send', true],
+    ]);
     expect(await detail('transactional', 'order-refund-issued:refund', 'order-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(directoryValue(await detail('transactional', 'order-refund-issued:refund')).send.subject).toBe('Refund update');
     const global = await list({ recipient: address });
-    expect(global.sends).toHaveLength(5);
-    expect(global.sends.at(-1)).toMatchObject({ id: 'automatic-send', subject: 'Automatic update', failureMessage: 'Recipient-specific diagnostic' });
+    expect(global.sends).toHaveLength(7);
+    const currentBuyerSends = await createEmailSendRepository(fixture.db, fixture.deps.hmac).listForMember(tenantId, { memberId: 'order-current', email: address });
+    expect(currentBuyerSends.map(({ id }) => id)).toEqual(['automatic-send']);
+    expect(global.sends.find(({ id }) => id === 'automatic-send')).toMatchObject({ id: 'automatic-send', subject: 'Automatic update', failureMessage: 'Recipient-specific diagnostic' });
+  });
+});
+
+describe('recorded contact ownership', () => {
+  it('unmasks backfilled contact-owned sends until the contact gains a member', async () => {
+    const address = 'backfill-contact@example.test';
+    await addContact('backfill-contact', address, null);
+    await addCampaignSend('backfill-contact', address, null, 'Historical contact update');
+    await backfillSendOwnership(fixture.db, tenantId, fixture.deps.hmac, { apply: true, batchSize: 30, at: DELIVERY_NOW });
+    expect((await list({ contactId: 'backfill-contact' })).sends).toMatchObject([{ id: 'send-backfill-contact', subject: 'Historical contact update' }]);
+    await addMember('backfill-member', address);
+    expect((await list({ contactId: 'backfill-contact' })).sends).toMatchObject([{ id: 'send-backfill-contact', subject: title, subjectRedacted: true }]);
+    expect(await detail('marketing', 'send-backfill-contact', 'backfill-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it('masks recorded member-owned sends on the contact once it is unlinked', async () => {
+    const address = 'unlinked-contact@example.test';
+    await addMember('unlinked-member', address);
+    await addContact('unlinked-contact', address, 'unlinked-member');
+    await addCampaignSend('unlinked-contact', address, 'unlinked-member');
+    await fixture.db.update(marketingContacts).set({ memberId: null }).where(eq(marketingContacts.id, 'unlinked-contact'));
+    expect((await list({ contactId: 'unlinked-contact' })).sends).toMatchObject([{ subject: title, subjectRedacted: true }]);
+  });
+
+  it('shows member-only sends and resolves the contact when enqueuing a welcome', async () => {
+    const address = 'welcome-contact@example.test';
+    await addMember('welcome-member', address);
+    await addContact('welcome-contact', address, 'welcome-member');
+    await fixture.db.insert(campaignSends).values({ id: 'only-member-send', tenantId, source: 'api', ownerMemberId: 'welcome-member', ownerRecordedAt: DELIVERY_NOW, email: 'earlier@example.test', subject: 'Member update', status: 'sent', createdAt: DELIVERY_NOW });
+    expect((await list({ contactId: 'welcome-contact' })).sends).toMatchObject([{ id: 'only-member-send', subject: 'Member update' }]);
+    expect(await createEmailOutboxRepository(fixture.db).enqueue({ id: 'member-welcome', tenantId, to: address, now: DELIVERY_NOW, owner: { memberId: 'welcome-member', contactId: null }, payload: {
+      kind: 'welcome-sign-in', language: 'en', tenantName: 'Example', actionUrl: 'https://example.test/sign-in', productType: 'course',
+    } })).toMatchObject({ ok: true });
+    const [welcome] = await fixture.db.select().from(emailOutbox).where(eq(emailOutbox.id, 'member-welcome'));
+    expect(welcome).toMatchObject({ ownerMemberId: 'welcome-member', ownerContactId: 'welcome-contact' });
+    expect((await list({ contactId: 'welcome-contact', kind: 'transactional' })).sends).toMatchObject([{ id: 'member-welcome', sourceKind: 'welcome-sign-in' }]);
   });
 });
 

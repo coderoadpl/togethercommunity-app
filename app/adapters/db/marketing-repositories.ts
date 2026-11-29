@@ -1,5 +1,5 @@
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { contactForAddress, contactForMember, emailSendOwnerRedacted } from './email-send-ownership.js';
+import { contactForConsentingMember, contactForMember, emailSendOwnerRedacted } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 
@@ -499,10 +499,12 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
     try {
       await db.transaction(async (tx) => {
         const values = campaignSendSchema.parse({ ...send, tenantId });
-        const ownerMemberId = values.ownerMemberId === undefined ? values.memberId : values.ownerMemberId;
-        const ownerContactId = values.ownerContactId ?? values.contactId ?? (values.source === 'api'
-          ? (await contactForAddress(tx, tenantId, values.email))?.id ?? null
-          : ownerMemberId === null ? null : await contactForMember(tx, tenantId, ownerMemberId));
+        const candidate = values.ownerMemberId === undefined ? values.memberId : values.ownerMemberId;
+        const addressOnly = values.source === 'api' && values.memberId === null && values.contactId == null;
+        const ownerContactId = addressOnly
+          ? candidate === null ? null : await contactForConsentingMember(tx, tenantId, values.email, candidate)
+          : values.ownerContactId ?? values.contactId ?? (candidate === null ? null : await contactForMember(tx, tenantId, candidate));
+        const ownerMemberId = addressOnly && ownerContactId === null ? null : candidate;
         await tx.insert(campaignSends).values({ ...values, ownerMemberId, ownerContactId, ownerRecordedAt: values.createdAt });
         if (events.length > 0) {
           await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));

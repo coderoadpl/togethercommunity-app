@@ -1,5 +1,4 @@
-import { and, desc, eq, exists, ilike, isNotNull, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, desc, eq, ilike, isNotNull, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import {
   emailOutboxPayloadSchema,
@@ -123,32 +122,34 @@ const marketingProjection = (
 });
 
 type SendFilters = Omit<EmailSendListQuery, 'limit'> & { limit?: number };
-type SendSelection = { cursor?: Cursor | undefined; sendId?: string; memberId?: string };
+type PersonScope = { kind: 'member'; memberId: string; email: string }
+  | { kind: 'contact'; id: string; memberId: string | null; email: string };
+type SendSelection = { cursor?: Cursor | undefined; sendId?: string; person?: PersonScope };
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
-const personContact = alias(marketingContacts, 'person_contact');
-
 const personSendFilter = (
-  db: Db, tenantId: string, send: SendTable, recipient: SQL<string>, memberId: string | undefined, contactId: string | undefined,
+  send: SendTable, recipient: SQLWrapper, provenMember: typeof orders.memberId | typeof campaignSends.memberId, person?: PersonScope,
 ) => {
-  const recorded = isNotNull(send.ownerRecordedAt);
-  const legacy = isNull(send.ownerRecordedAt);
-  if (memberId !== undefined) return or(and(recorded, eq(send.ownerMemberId, memberId)), and(legacy, exists(
-    db.select({ id: members.id }).from(members).where(and(
-      eq(members.tenantId, tenantId), eq(members.id, memberId), eq(sql<string>`lower(btrim(${members.email}))`, recipient),
-    )),
-  )));
-  if (contactId !== undefined) return exists(db.select({ id: personContact.id }).from(personContact).where(and(
-    eq(personContact.tenantId, tenantId), eq(personContact.id, contactId),
-    or(and(recorded, eq(send.ownerContactId, personContact.id), or(
-      isNull(send.ownerMemberId), eq(send.ownerMemberId, personContact.memberId), eq(personContact.source, 'erasure'),
-    )), and(legacy, eq(recipient, personContact.email))),
-  )));
-  return undefined;
+  if (person === undefined) return undefined;
+  const memberMatches = person.memberId === null ? undefined : eq(send.ownerMemberId, person.memberId);
+  const recordedOwner = person.kind === 'member' ? memberMatches : or(
+    eq(send.ownerContactId, person.id),
+    memberMatches === undefined ? undefined : and(memberMatches, isNull(send.ownerContactId)),
+  );
+  const legacyOwner = or(isNull(provenMember), person.memberId === null ? undefined : eq(provenMember, person.memberId));
+  return or(
+    and(isNotNull(send.ownerRecordedAt), recordedOwner),
+    and(isNull(send.ownerRecordedAt), eq(recipient, person.email), legacyOwner),
+  );
 };
 
-const subjectRedaction = (db: Db, send: SendTable, personScope: boolean, legacyProof: SQL<boolean>) =>
-  sql<boolean>`(${emailSendOwnerRedacted(db, send)}) or (${send.ownerRecordedAt} is null and (${personScope} or ${legacyProof}))`;
+const subjectRedaction = (db: Db, send: SendTable, person: PersonScope | undefined, legacyProof: SQL<boolean>) => {
+  const contactMismatch = person?.kind === 'contact'
+    ? sql<boolean>`${send.ownerContactId} = ${person.id} and ${send.ownerMemberId} is distinct from ${person.memberId}::text`
+    : sql<boolean>`false`;
+  return sql<boolean>`(${emailSendOwnerRedacted(db, send)}) or case when ${send.ownerRecordedAt} is null
+    then ${person !== undefined} or ${legacyProof} else coalesce(${contactMismatch}, false) end`;
+};
 
 const legacyRedactionFor = async <T>(
   db: Db, hmac: EmailHmac, tenantId: string,
@@ -167,7 +168,7 @@ const transactionalRows = async (
   hmac: EmailHmac,
   tenantId: string,
   query: SendFilters,
-  { cursor, sendId, memberId }: SendSelection,
+  { cursor, sendId, person }: SendSelection,
 ): Promise<EmailSendProjection[]> => {
   if (query.kind === 'marketing' || (query.status !== undefined && !transactionalStatus(query.status)) || query.campaignId !== undefined) return [];
   const filters: SQL[] = [eq(emailOutbox.tenantId, tenantId)];
@@ -187,22 +188,21 @@ const transactionalRows = async (
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(emailOutbox.to, `%${query.search}%`));
   if (cursor !== undefined) filters.push(beforeCursor(emailOutbox.createdAt, emailOutbox.id, 'transactional', cursor));
-  const contactId = query.contactId;
   const legacyProof = sql<boolean>`${members.deletedAt} is not null or ${erasurePlaceholder(emailOutbox.to)}`;
   const sorted = db.select({
     send: emailOutbox,
-    subjectRedacted: subjectRedaction(db, emailOutbox, contactId !== undefined || memberId !== undefined, legacyProof),
+    subjectRedacted: subjectRedaction(db, emailOutbox, person, legacyProof),
   }).from(emailOutbox)
     .leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
     .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
     .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, orders.memberId)))
-    .where(and(...filters, personSendFilter(db, tenantId, emailOutbox, recipient, memberId, contactId)))
+    .where(and(...filters, personSendFilter(emailOutbox, recipient, orders.memberId, person)))
     .orderBy(desc(emailOutbox.createdAt), desc(emailOutbox.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
   const legacyErased = await legacyRedactionFor(db, hmac, tenantId, rows, (send) => send.to);
   return rows.flatMap(({ send, subjectRedacted }) => {
     const projection = transactionalProjection(tenantId, send, subjectRedacted || legacyErased(send));
-    return projection === null ? [] : [projection];
+    return projection === null ? [] : [maskContactRecipient(projection, person)];
   });
 };
 
@@ -211,7 +211,7 @@ const marketingRows = async (
   hmac: EmailHmac,
   tenantId: string,
   query: SendFilters,
-  { cursor, sendId, memberId }: SendSelection,
+  { cursor, sendId, person }: SendSelection,
 ): Promise<EmailSendProjection[]> => {
   if (query.kind === 'transactional' || (query.status !== undefined && !marketingStatus(query.status))) return [];
   if (query.transport !== undefined && query.transport !== 'tenant-ses') return [];
@@ -222,7 +222,6 @@ const marketingRows = async (
   if (query.deliveryStatus !== undefined) filters.push(eq(campaignSends.deliveryStatus, query.deliveryStatus));
   if (query.campaignId !== undefined) filters.push(eq(campaignSends.campaignId, query.campaignId));
   if (query.runId !== undefined) filters.push(eq(campaignSends.runId, query.runId));
-  const contactId = query.contactId;
   const recipient = sql<string>`lower(btrim(${campaignSends.email}))`;
   if (query.recipient !== undefined) filters.push(eq(recipient, query.recipient));
   if (query.search !== undefined) filters.push(ilike(recipient, `%${normalizeEmail(query.search)}%`));
@@ -236,7 +235,7 @@ const marketingRows = async (
   const sorted = db.select({
     send: campaignSends,
     campaignName: campaigns.name,
-    subjectRedacted: subjectRedaction(db, campaignSends, contactId !== undefined || memberId !== undefined, legacyProof),
+    subjectRedacted: subjectRedaction(db, campaignSends, person, legacyProof),
   }).from(campaignSends)
     .leftJoin(campaigns, and(
       eq(campaigns.tenantId, tenantId),
@@ -247,46 +246,74 @@ const marketingRows = async (
       eq(marketingContacts.tenantId, tenantId),
       eq(marketingContacts.id, campaignSends.contactId),
     ))
-    .where(and(...filters, personSendFilter(db, tenantId, campaignSends, recipient, memberId, contactId)))
+    .where(and(...filters, personSendFilter(campaignSends, campaignSends.email, campaignSends.memberId, person)))
     .orderBy(desc(campaignSends.createdAt), desc(campaignSends.id));
   const rows = await (query.limit === undefined ? sorted : sorted.limit(query.limit + 1));
   const legacyErased = await legacyRedactionFor(db, hmac, tenantId, rows, (send) => send.email);
-  return rows.map(({ send, campaignName, subjectRedacted }) => marketingProjection(tenantId, send, campaignName, subjectRedacted || legacyErased(send)));
+  return rows.map(({ send, campaignName, subjectRedacted }) => maskContactRecipient(
+    marketingProjection(tenantId, send, campaignName, subjectRedacted || legacyErased(send)), person,
+  ));
 };
+
+const maskContactRecipient = (send: EmailSendProjection, person: PersonScope | undefined): EmailSendProjection =>
+  person?.kind === 'contact' && send.subjectRedacted ? { ...send, recipient: '' } : send;
 
 const newestFirst = (left: EmailSendProjection, right: EmailSendProjection): number =>
   right.createdAt.localeCompare(left.createdAt)
   || `${right.kind}:${right.id}`.localeCompare(`${left.kind}:${left.id}`);
 
 export const createEmailSendRepository = (db: Db, hmac: EmailHmac): EmailSendRepository => {
-  const listRows = async (tenantId: string, query: SendFilters, selection: SendSelection = {}) =>
+  const resolveContact = async (view: Db, tenantId: string, id: string): Promise<PersonScope | null> => {
+    const [contact] = await view.select({ email: marketingContacts.email, memberId: marketingContacts.memberId })
+      .from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, id))).limit(1);
+    return contact === undefined ? null : { kind: 'contact', id, memberId: contact.memberId, email: normalizeEmail(contact.email) };
+  };
+  const resolveMember = async (view: Db, tenantId: string, memberId: string): Promise<PersonScope | null> => {
+    const [member] = await view.select({ email: members.email }).from(members)
+      .where(and(eq(members.tenantId, tenantId), eq(members.id, memberId))).limit(1);
+    return member === undefined ? null : { kind: 'member', memberId, email: normalizeEmail(member.email) };
+  };
+  const listRows = async (view: Db, tenantId: string, query: SendFilters, selection: SendSelection = {}) =>
     (await Promise.all([
-      transactionalRows(db, hmac, tenantId, query, selection),
-      marketingRows(db, hmac, tenantId, query, selection),
+      transactionalRows(view, hmac, tenantId, query, selection),
+      marketingRows(view, hmac, tenantId, query, selection),
     ])).flat().sort(newestFirst);
-  const listPage: EmailSendRepository['listPage'] = async (tenantId, query) => {
+  const page = async (view: Db, tenantId: string, query: EmailSendListQuery, person?: PersonScope) => {
     const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
-    const rows = await listRows(tenantId, query, { cursor });
+    const rows = await listRows(view, tenantId, query, { cursor, ...(person === undefined ? {} : { person }) });
     const sends = rows.slice(0, query.limit);
     const lastSend = sends.at(-1);
-    return {
-      sends,
-      nextCursor: rows.length > query.limit && lastSend !== undefined
-        ? encodeCursor(lastSend)
-        : null,
-    };
+    return { sends, nextCursor: rows.length > query.limit && lastSend !== undefined ? encodeCursor(lastSend) : null };
   };
+  const detail = async (view: Db, tenantId: string, kind: EmailSendProjection['kind'], id: string, person?: PersonScope) => {
+    const query = { kind, limit: 1 };
+    const selection = { sendId: id, ...(person === undefined ? {} : { person }) };
+    const rows = kind === 'transactional'
+      ? await transactionalRows(view, hmac, tenantId, query, selection)
+      : await marketingRows(view, hmac, tenantId, query, selection);
+    const send = rows[0];
+    return send === undefined || (person?.kind === 'contact' && send.subjectRedacted) ? null : send;
+  };
+  const personSnapshot = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
   return {
-    listPage,
-    findById: async (tenantId, kind, id, context) => {
-      const query = { kind, limit: 1, contactId: context?.contactId };
-      const selection = { sendId: id, ...(context?.memberId === undefined ? {} : { memberId: context.memberId }) };
-      const rows = kind === 'transactional'
-        ? await transactionalRows(db, hmac, tenantId, query, selection)
-        : await marketingRows(db, hmac, tenantId, query, selection);
-      return rows[0] ?? null;
+    listPage: async (tenantId, query) => {
+      const contactId = query.contactId;
+      if (contactId === undefined) return page(db, tenantId, query);
+      return db.transaction(async (tx) => {
+        const person = await resolveContact(tx, tenantId, contactId);
+        return person === null ? { sends: [], nextCursor: null } : page(tx, tenantId, query, person);
+      }, personSnapshot);
     },
-    listByEmailAcrossKinds: (tenantId, email) => listRows(tenantId, { recipient: normalizeEmail(email) }),
-    listForMember: (tenantId, { memberId }) => listRows(tenantId, {}, { memberId }),
+    findById: async (tenantId, kind, id, context) => {
+      const { contactId, memberId } = context ?? {};
+      if (contactId === undefined && memberId === undefined) return detail(db, tenantId, kind, id);
+      return db.transaction(async (tx) => {
+        const person = contactId !== undefined ? await resolveContact(tx, tenantId, contactId)
+          : memberId === undefined ? null : await resolveMember(tx, tenantId, memberId);
+        return person === null ? null : detail(tx, tenantId, kind, id, person);
+      }, personSnapshot);
+    },
+    listByEmailAcrossKinds: (tenantId, email) => listRows(db, tenantId, { recipient: normalizeEmail(email) }),
+    listForMember: (tenantId, { memberId, email }) => listRows(db, tenantId, {}, { person: { kind: 'member', memberId, email: normalizeEmail(email) } }),
   };
 };

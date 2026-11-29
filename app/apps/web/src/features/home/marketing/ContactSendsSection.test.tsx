@@ -7,7 +7,7 @@ import { server } from '../../../test/server.js';
 import { en } from '../../../i18n/en.js';
 import { formatDateTime } from '../../../lib/format.js';
 
-const ContactHistory = () => <ContactSendsSection contactId="contact-id" email="contact@example.test" memberId="member-id" />;
+const ContactHistory = () => <ContactSendsSection contactId="contact-id" memberId="member-id" />;
 
 const chipIn = (row: HTMLElement, label: string): Element => {
   const chip = within(row)
@@ -41,7 +41,7 @@ describe('contact send history', () => {
     }));
     await renderDirectory(ContactHistory, '/panel/marketing/contacts/contact-id');
     expect(await screen.findByRole('link', { name: 'Skipped campaign' })).toHaveAttribute('href', '/panel/marketing/sends/marketing/skipped-send?contactId=contact-id');
-    expect(filters).toEqual({ contactId: 'contact-id', recipient: 'contact@example.test' });
+    expect(filters).toEqual({ contactId: 'contact-id', recipient: null });
 
     const rows = await screen.findAllByTestId('contact-send-row');
     expect(rows).toHaveLength(6);

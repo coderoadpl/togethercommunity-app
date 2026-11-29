@@ -127,6 +127,8 @@ describe('send subjects after member erasure', () => {
       subject: 'marketing-campaign', recipient: oldAddress,
     });
     expect(directoryValue(await api.listEmailSends({ contactId: 'campaign-contact' })).sends).toMatchObject([
+      { id: 'old-address-send', subject: 'marketing-campaign', subjectRedacted: true, recipient: '' },
+      { id: 'named-send', subject: campaign.name, subjectRedacted: true, recipient: '' },
       { id: 'current-send', subject: 'Current update' },
     ]);
     const rows = await fixture.db.query.campaignSends.findMany({
@@ -249,7 +251,7 @@ describe('member email history', () => {
     const memberId = 'timeline-member';
     const address = 'timeline@example.test';
     await addMember(memberId, address);
-    await addOutboxSend('timeline-transactional', address, { kind: 'm2m-transactional', subject: 'Personal shipment subject', text: 'Shipment update' }, null, 'sent', memberId);
+    await addOutboxSend('timeline-transactional', address, { kind: 'm2m-transactional', subject: 'Personal shipment subject', text: 'Shipment update' });
     await fixture.db.insert(campaignSends).values({ id: 'timeline-marketing', tenantId, email: address, source: 'broadcast', status: 'sent',
       memberId, ownerMemberId: memberId, ownerRecordedAt: DELIVERY_NOW, subject: 'Personal campaign subject', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
     });
@@ -263,7 +265,7 @@ describe('member email history', () => {
     });
     expect(directoryValue(await api.memberTimeline(memberId)).events).toMatchObject([
       { type: 'email-sent', payload: { subject: 'Personal campaign subject' } },
-      { type: 'email-sent', payload: { subject: 'Personal shipment subject' } },
+      { type: 'email-sent', payload: { subject: 'order-shipped', subjectRedacted: true } },
     ]);
 
     directoryValue(await api.removeMember({ memberId }));

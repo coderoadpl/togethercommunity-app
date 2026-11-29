@@ -5,7 +5,6 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   EMAIL_SEND_SOURCE_KINDS,
   memberEventSchema,
-  normalizeEmail,
   type MemberEvent,
   type MemberTimelineSourceEvent,
 } from '#core/domain/index.js';
@@ -13,7 +12,7 @@ import type { MemberEventRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { emailSendOwnerRedacted } from './email-send-ownership.js';
-import { campaignSends, emailOutbox, marketingContacts, memberEvents, members } from './schema.js';
+import { campaignSends, emailOutbox, marketingContacts, memberEvents } from './schema.js';
 
 export const appendMemberEvent = async (
   db: Db,
@@ -86,11 +85,10 @@ export const appendEmailSentMemberEvents = async (
   }));
 };
 
-const timelineSend = (db: Db, send: typeof emailOutbox | typeof campaignSends, recipient: typeof emailOutbox.to | typeof campaignSends.email) => ({
+const timelineSend = (db: Db, send: typeof emailOutbox | typeof campaignSends) => ({
   id: send.id,
   ownerMemberId: send.ownerMemberId,
   ownerRecordedAt: send.ownerRecordedAt,
-  recipient,
   redacted: emailSendOwnerRedacted(db, send),
 });
 
@@ -99,26 +97,22 @@ const memberTimeline = async (db: Db, tenantId: string, memberId: string): Promi
   const mailKind = sql<string>`${memberEvents.payload}->>'mailKind'`;
   const rows = await db.select({
     event: memberEvents,
-    memberEmail: members.email,
-    transactional: timelineSend(db, emailOutbox, emailOutbox.to),
-    marketing: timelineSend(db, campaignSends, campaignSends.email),
+    transactional: timelineSend(db, emailOutbox),
+    marketing: timelineSend(db, campaignSends),
   }).from(memberEvents)
-    .innerJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, memberEvents.memberId)))
     .leftJoin(emailOutbox, and(eq(emailOutbox.tenantId, tenantId), eq(memberEvents.type, 'email-sent'), eq(mailKind, 'transactional'), eq(emailOutbox.id, sendId)))
     .leftJoin(campaignSends, and(eq(campaignSends.tenantId, tenantId), eq(memberEvents.type, 'email-sent'), eq(mailKind, 'marketing'), eq(campaignSends.id, sendId)))
     .where(and(eq(memberEvents.tenantId, tenantId), eq(memberEvents.memberId, memberId)))
     .orderBy(desc(memberEvents.occurredAt), desc(memberEvents.sequence));
-  return rows.flatMap(({ event: row, memberEmail, transactional, marketing }): MemberTimelineSourceEvent[] => {
+  return rows.flatMap(({ event: row, transactional, marketing }): MemberTimelineSourceEvent[] => {
     const parsed = memberEventSchema.safeParse(row);
     if (!parsed.success) return [];
     const event = parsed.data;
     if (event.type !== 'email-sent') return [event];
     const send = event.payload.mailKind === 'transactional' ? transactional : marketing;
-    if (send !== null) {
-      if (send.ownerRecordedAt !== null) {
-        if (send.ownerMemberId !== memberId) return [];
-        if (!send.redacted) return [event];
-      } else if (send.recipient === null || normalizeEmail(send.recipient) !== normalizeEmail(memberEmail)) return [];
+    if (send !== null && send.ownerRecordedAt !== null && send.ownerMemberId !== null) {
+      if (send.ownerMemberId !== memberId) return [];
+      if (!send.redacted) return [event];
     }
     const subject = event.payload.mailKind === 'marketing' ? 'marketing-campaign'
       : EMAIL_SEND_SOURCE_KINDS.find((kind) => kind === event.payload.source) ?? 'transactional';

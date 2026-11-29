@@ -168,10 +168,10 @@ export const createEmailOutboxRepository = (
           ? await resolveAddressOwner(tx, tenantId, to)
           : input.owner;
         const ownerContactId = owner === null || input.tenantId === null ? null : owner.contactId ?? (
-          payload.kind === 'marketing-consent-confirmation'
-            ? (await contactForAddress(tx, input.tenantId, input.to))?.id ?? null
-            : payload.kind === 'order-sold-out-refund' && owner.memberId !== null
-              ? await contactForMember(tx, input.tenantId, owner.memberId)
+          owner.memberId !== null
+            ? await contactForMember(tx, input.tenantId, owner.memberId)
+            : payload.kind === 'marketing-consent-confirmation'
+              ? (await contactForAddress(tx, input.tenantId, input.to))?.id ?? null
               : null
         );
         const inserted = await tx.insert(emailOutbox).values({

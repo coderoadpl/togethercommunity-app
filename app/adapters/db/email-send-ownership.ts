@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, ne, notExists, sql } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
 import type { EmailSendOwner } from '#core/server/ports.js';
@@ -31,6 +31,21 @@ export const contactForAddress = async (db: Db, tenantId: string, address: strin
       ne(marketingContacts.source, 'erasure'),
     )).limit(1);
   return row ?? null;
+};
+
+export const contactForConsentingMember = async (db: Db, tenantId: string, address: string, memberId: string) => {
+  const email = normalizeEmail(address);
+  const liveHolders = db.select({ id: members.id }).from(members).where(and(
+    eq(members.tenantId, tenantId), isNull(members.deletedAt), eq(sql<string>`lower(btrim(${members.email}))`, email),
+    ne(members.id, memberId),
+  ));
+  const [contact] = await db.select({ id: marketingContacts.id }).from(marketingContacts).innerJoin(members, and(
+    eq(members.tenantId, tenantId), eq(members.id, memberId), isNull(members.deletedAt),
+    eq(sql<string>`lower(btrim(${members.email}))`, email),
+  )).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.email, email),
+    eq(marketingContacts.memberId, memberId), ne(marketingContacts.source, 'erasure'), notExists(liveHolders),
+  )).limit(1);
+  return contact?.id ?? null;
 };
 
 export const contactForMember = async (db: Db, tenantId: string, memberId: string) => {

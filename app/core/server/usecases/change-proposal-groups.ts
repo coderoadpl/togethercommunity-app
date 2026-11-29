@@ -290,9 +290,9 @@ export const submitGroupedChangeProposal = async (
     if (inside === null) return err(keyGroupMissing(groupId));
     const readAt = deps.clock.nowIso();
     if (!changeProposalGroupOpen(inside.group, inside.items, readAt)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt));
-    if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
     const inapplicableInside = firstInapplicable(inside.items);
     if (inapplicableInside !== undefined) return err(earlierItemCannotBeApplied(inapplicableInside));
+    if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
     const references = changeProposalGroupReferences();
     await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target }], scope);
     for (const [index, item] of earlier.entries()) {
@@ -540,26 +540,32 @@ export const approveChangeProposalGroup = async (
     const afterLock = deps.clock.nowIso();
     if (locked.items.some((item) => item.status !== 'pending')) return err(changeProposalGroupConflict(locked.group, locked.items, afterLock));
     if (shownItemsDiffer(locked.items, itemIds)) return err(itemsChangedSinceShown(locked.items));
-    if (locked.items.some((item) => changeProposalExpired(item, afterLock))) {
-      const recorded = await groups.recordExpiry(tenantId, id, expiryEvent(deps.ids, afterLock, { actorUserId: owner, apiKeyId: null }));
-      if (recorded.kind === 'busy') return err(changeProposalsBusy());
-      return ok({ kind: 'expired', at: afterLock });
-    }
+    const expiry = async (at: string): Promise<Result<GroupApprovalDecision, AppError> | null> => {
+      if (!locked.items.some((item) => changeProposalExpired(item, at))) return null;
+      const recorded = await groups.recordExpiry(tenantId, id, expiryEvent(deps.ids, at, { actorUserId: owner, apiKeyId: null }));
+      return recorded.kind === 'busy' ? err(changeProposalsBusy()) : ok({ kind: 'expired', at });
+    };
+    const expiredUnderLock = await expiry(afterLock);
+    if (expiredUnderLock !== null) return expiredUnderLock;
     const halt: { current: GroupHalt | null } = { current: null };
     const notApplicable = firstInapplicable(locked.items);
-    if (notApplicable === undefined) await lockGroupCourses(tenantId, locked.items, scope);
-    else halt.current = { item: notApplicable, outcome: { status: 'stale', note: changeProposalNotApplicableNote(notApplicable), at: afterLock } };
+    if (notApplicable === undefined) {
+      await lockGroupCourses(tenantId, locked.items, scope);
+      const expiredAfterCourseLocks = await expiry(deps.clock.nowIso());
+      if (expiredAfterCourseLocks !== null) return expiredAfterCourseLocks;
+    } else {
+      halt.current = { item: notApplicable, outcome: { status: 'stale', note: changeProposalNotApplicableNote(notApplicable), at: afterLock } };
+    }
     const references = changeProposalGroupReferences();
     const halted = appError('conflict', 'An item of the group did not apply');
-    const expired = locked.items.some((item) => changeProposalExpired(item, deps.clock.nowIso()));
-    const images = expired || notApplicable !== undefined
+    const images = notApplicable !== undefined
       ? { kind: 'ready' as const, images: [], configuration: null }
       : await prepareApprovalImages(tenantId, locked.items, publication.value, scope, deps);
     if (images.kind === 'failed') return err(images.error);
     if (images.kind === 'missing') {
       halt.current = { item: images.proposal, outcome: { status: 'stale', note: changeProposalImageMissingNote(images.image), at: deps.clock.nowIso() } };
     }
-    const files = expired || notApplicable !== undefined || images.kind === 'missing'
+    const files = notApplicable !== undefined || images.kind === 'missing'
       ? { kind: 'ready' as const }
       : await prepareApprovalFiles(tenantId, locked.items, fileChecks.value, scope);
     if (files.kind === 'missing') {

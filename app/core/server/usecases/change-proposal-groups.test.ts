@@ -775,6 +775,11 @@ describe('a group holding an item this release cannot apply', () => {
     target: { kind: 'price', id: 'price-mug' },
   });
 
+  const stagedFileItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
+    id, operation: 'download.add', input: { productId: 'product-draft', stagedFileId: 'staged-1' },
+    effect: { files: { before: [], after: [{ id: 'staged-1' }] } }, target: { kind: 'product', id: 'product-draft' },
+  });
+
   const watchingAssets = (h: Harness) => {
     const calls: string[] = [];
     const transaction: FakeChangeProposalTransaction = {
@@ -809,6 +814,10 @@ describe('a group holding an item this release cannot apply', () => {
           calls.push('findStaged');
           return h.deps.keyDownloadFiles.findStaged(...args);
         },
+        proposable: async () => {
+          calls.push('proposable');
+          return true;
+        },
       },
       quarantinedImages: {
         ...h.deps.quarantinedImages,
@@ -838,7 +847,7 @@ describe('a group holding an item this release cannot apply', () => {
     expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
   });
 
-  it('runs no file check, records no publication and prepares no image or file beside an item with a quarantined image', async () => {
+  it('runs no file check, records no publication and prepares no image or file beside an item with a quarantined image and one with a staged file', async () => {
     const h = harness();
     const groupId = await h.group();
     const cover = `/api/public/assets/product-cover/${'ab'.repeat(32)}.png`;
@@ -846,13 +855,14 @@ describe('a group holding an item this release cannot apply', () => {
       id: 'item-cover', operation: 'product.update', input: { id: 'product-mug', coverUrl: cover },
       effect: { coverUrl: { before: null, after: cover } }, target: { kind: 'product', id: 'product-mug' },
     });
-    seedItem(h, groupId, 2, misfiledItem('item-later'));
+    seedItem(h, groupId, 2, stagedFileItem('item-file'));
+    seedItem(h, groupId, 3, misfiledItem('item-later'));
     const watched = watchingAssets(h);
     const live = structuredClone(h.state);
 
-    const approved = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: ['item-cover', 'item-later'] }, watched.deps));
+    const approved = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: ['item-cover', 'item-file', 'item-later'] }, watched.deps));
 
-    expect(approved.items.map((item) => [item.id, item.status])).toEqual([['item-cover', 'stale'], ['item-later', 'stale']]);
+    expect(approved.items.map((item) => [item.id, item.status])).toEqual([['item-cover', 'stale'], ['item-file', 'stale'], ['item-later', 'stale']]);
     expect(approved.items.at(-1)?.events.at(-1)?.note)
       .toBe('This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed');
     expect(watched.calls).toEqual([]);
@@ -868,12 +878,15 @@ describe('a group holding an item this release cannot apply', () => {
     const groupId = await h.group();
     seedItem(h, groupId, 1, courseAccess('item-access'));
     seedItem(h, groupId, 2, item('item-later'));
+    const watched = watchingAssets(h);
     const callsBefore = [...h.transaction.calls];
     const locksBefore = h.transaction.locks.length;
     const courseLocksBefore = h.transaction.courseLocks.length;
     const live = structuredClone(h.state);
 
-    expect(await h.join(groupId, 'product.update', { id: 'product-live', title: 'Late' })).toMatchObject({
+    expect(await submitGroupedChangeProposal(keyCtx(), {
+      groupId, operation: 'download.add', input: { productId: 'product-draft', stagedFileId: 'staged-incoming' },
+    }, watched.deps)).toMatchObject({
       ok: false,
       error: {
         code: 'conflict',
@@ -882,6 +895,7 @@ describe('a group holding an item this release cannot apply', () => {
       },
     });
 
+    expect(watched.calls).toEqual([]);
     expect(h.transaction.calls).toEqual(callsBefore);
     expect(h.transaction.locks.length).toBe(locksBefore);
     expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
@@ -889,34 +903,49 @@ describe('a group holding an item this release cannot apply', () => {
     expect(h.state).toEqual(live);
   });
 
-  it('refuses a new item when such an item joins the group while the submission waits for its dry run', async () => {
-    const h = harness();
-    const groupId = await h.group();
-    seedItem(h, groupId, 1, courseAccess('item-access'));
+  const joiningWhileWaiting = (h: Harness, joining: ChangeProposal): ChangeProposalTransaction => {
     const groups: ChangeProposalGroupRepository = {
       ...h.store.groups,
       findByKey: async (...args) => {
         const found = await h.store.groups.findByKey(...args);
-        if (found === null) return found;
-        return { ...found, items: found.items.map((stored) => ({ ...stored, operation: 'course.update', target: { kind: 'course', id: 'course-1' } })) };
+        return found === null ? found : { ...found, items: [...found.items, joining] };
       },
     };
-    const transaction: ChangeProposalTransaction = {
+    return {
       ...h.transaction,
       dryRun: (tenantId, operation, options) => h.transaction.dryRun(tenantId, (scope) => operation({
         ...scope, repositories: { ...scope.repositories, changeProposalGroups: groups },
       }), options),
     };
+  };
+
+  it.each<[string, (id: string) => Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>, { message: string; details?: { changeProposalGroupItem: string } }]>([
+    ['an item it cannot apply', laterItem, {
+      message: 'Item 2 of this group cannot be applied by this release, so the group can no longer be applied as recorded; nothing was stored',
+      details: { changeProposalGroupItem: 'item-joined' },
+    }],
+    ['an item it can apply', (id) => ({ ...misfiledItem(id), target: { kind: 'product', id: 'product-mug' } }), {
+      message: 'Another proposal joined this group meanwhile; nothing was stored, submit again',
+    }],
+  ])('answers a submission whose group gains %s while the submission waits for its dry run, before any lock or replay', async (_label, make, error) => {
+    const h = harness();
+    const groupId = await h.group();
+    seedItem(h, groupId, 1, courseAccess('item-access'));
+    const [first] = h.items(groupId);
+    if (first === undefined) throw new Error('The seeded item is missing');
+    const joining: ChangeProposal = { ...first, ...make('item-joined'), groupPosition: 2 };
     const courseLocksBefore = h.transaction.courseLocks.length;
     const locksBefore = h.transaction.locks.length;
+    const live = structuredClone(h.state);
 
     expect(await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'product.update', input: { id: 'product-live', title: 'Late' } }, {
-      ...h.deps, changeProposalTransaction: transaction,
-    })).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: 'item-access' } } });
+      ...h.deps, changeProposalTransaction: joiningWhileWaiting(h, joining),
+    })).toMatchObject({ ok: false, error: { code: 'conflict', ...error } });
 
     expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
     expect(h.transaction.locks.length).toBe(locksBefore);
     expect(h.items(groupId).map((stored) => stored.id)).toEqual(['item-access']);
+    expect(h.state).toEqual(live);
   });
 
   it.each<[string, Array<(id: string) => Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>>]>([
@@ -957,6 +986,45 @@ describe('a group holding an item this release cannot apply', () => {
     expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
     expect(h.transaction.locks.length).toBe(locksBefore);
     expect(h.store.eventRows.map((event) => [event.proposalId, event.kind, event.at])).toEqual(ids.map((itemId) => [itemId, 'expired', changeProposalExpiresAt(NOW)]));
+    expect(h.state).toEqual(live);
+  });
+
+  it('records the expiry of a group that expires while its approval waits for a course lock, at that time, without a savepoint or replay', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    seedItem(h, groupId, 1, courseAccess('item-access'));
+    const observed = '2026-03-31T10:00:07.000Z';
+    const savepoints: string[] = [];
+    const late: ChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        savepoint: (nested) => {
+          savepoints.push('savepoint');
+          return scope.savepoint(nested);
+        },
+        repositories: {
+          ...scope.repositories,
+          targets: {
+            ...scope.repositories.targets,
+            lockCourses: async (lockTenantId, courseIds) => {
+              await scope.repositories.targets.lockCourses(lockTenantId, courseIds);
+              h.clock.now = observed;
+            },
+          },
+        },
+      })),
+    };
+    const locksBefore = h.transaction.locks.length;
+    const live = structuredClone(h.state);
+
+    expect(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: ['item-access'] }, { ...h.deps, changeProposalTransaction: late }))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupStatus: 'expired' } } });
+
+    expect(h.transaction.courseLocks.map((lock) => lock.courseIds)).toEqual([['course-intro']]);
+    expect(savepoints).toEqual([]);
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.store.eventRows.map((event) => [event.proposalId, event.kind, event.at])).toEqual([['item-access', 'expired', observed]]);
     expect(h.state).toEqual(live);
   });
 

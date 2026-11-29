@@ -1,10 +1,19 @@
-import { and, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 
 import { normalizeEmail, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { buyerRefundNoticeMatch, erasedSendConsent, isOwnerlessSend } from './email-send-ownership.js';
 import { campaignSends, emailOutbox, marketingConsents, orders, orderStaffRefunds } from './schema.js';
+
+const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;
+
+export const needsOutboxSubjectRedaction = (condition = eq(emailOutbox.status, 'sent')) => sql<boolean>`
+  (${condition} and ${inArray(emailOutbox.kind, ['m2m-transactional', 'support-message'])}
+    and ${emailOutbox.payload} ? 'subject' and ${emailOutbox.payload}->>'subject' is distinct from ${emailOutbox.kind})`;
+
+export const redactedOutboxPayload = (condition?: SQL) => sql`
+  case when ${needsOutboxSubjectRedaction(condition)} then ${neutralOutboxPayload} else ${emailOutbox.payload} end`;
 
 export const eraseMemberSendSubjects = async (
   db: Db,
@@ -22,7 +31,7 @@ export const eraseMemberSendSubjects = async (
     .innerJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, orderStaffRefunds.orderId)))
     .where(and(buyerRefundNoticeMatch(tenantId), eq(orders.memberId, input.memberId)));
   await db.update(emailOutbox).set({
-    payload: sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`,
+    payload: neutralOutboxPayload,
   }).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.status, 'sent'), exists(memberRefund)));
 };
 
@@ -30,10 +39,7 @@ const redactedCampaignValues = (at: string) => ({ redactedAt: at, subject: REDAC
 
 const redactedOutboxValues = (at: string) => ({
   redactedAt: at,
-  payload: sql`case when ${emailOutbox.status} = 'sent' and ${emailOutbox.kind} in ('m2m-transactional', 'support-message')
-      and ${emailOutbox.payload} ? 'subject'
-    then jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))
-    else ${emailOutbox.payload} end`,
+  payload: redactedOutboxPayload(),
 });
 
 export const markOwnerSendsRedacted = async (

@@ -1,10 +1,12 @@
-import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
+import { REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { needsOutboxSubjectRedaction, redactedOutboxPayload } from './email-send-erasure.js';
 import { buyerNoticeOrderId, erasedSendConsent, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
 import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders } from './schema.js';
 
@@ -13,9 +15,13 @@ type Cursor = string | undefined;
 type BackfillOptions = { apply: boolean; batchSize: number; at: string };
 type Changes = { linked: number; redacted: number };
 
-const legacyBatch = (table: SendTable, tenantId: string, cursor: Cursor) => and(
-  eq(table.tenantId, tenantId), isNull(table.ownerRecordedAt), cursor === undefined ? undefined : gt(table.id, cursor),
+const backfillBatch = (table: SendTable, tenantId: string, cursor: Cursor, needsSubjectRedaction: SQL, unmarked?: SQL) => and(
+  eq(table.tenantId, tenantId), cursor === undefined ? undefined : gt(table.id, cursor),
+  or(isNull(table.ownerRecordedAt), and(isNotNull(table.redactedAt), needsSubjectRedaction), unmarked),
 );
+
+const outboxNeedsSubjectRedaction = needsOutboxSubjectRedaction();
+const campaignNeedsSubjectRedaction = ne(campaignSends.subject, REDACTED_MARKETING_SEND_SUBJECT);
 
 const noticePrefix = 'notification:';
 const noticeMember = alias(members, 'notice_member');
@@ -37,6 +43,7 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
   ownerRecordedAt: emailOutbox.ownerRecordedAt,
   consentErased: sql<boolean>`false`,
   redactedAt: emailOutbox.redactedAt,
+  needsSubjectRedaction: outboxNeedsSubjectRedaction,
 }).from(emailOutbox)
   .leftJoin(orders, and(
     eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId(db)),
@@ -51,7 +58,7 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
   .leftJoin(noticeMember, and(
     eq(noticeMember.tenantId, tenantId), eq(noticeMember.userId, notifications.recipientUserId), lte(noticeMember.createdAt, notifications.createdAt),
   ))
-  .where(legacyBatch(emailOutbox, tenantId, cursor)).orderBy(asc(emailOutbox.id)).limit(limit);
+  .where(backfillBatch(emailOutbox, tenantId, cursor, outboxNeedsSubjectRedaction)).orderBy(asc(emailOutbox.id)).limit(limit);
 
 const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: number) => db.select({
   id: campaignSends.id,
@@ -62,12 +69,12 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   ownerRecordedAt: campaignSends.ownerRecordedAt,
   consentErased: sql<boolean>`${erasedSendConsent(db)}`,
   redactedAt: campaignSends.redactedAt,
+  needsSubjectRedaction: sql<boolean>`${campaignNeedsSubjectRedaction}`,
 }).from(campaignSends)
   .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
   .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
-  .where(or(legacyBatch(campaignSends, tenantId, cursor), and(
-    eq(campaignSends.tenantId, tenantId), isNotNull(campaignSends.ownerRecordedAt), isOwnerlessSend(campaignSends),
-    isNull(campaignSends.redactedAt), erasedSendConsent(db), cursor === undefined ? undefined : gt(campaignSends.id, cursor),
+  .where(backfillBatch(campaignSends, tenantId, cursor, campaignNeedsSubjectRedaction, and(
+    isOwnerlessSend(campaignSends), isNull(campaignSends.redactedAt), erasedSendConsent(db),
   ))).orderBy(asc(campaignSends.id)).limit(limit);
 
 const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: EmailHmac, options: BackfillOptions): Promise<Changes> => {
@@ -83,13 +90,22 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
       for (const row of hashed) {
         const link = row.ownerRecordedAt === null && (row.memberId !== null || row.contactId !== null);
         const redact = row.redactedAt === null && (row.ownerErased || row.consentErased || erased.has(row.hash));
+        const repair = row.redactedAt !== null && row.needsSubjectRedaction;
+        const redactSubject = redact || repair;
         if (link) counts.linked += 1;
-        if (redact) counts.redacted += 1;
-        if (!options.apply || (!link && !redact)) continue;
-        await tx.update(table).set({
+        if (redactSubject) counts.redacted += 1;
+        if (!options.apply || (!link && !redactSubject)) continue;
+        const values = {
           ...(link ? { ownerMemberId: row.memberId, ownerContactId: row.contactId, ownerRecordedAt: options.at } : {}),
           ...(redact ? { redactedAt: options.at } : {}),
-        }).where(and(eq(table.tenantId, tenantId), eq(table.id, row.id), row.ownerRecordedAt === null ? isNull(table.ownerRecordedAt) : isOwnerlessSend(table)));
+        };
+        const match = and(eq(table.tenantId, tenantId), eq(table.id, row.id),
+          row.ownerRecordedAt === null ? isNull(table.ownerRecordedAt) : repair ? isNotNull(table.redactedAt) : isOwnerlessSend(table));
+        if (table === emailOutbox) {
+          await tx.update(emailOutbox).set({ ...values, ...(redactSubject ? { payload: redactedOutboxPayload() } : {}) }).where(match);
+        } else {
+          await tx.update(campaignSends).set({ ...values, ...(redactSubject ? { subject: REDACTED_MARKETING_SEND_SUBJECT } : {}) }).where(match);
+        }
       }
       return rows.at(-1)?.id;
     });

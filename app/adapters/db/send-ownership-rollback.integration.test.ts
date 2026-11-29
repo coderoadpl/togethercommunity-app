@@ -2,10 +2,12 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { bigserial, boolean, integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { renderEmailOutboxPayload } from '#core/domain/index.js';
+import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
+import { emailOutboxPayloadSchema, renderEmailOutboxPayload } from '#core/domain/index.js';
 
 import { markOwnerlessSendsRedacted } from './email-send-erasure.js';
-import { campaignSends, campaigns, emailOutbox, marketingConsents, members, schedulerRuns, tenants } from './schema.js';
+import { campaignSends, campaigns, consentDefinitions, emailOutbox, marketingConsents, members, schedulerRuns, suppressions, tenants } from './schema.js';
+import { backfillSendOwnership } from './send-ownership-backfill.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const previousEmailOutbox = pgTable(
@@ -71,6 +73,26 @@ const previousMemberEvents = pgTable(
     occurredAt: text('occurred_at').notNull(),
   },
 );
+
+const release050TransactionalSubject = (payload: unknown, subjectRedacted: boolean) => {
+  if (subjectRedacted) {
+    const parsed = emailOutboxPayloadSchema.safeParse(payload);
+    return parsed.success ? { subject: parsed.data.kind, sourceKind: parsed.data.kind } : null;
+  }
+  const rendered = renderEmailOutboxPayload(payload);
+  return rendered.success ? { subject: rendered.data.subject, sourceKind: rendered.payload.kind } : null;
+};
+
+const release050MarketingSubject = (
+  send: typeof previousCampaignSends.$inferSelect,
+  campaignName: string | null,
+  subjectRedacted: boolean,
+  currentEmailForUnattributedSend?: string,
+) => ({
+  ...(subjectRedacted || currentEmailForUnattributedSend !== undefined
+    ? { subject: campaignName || 'marketing-campaign', subjectRedacted: true }
+    : { subject: send.subject }),
+});
 
 const at = '2026-11-28T00:00:00.000Z';
 const tenantId = 'workspace-a';
@@ -161,6 +183,50 @@ describe('send ownership schema compatibility', () => {
     )).limit(1);
     expect(campaign?.subject).toBe('marketing-campaign');
     expect(renderEmailOutboxPayload(transactional?.payload)).toMatchObject({ success: true, data: { subject: payload.kind } });
+  });
+
+  it('backfills neutral stored subjects for newly marked and already marked sends', async () => {
+    const { db } = database;
+    const tenantId = 'backfill-workspace';
+    const hmac = createEmailHmac(Buffer.alloc(32, 4).toString('base64'));
+    const erasedAddress = 'former@example.test';
+    const later = '2026-11-29T00:00:00.000Z';
+    const documentRef = { mode: 'url', url: 'https://example.test/consent' } as const;
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Backfill workspace', createdAt: at });
+    await db.insert(members).values({ id: 'erased', tenantId, userId: 'erased-user', email: 'deleted-erased@anonymized.invalid', createdAt: at, deletedAt: at });
+    await db.insert(consentDefinitions).values({ id: 'backfill-definition', tenantId, key: 'updates', kind: 'optional_marketing',
+      channel: 'email', documentRef, createdAt: at, updatedAt: at });
+    await db.insert(marketingConsents).values({ id: 'backfill-consent', tenantId, memberId: 'erased', email, definitionId: 'backfill-definition',
+      definitionVersion: 1, wordingSnapshot: 'Product updates', documentRefSnapshot: documentRef, status: 'granted',
+      source: 'api', evidence: { collectedAt: at }, occurredAt: at });
+    await db.insert(suppressions).values({ id: 'backfill-suppression', tenantId, emailHmac: hmac.compute(tenantId, erasedAddress), reason: 'erasure', createdAt: at });
+    const marketing = { ...campaignRow, tenantId, memberId: null, status: 'sent', sentAt: at } as const;
+    await db.insert(campaignSends).values([
+      { ...marketing, id: 'backfill-consent-send', consentRowId: 'backfill-consent' },
+      { ...marketing, id: 'backfill-marked-campaign', ownerRecordedAt: at, ownerMemberId: 'erased', redactedAt: at },
+      { ...marketing, id: 'backfill-unmarked-campaign' },
+    ]);
+    const transactional = { ...outboxRow, tenantId, status: 'sent' } as const;
+    await db.insert(emailOutbox).values([
+      { ...transactional, id: 'backfill-address-send', to: erasedAddress },
+      { ...transactional, id: 'backfill-marked-outbox', ownerRecordedAt: at, ownerMemberId: 'erased', redactedAt: at },
+      { ...transactional, id: 'backfill-sending-outbox', status: 'sending', ownerRecordedAt: at, ownerMemberId: 'erased', redactedAt: at },
+      { ...transactional, id: 'backfill-unmarked-outbox' },
+    ]);
+    const options = { apply: true, batchSize: 2, at: later };
+    await backfillSendOwnership(db, tenantId, hmac, options);
+    const campaigns = await db.select().from(previousCampaignSends).where(eq(previousCampaignSends.tenantId, tenantId));
+    expect.soft(Object.fromEntries(campaigns.map((send) => [send.id, release050MarketingSubject(send, null, false).subject]))).toEqual({
+      'backfill-consent-send': 'marketing-campaign', 'backfill-marked-campaign': 'marketing-campaign', 'backfill-unmarked-campaign': payload.subject,
+    });
+    const outbox = await db.select().from(previousEmailOutbox).where(eq(previousEmailOutbox.tenantId, tenantId));
+    expect.soft(Object.fromEntries(outbox.map((send) => [send.id, release050TransactionalSubject(send.payload, false)?.subject]))).toEqual({
+      'backfill-address-send': payload.kind, 'backfill-marked-outbox': payload.kind,
+      'backfill-sending-outbox': payload.subject, 'backfill-unmarked-outbox': payload.subject,
+    });
+    const marker = await db.query.campaignSends.findFirst({ columns: { redactedAt: true }, where: eq(campaignSends.id, 'backfill-marked-campaign') });
+    expect(new Date(marker?.redactedAt ?? '').toISOString()).toBe(at);
+    expect(await backfillSendOwnership(db, tenantId, hmac, options)).toEqual({ transactional: { linked: 0, redacted: 0 }, marketing: { linked: 0, redacted: 0 } });
   });
 
   it('rejects owner identifiers from another workspace', async () => {

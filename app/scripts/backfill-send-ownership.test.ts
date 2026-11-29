@@ -112,8 +112,12 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
     expect(byId.get(id)).toMatchObject({ ownerMemberId: 'buyer', ownerContactId: null, ownerRecordedAt: expect.any(String), redactedAt: null });
   }
   expect(byId.get('02-shipped')).toMatchObject({ ownerMemberId: 'erased', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) });
-  expect(byId.get('05-hmac')).toMatchObject({ ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String), payload: privatePayload });
-  expect(byId.get('05-suppressed')).toMatchObject({ ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String), payload: privatePayload });
+  for (const id of ['05-hmac', '05-suppressed']) {
+    expect(byId.get(id)).toMatchObject({
+      ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String),
+      payload: { ...privatePayload, subject: privatePayload.kind },
+    });
+  }
   for (const id of ['04-unlinked', '06-cross-tenant', '07-recorded-address', '08-inconsistent-kind', 'notification:other-notice', 'notification:before-membership', 'other-workspace']) {
     expect(byId.get(id)).toEqual(originalOutbox.find((row) => row.id === id));
   }

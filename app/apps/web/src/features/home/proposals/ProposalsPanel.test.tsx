@@ -296,15 +296,15 @@ describe('ProposalsPanel', () => {
   });
 
   it('shows a target kind the page does not know as text and offers only reject', async () => {
-    usePending([{ ...settingsProposal, id: 'proposal-course', operation: 'course.update', target: { kind: 'course', id: 'course-1' } }]);
+    usePending([{ ...settingsProposal, id: 'proposal-space', operation: 'space.update', target: { kind: 'space', id: 'space-1' } }]);
 
     renderPanel();
 
-    const card = await screen.findByTestId('proposal-card-proposal-course');
+    const card = await screen.findByTestId('proposal-card-proposal-space');
     expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
-    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(normalized(t.unknownTargetKind({ kind: 'course' })));
-    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownOperationName({ operation: 'course.update' }));
-    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownTargetKindName({ kind: 'course' }));
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(normalized(t.unknownTargetKind({ kind: 'space' })));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownOperationName({ operation: 'space.update' }));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownTargetKindName({ kind: 'space' }));
     expect(within(card).getByText(t.unknownOperationNotApprovable)).toBeInTheDocument();
     expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
     expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
@@ -365,7 +365,7 @@ describe('ProposalsPanel', () => {
     const misfiled = settledView({
       ...settingsProposal, id: 'proposal-history-misfiled', groupId: 'group-version', groupPosition: 2, target: { kind: 'product', id: 'product-1' },
     }, { status: 'stale' });
-    const unrecorded = settledView({ ...settingsProposal, id: 'proposal-history-unrecorded', target: { kind: 'course', id: 'course-1' } }, { status: 'stale' });
+    const unrecorded = settledView({ ...settingsProposal, id: 'proposal-history-unrecorded', target: { kind: 'space', id: 'space-1' } }, { status: 'stale' });
     const notes: Record<string, string | null> = {
       [sibling.id]: `Not applied: item 2 (${misfiled.id}) of this group could not be applied, so nothing in the group was changed`,
       [misfiled.id]: misfiledNote,

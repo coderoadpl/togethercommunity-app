@@ -1533,6 +1533,9 @@ export const pl: Messages = {
     diagnostics: 'Diagnostyka',
   },
   buyerTimeline: {
+    addNote: 'Dodaj notatkę',
+    noteBody: 'Notatka zespołu',
+    noteInternal: 'Tylko dla zespołu. Kupujący nie zobaczy tej notatki.',
     ownerErased: 'Dane kupującego zostały usunięte.',
     ownerChanged: 'Właściciel historii się zmienił. Wczytaj historię ponownie, zanim ponowisz próbę.',
     title: "Historia kontaktu z kupującym",

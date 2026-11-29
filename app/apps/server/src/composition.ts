@@ -34,8 +34,9 @@ import { createShipxSettingsRepository, createShipxShipmentRepository } from '#a
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
+import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
-import type { BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -581,6 +582,7 @@ export interface AppDeps {
   orderDeliveries?: OrderDeliveryRepository;
   orderChangeFeed?: OrderChangeFeedDeps;
   buyerTimeline?: BuyerTimelineRepository;
+  buyerConversations?: BuyerConversationRepository;
   shipxIntegration?: ShipxIntegrationDeps;
   pickupPoints?: PickupPointDirectory;
   paymentRefunds: PaymentRefundRepository;
@@ -1685,6 +1687,7 @@ export const createDeps = (
     orderPersonalizations: createOrderPersonalizationRepository(db),
     orderDeliveries: createOrderDeliveryRepository(db),
     buyerTimeline: createBuyerTimelineRepository(db),
+    buyerConversations: createBuyerConversationRepository(db),
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
     shipxIntegration: {
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },

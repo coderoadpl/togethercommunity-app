@@ -76,6 +76,8 @@ import {
   orderFulfilmentContracts,
   staffRefundContracts,
   orderChangeContracts,
+  type buyerNoteInputSchema,
+  buyerNoteOutputSchema,
   buyerTimelineOutputSchema,
   shipxContracts,
   looseEnvelopeSchema,
@@ -667,6 +669,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
     const search = directoryQuery(query, []);
     return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal);
   },
+  addOrderBuyerNote: (orderId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.orderNoteAdd.method, API_ROUTES.orderNoteAdd.path.replace(':orderId', encodeURIComponent(orderId)), buyerNoteOutputSchema, input, signal),
+  addContactBuyerNote: (contactId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.contactNoteAdd.method, API_ROUTES.contactNoteAdd.path.replace(':contactId', encodeURIComponent(contactId)), buyerNoteOutputSchema, input, signal),
   orderChanges: async (input: z.input<typeof orderChangeContracts.orderChanges.input> = {}, signal?: AbortSignal): Promise<ReadResult<OrderChangeFeed>> => {
     const query = directoryQuery(input, []);
     const result = await request(options, API_ROUTES.orderChanges.method, query === '' ? API_ROUTES.orderChanges.path : `${API_ROUTES.orderChanges.path}?${query}`, orderChangeContracts.orderChanges.output, undefined, signal);

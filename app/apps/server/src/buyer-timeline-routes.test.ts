@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import { appError, encodeBuyerTimelineCursor, err, notFound, ok, type Identity } from '#core/domain/index.js';
-import type { BuyerTimelineRepository } from '#core/server/index.js';
+import type { BuyerConversationRepository, BuyerTimelineRepository } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
@@ -23,8 +23,13 @@ const harness = (viewer = identity) => {
   };
   const forOrder = vi.fn(read);
   const forContact = vi.fn(read);
-  registerBuyerTimelineRoutes(app, { buyerTimeline: { forOrder, forContact } });
-  return { app, forOrder, forContact };
+  const addNote = vi.fn<BuyerConversationRepository['addNote']>(async (tenantId, target, input) => {
+    if (tenantId !== 'workspace' || target.id !== 'owned') return err(notFound());
+    return ok({ ownerRevision, entry: { id: 'note', channel: 'note', direction: 'internal', author: 'staff', authorEmail: input.authorEmail,
+      createdAt: input.at, subject: null, bodyText: input.body, status: null, deliveryStatus: null } });
+  });
+  registerBuyerTimelineRoutes(app, { buyerTimeline: { forOrder, forContact }, buyerConversations: { addNote }, clock: { nowIso: () => '2026-11-25T10:00:00Z' } });
+  return { app, forOrder, forContact, addNote };
 };
 
 describe('staff buyer timeline routes', () => {
@@ -56,4 +61,17 @@ describe('staff buyer timeline routes', () => {
     expect(forContact).not.toHaveBeenCalled();
     expect((await harness().app.request('/api/m2m/shop/orders/owned/timeline', { headers: { 'x-api-key': 'test-key' } })).status).toBe(404);
   });
+});
+
+it('creates a note on each staff route, but not on the shop machine API', async () => {
+  const { app, addNote } = harness();
+  const body = JSON.stringify({ ownerRevision, body: 'Internal note' });
+  const request = { method: 'POST', headers: { 'content-type': 'application/json' }, body };
+  for (const parent of ['/api/orders', '/api/marketing/contacts']) {
+    const response = await app.request(`${parent}/owned/timeline/notes`, request);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ ok: true, data: { ownerRevision, entry: { bodyText: 'Internal note', direction: 'internal' } } });
+  }
+  expect(addNote.mock.calls.map(([, target]) => target)).toEqual([{ scope: 'order', id: 'owned' }, { scope: 'contact', id: 'owned' }]);
+  expect((await app.request('/api/m2m/shop/orders/owned/timeline/notes', request)).status).toBe(404);
 });

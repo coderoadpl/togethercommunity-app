@@ -55,3 +55,12 @@ export const buyerTimelineQuerySchema = z.object({
 export type BuyerTimelineEntry = z.infer<typeof buyerTimelineEntrySchema>;
 export type BuyerTimelinePage = z.infer<typeof buyerTimelinePageSchema>;
 export type BuyerTimelineQuery = z.infer<typeof buyerTimelineQuerySchema>;
+
+export const buyerNoteInputSchema = z.object({
+  ownerRevision: buyerTimelineOwnerRevisionSchema,
+  body: z.string().trim().min(1).max(10_000).refine((body) => !body.includes('\0')),
+});
+
+export const buyerNoteOutputSchema = z.object({ entry: buyerTimelineEntrySchema, ownerRevision: buyerTimelineOwnerRevisionSchema });
+export type BuyerNoteInput = z.infer<typeof buyerNoteInputSchema>;
+export type BuyerNoteOutput = z.infer<typeof buyerNoteOutputSchema>;

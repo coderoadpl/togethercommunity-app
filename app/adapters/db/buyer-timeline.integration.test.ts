@@ -1,8 +1,10 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { buyerTimelineQuerySchema, type BuyerTimelinePage, type AppError, type Result } from '#core/domain/index.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createEmailHmac } from '../crypto/email-hmac.js';
+import { createBuyerConversationRepository } from './buyer-conversations.js';
+import { lockEmailEventErasure, shareEmailEventErasureLock } from './email-event-erasure.js';
 import { BUYER_CONTACT_EPOCH_EVENTS } from './buyer-timeline-owner.js';
 import { createBuyerTimelineRepository } from './buyer-timeline.js';
 import { createMemberErasureRepository } from './repositories.js';
@@ -191,5 +193,110 @@ describe('durable buyer timeline owners', () => {
       { channel: 'email', direction: 'inbound', author: null, deliveryStatus: 'delivered', bodyText: null },
       { channel: 'email', direction: 'outbound', subject: 'order-shipped', deliveryStatus: 'delivered', bodyText: null },
     ] });
+  });
+});
+
+const note = (ownerRevision: string) => ({ ownerRevision, body: 'Internal note', at, authorUserId: 'staff', authorEmail: 'staff@example.test' });
+const requiredRevision = (page: BuyerTimelinePage | null) => {
+  if (page === null) throw new Error('Expected timeline');
+  return page.ownerRevision;
+};
+const waitingForAdvisoryLock = async () => {
+  const result: unknown = await database.db.execute(sql`select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+    where a.datname = current_database() and l.locktype = 'advisory' and l.granted = false) as waiting`);
+  if (typeof result !== 'object' || result === null || !('rows' in result) || !Array.isArray(result.rows)) throw new Error('Missing lock state');
+  const [row]: unknown[] = result.rows;
+  return typeof row === 'object' && row !== null && 'waiting' in row && row.waiting === true;
+};
+
+const latch = () => {
+  let resolve: () => void = () => { throw new Error('Latch not initialized'); };
+  const promise = new Promise<void>((notify) => { resolve = notify; });
+  return { resolve, promise };
+};
+
+describe('durable buyer note writes', () => {
+  it('keeps an order owner durable and opens a new contact conversation after relinking', async () => {
+    const db = database.db;
+    const tenantId = 'timeline-notes';
+    const contact = `${tenantId}-contact`;
+    const ownedOrder = `${tenantId}-buyer-order`;
+    await seedTenant(tenantId);
+    await seedContact(tenantId, contact, 'member-to-link@example.test', null);
+    const repo = createBuyerConversationRepository(db);
+    const target = { scope: 'contact', id: contact } as const;
+    const order = { scope: 'order', id: ownedOrder } as const;
+    const original = requiredRevision(await timeline().forContact(tenantId, contact, first));
+    const orderRevision = requiredRevision(await timeline().forOrder(tenantId, ownedOrder, first));
+    expect(await repo.addNote(tenantId, order, note(orderRevision))).toMatchObject({ ok: true, value: { ownerRevision: orderRevision, entry: { direction: 'internal', authorEmail: 'staff@example.test' } } });
+    expect(await repo.addNote(tenantId, target, note(original))).toMatchObject({ ok: true, value: { ownerRevision: original } });
+    await seedMember(tenantId, 'next-owner', 'member-to-link@example.test');
+    const linked = requiredRevision(await timeline().forContact(tenantId, contact, first));
+    expect(linked).not.toBe(original);
+    expect(await repo.addNote(tenantId, target, note(original))).toMatchObject({ ok: false, error: { code: 'owner_revision_stale', details: { ownerRevision: linked } } });
+    expect(await repo.addNote(tenantId, target, note(linked))).toMatchObject({ ok: true, value: { ownerRevision: linked } });
+    expect(await repo.addNote(tenantId, target, note(linked))).toMatchObject({ ok: true });
+    const rows = await db.select().from(buyerConversations).where(and(eq(buyerConversations.tenantId, tenantId), eq(buyerConversations.ownerContactId, contact))).orderBy(buyerConversations.ownerEpoch);
+    expect(rows).toMatchObject([{ ownerMemberId: null }, { ownerMemberId: 'next-owner' }]);
+    expect(rows.every((row) => /^[a-z2-7]{52}$/u.test(row.replyToken))).toBe(true);
+    expect(new Set(rows.map(({ replyToken }) => replyToken)).size).toBe(2);
+    expect((await timeline().forContact(tenantId, contact, first))?.entries).toHaveLength(2);
+    expect(await repo.addNote('foreign-timeline', target, note(linked))).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it('rechecks the owner after waiting for erasure to commit', async () => {
+    const db = database.db;
+    const tenantId = 'timeline-note-erasure';
+    const order = `${tenantId}-buyer-order`;
+    await seedTenant(tenantId);
+    const revision = requiredRevision(await timeline().forOrder(tenantId, order, first));
+    const repo = createBuyerConversationRepository(db);
+    const locked = latch();
+    const continueErasure = latch();
+    const erasure = db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      locked.resolve();
+      await continueErasure.promise;
+      await tx.update(members).set({ deletedAt: at }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'buyer')));
+    });
+    await locked.promise;
+    const write = repo.addNote(tenantId, { scope: 'order', id: order }, note(revision));
+    try {
+      await vi.waitFor(async () => expect(await waitingForAdvisoryLock()).toBe(true));
+    } finally {
+      continueErasure.resolve();
+      await erasure;
+    }
+    expect(await write).toMatchObject({ ok: false, error: { code: 'buyer_owner_erased' } });
+    expect(await db.select().from(buyerConversations).where(eq(buyerConversations.tenantId, tenantId))).toEqual([]);
+  });
+
+  it('rejects a competing writer instead of holding feedback behind a second write', async () => {
+    const db = database.db;
+    const tenantId = 'timeline-note-feedback';
+    const order = `${tenantId}-buyer-order`;
+    await seedTenant(tenantId);
+    const revision = requiredRevision(await timeline().forOrder(tenantId, order, first));
+    const repo = createBuyerConversationRepository(db);
+    const locked = latch();
+    const release = latch();
+    const writing = db.transaction(async (tx) => {
+      await shareEmailEventErasureLock(tx, tenantId);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${tenantId}, 815))`);
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    try {
+      expect(await repo.addNote(tenantId, { scope: 'order', id: order }, note(revision))).toMatchObject({ ok: false, error: { code: 'conflict' } });
+      const feedback = db.transaction((tx) => lockEmailEventErasure(tx, tenantId));
+      await vi.waitFor(async () => expect(await waitingForAdvisoryLock()).toBe(true));
+      release.resolve();
+      await feedback;
+    } finally {
+      release.resolve();
+      await writing;
+    }
+    expect(await db.select().from(buyerConversations).where(eq(buyerConversations.tenantId, tenantId))).toEqual([]);
   });
 });

@@ -271,7 +271,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
             {staffRefunds.length === 0 ? null : <Slot order={3}><OrderStaffRefundHistory refunds={staffRefunds} order={order} /></Slot>}
             {detail.data.refundJob === null ? null : <Slot order={4}><OrderRefundJob job={detail.data.refundJob} /></Slot>}
             {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') ?
-              <Slot order={8}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} /></Slot> : null}
+              <Slot order={8}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></Slot> : null}
             <Slot order={8}><DownloadCopies query={{ orderId }} /></Slot>
           </Box>
           <Box sx={columnSx}>

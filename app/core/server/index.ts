@@ -199,5 +199,5 @@ export * from './usecases/change-proposal-files.js';
 export * from './usecases/key-download-files.js';
 export type { StagingSweepOutcome } from './usecases/sweep-budget.js';
 export * from './usecases/product-download-files.js';
-export type { BuyerTimelineRepository } from './buyer-timeline-ports.js';
-export { getContactTimeline, getOrderTimeline } from './usecases/buyer-timeline.js';
+export type { BuyerConversationRepository, BuyerConversationTarget, BuyerTimelineRepository } from './buyer-timeline-ports.js';
+export { addContactBuyerNote, addOrderBuyerNote, getContactTimeline, getOrderTimeline } from './usecases/buyer-timeline.js';

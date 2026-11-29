@@ -1275,6 +1275,9 @@ export interface Messages {
     diagnostics: string;
   };
   buyerTimeline: {
+    addNote: string;
+    noteBody: string;
+    noteInternal: string;
     ownerErased: string;
     ownerChanged: string;
     title: string;

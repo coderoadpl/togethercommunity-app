@@ -10,9 +10,10 @@ import { SectionCard } from '../../../components/layout/index.js';
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { PostBody } from '../../../theme.js';
+import { BuyerNoteComposer } from './BuyerNoteComposer.js';
 import { deliveryStatusColor, deliveryStatusLabel, sendStatusColor, sendStatusLabel } from '../marketing/EmailSendSummary.js';
 
-type TimelineProps = { scope: BuyerTimelineScope; tenantId: string; scopeId: string };
+type TimelineProps = { scope: BuyerTimelineScope; tenantId: string; scopeId: string; canWrite?: boolean };
 
 const TimelineEntry = ({ entry }: { entry: BuyerTimelineEntry }) => {
   const t = useTranslations();
@@ -32,7 +33,7 @@ const TimelineEntry = ({ entry }: { entry: BuyerTimelineEntry }) => {
   </Box>;
 };
 
-const TimelinePages = ({ scope, tenantId, scopeId, firstRevision }: TimelineProps & { firstRevision: string }) => {
+const TimelinePages = ({ scope, tenantId, scopeId, canWrite, firstRevision }: TimelineProps & { firstRevision: string }) => {
   const t = useTranslations().buyerTimeline;
   const cache = useQueryClient();
   const [replacement, setReplacement] = useState<string | null>(null);
@@ -48,6 +49,11 @@ const TimelinePages = ({ scope, tenantId, scopeId, firstRevision }: TimelineProp
   if (timeline.isError) return <Alert severity="error" action={<Button onClick={() => void timeline.refetch()}>{t.retry}</Button>}>{t.error}</Alert>;
   const entries = timeline.data.pages.flatMap((page) => page.entries);
   return <>
+    {canWrite === true ? <BuyerNoteComposer key={revision} scope={scope} scopeId={scopeId} revision={revision}
+      onSaved={() => { void timeline.refetch(); }} onRevisionChanged={(newRevision) => {
+        cache.removeQueries(actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, revision));
+        setReplacement(newRevision);
+      }} /> : null}
     {timeline.data.pages[0]?.hasHiddenContactHistory ? <Alert severity="info">{t.hidden}</Alert> : null}
     {entries.length === 0 ? <Typography color="text.secondary">{t.empty}</Typography>
       : <Box component="ol" sx={{ listStyle: 'none', m: 0, p: 0 }}>{entries.map((entry) => <TimelineEntry key={JSON.stringify([entry.author === 'automatic', entry.id])} entry={entry} />)}</Box>}
@@ -55,12 +61,12 @@ const TimelinePages = ({ scope, tenantId, scopeId, firstRevision }: TimelineProp
   </>;
 };
 
-export const BuyerTimeline = ({ scope, tenantId, scopeId }: TimelineProps) => {
+export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false }: TimelineProps) => {
   const t = useTranslations().buyerTimeline;
   const initial = useQuery(actions.initialBuyerTimeline(scope, tenantId, scopeId));
   return <SectionCard title={t.title}>
     {initial.isPending || initial.isFetching ? <Typography role="status">{t.loading}</Typography>
       : initial.isError ? <Alert severity="error" action={<Button onClick={() => void initial.refetch()}>{t.retry}</Button>}>{t.error}</Alert>
-        : <TimelinePages key={initial.data} firstRevision={initial.data} scope={scope} tenantId={tenantId} scopeId={scopeId} />}
+        : <TimelinePages key={initial.data} firstRevision={initial.data} canWrite={canWrite} scope={scope} tenantId={tenantId} scopeId={scopeId} />}
   </SectionCard>;
 };

@@ -588,3 +588,8 @@ entries newest first. Both accept `--limit <n>` (1–100, default 50) and
 `--before <cursor>` to continue from the previous page. The contact timeline
 requires both order and contact read access. A changed owner returns
 `owner_revision_stale` (exit 6); rerun without `--before` to start again.
+
+To add an internal staff note, use `order note add <orderId> --body <text>` or
+`contact note add <contactId> --body <text>`. Each command reads the current owner
+revision before writing. If it changes before the write, review the latest timeline
+before running the command again. No message is sent to the buyer.

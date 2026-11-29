@@ -46,3 +46,32 @@ it('renders, paginates and removes every old-owner page after a conflict', async
   await waitFor(() => expect(queryClient.getQueryData(['buyer-timeline', 'contact', 'tenant', 'contact', firstRevision])).toBeUndefined());
   expect(calls).toEqual([null, 'old-next', 'old-last', null]);
 });
+
+it('saves internal notes under the current revision, but never retries a draft against a changed owner', async () => {
+  let changed = false;
+  let saved = false;
+  const posted: unknown[] = [];
+  server.use(http.get('*/api/orders/order/timeline', () => HttpResponse.json({ ok: true, data: {
+    entries: saved && !changed ? [entry('saved', 'First note')] : [], nextCursor: null, ownerRevision: changed ? secondRevision : firstRevision,
+  } })));
+  server.use(http.post('*/api/orders/order/timeline/notes', async ({ request }) => {
+    posted.push(await request.json());
+    if (saved) {
+      changed = true;
+      return HttpResponse.json({ ok: false, error: { code: 'owner_revision_stale', message: 'Owner changed', details: { ownerRevision: secondRevision } } }, { status: 409 });
+    }
+    saved = true;
+    return HttpResponse.json({ ok: true, data: { entry: entry('saved', 'First note'), ownerRevision: firstRevision } }, { status: 201 });
+  }));
+  renderWithProviders(<LanguageProvider><BuyerTimeline scope="order" tenantId="tenant" scopeId="order" canWrite /></LanguageProvider>);
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText(en.buyerTimeline.noteBody), 'First note');
+  await user.click(screen.getByRole('button', { name: en.buyerTimeline.addNote }));
+  expect(await screen.findByText('First note')).toBeInTheDocument();
+  await user.type(screen.getByLabelText(en.buyerTimeline.noteBody), 'Stale draft');
+  await user.click(screen.getByRole('button', { name: en.buyerTimeline.addNote }));
+  expect(await screen.findByText(en.buyerTimeline.empty)).toBeInTheDocument();
+  expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toHaveValue('');
+  expect(screen.queryByText('First note')).not.toBeInTheDocument();
+  expect(posted).toEqual([{ body: 'First note', ownerRevision: firstRevision }, { body: 'Stale draft', ownerRevision: firstRevision }]);
+});

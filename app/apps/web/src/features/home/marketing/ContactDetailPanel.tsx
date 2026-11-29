@@ -57,7 +57,7 @@ const ContactMemberships = ({ contact }: { contact: MarketingContactPublic }) =>
 export const ContactDetailPanel = () => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
   const { contactId } = useParams({ strict: false });
   const detail = useQuery(actions.directory.contact(tenant.id, { contactId: contactId ?? '' }));
   return <PanelPage title={detail.data?.contact.displayName ?? t.directory.contactsTitle} backTo={<PanelBackLink to="/panel/marketing/contacts">{t.directory.contactsTitle}</PanelBackLink>}>
@@ -73,7 +73,8 @@ export const ContactDetailPanel = () => {
       />
       {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') && capabilitiesForPrincipal(tenant.staffRole).includes('marketing:contact:read') ?
         <BuyerTimeline key={JSON.stringify([tenant.id, detail.data.contact.id, detail.data.contact.memberId, detail.data.contact.email])}
-          scope="contact" tenantId={tenant.id} scopeId={detail.data.contact.id} /> : null}
+          scope="contact" tenantId={tenant.id} scopeId={detail.data.contact.id}
+          canWrite={emailVerified && impersonating !== true && capabilitiesForPrincipal(tenant.staffRole).includes('order:write')} /> : null}
       <SectionCard title={t.directory.history}>{detail.data.events.length === 0 ? <Typography>{t.directory.noHistory}</Typography> : detail.data.events.map((event) => <Typography key={event.id}>{directoryEventLabel(event.type, t)} · {formatDateTime(event.occurredAt, language)}{event.importId ? <> · <Link to="/panel/marketing/contacts/import" search={{ importId: event.importId }}>{t.directory.batchId}: {event.importId}</Link></> : null}</Typography>)}</SectionCard></> : null}
   </PanelPage>;
 };

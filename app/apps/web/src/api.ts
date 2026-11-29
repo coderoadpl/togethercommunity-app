@@ -1,5 +1,5 @@
 import type { Language } from '#core/domain/index.js';
-import { buyerTimelineQuery, buyerTimelineRevisionFilter, initialBuyerTimelineQuery, type BuyerTimelineScope } from '#core/client/index.js';
+import { addBuyerNoteMutation, buyerTimelineQuery, buyerTimelineRevisionFilter, initialBuyerTimelineQuery, type BuyerTimelineScope } from '#core/client/index.js';
 import { metaCapiActions } from '#core/client/index.js';
 import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/client/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
@@ -391,6 +391,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   directory: marketingDirectoryActions(apiClient),
   initialBuyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string) => initialBuyerTimelineQuery(apiClient, scope, tenantId, scopeId),
   buyerTimelineRevisionFilter,
+  addBuyerNote: (scope: BuyerTimelineScope, scopeId: string) => addBuyerNoteMutation(apiClient, scope, scopeId),
   buyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string, revision: string) => buyerTimelineQuery(apiClient, scope, tenantId, scopeId, revision),
   health: healthQuery(apiClient),
   me: meQuery(apiClient),

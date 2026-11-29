@@ -201,6 +201,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/m2m/import/')) return 'import:content-write';
   const directoryPath = path.replace('/api/m2m/marketing/', '/api/marketing/');
   if (path === '/api/internal/marketing/imports/tick' || (directoryPath.startsWith('/api/marketing/') && (directoryPath.endsWith('/contacts/sync') || directoryPath.endsWith('/process')))) return 'scheduler:dispatch';
+  if (path === '/api/marketing/contacts/:contactId/timeline/notes') return 'order:write';
   if (directoryPath.startsWith('/api/marketing/contacts')) return method === 'GET' ? 'marketing:contact:read' : 'marketing:contact:write';
   if (directoryPath.startsWith('/api/marketing/lists')) return method === 'GET' || directoryPath.endsWith('/preview') ? 'marketing:list:read' : 'marketing:list:write';
   if (directoryPath.startsWith('/api/marketing/contact-imports') || directoryPath === '/api/marketing/suppressions/import') return 'marketing:import:write';
@@ -304,6 +305,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/:orderId/delivery-details') return 'order:write';
   if (path === '/api/orders/packing-list') return 'order:export';
   if (['/api/orders/:orderId/refund-preview', '/api/orders/:orderId/refunds', '/api/orders/:orderId/packing-list'].includes(path)) return 'order:refund';
+  if (path === '/api/orders/:orderId/timeline/notes') return 'order:write';
   if (path === '/api/orders/:orderId/timeline') return 'order:read';
   if (path === '/api/orders/changes') return 'order:read';
   if (path === '/api/orders/:orderId/shipx') return method === 'GET' ? 'order:read' : 'order:write';

@@ -34,3 +34,27 @@ export const registerBuyerTimelineCommand = (group: Command, scope: BuyerTimelin
       await runBuyerTimeline(ctx.value, scope, id, raw);
     });
 };
+
+
+type NoteCliContext = TimelineCliContext & { api: Pick<ApiClient, 'addOrderBuyerNote' | 'addContactBuyerNote'> };
+const noteOptions = z.object({ body: z.string() });
+
+export const runBuyerNote = async (ctx: NoteCliContext, scope: BuyerTimelineScope, id: string, raw: unknown) => {
+  const options = noteOptions.safeParse(raw);
+  if (!options.success) { emit(err(validation('Invalid note options', options.error.flatten())), ctx.json, () => ''); return; }
+  const current = scope === 'order' ? await ctx.api.getOrderTimeline(id, { limit: 1 }) : await ctx.api.getContactTimeline(id, { limit: 1 });
+  if (!current.ok) { emit(current, ctx.json, () => ''); return; }
+  const input = { ownerRevision: current.value.ownerRevision, body: options.data.body };
+  const saved = scope === 'order' ? await ctx.api.addOrderBuyerNote(id, input) : await ctx.api.addContactBuyerNote(id, input);
+  emit(saved, ctx.json, ({ entry }) => `Saved internal note ${entry.id}`);
+};
+
+export const registerBuyerNoteCommand = (group: Command, scope: BuyerTimelineScope, context: () => Result<NoteCliContext, AppError>) => {
+  group.command('note').description('Manage internal staff notes').command('add <id>').description('Save an internal staff note')
+    .requiredOption('--body <text>', 'the note text')
+    .action(async (id: string, raw: unknown) => {
+      const ctx = context();
+      if (!ctx.ok) { emit(ctx, group.optsWithGlobals()['json'] === true, () => ''); return; }
+      await runBuyerNote(ctx.value, scope, id, raw);
+    });
+};

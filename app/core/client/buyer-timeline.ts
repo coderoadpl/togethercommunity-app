@@ -1,6 +1,6 @@
 import type { QueryFunctionContext } from '@tanstack/query-core';
 
-import { appError, buyerTimelineOwnerRevisionSchema } from '#core/domain/index.js';
+import { appError, buyerTimelineOwnerRevisionSchema, type BuyerNoteInput } from '#core/domain/index.js';
 
 import { ApiError, unwrap, type ApiClient } from './http.js';
 
@@ -52,4 +52,9 @@ export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineSc
     return page.ownerRevision;
   },
   retry: false,
+});
+
+export const addBuyerNoteMutation = (api: ApiClient, scope: BuyerTimelineScope, scopeId: string) => ({
+  mutationFn: async (input: BuyerNoteInput) => unwrap(await (scope === 'order'
+    ? api.addOrderBuyerNote(scopeId, input) : api.addContactBuyerNote(scopeId, input))),
 });

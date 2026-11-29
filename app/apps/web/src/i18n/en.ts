@@ -1487,6 +1487,9 @@ export const en: Messages = {
     diagnostics: 'Diagnostics',
   },
   buyerTimeline: {
+    addNote: 'Add note',
+    noteBody: 'Staff note',
+    noteInternal: 'Internal only. The buyer will not see this note.',
     ownerErased: 'The buyer’s information has been erased.',
     ownerChanged: 'The buyer timeline owner changed. Reload the timeline before trying again.',
     title: "Buyer timeline",

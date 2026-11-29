@@ -4,12 +4,12 @@ import {
   DELIVERY_METHODS,
   PARCEL_TEMPLATES,
   PRODUCT_TYPES,
+  changeProposalApplicable,
   registeredChangeProposalOperation,
   type ChangeProposalTargetKind,
   type ChangeProposalTargetPrice,
 } from '#core/domain/index.js';
 
-import { changeProposalApplicable } from '../../../api.js';
 import type { Messages } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
 import { productTypeLabel } from '../products/product-type.js';

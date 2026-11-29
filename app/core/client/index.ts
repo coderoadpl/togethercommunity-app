@@ -14,10 +14,4 @@ export { metaCapiActions } from './meta-capi.js';
 export * from './order-fulfilment.js';
 export * from './proposal-files.js';
 export * from './shipx.js';
-export {
-  changeProposalApplicable,
-  changeProposalCreatedKind,
-  changeProposalGroupItemsDigest,
-  changeProposalNotApplicableNote,
-  knownChangeProposalTargetKind,
-} from '#core/domain/index.js';
+export { changeProposalCreatedKind, changeProposalGroupItemsDigest } from '#core/domain/index.js';

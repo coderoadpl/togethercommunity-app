@@ -361,8 +361,6 @@ import type {
 import type { NotificationsPageInput } from '#core/client/index.js';
 import type { MemberExportFormat } from '#core/domain/index.js';
 
-export { changeProposalApplicable, changeProposalNotApplicableNote, knownChangeProposalTargetKind } from '#core/client/index.js';
-
 /**
  * W3C `traceparent` for the active span, formatted from the OTel facade so FE→BE
  * trace unification is a one-place binding here. Absent (clean no-op) whenever

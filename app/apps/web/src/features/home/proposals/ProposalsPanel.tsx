@@ -5,11 +5,12 @@ import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 
 import {
   CHANGE_PROPOSAL_WITHDRAWAL_NOTES,
+  changeProposalApplicable,
   type ChangeProposalEventView,
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
-import { actions, changeProposalApplicable } from '../../../api.js';
+import { actions } from '../../../api.js';
 import { PanelPage, StatusView } from '../../../components/layout/index.js';
 import { PanelListRow } from '../../../components/ui/PanelListRow.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';

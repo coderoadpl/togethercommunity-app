@@ -6,17 +6,20 @@ import { z } from 'zod';
 import { ApiError } from '#core/client/index.js';
 import {
   CHANGE_PROPOSAL_LIMITS,
+  changeProposalApplicable,
   changeProposalImageReferences,
+  changeProposalNotApplicableNote,
   changeProposalRefusalOf,
   changeProposalStagedFileId,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
+  knownChangeProposalTargetKind,
   type ChangeProposalEventView,
   type ChangeProposalGroupOwnerView,
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
-import { actions, changeProposalApplicable, changeProposalNotApplicableNote, knownChangeProposalTargetKind } from '../../../api.js';
+import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { useToast } from '../../../components/ui/Toast.js';

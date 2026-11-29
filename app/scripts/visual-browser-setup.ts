@@ -23,7 +23,9 @@ const attachNetworkIdleTracker = (page: Page): void => {
 
 const stubNonDeterministicRequests = async (context: BrowserContext): Promise<void> => {
   await context.route('**/*', (route) => {
-    const policy = visualRequestPolicy(new URL(route.request().url()), route.request().resourceType());
+    const request = route.request();
+    const subframe = request.isNavigationRequest() && request.frame().parentFrame() !== null;
+    const policy = visualRequestPolicy(new URL(request.url()), request.resourceType(), subframe);
     if (policy === 'abort') return route.abort();
     if (policy === 'continue') return route.continue();
     if (policy === 'blank-frame') return route.fulfill({ contentType: 'text/html', body: blankFrameHtml });
@@ -57,6 +59,19 @@ export const waitForPaint = async (page: Page | Frame): Promise<void> => {
   }));
 };
 
+const settleChildFrame = async (page: Page, frame: Frame, attempt = 0): Promise<void> => {
+  if (frame === page.mainFrame() || frame.isDetached() || !/^https?:/u.test(frame.url())) return;
+  try {
+    await frame.waitForLoadState('load', { timeout: 20000 });
+    // Chrome stops animation frames in a hidden or off-screen cross-origin frame, so its paint can never be confirmed.
+    await Promise.race([waitForPaint(frame).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2000))]);
+  } catch (error) {
+    if (frame.isDetached()) return;
+    if (attempt > 0) throw error;
+    await settleChildFrame(page, frame, attempt + 1);
+  }
+};
+
 export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise<void> => {
   if (waitForNetworkIdle) {
     const tracker = networkIdleTrackers.get(page);
@@ -83,11 +98,7 @@ export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise
       }
     `,
   });
-  for (const frame of page.frames()) {
-    if (frame === page.mainFrame()) continue;
-    await frame.waitForLoadState('load');
-    await waitForPaint(frame);
-  }
+  for (const frame of page.frames()) await settleChildFrame(page, frame);
   await waitForPaint(page);
 };
 

@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { setTimeout } from 'node:timers/promises';
 
+import { readPinnedPlatformImageIds } from './service-container.js';
+
 interface PullResult {
   code: number;
   stdout: string;
@@ -12,6 +14,8 @@ interface PullOptions {
   sleep?: (milliseconds: number) => Promise<void>;
   random?: () => number;
 }
+
+type PinnedImageOptions = PullOptions & { imageIdsFile?: string | URL };
 
 export const isTransientPullFailure = (output: string): boolean =>
   /toomanyrequests|Rate exceeded|TLS handshake timeout|unexpected EOF|connection reset/i.test(output);
@@ -55,4 +59,24 @@ export const pullImages = async (images: string[], options: PullOptions = {}): P
       await sleep(backoffDelayMs(attempt, random));
     }
   }
+};
+
+const findPinnedImage = async (image: string, options: PinnedImageOptions): Promise<string | undefined> => {
+  const { runner = runPull, imageIdsFile } = options;
+  const ids = readPinnedPlatformImageIds(image, process.arch, imageIdsFile);
+  for (const id of ids ?? []) {
+    const result = await runner('docker', ['image', 'inspect', '--format', '{{.Id}}', id]);
+    if (result.code === 0 && result.stdout.trim() === id) return id;
+  }
+  return undefined;
+};
+
+export const pinnedImageOrPull = async (
+  image: string,
+  options: PinnedImageOptions = {},
+): Promise<string> => {
+  const id = await findPinnedImage(image, options).catch(() => undefined);
+  if (id !== undefined) return id;
+  await pullImages([image], options);
+  return image;
 };

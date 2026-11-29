@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { capabilitiesForPrincipal } from './authorization.js';
 import {
   createShopManagementKeyInputSchema,
+  isKnownShopManagementScope,
+  issuableShopManagementKeySchema,
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE,
   shopManagementCapabilities,
   shopManagementKeySchema,
@@ -94,11 +96,24 @@ describe('shopManagementKeySchema', () => {
     ['no issuer', { issuedByUserId: null }],
     ['no expiry', { expiresAt: null }],
     ['no scopes', { scopes: null }],
-    ['a legacy scope', { scopes: ['marketing'] }],
+    ['an empty scope list', { scopes: [] }],
+    ['an empty scope', { scopes: [''] }],
     ['no mode', { mode: undefined }],
     ['an unknown mode', { mode: 'review' }],
   ])('rejects a stored key with %s', (_label, overrides) => {
     expect(shopManagementKeySchema.safeParse({ ...stored, ...overrides }).success).toBe(false);
+  });
+
+  it('reads a scope this release does not know as stored, and never issues one', () => {
+    const later = shopManagementKeySchema.parse({ ...stored, scopes: ['shop:orders:read', 'shop:courses:write', 'marketing'] });
+    expect(later.scopes).toEqual(['shop:orders:read', 'shop:courses:write', 'marketing']);
+    expect(toShopManagementKeyPublic(later).scopes).toEqual(['shop:orders:read', 'shop:courses:write', 'marketing']);
+    expect(isKnownShopManagementScope('shop:courses:write')).toBe(false);
+    expect(isKnownShopManagementScope('shop:orders:read')).toBe(true);
+    expect(issuableShopManagementKeySchema.safeParse(later).success).toBe(false);
+    expect(issuableShopManagementKeySchema.safeParse({ ...stored, scopes: ['marketing'] }).success).toBe(false);
+    expect(issuableShopManagementKeySchema.safeParse(stored).success).toBe(true);
+    expect(createShopManagementKeyInputSchema.safeParse({ name: 'Later', scopes: ['shop:courses:write'], expiresAt: EXPIRY }).success).toBe(false);
   });
 
   it('publishes the mode without the key hash', () => {
@@ -173,5 +188,22 @@ describe('propose-mode shop management capabilities', () => {
     const owner = capabilitiesForPrincipal('owner');
     const all = shopManagementCapabilities([...shopManagementScopeSchema.options], 'propose');
     expect(all.filter((capability) => !owner.includes(capability))).toEqual([]);
+  });
+});
+
+describe('a scope this release does not know', () => {
+  const unknown = ['shop:courses:write', 'shop:catalog', 'shop:catalog:read:all', 'SHOP:CATALOG:READ', 'constructor', '__proto__'];
+
+  it('grants nothing in direct mode and only the own-proposal management of propose mode', () => {
+    expect(shopManagementCapabilities(unknown, 'direct')).toEqual([]);
+    expect(shopManagementCapabilities(unknown, 'propose')).toEqual(['proposal:own:manage']);
+  });
+
+  it('leaves exactly the grants of the known scopes beside it', () => {
+    for (const mode of ['direct', 'propose'] as const) {
+      for (const scope of shopManagementScopeSchema.options) {
+        expect(shopManagementCapabilities([...unknown, scope], mode)).toEqual(shopManagementCapabilities([scope], mode));
+      }
+    }
   });
 });

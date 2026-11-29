@@ -73,7 +73,7 @@ const shipment: ShipxShipment = {
   labelFetchedAt: null, createdAt: '2026-11-15T10:00:00.000Z', updatedAt: '2026-11-15T10:00:00.000Z',
 };
 
-const shipxOrder: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment };
+const shipxOrder: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium', shipment };
 
 const shopSettings = {
   name: 'Example Press', logoUrl: null, logoDarkUrl: null, faviconUrl: null, accentColor: null, accentLight: null,
@@ -96,6 +96,8 @@ const orderData = (pathname: string, method: string): unknown => {
 
 const maskedCredential = { maskedPreview: '••••2345', updatedAt: '2026-11-15T10:00:00.000Z' };
 const shipxView = {
+  lockerSendingMethod: 'parcel_locker',
+  courierSendingMethod: 'pop',
   sandbox: { configured: true, organizationId: maskedCredential, token: maskedCredential },
   production: { configured: false, organizationId: null, token: null },
   sender: { name: 'Warehouse', company: null, email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' },
@@ -341,7 +343,7 @@ describe('shop orders CLI', () => {
     [['shop', 'orders', 'issue', 'order-1', 'product-1', '--count', '2'], 'POST', '/api/m2m/shop/orders/order-1/lines/product-1/issue', '', { orderId: 'order-1', productId: 'product-1', count: 2 }],
     [['shop', 'orders', 'shipx', 'show', 'order-1'], 'GET', '/api/m2m/shop/orders/order-1/shipx', '', null],
     [['shop', 'orders', 'shipx', 'create', 'order-1'], 'POST', '/api/m2m/shop/orders/order-1/shipx', '', { markShipped: false }],
-    [['shop', 'orders', 'shipx', 'create', 'order-1', '--mark-shipped'], 'POST', '/api/m2m/shop/orders/order-1/shipx', '', { markShipped: true }],
+    [['shop', 'orders', 'shipx', 'create', 'order-1', '--mark-shipped', '--sending-method', 'pop'], 'POST', '/api/m2m/shop/orders/order-1/shipx', '', { markShipped: true, sendingMethod: 'pop' }],
     [['shop', 'orders', 'shipx', 'refresh', 'order-1'], 'POST', '/api/m2m/shop/orders/order-1/shipx/refresh', '', {}],
     [['shop', 'orders', 'shipx', 'discard', 'order-1'], 'POST', '/api/m2m/shop/orders/order-1/shipx/discard', '', {}],
   ])('sends %j to the shop order route with the env key only', async (args, method, path, search, body) => {
@@ -351,6 +353,13 @@ describe('shop orders CLI', () => {
     expect(calls[0]).toMatchObject({ method, path, search, body });
     expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
     expect(calls[0]?.headers.has('authorization')).toBe(false);
+  });
+
+  it.each(['branch', 'account-default', ''])('rejects %j as a sending method before making a request', async (method) => {
+    await run('shop', 'orders', 'shipx', 'create', 'order-1', '--sending-method', method);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
   });
 
   it('prints label_ready in the plain order list', async () => {
@@ -697,6 +706,10 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'storage', 'configure', '--provider', 'minio', '--endpoint', 'ftp://storage.example.test', '--region', 'eu', '--bucket', 'assets', '--access-key-id', 'id', '--secret-access-key-env', 'RAW_VALUE']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--organization-id', 'not-a-number']],
     [['shop', 'integrations', 'shipx', 'configure', '--organization-id', '12345']],
+    [['shop', 'integrations', 'shipx', 'configure', '--sending-method', 'pop']],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'account-default']],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'account-default']],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'parcel_locker']],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-credentials']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'staging', '--clear-credentials']],
@@ -720,12 +733,21 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { production: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sandbox: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-sender'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sender: null }],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { courierSendingMethod: 'pop' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop' }],
   ])('sends %j to the integration route', async (args, method, path, body) => {
     await run(...args);
     expect(soleJson()).toMatchObject({ ok: true });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ method, path, body });
+    expect(calls[0]).toMatchObject({ method, path });
+    expect(calls[0]?.body).toEqual(body);
     expect(calls[0]?.headers.has('authorization')).toBe(false);
+  });
+
+  it('prints both ShipX sending methods in text output', async () => {
+    await runPlain('shop', 'integrations', 'shipx', 'show');
+    expect(printedOutput()).toContain('locker sending method: parcel_locker\ncourier sending method: pop');
   });
 
   it('configures Stripe with the restricted key from the environment or stdin, never from argv', async () => {
@@ -936,6 +958,36 @@ describe('shop key CLI with a propose-mode key', () => {
     await import('./main.js');
     expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/proposals?groupId=group-1']);
     expect(logSpy).toHaveBeenCalledWith('2026-11-15T10:00:00.000Z\tpending\tstock.adjust\tproduct:product-1\tgroup:group-1\t(proposal-1)');
+  });
+
+  describe('of a target kind this version does not know, holding control and direction characters', () => {
+    const opaque = { ...receipt, operation: 'course.update', target: { kind: 'course\u001b[2J\u202e', id: 'lesson\u001b\u202e-1' } };
+
+    it.each([
+      ['list', ['shop', 'proposals', 'list'], { proposals: [opaque], nextCursor: null },
+        '2026-11-15T10:00:00.000Z\tpending\tcourse.update\tcourse\\u001b[2J\\u202e:lesson\\u001b\\u202e-1\t-\t(proposal-1)'],
+      ['detail', ['shop', 'proposals', 'show', 'proposal-1'], { proposal: opaque }, [
+        'proposal proposal-1: course.update [pending]',
+        'target: course\\u001b[2J\\u202e lesson\\u001b\\u202e-1',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+      ].join('\n')],
+      ['group receipt', ['shop', 'proposals', 'group', 'show', 'group-1'], { group: groupReceipt([{ ...opaque, groupId: 'group-1' }]) }, [
+        'group group-1: Spring launch [open]',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+        'items: 1',
+        '  1. course.update [pending] course\\u001b[2J\\u202e:lesson\\u001b\\u202e-1 (proposal-1)',
+      ].join('\n')],
+    ])('prints the %s with the stored kind and id as visible escapes, and keeps them in JSON', async (_label, args, data, printed) => {
+      h.fetchImpl = async () => Response.json({ ok: true, data });
+      await runPlain(...args);
+      expect(logSpy).toHaveBeenCalledWith(printed);
+
+      logSpy.mockClear();
+      await run(...args);
+      expect(soleJson()).toEqual({ ok: true, data });
+    });
   });
 });
 

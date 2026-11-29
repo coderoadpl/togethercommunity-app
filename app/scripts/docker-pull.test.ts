@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { backoffDelayMs, dockerfileBaseImages, isTransientPullFailure, pullImages } from './docker-pull.js';
+import { backoffDelayMs, dockerfileBaseImages, isTransientPullFailure, pinnedImageOrPull, pullImages } from './docker-pull.js';
 
 const success = { code: 0, stdout: 'Pulled', stderr: '' };
 
@@ -70,6 +72,58 @@ describe('pullImages', () => {
       ['docker', ['pull', 'image:second']],
     ]);
     expect(sleep).not.toHaveBeenCalled();
+  });
+});
+
+describe('pinnedImageOrPull', () => {
+  const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+  const image = `registry.example/caddy@${digest('1')}`;
+  const pins = { amd64: [digest('2'), digest('3')], arm64: [digest('4'), digest('5')] } as const;
+  const [platformId, configId] = process.arch === 'arm64' ? pins.arm64 : pins.amd64;
+  const withPins = async (verify: (imageIdsFile: string) => Promise<void>) => {
+    const directory = mkdtempSync(join(tmpdir(), 'docker-pull-'));
+    try {
+      const file = join(directory, 'service-images.json');
+      writeFileSync(file, JSON.stringify({ [image]: pins }));
+      await verify(file);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+  const inspect = (id: string) => ['docker', ['image', 'inspect', '--format', '{{.Id}}', id]];
+
+  it('returns a present exact id without pulling', async () => withPins(async (imageIdsFile) => {
+    const runner = vi.fn().mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'no such image' })
+      .mockResolvedValueOnce({ code: 0, stdout: `${configId}\n`, stderr: '' });
+
+    await expect(pinnedImageOrPull(image, { runner, imageIdsFile })).resolves.toBe(configId);
+    expect(runner.mock.calls).toEqual([inspect(platformId), inspect(configId)]);
+  }));
+
+  it.each([
+    { code: 1, stdout: platformId, stderr: 'inspect failed' },
+    { code: 0, stdout: `sha256:${'a'.repeat(64)}\n`, stderr: '' },
+  ])('falls back to the reference when inspect reports %j', async (result) => withPins(async (imageIdsFile) => {
+    const runner = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce(result).mockResolvedValueOnce(success);
+
+    await expect(pinnedImageOrPull(image, { runner, imageIdsFile })).resolves.toBe(image);
+    expect(runner.mock.calls).toEqual([inspect(platformId), inspect(configId), ['docker', ['pull', image]]]);
+  }));
+
+  it('pulls an unlisted image without inspecting', async () => withPins(async (imageIdsFile) => {
+    const unlisted = `registry.example/caddy@sha256:${'a'.repeat(64)}`;
+    const runner = vi.fn().mockResolvedValue(success);
+
+    await expect(pinnedImageOrPull(unlisted, { runner, imageIdsFile })).resolves.toBe(unlisted);
+    expect(runner.mock.calls).toEqual([['docker', ['pull', unlisted]]]);
+  }));
+
+  it('pulls without inspecting when the ids file is unreadable', async () => {
+    const runner = vi.fn().mockResolvedValue(success);
+    const imageIdsFile = new URL('../ci/nonexistent-service-images.json', import.meta.url);
+
+    await expect(pinnedImageOrPull(image, { runner, imageIdsFile })).resolves.toBe(image);
+    expect(runner.mock.calls).toEqual([['docker', ['pull', image]]]);
   });
 });
 

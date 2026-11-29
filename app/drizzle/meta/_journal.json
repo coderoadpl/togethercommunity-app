@@ -1230,8 +1230,15 @@
     {
       "idx": 175,
       "version": "7",
-      "when": 1795576524001,
-      "tag": "0175_purchase_smoke",
+      "when": 1795576525000,
+      "tag": "0175_shipx_sending_method",
+      "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "7",
+      "when": 1795576525001,
+      "tag": "0176_purchase_smoke",
       "breakpoints": true
     }
   ]

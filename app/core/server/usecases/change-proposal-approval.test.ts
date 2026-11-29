@@ -419,6 +419,95 @@ describe('approveChangeProposal applies exactly what the owner saw', () => {
     });
   });
 
+  it.each<[string, ChangeProposal['target']]>([
+    ['a target kind this release does not know', { kind: 'course', id: 'product-mug' }],
+    ['a known target kind other than the one its operation changes', { kind: 'price', id: 'price-mug' }],
+  ])('marks a known operation stored with %s stale before any lock, says why, and applies nothing', async (_label, target) => {
+    const h = harness();
+    const savepoints = countingSavepoints(h);
+    h.store.seed(storedProposal({
+      id: 'proposal-foreign', operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' },
+      effect: { title: { before: 'Mug', after: 'Big mug' } }, target,
+    }));
+    const before = structuredClone(h.state);
+
+    const approved = await approveChangeProposal(ownerSession, { id: 'proposal-foreign' }, { ...h.deps, changeProposalTransaction: savepoints.transaction });
+
+    expect(approved).toMatchObject({ ok: true, value: { status: 'stale', operation: 'product.update', target, appliedResourceId: null } });
+    if (approved.ok) expect(changeProposalOwnerViewSchema.parse(approved.value).target).toEqual(target);
+    expect(savepoints.count()).toBe(0);
+    expect(h.state).toEqual(before);
+    expect(h.transaction.locks).toEqual([]);
+    expect(h.store.eventRows.at(-1)).toMatchObject({
+      kind: 'stale',
+      note: `This release applies the operation "product.update" only to a product target, not to a "${target.kind}" target, so the proposal cannot be applied; nothing was changed`,
+    });
+  });
+
+  it.each<[string, Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>]>([
+    ['a file operation with a staged file', {
+      id: 'proposal-file', operation: 'download.add', input: { productId: 'product-draft', stagedFileId: 'staged-1', fileName: 'guide.pdf' },
+      effect: { files: { before: [], after: ['guide.pdf'] } }, target: { kind: 'price', id: 'price-mug' },
+    }],
+    ['a product update with a quarantined cover', {
+      id: 'proposal-cover', operation: 'product.update', input: { id: 'product-mug', coverUrl: `/api/public/assets/product-cover/${'ab'.repeat(32)}.png` },
+      effect: { coverUrl: { before: null, after: `/api/public/assets/product-cover/${'ab'.repeat(32)}.png` } }, target: { kind: 'course', id: 'product-mug' },
+    }],
+  ])('checks no file, records no publication and prepares nothing for %s stored with another target kind', async (_label, fields) => {
+    const h = harness();
+    h.store.seed(storedProposal(fields));
+    const calls: string[] = [];
+    const transaction: ChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        repositories: {
+          ...scope.repositories,
+          quarantinedImages: {
+            ...scope.repositories.quarantinedImages,
+            lockForPublication: async (...args) => {
+              calls.push('lockForPublication');
+              return scope.repositories.quarantinedImages.lockForPublication(...args);
+            },
+          },
+          productFiles: {
+            ...scope.repositories.productFiles,
+            lockStaged: async (...args) => {
+              calls.push('lockStaged');
+              return scope.repositories.productFiles.lockStaged(...args);
+            },
+          },
+        },
+      })),
+    };
+    const deps: HarnessDeps = {
+      ...h.deps,
+      changeProposalTransaction: transaction,
+      keyDownloadFiles: {
+        ...h.deps.keyDownloadFiles,
+        findStaged: async (...args) => {
+          calls.push('findStaged');
+          return h.deps.keyDownloadFiles.findStaged(...args);
+        },
+      },
+      quarantinedImages: {
+        ...h.deps.quarantinedImages,
+        recordPublications: async (...args) => {
+          calls.push('recordPublications');
+          return h.deps.quarantinedImages.recordPublications(...args);
+        },
+      },
+    };
+    const before = structuredClone(h.state);
+
+    expect(await approveChangeProposal(ownerSession, { id: fields.id }, deps)).toMatchObject({ ok: true, value: { status: 'stale', appliedResourceId: null } });
+
+    expect(calls).toEqual([]);
+    expect(h.transaction.locks).toEqual([]);
+    expect(h.state).toEqual(before);
+    expect(h.store.eventRows.at(-1)?.note).toContain(`This release applies the operation "${fields.operation}" only to a product target`);
+  });
+
   it('applies a product creation and records the new product as the applied resource', async () => {
     const h = harness();
     const id = await h.submit('product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0 });

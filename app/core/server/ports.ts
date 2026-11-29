@@ -156,7 +156,7 @@ import type {
   ChangeProposalListStatus,
   ChangeProposalEvent,
   ChangeProposalGroup,
-  ChangeProposalTarget,
+  ChangeProposalStoredTarget,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -3368,11 +3368,11 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
-   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
-  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
 }

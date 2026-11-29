@@ -43,7 +43,8 @@ at all.
 - Privacy and identity: `MemberErasurePort.pseudonymize` erases all member
   identifiers as one unit; `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
-  together.
+  together. `MemberRepository.create` inserts a new live member and lifts only
+  an active erasure suppression for that address in one transaction.
 - Enrollment and tenant creation: `PurchaseRepository.createMemberGrant`,
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
@@ -110,13 +111,20 @@ at all.
   `TenantDocumentRepository.create`, `TenantDocumentRepository.saveDraft`,
   `TenantDocumentRepository.publishDraft`,
   `CampaignSendRepository.claimRecipient`, `CampaignSendRepository.update`,
-  `SuppressionRepository.record`, and `UnsubscribeTokenRepository.consume`
-  keep projections and audit events consistent.
+  `SuppressionRepository.record`, `SuppressionRepository.lift`, and
+  `UnsubscribeTokenRepository.consume` keep projections and audit events consistent.
+  Suppression writes and lifts serialize on the tenant erasure lock, then the
+  address HMAC lock. Erasure, new-member creation, transactional enqueue and
+  send preparation use the same order: tenant lock (814), then address lock (815).
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
-  `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
-  `EmailOutboxRepository.markFailed`, and
-  `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
-  reservations, and events consistent.
+  `EmailOutboxRepository.claimBatch`, `DispatchEmailOutboxRepository.prepareSend`,
+  `EmailOutboxRepository.markSent`, `EmailOutboxRepository.markFailed`, and
+  `EmailOutboxRepository.markDelivery` keep delivery state, attempts, reservations
+  and events consistent. Enqueue rechecks the recipient suppression under the
+  shared locks before inserting the message and queued event. Send preparation
+  locks the same suppression scope and the claimed row; a terminal skip and its
+  event commit together. Lock contention defers a still-owned claim without
+  spending an attempt.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only

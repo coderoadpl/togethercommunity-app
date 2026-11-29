@@ -50,7 +50,9 @@ Permanent bounces and complaints received from tenant SES create a tenant suppre
 recipient address. Any active suppression blocks marketing. Hard-bounce, complaint, and erasure
 suppressions also block new messages submitted through the [transactional API](transactional-m2m-email.md)
 and tenant-scoped transactional messages at outbox dispatch. Direct platform auth delivery and
-messages with no tenant are outside the tenant outbox suppression check.
+messages with no tenant are outside the tenant outbox suppression check. Verified SES complaints
+and attested complaint imports supersede active erasure suppressions without restoring plaintext
+addresses or provider metadata. A complaint is permanent.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and
@@ -82,10 +84,18 @@ suppression, SES readiness and shared tenant quota before submitting to SES. Sup
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
 The transactional API checks suppression atomically with enqueue. The transactional outbox also
 checks the recipient's active suppression before submitting each claimed row. A hard bounce,
-complaint or erasure at that check permanently skips the row, records a terminal failure and appends
-a skip event with the suppression reason. Member erasure also skips pending rows for the member and
-linked contact addresses in that workspace. Lifting an erasure suppression allows new mail only;
-it does not requeue skipped rows. A message already submitted to a provider cannot be recalled.
+complaint or erasure at that check permanently skips the row. The database records `status = failed`,
+`attempts = 2147483647`, `last_error = suppressed`, `last_error_code = suppressed` and a `skipped`
+event with reason `suppressed:<reason>`. Workspace send views classify these rows as skipped, not
+as transport failures. [Member erasure](member-erasure.md) also skips queued and retryable failed
+rows for the member and linked contact addresses in that workspace; it leaves claimed sends alone.
+A message whose last check preceded erasure may still be delivered and a provider submission cannot
+be recalled.
+
+Lifting a suppression releases mail that is still queued for that address, subject to other send
+checks. It does not requeue permanently skipped mail. Creating a new live member for the same
+address lifts only an active `erasure` suppression, never an active complaint or hard bounce.
+Marketing signups and consent do not lift suppressions.
 
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an

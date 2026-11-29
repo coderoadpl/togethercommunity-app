@@ -45,7 +45,9 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 
 ## Read message status
 
-`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication.
+`GET /api/m2m/transactional/messages/:id` returns the send projection and its delivery events. Use the same tenant API key authentication.
+
+A message accepted with `202` can later be skipped because of a hard-bounce, complaint or erasure suppression. Its status response is `failed`, with `failureCode: suppressed` and a `skipped` event. It is not retried.
 
 ## Message language
 

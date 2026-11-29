@@ -66,6 +66,9 @@ describe('MUST-ATOMIC port inventory', () => {
     expect(names).toContain('InvoiceRepository.createFrozenKsef');
     expect(names).toContain('CouponRedemptionRepository.createOrderAndClaim');
     expect(names).toContain('EmailOutboxRepository.enqueue');
+    expect(names).toContain('DispatchEmailOutboxRepository.prepareSend');
+    expect(names).toContain('SuppressionRepository.lift');
+    expect(names).toContain('MemberRepository.create');
     expect(names).toContain('TenantRepository.createTenantWithOwnerGrant');
   });
 

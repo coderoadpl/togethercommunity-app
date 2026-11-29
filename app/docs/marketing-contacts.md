@@ -66,9 +66,12 @@ Suppression fields are `email,reason,at`. Reasons are `unsubscribe`, `bounce`,
 files require explicit default reason and timestamp values, retained in batch and
 suppression evidence. The CLI exposes them as `--default-reason` and `--default-at`;
 Studio exposes the same defaults in the suppression import mapping step. Complaint
-escalation remains permanent. No import lifts a suppression or restores a withdrawal.
-Repeated suppression addresses retain separate row receipts so a later weaker
-signal cannot discard an earlier complaint or permanent bounce.
+escalation is permanent. An attested complaint for an erased address supersedes
+an active `erasure` suppression without persisting the address or metadata on
+its suppression record. Applying that complaint clears its staged row payloads
+and the batch's raw CSV. No import removes protection or restores withdrawn
+consent. Repeated suppression addresses retain separate row receipts so a later
+weaker signal cannot discard an earlier complaint or permanent bounce.
 
 Limits: CSV 3 MiB, multipart 4 MiB, batch 10,000 rows, JSON chunk 200 rows and 1 MiB,
 staged row 16 KiB, 50 tags of at most 64 characters, 50 lists per row, and an
@@ -133,10 +136,12 @@ sanitized retry state.
 Member inserts and email/deletion changes immediately link or unlink existing
 contacts through a database trigger, which also schedules missing projections.
 The application computes HMACs during synchronization. Existing members are queued
-by the additive migration. Address advisory locks serialize import and linking.
-Member erasure pseudonymizes contacts, removes identifying metadata and staged
-payloads, and cancels affected unfinished imports. Active complaints remain
-permanent; other erased addresses retain an erasure suppression.
+by the additive migration. Import transactions take the tenant erasure advisory
+lock before taking import, contact address or recipient suppression locks.
+Member erasure gives each contact a distinct placeholder, keeps the address
+HMAC, removes identifying metadata and staged payloads, and cancels affected
+unfinished imports. Active complaints remain permanent. Other erased addresses
+receive an `erasure` suppression that marketing signup and consent cannot lift.
 
 Uncommitted staging expires after 24 hours. Completed/cancelled payloads are purged
 after 30 days; unresolved failed batches remain available. Attestations, hashes,

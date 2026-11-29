@@ -86,11 +86,17 @@ follow the same member-erasure selection as live orders.
   name or a neutral campaign label. Sends to the member's current address use
   the tombstone address. Sends to prior addresses keep their delivery
   correlation. The member's rendered marketing outbox payloads are purged;
-- permanently skips pending transactional e-mail, including retries, addressed
-  to the member or a linked contact in the current workspace. Each skipped
-  outbox row is recorded as a terminal failure with a skip event for erasure.
-  Already-sent rows are not skipped; the stored subject of a sent refund notice
-  is still replaced with its message type;
+- permanently skips queued transactional e-mail and failed rows below the
+  dispatch attempts cap for the member's address and linked contact addresses
+  in the same workspace. The worker and erasure compare normalized recipients.
+  The database records `status = failed`, `attempts = 2147483647`,
+  `last_error = suppressed`, `last_error_code = suppressed` and a `skipped`
+  event with reason `suppressed:erasure`. Claimed `sending` rows, sent rows,
+  exhausted failures and direct platform auth logs are not swept. Suppression
+  is checked during send preparation and before any later retry; a message can
+  still be delivered if the final suppression check finished before erasure
+  committed. A provider submission cannot be recalled. The subject of a sent
+  refund notice is replaced with its message type;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased
@@ -207,12 +213,31 @@ the stale-pending cleanup does the same when removing never-confirmed evidence.
 
 Erasure keeps one active suppression per original member or linked contact
 address, keyed by a tenant-scoped HMAC without plaintext address or provider
-metadata. An active complaint remains permanent; otherwise the active reason
-is erasure. Closing a superseded suppression does not lift the erasure
-suppression. Only an explicit staff action on the erasure entry can lift it,
-and lifting it does not restore the member, contact, or withdrawn consent.
-It permits new transactional messages to that address but does not requeue
-messages already skipped.
+metadata. Each erased contact keeps its original HMAC and receives its own
+`deleted-…@anonymized.invalid` placeholder. An active complaint remains
+permanent; otherwise the active reason at erasure is `erasure`. A complaint
+from an attested import or verified SES feedback supersedes an active `erasure`
+entry without restoring the address or provider metadata.
+
+Staff can lift an `erasure` suppression explicitly. Creating a new live member
+for the same address also closes an active `erasure` entry with `lifted_by = rejoin`
+in the member-creation transaction. Creation does not lift an active complaint
+or hard-bounce suppression; marketing signup and consent do not lift any
+suppression. A lift restores neither the erased identity nor withdrawn consent.
+Mail that is still queued can become eligible; permanently skipped messages are
+not requeued.
+
+### Reconcile historical suppressions
+
+From `app/`, run `pnpm exec tsx scripts/reconcile-erasure-suppressions.ts`
+with the intended `DATABASE_URL`. The default is a dry run across workspaces;
+`--tenant <tenant-id>` scopes it to one workspace and `--apply` writes the changes.
+The script reports counts only. It uses recorded HMACs from `erased_member_imports`
+and marketing contacts with source `erasure`, creates missing protections, and
+replaces active `manual` or `unsubscribe_global` entries with `erasure`. It
+keeps any active complaint, hard bounce or erasure suppression and honors
+explicit staff and rejoin lifts at or after the latest recorded erasure.
+Repeated application does not duplicate protections.
 
 ### Meta purchase-sharing evidence
 

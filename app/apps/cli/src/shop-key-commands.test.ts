@@ -117,6 +117,18 @@ const integrationData = (pathname: string, method: string, body: unknown): unkno
   return shipxView;
 };
 
+const catalogCourse = { id: 'course-1', name: 'Course \u001b[31mred', description: 'About', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
+const catalogModule = { id: 'module-1', title: 'Basics', prefix: 'Part 1', name: 'Part 1 - Basics', courseIds: ['course-1'], chapters: [{ id: 'chapter-1', name: 'Start', lessonIds: ['lesson-1'] }], createdAt: '2026-11-15T10:00:00.000Z' };
+const catalogLesson = { id: 'lesson-1', name: 'Lesson \u202eevil', isPreview: true, durationMinutes: 12, createdAt: '2026-11-15T10:00:00.000Z', blocks: ['video', 'html'], attachmentCount: 2 };
+
+const courseCatalogData = (pathname: string): unknown => {
+  if (pathname === '/api/m2m/shop/courses') return { courses: [catalogCourse], nextCursor: 'next-page' };
+  if (pathname.startsWith('/api/m2m/shop/courses/')) return { course: catalogCourse };
+  if (pathname === '/api/m2m/shop/modules') return { modules: [catalogModule], nextCursor: null };
+  if (pathname === '/api/m2m/shop/lessons') return { lessons: [catalogLesson], nextCursor: null };
+  return { lesson: catalogLesson };
+};
+
 interface Call { method: string; path: string; search: string; headers: Headers; body: unknown }
 
 let calls: Call[];
@@ -151,6 +163,7 @@ const fetchImpl: typeof fetch = async (input, init) => {
   if (url.pathname.startsWith('/api/m2m/shop/integrations/')) {
     return Response.json({ ok: true, data: integrationData(url.pathname, method, init?.body) });
   }
+  if (/^\/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/|$)/u.test(url.pathname)) return Response.json({ ok: true, data: courseCatalogData(url.pathname) });
   if (url.pathname === '/api/m2m/shop/settings') {
     return new Response(JSON.stringify({ ok: true, data: { settings: shopSettings } }), { headers: { 'content-type': 'application/json' } });
   }
@@ -1535,5 +1548,43 @@ describe('shop files CLI with a propose-mode key', () => {
       expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
       expect(calls).toEqual([]);
     });
+  });
+});
+
+describe('shop course structure CLI', () => {
+  it('lists courses with the env key, the paging options and escaped stored names', async () => {
+    await runPlain('shop', 'courses', 'list', '--limit', '10', '--cursor', 'abc');
+    expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/courses?cursor=abc&limit=10']);
+    expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
+    expect(calls[0]?.headers.get('authorization')).toBeNull();
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      '- Course \\u001b[31mred  [private, archived]  modules 1  (course-1)\nnext: --cursor next-page',
+    ]);
+  });
+
+  it('prints one JSON envelope with --json', async () => {
+    await run('shop', 'courses', 'show', 'course-1');
+    expect(soleJson()).toEqual({ ok: true, data: { course: catalogCourse } });
+    expect(calls.map((call) => call.path)).toEqual(['/api/m2m/shop/courses/course-1']);
+  });
+
+  it('shows a course, lists modules and lessons and shows a lesson in human output', async () => {
+    await runPlain('shop', 'courses', 'show', 'course-1');
+    await runPlain('shop', 'modules', 'list');
+    await runPlain('shop', 'lessons', 'list');
+    await runPlain('shop', 'lessons', 'show', 'lesson-1');
+    expect(calls.map((call) => call.path)).toEqual(['/api/m2m/shop/courses/course-1', '/api/m2m/shop/modules', '/api/m2m/shop/lessons', '/api/m2m/shop/lessons/lesson-1']);
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      ['course course-1: Course \\u001b[31mred', 'visibility: private', 'archived: yes', 'created: 2026-11-15T10:00:00.000Z', 'description: About', 'modules in order: module-1'].join('\n'),
+      ['- Part 1 - Basics  courses course-1  (module-1)', '    chapter Start (chapter-1): lessons lesson-1'].join('\n'),
+      '- Lesson \\u202eevil  [preview]  blocks video,html  attachments 2  12 min  (lesson-1)',
+      ['lesson lesson-1: Lesson \\u202eevil', 'preview: yes', 'duration: 12 min', 'created: 2026-11-15T10:00:00.000Z', 'blocks in order: video,html', 'ready attachments: 2'].join('\n'),
+    ]);
+  });
+
+  it('refuses a limit outside 1 to 100 before any request', async () => {
+    await run('shop', 'lessons', 'list', '--limit', '101');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
   });
 });

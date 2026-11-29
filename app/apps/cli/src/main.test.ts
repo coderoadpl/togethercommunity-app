@@ -2967,14 +2967,33 @@ describe('owner change proposal commands', () => {
     await run('--json', 'proposals', 'show', 'proposal-spoofed');
     expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { target: { kind: `course${SPOOFING}` }, events: [{ note }] } } });
   });
+  it('prints a stored target id and a decision note with control and direction characters as visible escapes outside the history, and keeps them in JSON', async () => {
+    const opaque = { ...ownerProposal, id: 'proposal-opaque', operation: 'course.update', target: { kind: 'course', id: `lesson${SPOOFING}` }, status: 'rejected', decisionNote: `Later${SPOOFING}` };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [opaque], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      `1998-08-01T00:00:00.000Z\trejected\tcourse.update (unknown to this version, cannot be applied)\tcourse:lesson${SPOOFING_SHOWN}\tCatalogue agent\t-\t(proposal-opaque)`,
+    );
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...opaque, events: [] } }));
+    await run('proposals', 'show', 'proposal-opaque');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain(`target: course lesson${SPOOFING_SHOWN}`);
+    expect(printed).toContain(`decision note: Later${SPOOFING_SHOWN}`);
+    expect(['\u001b', '\u009b', '\u202e', '\u2028'].filter((character) => printed.join('\n').includes(character))).toEqual([]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-opaque');
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { target: { id: `lesson${SPOOFING}` }, decisionNote: `Later${SPOOFING}` } } });
+  });
   it('says why an approval of a proposal this version cannot apply ended stale, without blaming the live state', async () => {
     const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'price', id: 'price-1' }, status: 'stale' };
     h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: misfiled }));
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...misfiled, events: [] } }));
     await run('proposals', 'approve', 'proposal-misfiled');
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    expect(printed[0]).toBe('stale: This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed. Reject it, or decide it with a version that can apply it.');
+    expect(printed[0]).toBe('stale: This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed. This version cannot apply this proposal, so the change needs a new proposal.');
     expect(printed.join('\n')).not.toContain('live state');
+    expect(printed[0]).not.toMatch(/reject|decide/iu);
     expect(printed[1]).toBe('proposal proposal-misfiled: product.update [stale] (cannot be applied by this version)');
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
   });
@@ -3290,6 +3309,54 @@ describe('owner change proposal group commands', () => {
       });
       expect(JSON.stringify(answer)).not.toContain('approveCommand');
     }
+  });
+
+  it('prints the target id of an item this version cannot apply as visible escapes in the group', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      pending.items[0] ?? groupItem(1),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: 'lesson\u001b\u202e-1' } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain(String.raw`item 2: course.update (unknown to this version, cannot be applied) [pending] course lesson\u001b\u202e-1 (proposal-2)`);
+  });
+
+  it.each(['rejected', 'withdrawn', 'expired', 'stale'])('reports a %s group holding an item this version cannot apply with its status and without any command', async (status) => {
+    const closed = ownerGroup(status, withLater.items);
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: closed }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed.at(-1)).toBe(`this version cannot approve this group: item 2 (proposal-2) cannot be applied by it; the group is ${status} and needs no decision`);
+    expect(printed.join('\n')).not.toContain('together ');
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    const shown = soleJson();
+    expect(shown).toMatchObject({ ok: true, data: { group: { status }, itemsDigest: laterDigest, notApplicableItem: 'proposal-2' } });
+    expect(JSON.stringify(shown)).not.toMatch(/rejectCommand|approveCommand/u);
+
+    h.approveChangeProposalGroup.mockReset();
+    logSpy.mockClear();
+    errorSpy.mockClear();
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', laterDigest);
+    const refused = String(logSpy.mock.calls[0]?.[0]);
+    expect(refused).toContain(`the group is ${status} and needs no decision`);
+    expect(refused).not.toContain('together ');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(`nothing was sent. The group is ${status} and needs no decision`));
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'approve', 'group-1', '--items-digest', laterDigest);
+    const answer = soleJson();
+    expect(answer).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: 'proposal-2', changeProposalGroupStatus: status } } });
+    expect(JSON.stringify(answer)).not.toMatch(/rejectCommand|approveCommand|Reject the group/u);
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+  });
+
+  it('promises the approve command in the help of group show only for a group this version can apply', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await run('proposals', 'group', 'show', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open');
   });
 
   it('names the item this version cannot apply as the reason a group approval ended stale', async () => {

@@ -94,6 +94,17 @@ describe('service container spec', () => {
     expect(() => parseServiceSpec({ ...inputs, [key]: value })).toThrow(`service-container: ${message}`);
   });
 
+  it.each([
+    ['SERVICE_CONTAINER_NAME', 'Postgres'],
+    ['SERVICE_CONTAINER_NAME', 'db/postgres'],
+    ['SERVICE_CONTAINER_HEALTH_INTERVAL', '0s'],
+    ['SERVICE_CONTAINER_HEALTH_TIMEOUT', '5'],
+  ])('rejects %s=%j', (key, value) => {
+    expect(() => parseServiceSpec({ ...inputs, [key]: value })).toThrow(
+      `service-container: ${key} "${value}" must match`,
+    );
+  });
+
   it('starts the container detached from the pulled image with the port, environment and health check', () => {
     expect(runArguments(spec)).toEqual([
       'run', '--detach', '--pull', 'never', '--name', 'postgres', '--publish', '5432:5432',
@@ -131,6 +142,19 @@ describe('startServiceContainer', () => {
     expect(commands()).toEqual(['pull', 'pull', 'image', 'run', 'inspect', 'inspect']);
     expect(vi.mocked(deps.sleep).mock.calls).toEqual([[2000], [HEALTH_POLL_MS]]);
     expect(deps.log).toHaveBeenCalledWith('service-container: postgres pulled (attempt 2)');
+  });
+
+  it('wraps a throttled pull retry message in a matching stop-commands block', async () => {
+    const { deps, calls } = harness({
+      pull: [failed('Pulling image\n::error::toomanyrequests: Rate exceeded'), ok('pulled')],
+      inspect: [ok(healthy)],
+    });
+
+    expect(await startServiceContainer(spec, deps)).toEqual({ ok: true, pullAttempts: 2 });
+    expect(calls.filter(([command]) => command === 'pull')).toEqual([['pull', spec.image], ['pull', spec.image]]);
+    expect(vi.mocked(deps.log).mock.calls.flat().join('\n')).toMatch(
+      /^::stop-commands::([0-9a-f]{32})\ndocker pull failed with a transient error \(attempt 1\/\d+\): ::error::toomanyrequests: Rate exceeded; retrying in 2 s\n::\1::$/m,
+    );
   });
 
   it('does not retry a non-transient pull error and reports the registry message', async () => {
@@ -233,6 +257,35 @@ describe('startServiceContainer', () => {
     });
   });
 
+  it('stops polling immediately when the container is dead', async () => {
+    const { deps, commands } = harness({ inspect: [ok(JSON.stringify({ Status: 'dead' })), ok(healthy)] });
+
+    expect(await startServiceContainer(spec, deps)).toMatchObject({
+      ok: false,
+      infrastructure: false,
+      problem: expect.stringContaining('state: dead'),
+    });
+    expect(commands()).toEqual(['pull', 'image', 'run', 'inspect', 'logs']);
+    expect(deps.sleep).not.toHaveBeenCalled();
+  });
+
+  it('reports an unknown state when no health poll yields a state before the deadline', async () => {
+    const { deps, calls, commands } = harness({
+      inspect: [failed('no such container'), ok('not JSON')],
+      logs: [ok('no state available')],
+    });
+
+    expect(await startServiceContainer(spec, deps)).toMatchObject({
+      ok: false,
+      infrastructure: false,
+      problem: expect.stringContaining('state: unknown'),
+      lastMessage: 'no state available',
+    });
+    expect(deps.now()).toBe(HEALTH_WAIT_MS);
+    expect(calls.filter(([command]) => command === 'inspect')).toHaveLength(HEALTH_WAIT_MS / HEALTH_POLL_MS + 1);
+    expect(commands().at(-1)).toBe('logs');
+  });
+
   it('stops waiting for health after a bounded time', async () => {
     const { deps, calls } = harness({ inspect: [ok(starting)], logs: [ok('still starting\n')] });
 
@@ -307,6 +360,13 @@ describe('failure annotation', () => {
     expect(text).not.toContain('not a test failure');
   });
 
+  it('encodes percent signs, carriage returns and newlines in a failure annotation', () => {
+    const text = failureAnnotation({ infrastructure: false, problem: 'could not start container', lastMessage: '50%\r\nno response' });
+
+    expect(text).toContain('Last message: 50%25%0D%0Ano response.');
+    expect(text).not.toMatch(/[\r\n]/);
+  });
+
   it('keeps a multi-line message on one annotation line', () => {
     expect(failureAnnotation({ infrastructure: false, problem: 'problem', lastMessage: 'a\nb' })).not.toContain('\n');
   });
@@ -370,7 +430,14 @@ describe('service container entry point', () => {
     '    printf "fresh image" > "$3"; : > "$STUB_LOG.saved" ;;',
     '  tag) if [ -n "$STUB_TAG_ERROR" ]; then printf "%s\\n" "$STUB_TAG_ERROR" >&2; exit 1; fi ;;',
     '  run) if [ -n "$STUB_RUN_ERROR" ]; then echo "$STUB_RUN_ERROR" >&2; echo >&2; echo "See \'docker run --help\'." >&2; exit 125; fi; echo container-id ;;',
-    `  inspect) echo '${healthy}' ;;`,
+    '  inspect)',
+    '    if [ -n "$STUB_FIRST_INSPECT_ERROR" ] && [ ! -f "$STUB_LOG.inspect-error" ]; then',
+    '      : > "$STUB_LOG.inspect-error"; printf "%s\\n" "$STUB_FIRST_INSPECT_ERROR" >&2; exit 1',
+    '    fi',
+    '    if [ -n "$STUB_FIRST_INSPECT_OUTPUT" ] && [ ! -f "$STUB_LOG.inspect-output" ]; then',
+    '      : > "$STUB_LOG.inspect-output"; printf "%s\\n" "$STUB_FIRST_INSPECT_OUTPUT"; exit 0',
+    '    fi',
+    `    echo '${healthy}' ;;`,
     'esac',
     '',
   ].join('\n');
@@ -394,10 +461,11 @@ describe('service container entry point', () => {
   ].join('\n');
 
   const runEntry = (
-    extra: Record<string, string>,
-    cache?: 'empty' | 'restored' | 'directory' | 'symbolic link',
+    extra: Record<string, string | undefined>,
+    cache?: 'empty' | 'restored' | 'directory' | 'symbolic link' | 'blocked parent',
     imageIds?: string | null,
     dockerCacheTimeoutMs?: number,
+    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean } = {},
   ) => {
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
     try {
@@ -418,10 +486,13 @@ describe('service container entry point', () => {
       }
       const log = join(directory, 'calls.log');
       const output = join(directory, 'output');
-      const cacheDir = join(directory, 'cache');
+      const cacheParent = join(directory, 'cache-parent');
+      const cacheDir = cache === 'blocked parent' ? join(cacheParent, 'cache') : join(directory, 'cache');
       const imageFile = join(cacheDir, 'image.tar');
       writeFileSync(log, '');
-      writeFileSync(output, '');
+      if (options.outputIsDirectory === true) mkdirSync(output);
+      else writeFileSync(output, '');
+      if (cache === 'blocked parent') writeFileSync(cacheParent, 'not a directory');
       if (cache === 'restored') {
         mkdirSync(cacheDir);
         writeFileSync(imageFile, 'restored image');
@@ -439,7 +510,11 @@ describe('service container entry point', () => {
         `import { main } from ${JSON.stringify(pathToFileURL(entry).href)};
          process.exitCode = await main(process.env, { dockerCacheTimeoutMs: ${String(dockerCacheTimeoutMs)} });`,
       ];
-      const result = spawnSync(process.execPath, args, {
+      const architecture = options.arch === undefined ? [] : [
+        '--import',
+        `data:text/javascript,Object.defineProperty(process,'arch',{value:${JSON.stringify(options.arch)}})`,
+      ];
+      const result = spawnSync(process.execPath, [...architecture, ...args], {
         encoding: 'utf8',
         timeout: dockerCacheTimeoutMs === undefined ? 20_000 : 5_000,
         env: {
@@ -463,15 +538,42 @@ describe('service container entry point', () => {
         result,
         hangingPid: existsSync(hangingPidFile) ? Number.parseInt(readFileSync(hangingPidFile, 'utf8'), 10) : undefined,
         calls: readFileSync(log, 'utf8').split('\n').filter(Boolean),
-        output: readFileSync(output, 'utf8'),
+        output: options.outputIsDirectory === true ? undefined : readFileSync(output, 'utf8'),
         imageFile,
-        image: lstatSync(imageFile, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(imageFile, 'utf8') : undefined,
+        image: existsSync(cacheDir) && lstatSync(imageFile, { throwIfNoEntry: false })?.isFile() === true
+          ? readFileSync(imageFile, 'utf8') : undefined,
         cacheEntries: existsSync(cacheDir) ? readdirSync(cacheDir) : [],
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   };
+
+  it('reports one entry-point error and exits when SERVICE_CONTAINER_NAME is unset', () => {
+    const { result, calls } = runEntry({ SERVICE_CONTAINER_NAME: undefined });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('::error title=service-container::service-container: SERVICE_CONTAINER_NAME is not set\n');
+    expect(calls).toEqual([]);
+  });
+
+  it('reports healthy after an inspect failure and a non-JSON state', () => {
+    const { result, calls } = runEntry({
+      STUB_FIRST_INSPECT_ERROR: 'no such container',
+      STUB_FIRST_INSPECT_OUTPUT: 'not JSON',
+    });
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+      'inspect --format {{json .State}} postgres',
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout).toContain('postgres is healthy, published on localhost as 5432:5432');
+  }, 10_000);
 
   it('pulls, starts and reports a healthy container without saving when no cache directory is set', () => {
     const { result, calls, output } = runEntry({});
@@ -527,6 +629,29 @@ describe('service container entry point', () => {
     expect(calls.some((line) => line.startsWith('load '))).toBe(false);
     expect(calls).toContain(runArguments({ ...spec, image: imageId }).join(' '));
     expect(result.stdout).toContain(`${warning}The cached image for postgres was unusable`);
+  });
+
+  it.each([
+    ['a string', 'example:latest'],
+    ['an object', { tag: 'example:latest' }],
+  ] as const)('rejects archive RepoTags given as %s', (_case, tags) => {
+    const { result, calls, imageFile } = runEntry({
+      SERVICE_CONTAINER_CACHE_HIT: 'true',
+      STUB_ARCHIVE_MANIFEST: JSON.stringify([{ RepoTags: tags }]),
+    }, 'restored');
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...archiveCheck(imageFile),
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout.split('\n').filter((line) => line.startsWith(warning))).toEqual([
+      expect.stringContaining('manifest.json must not include repository tags'),
+    ]);
   });
 
   it.each([
@@ -892,6 +1017,20 @@ describe('service container entry point', () => {
   });
 
   it.each([
+    ['id not accepted on this runner', spec.image, { STUB_PULLED_ID: unlistedId }],
+    ['docker image inspect failed', spec.image, { STUB_PULLED_IMAGE_ERROR: 'no such image' }],
+    ['reference not listed', unlistedReference, { STUB_PULLED_ID: unlistedId }],
+  ] as const)('explains an unverified pull with %j', (reason, reference, extra) => {
+    const { result, calls } = runEntry({ ...extra, SERVICE_CONTAINER_IMAGE: reference });
+
+    expect(result.status).toBe(0);
+    expect(calls.slice(0, 2)).toEqual([`pull ${reference}`, inspectImage(reference)]);
+    expect(result.stdout.split('\n').filter((line) => line.startsWith(warning))).toEqual([
+      expect.stringContaining(`(${reason})`),
+    ]);
+  });
+
+  it.each([
     ['missing', null, 'ENOENT'],
     ['unparsable', '{\n  broken\n}', 'Expected property name'],
     ['invalid for this image', JSON.stringify({ [spec.image]: { amd64: ['not an id'] } }), 'invalid image id'],
@@ -910,6 +1049,30 @@ describe('service container entry point', () => {
     expect(warnings[0]).toContain(cause);
     expect(output).toBe('');
     expect(image).toBe('restored image');
+  });
+
+  it.each([
+    ['a JSON array', [], 'expected an object'],
+    ['missing the amd64 key', { [spec.image]: { arm64: [arm64ImageId] } }, 'expected an amd64 list'],
+    ['an empty amd64 list', { [spec.image]: { amd64: [] } }, 'invalid platform amd64'],
+    ['an unsupported platform', { [spec.image]: { amd64: [amd64ImageId], ppc64: [pinnedDigest] } }, 'invalid platform ppc64'],
+    ['an invalid arm64 digest', { [spec.image]: { amd64: [amd64ImageId], arm64: ['not a digest'] } }, '(arm64)'],
+  ] as const)('warns once and runs the pinned pull on x64 when service-images.json has %s', (_case, manifest, cause) => {
+    const { result, calls, output } = runEntry(
+      { SERVICE_CONTAINER_CACHE_HIT: 'true' }, 'restored', JSON.stringify(manifest), undefined, { arch: 'x64' },
+    );
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      `pull ${spec.image}`,
+      runArguments(spec).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    const warnings = result.stdout.split('\n').filter((line) => line.startsWith(warning));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('Cannot use app/ci/service-images.json');
+    expect(warnings[0]).toContain(cause);
+    expect(output).toBe('');
   });
 
   it('ignores invalid metadata for another image', () => {
@@ -1063,6 +1226,28 @@ describe('service container entry point', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    ['the cache parent is a file', 'blocked parent', false, 'ENOTDIR'],
+    ['GITHUB_OUTPUT is a directory', 'empty', true, 'EISDIR'],
+  ] as const)('warns once and starts by the verified id when %s', (_case, cache, outputIsDirectory, errorCode) => {
+    const { result, calls, output, imageFile } = runEntry({}, cache, undefined, undefined, { outputIsDirectory });
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      ...(outputIsDirectory ? [`save --output ${imageFile} ${imageId}`, ...archiveCheck(imageFile)] : []),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout.split('\n').filter((line) => line.startsWith(warning))).toEqual([
+      expect.stringContaining(`${warning}postgres could not write image cache: ${errorCode}`),
+    ]);
+    expect(result.stdout).toContain('postgres is healthy');
+    if (!outputIsDirectory) expect(output).toBe('');
   });
 
   it('warns once and starts by the verified id without marking a saved archive that fails its check', () => {

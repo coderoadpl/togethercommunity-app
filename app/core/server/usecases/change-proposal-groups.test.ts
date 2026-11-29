@@ -1116,6 +1116,36 @@ describe('stable effects when the ids created at approval sort the other way', (
     expect(liveProduct(h, 'product-draft')).toBeUndefined();
   });
 
+  it('keeps a literal text equal to an id the approval creates as written, and maps only the typed id positions', async () => {
+    const h = harness();
+    let sequence = 0;
+    let approving = false;
+    let named = false;
+    h.deps.ids.nextId = () => {
+      sequence += 1;
+      if (approving && !named) {
+        named = true;
+        return 'teapot-twin';
+      }
+      return `replayed-${String(sequence)}`;
+    };
+    const groupId = await h.group();
+    const created = h.lastItemId(await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0 }));
+    await h.add(groupId, 'sales-link.create', { slug: 'twin-offer', title: 'teapot-twin', heading: 'teapot-twin', productIds: [changeProposalReference(created)] });
+    expect(h.items(groupId)[1]?.effect).toMatchObject({
+      title: { before: null, after: 'teapot-twin' },
+      heading: { before: null, after: 'teapot-twin' },
+      productIds: { before: null, after: [changeProposalReference(created)] },
+    });
+    approving = true;
+
+    const approved = unwrap(await h.approve(groupId));
+
+    expect(approved.items.map((item) => item.status)).toEqual(['applied', 'applied']);
+    expect(liveProduct(h, 'teapot-twin')).toMatchObject({ slug: 'teapot' });
+    expect(h.state.salesLinks.find((link) => link.slug === 'twin-offer')).toMatchObject({ title: 'teapot-twin', heading: 'teapot-twin', productIds: ['teapot-twin'] });
+  });
+
   it('keeps the order of a sales link\'s products as given', async () => {
     const h = harness();
     const groupId = await h.group();

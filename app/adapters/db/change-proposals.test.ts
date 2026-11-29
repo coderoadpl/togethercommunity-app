@@ -14,6 +14,7 @@ import type { ChangeProposalEventDraft } from '#core/server/index.js';
 import {
   createChangeProposalEventRepository,
   createChangeProposalRepository,
+  createChangeProposalTargetLabelReader,
   createChangeProposalTargetLocks,
 } from './change-proposals.js';
 import {
@@ -540,6 +541,24 @@ describe('change proposal storage checks', () => {
     expect(await database.db.select().from(changeProposals).where(eq(changeProposals.tenantId, NEIGHBOUR))).toEqual([]);
     expect(await database.db.select().from(changeProposalEvents).where(and(eq(changeProposalEvents.tenantId, NEIGHBOUR)))).toEqual([]);
     await database.db.insert(tenants).values({ id: NEIGHBOUR, slug: 'studio', name: 'Studio', createdAt: CREATED });
+  });
+});
+
+describe('change proposal target labels of courses', () => {
+  it('answers the name and reach of a course of the workspace only, also when another workspace holds the same id', async () => {
+    await database.db.insert(courses).values([
+      { id: 'course-shared', tenantId: TENANT, name: 'Acme shared course', description: '', publiclyVisible: false, createdAt: CREATED },
+      { id: 'course-shared', tenantId: NEIGHBOUR, name: 'Studio shared course', description: '', publiclyVisible: true, archivedAt: NOW, createdAt: CREATED },
+      { id: 'course-studio-only', tenantId: NEIGHBOUR, name: 'Studio only course', description: '', publiclyVisible: true, createdAt: CREATED },
+    ]);
+
+    const labels = await createChangeProposalTargetLabelReader(database.db).labels(TENANT, [
+      { kind: 'course', id: 'course-shared' },
+      { kind: 'course', id: 'course-studio-only' },
+    ]);
+
+    expect(labels).toEqual([{ kind: 'course', id: 'course-shared', label: 'Acme shared course', price: null, course: { publiclyVisible: false, archived: false } }]);
+    expect(JSON.stringify(labels)).not.toContain('Studio');
   });
 });
 

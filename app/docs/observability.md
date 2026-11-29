@@ -51,7 +51,8 @@ State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
 green, whether a page is still outstanding, the failing set that was last paged
 for, and the names cleared to page (every check that has been green here at least
-once). The artifact is kept for the repository's artifact retention period.
+once). The artifact is overwritten by every run that records state and kept for
+the repository's artifact retention period.
 
 If the artifact list confirms there is no unexpired state, the gate starts in
 observe-only. If it reads the recorded state, it uses it and records the next
@@ -85,6 +86,9 @@ dependencies, run by the composite action under Node's own type stripping and
 unit-tested in `app/scripts/alert-gate.test.ts`. The workflow wiring is asserted
 in `app/config-regression/alert-gate-action.test.ts`, which fails when any SMS
 step in the three monitors is conditioned on anything other than the gate.
+
+Because the state starts empty, the first run of each monitor after this doctrine
+landed is observe-only, and the monitor arms itself on its next green run.
 
 ## Database connection faults
 

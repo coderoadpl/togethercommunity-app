@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { furgonetkaPackageIdSchema, furgonetkaRegulationSchema, furgonetkaSendingCodeSchema } from '#core/domain/furgonetka-fulfilment.js';
+import { trackingNumberSchema } from '#core/domain/index.js';
 import { furgonetkaCarrierCodeSchema, furgonetkaCompanyIdSchema, furgonetkaServiceSchema, furgonetkaTokensSchema } from '#core/domain/furgonetka.js';
 
 export const oauthGrantSchema = z.object({
@@ -35,3 +37,34 @@ export const quotePricesSchema = z.object({ services_prices: z.array(z.object({
   calculation_pending_in_background: z.unknown(),
   pricing: z.object({ price_gross: z.number().finite().nullish() }).nullish(),
 })).max(100) });
+
+
+const packageId = z.union([furgonetkaPackageIdSchema, z.number().int().safe().positive().transform(String)]);
+export const orderCommandIdSchema = z.object({ uuid: z.string().uuid() });
+export const orderResultSchema = orderCommandIdSchema.extend({
+  status: z.enum(['queueing', 'running', 'successful', 'partial_success', 'error']),
+  successfully_ordered_packages: z.array(packageId).max(100).nullish(),
+});
+export const packageDetailsSchema = z.object({
+  package_id: packageId, service_id: furgonetkaCompanyIdSchema.nullish(),
+  user_reference_number: z.string().max(256).nullish(), datetime_add: z.string().nullish(),
+  state: z.string().max(50).nullish(), pricing: z.object({ price_gross: z.number().finite().nullish() }).nullish(),
+  parcels: z.array(z.object({ package_no: trackingNumberSchema.regex(/^[A-Za-z0-9 _-]+$/).nullish().catch(null) })).max(100).nullish(),
+  digital_label: z.array(z.object({ type: z.string(), value: z.string().max(4096).nullish() })).max(100).nullish(),
+}).transform((row) => {
+  const codes = row.digital_label?.filter(({ type }) => type === 'code') ?? [];
+  const code = furgonetkaSendingCodeSchema.safeParse({ code: codes.length === 1 ? codes[0]?.value : null });
+  return { ...row, sendingCode: code.success ? code.data.code : null };
+});
+export const packagesSchema = z.object({ packages: z.array(packageDetailsSchema).max(50) });
+export const packageRegulationsSchema = z.object({ servicesRegulation: z.array(furgonetkaRegulationSchema.shape.service).max(30) });
+export const regulationsSchema = z.object({ regulations: z.array(z.object({
+  service: furgonetkaRegulationSchema.shape.service, version: furgonetkaRegulationSchema.shape.version,
+  accepted: z.boolean().nullish(), marketing: z.boolean().optional(),
+  name: z.unknown(), content: z.unknown(), documents: z.unknown(), datetime: z.unknown(),
+})).max(300) });
+export const regulationDocumentsSchema = z.array(z.object({
+  name: furgonetkaRegulationSchema.shape.documents.element.shape.name,
+  url: furgonetkaRegulationSchema.shape.documents.element.shape.url,
+  additional_content: furgonetkaRegulationSchema.shape.documents.element.shape.additionalContent.nullish(),
+})).max(30).transform((documents) => documents.map(({ name, url, additional_content }) => ({ name, url, additionalContent: additional_content ?? null })));

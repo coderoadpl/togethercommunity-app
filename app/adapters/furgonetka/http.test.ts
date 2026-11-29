@@ -129,3 +129,56 @@ describe('Furgonetka quote wire', () => {
     }) }));
   });
 });
+
+const orderCommand = 'a80300cb-4236-412c-ac00-3b0428eef001';
+const commandUrl = `https://api.sandbox.furgonetka.pl/order-commands/${orderCommand}`;
+
+describe('Furgonetka shipment wire', () => {
+  it('uses the stored command UUID to read the order when the PUT response is lost', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('Connection closed after dispatch'))
+      .mockResolvedValueOnce(Response.json({ uuid: orderCommand, status: 'partial_success', successfully_ordered_packages: [47001] }));
+    const provider = createFurgonetkaHttpProvider(fetcher);
+    expect(await provider.order(account, 'sandbox', orderCommand, '47001', 'pdf_a6')).toEqual({ ok: false, error: 'ambiguous' });
+    expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: true, value: 'bought' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenNthCalledWith(1, commandUrl, expect.objectContaining({ method: 'PUT',
+      body: JSON.stringify({ packages: [{ id: '47001' }], label: { file_format: 'pdf', page_format: 'a6' } }) }));
+    expect(fetcher).toHaveBeenNthCalledWith(2, commandUrl, expect.not.objectContaining({ method: 'PUT' }));
+  });
+
+  it('fails closed for another command UUID and does not count another package as bought', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ uuid: '00000000-0000-4000-a000-000000000001', status: 'successful', successfully_ordered_packages: ['47001'] }))
+      .mockResolvedValueOnce(Response.json({ uuid: orderCommand, status: 'partial_success', successfully_ordered_packages: ['47002'] }));
+    const provider = createFurgonetkaHttpProvider(fetcher);
+    expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: false, error: 'ambiguous' });
+    expect(await provider.orderResult(account, 'sandbox', orderCommand, '47001', 2_000)).toEqual({ ok: true, value: 'failed' });
+  });
+
+  it('downloads A6 PDF or ZPL with the matching content type and treats 204 as pending', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response('%PDF-1.4', { headers: { 'content-type': 'application/pdf' } }))
+      .mockResolvedValueOnce(new Response('^XA^XZ', { headers: { 'content-type': 'text/plain; charset=utf-8' } }))
+      .mockResolvedValueOnce(new Response('not a label', { headers: { 'content-type': 'application/pdf' } }));
+    const provider = createFurgonetkaHttpProvider(fetcher);
+    expect(await provider.label(account, 'sandbox', '47001', 'pdf_a6')).toEqual({ ok: true, value: null });
+    expect(await provider.label(account, 'sandbox', '47001', 'pdf_a6')).toMatchObject({ ok: true, value: { filename: 'furgonetka-47001.pdf', contentType: 'application/pdf' } });
+    expect(await provider.label(account, 'sandbox', '47001', 'zpl')).toMatchObject({ ok: true, value: { filename: 'furgonetka-47001.zpl', contentType: 'text/plain; charset=utf-8' } });
+    expect(await provider.label(account, 'sandbox', '47001', 'pdf_a6')).toEqual({ ok: false, error: 'ambiguous' });
+    expect(fetcher.mock.calls.map(([url]) => String(url).split('/packages/')[1])).toEqual([
+      '47001/label?label%5Bpage_format%5D=a6', '47001/label?label%5Bpage_format%5D=a6', '47001/label', '47001/label?label%5Bpage_format%5D=a6',
+    ]);
+  });
+
+  it('reads only the sending code, ignoring QR URLs and receiver data', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ package_id: '47001', state: 'ordered',
+      parcels: [{ package_no: '0000047001' }], digital_label: [{ type: 'code', value: 'CODE123' }, { type: 'qr', value: 'https://example.test/qr' }],
+      receiver: { email: 'example@example.test' },
+    }));
+    const provider = createFurgonetkaHttpProvider(fetcher);
+    expect(await provider.packageDetails(account, 'sandbox', '47001')).toEqual({ ok: true, value: { id: '47001', reference: null, serviceId: null,
+      grossCents: null, ordered: true, trackingNumber: '0000047001', sendingCode: 'CODE123' } });
+  });
+});

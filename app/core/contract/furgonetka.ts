@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { configureFurgonetkaSchema, FURGONETKA_CALLBACK_PATH, furgonetkaServiceSchema, furgonetkaSettingsViewSchema, furgonetkaSlotSchema, furgonetkaSlotViewSchema } from '#core/domain/furgonetka.js';
 
+import { furgonetkaBuyInputSchema, furgonetkaConsentInputSchema, furgonetkaOrderInputSchema, furgonetkaQuoteInputSchema, furgonetkaQuoteSchema, furgonetkaRefreshInputSchema, furgonetkaSendingCodeSchema, furgonetkaShipmentViewSchema } from '#core/domain/furgonetka-fulfilment.js';
+
+const orderBase = '/api/orders/:orderId/furgonetka';
+
 const base = '/api/integrations/furgonetka';
 
 export const FURGONETKA_PATHS = {
@@ -25,6 +29,14 @@ export const furgonetkaCallbackSchema = z.object({
   error === undefined ? code !== undefined && error_description === undefined && error_uri === undefined : code === undefined);
 
 export const FURGONETKA_ROUTES = {
+  furgonetkaShipment: { method: 'GET', path: orderBase },
+  furgonetkaBuy: { method: 'POST', path: orderBase },
+  furgonetkaQuote: { method: 'POST', path: `${orderBase}/quote` },
+  furgonetkaRefresh: { method: 'POST', path: `${orderBase}/refresh` },
+  furgonetkaDiscard: { method: 'POST', path: `${orderBase}/discard` },
+  furgonetkaLabel: { method: 'POST', path: `${orderBase}/label` },
+  furgonetkaSendingCode: { method: 'POST', path: `${orderBase}/sending-code` },
+  furgonetkaConsent: { method: 'POST', path: `${orderBase}/regulations/accept` },
   furgonetkaSettings: { method: 'GET', path: FURGONETKA_PATHS.settings },
   furgonetkaConfigure: { method: 'POST', path: FURGONETKA_PATHS.configure },
   furgonetkaServices: { method: 'GET', path: FURGONETKA_PATHS.services },
@@ -41,4 +53,21 @@ export const furgonetkaContracts = {
   start: { input: furgonetkaOAuthStartSchema, output: z.object({ url: z.string().url().regex(/^https?:\/\//u) }) },
   disconnect: { input: furgonetkaSlotInputSchema, output: z.object({ disconnected: z.literal(true), providerRevocation: z.literal('unconfirmed') }) },
   mapClient: { input: furgonetkaSlotInputSchema, output: furgonetkaSlotViewSchema },
+} as const;
+
+
+export const FURGONETKA_LABEL_MIME_TYPES = ['application/pdf', 'text/plain; charset=utf-8'] as const;
+
+export const furgonetkaOrderContracts = {
+  furgonetkaShipment: { input: furgonetkaOrderInputSchema, output: furgonetkaShipmentViewSchema },
+  furgonetkaBuy: { input: furgonetkaBuyInputSchema, output: furgonetkaShipmentViewSchema },
+  furgonetkaQuote: { input: furgonetkaQuoteInputSchema, output: furgonetkaQuoteSchema },
+  furgonetkaRefresh: { input: furgonetkaRefreshInputSchema, output: furgonetkaShipmentViewSchema },
+  furgonetkaDiscard: { input: furgonetkaOrderInputSchema, output: furgonetkaShipmentViewSchema },
+  furgonetkaLabel: { input: furgonetkaOrderInputSchema, output: z.object({
+    filename: z.string().regex(/^furgonetka-[1-9][0-9]{0,19}\.(?:pdf|zpl)$/),
+    contentType: z.enum(FURGONETKA_LABEL_MIME_TYPES), bytes: z.instanceof(Uint8Array),
+  }).nullable() },
+  furgonetkaSendingCode: { input: furgonetkaOrderInputSchema, output: furgonetkaSendingCodeSchema },
+  furgonetkaConsent: { input: furgonetkaConsentInputSchema, output: furgonetkaShipmentViewSchema },
 } as const;

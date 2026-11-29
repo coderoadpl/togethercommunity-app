@@ -308,6 +308,8 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/packing-list') return 'order:export';
   if (['/api/orders/:orderId/refund-preview', '/api/orders/:orderId/refunds', '/api/orders/:orderId/packing-list'].includes(path)) return 'order:refund';
   if (path === '/api/orders/changes') return 'order:read';
+  if (path === '/api/orders/:orderId/furgonetka/regulations/accept') return 'tenant:secret:write';
+  if (path.startsWith('/api/orders/:orderId/furgonetka')) return method === 'GET' ? 'order:read' : 'order:write';
   if (path === '/api/orders/:orderId/shipx') return method === 'GET' ? 'order:read' : 'order:write';
   if (['/api/orders/:orderId/shipx/refresh', '/api/orders/:orderId/shipx/label', '/api/orders/:orderId/shipx/discard'].includes(path)) return 'order:write';
   if (path === '/api/orders/reconciliation' || path === '/api/orders/rejected-payments') return 'order:reconcile';
@@ -409,6 +411,7 @@ const beforeForRoute = (
     return tenantActors;
   }
   if (path === '/api/integrations/telemetry' && method === 'GET') return staff;
+  if (path === '/api/orders/:orderId/furgonetka/regulations/accept') return owner;
   if (path === '/api/integrations/shipx' && method === 'GET') return staff;
   if (path === '/api/integrations/furgonetka' || path === '/api/integrations/furgonetka/services') return staff;
 
@@ -915,6 +918,7 @@ const beforeForUseCase = (
   if (file === 'storage-configuration.ts') return owner;
   if (file === 'configure-stripe.ts' || file === 'probe-stripe-permissions.ts') return owner;
   if (file === 'shipx.ts' && name === 'configureShipx') return owner;
+  if (file === 'furgonetka-purchase.ts' && name === 'acceptFurgonetkaRegulations') return owner;
   if (file === 'furgonetka-settings.ts') return capability === 'tenant:secret:write' ? owner : staff;
 
   if (file === 'stripe-test-session.ts') return staff;

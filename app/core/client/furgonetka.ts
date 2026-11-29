@@ -3,6 +3,17 @@ import type { QueryFunctionContext } from '@tanstack/query-core';
 import { unwrap, type ApiClient } from './http.js';
 
 export const furgonetkaActions = (api: ApiClient) => ({
+  shipment: (orderId: string) => ({
+    queryKey: ['furgonetka-order', orderId] as const,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await api.furgonetkaShipment({ orderId }, signal)),
+  }),
+  quote: async (input: Parameters<ApiClient['furgonetkaQuote']>[0]) => unwrap(await api.furgonetkaQuote(input)),
+  buy: async (input: Parameters<ApiClient['furgonetkaBuy']>[0]) => unwrap(await api.furgonetkaBuy(input)),
+  refresh: async (input: Parameters<ApiClient['furgonetkaRefresh']>[0]) => unwrap(await api.furgonetkaRefresh(input)),
+  discard: async (orderId: string) => unwrap(await api.furgonetkaDiscard({ orderId })),
+  label: async (orderId: string) => unwrap(await api.furgonetkaLabel({ orderId })),
+  sendingCode: async (orderId: string) => unwrap(await api.furgonetkaSendingCode({ orderId })),
+  accept: async (input: Parameters<ApiClient['furgonetkaConsent']>[0]) => unwrap(await api.furgonetkaConsent(input)),
   settings: {
     queryKey: ['furgonetka-settings'] as const,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await api.furgonetkaSettings(signal)),

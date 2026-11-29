@@ -10,7 +10,7 @@ export const shipmentProviderSchema = z.enum(['inpost_shipx', 'furgonetka']);
 export type ShipmentProvider = z.infer<typeof shipmentProviderSchema>;
 
 const furgonetkaLabelFormatSchema = z.enum(['pdf_a6', 'zpl', 'digital']);
-type FurgonetkaLabelFormat = z.infer<typeof furgonetkaLabelFormatSchema>;
+export type FurgonetkaLabelFormat = z.infer<typeof furgonetkaLabelFormatSchema>;
 
 export const furgonetkaGrossCentsSchema = z.number().int().safe().nonnegative();
 const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -40,6 +40,34 @@ export const furgonetkaQuoteInputSchema = z.object({
   format: furgonetkaLabelFormatSchema.optional(),
   receiverCompany: z.string().trim().min(2).max(150).refine(storableText).optional(),
 }).strict();
+
+export const furgonetkaOrderInputSchema = furgonetkaQuoteInputSchema.pick({ orderId: true });
+export const furgonetkaConfirmationSchema = z.string().regex(/^\d{13}\.\d{1,16}\.[a-f0-9]{64}$/);
+export const furgonetkaBuyInputSchema = furgonetkaQuoteInputSchema.extend({
+  confirmation: furgonetkaConfirmationSchema, markShipped: z.boolean().optional(),
+});
+export const furgonetkaRefreshInputSchema = furgonetkaOrderInputSchema.extend({ markShipped: z.boolean().optional() });
+export const furgonetkaConsentInputSchema = furgonetkaOrderInputSchema.extend({ consent: fingerprintSchema });
+export const furgonetkaQuoteSchema = z.object({ grossCents: furgonetkaGrossCentsSchema, expiresAt: z.string().datetime(), handle: furgonetkaConfirmationSchema });
+export const furgonetkaRegulationSchema = z.object({
+  service: z.string().regex(/^[a-z0-9_]{1,80}$/), version: z.number().int().safe().nonnegative(),
+  datetime: z.string().datetime({ offset: true }).nullable(), name: z.string().min(1).max(300),
+  content: z.string().max(50_000).nullable(), documents: z.array(z.object({
+    name: z.string().min(1).max(300), url: z.string().url().max(2048).refine((value) => {
+      if (!URL.canParse(value)) return false;
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.username === '' && url.password === '';
+    }), additionalContent: z.string().max(10_000).nullable(),
+  })).max(30),
+});
+export type FurgonetkaRegulation = z.infer<typeof furgonetkaRegulationSchema>;
+export const furgonetkaShipmentViewSchema = z.object({
+  state: z.enum(['none', 'staging', 'reconciliation_required', 'staged', 'regulations_required', 'charge_pending', 'charge_failed', 'bought']),
+  packageId: furgonetkaPackageIdSchema.nullable(), format: furgonetkaLabelFormatSchema.nullable(),
+  trackingNumber: z.string().nullable(), regulations: z.array(furgonetkaRegulationSchema).optional(), consent: fingerprintSchema.optional(),
+});
+export type FurgonetkaShipmentView = z.infer<typeof furgonetkaShipmentViewSchema>;
+export const furgonetkaSendingCodeSchema = z.object({ code: z.string().min(1).max(80).regex(/^[A-Za-z0-9 _-]+$/).nullable() });
 
 interface FurgonetkaParty {
   name?: string;

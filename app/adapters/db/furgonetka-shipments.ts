@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull, isNull, lte, or, type SQL } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { furgonetkaCompanyIdSchema } from '#core/domain/furgonetka.js';
 import { furgonetkaChargeIntentSchema, furgonetkaPackageIdSchema, furgonetkaStageIntentSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { orderShipmentAllowed, orderShippingSchema } from '#core/domain/index.js';
@@ -28,16 +28,16 @@ const owned = (tenantId: string, claim: FurgonetkaClaim) =>
 const beforeStage = and(isNull(rows.furgonetkaStage), isNull(rows.createAttemptedAt), isNull(rows.providerShipmentId), isNull(rows.furgonetkaCharge));
 
 type EventType = typeof orderShipmentEvents.$inferInsert.type;
-const event = async (tx: Db, row: typeof rows.$inferSelect, type: EventType, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>, token: string | null) => {
+const event = async (tx: Db, row: typeof rows.$inferSelect, type: EventType, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>, token: string | null, details?: typeof orderShipmentEvents.$inferInsert.details) => {
   await tx.insert(orderShipmentEvents).values({
     tenantId: row.tenantId, orderId: row.orderId, provider: 'furgonetka', providerShipmentId: row.providerShipmentId,
     type, actorUserId: audit.actorUserId, operationToken: token, createdAt: audit.now,
-    details: type === 'attempt_marked' ? row.furgonetkaStage : type === 'charge_intended' ? row.furgonetkaCharge : null,
+    details: type === 'attempt_marked' ? row.furgonetkaStage : type === 'charge_intended' ? row.furgonetkaCharge : details === undefined ? null : { ...details, slot: row.environment, companyId: row.organizationId },
   });
 };
 
 export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRepository => {
-  const step = (tenantId: string, claim: FurgonetkaClaim, expected: SQL | undefined, patch: Partial<typeof rows.$inferInsert>, type: EventType) => db.transaction(async (tx) => {
+  const step = (tenantId: string, claim: FurgonetkaClaim, expected: SQL | undefined, patch: Partial<typeof rows.$inferInsert>, type: EventType, details?: typeof orderShipmentEvents.$inferInsert.details) => db.transaction(async (tx) => {
     if (type === 'attempt_marked' || type === 'charge_intended') {
       const [order] = await tx.select({ status: orders.status, fulfilmentStatus: orders.fulfilmentStatus })
         .from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, claim.orderId))).for('update');
@@ -45,7 +45,7 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
     }
     const [row] = await tx.update(rows).set({ ...patch, updatedAt: claim.now }).where(and(owned(tenantId, claim), expected)).returning();
     if (row === undefined) return false;
-    await event(tx, row, type, claim, claim.token);
+    await event(tx, row, type, claim, claim.token, details);
     return true;
   });
   return {
@@ -86,9 +86,14 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       { providerShipmentId: furgonetkaPackageIdSchema.parse(packageId), status: 'staged' }, adopted ? 'shipment_adopted' : 'shipment_created'),
     beginCharge: (tenantId, claim, intent) => step(tenantId, claim, and(isNotNull(rows.providerShipmentId), isNotNull(rows.furgonetkaStage), isNull(rows.furgonetkaCharge), isNull(rows.boughtAt)),
       { furgonetkaCharge: furgonetkaChargeIntentSchema.parse(intent), status: 'charge_pending' }, 'charge_intended'),
+    releaseRejectedCharge: (tenantId, claim, uuid) => step(tenantId, claim, and(isNull(rows.boughtAt), sql`${rows.furgonetkaCharge}->>'uuid' = ${uuid}`),
+      { furgonetkaCharge: null, status: 'staged' }, 'payment_failed', { uuid, reason: 'regulations_required' }),
     confirmBought: (tenantId, claim) => step(tenantId, claim, and(isNotNull(rows.furgonetkaCharge), isNull(rows.boughtAt)),
       { boughtAt: claim.now, status: 'bought' }, 'offer_bought'),
-    finish: (tenantId, claim) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished'),
+    recordTracking: (tenantId, claim, trackingNumber) => step(tenantId, claim, and(isNotNull(rows.boughtAt), isNull(rows.trackingNumber)),
+      { trackingNumber }, 'status_refreshed'),
+    finish: (tenantId, claim, regulations) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished',
+      regulations === undefined ? undefined : { acceptedRegulations: JSON.stringify(regulations) }),
     discard: (tenantId, orderId, audit) => db.transaction(async (tx) => {
       const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
       if (order === undefined) return false;

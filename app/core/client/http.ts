@@ -37,7 +37,7 @@ import { API_KEY_HEADER, SHOP_CATALOG_ROUTES, SHOP_ORDER_ROUTES, shopCatalogCont
 import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js';
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
-import { FURGONETKA_PATHS as furgonetkaPaths, furgonetkaContracts } from '#core/contract/furgonetka.js';
+import { FURGONETKA_PATHS as furgonetkaPaths, FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
 
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
 import {
@@ -518,7 +518,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -562,8 +562,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   }
 
   if (response.ok && raw?.responseBinary !== undefined) {
+    if (response.status === 204 && raw.emptyBinary === true) {
+      const parsed = outputSchema.safeParse(null);
+      return parsed.success ? ok(parsed.data) : err(internal('Invalid empty download response'));
+    }
     const contentType = response.headers.get('content-type') ?? '';
-    if (!contentType.startsWith(raw.responseBinary)) return err(internal('Invalid download response content type'));
+    if (!(typeof raw.responseBinary === 'string' ? contentType.startsWith(raw.responseBinary) : raw.responseBinary.includes(contentType))) return err(internal('Invalid download response content type'));
     const filename = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'download';
     const parsed = outputSchema.safeParse({ filename, contentType, bytes: new Uint8Array(await response.arrayBuffer()) });
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
@@ -632,7 +636,31 @@ const uploadImageAsset = <Begin extends z.ZodType<{ key: string; upload: { url: 
 /** The single typed gateway to the API. No client ever hand-writes HTTP. */
 const directoryQuery = (input: object, drop: readonly string[] = ['contactId', 'listId', 'importId']): string => new URLSearchParams(Object.entries(input).filter(([key, value]) => value !== undefined && !drop.includes(key)).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])).toString();
 
+const furgonetkaOrderPath = (path: string, orderId: string) => path.replace(':orderId', encodeURIComponent(orderId));
+const furgonetkaOrderMethods = (options: ApiClientOptions, routes: {
+  [K in 'furgonetkaShipment' | 'furgonetkaQuote' | 'furgonetkaBuy' | 'furgonetkaRefresh' | 'furgonetkaDiscard' | 'furgonetkaLabel']: { path: string };
+}) => ({
+  furgonetkaShipment: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaShipment.input>, signal?: AbortSignal) =>
+    request(options, 'GET', furgonetkaOrderPath(routes.furgonetkaShipment.path, orderId), furgonetkaOrderContracts.furgonetkaShipment.output, undefined, signal),
+  furgonetkaQuote: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaQuote.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaQuote.path, orderId), furgonetkaOrderContracts.furgonetkaQuote.output, body, signal),
+  furgonetkaBuy: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaBuy.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaBuy.path, orderId), furgonetkaOrderContracts.furgonetkaBuy.output, body, signal),
+  furgonetkaRefresh: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaRefresh.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaRefresh.path, orderId), furgonetkaOrderContracts.furgonetkaRefresh.output, body, signal),
+  furgonetkaDiscard: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaDiscard.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaDiscard.path, orderId), furgonetkaOrderContracts.furgonetkaDiscard.output, {}, signal),
+  furgonetkaLabel: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaLabel.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaLabel.path, orderId), furgonetkaOrderContracts.furgonetkaLabel.output,
+      {}, signal, { headers: {}, responseBinary: FURGONETKA_LABEL_MIME_TYPES, emptyBinary: true }),
+});
+
 export const createApiClient = (options: ApiClientOptions) => ({
+  ...furgonetkaOrderMethods(options, API_ROUTES),
+  furgonetkaSendingCode: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaSendingCode.input>) =>
+    request(options, 'POST', furgonetkaOrderPath(API_ROUTES.furgonetkaSendingCode.path, orderId), furgonetkaOrderContracts.furgonetkaSendingCode.output, {}),
+  furgonetkaConsent: ({ orderId, consent }: z.input<typeof furgonetkaOrderContracts.furgonetkaConsent.input>) =>
+    request(options, 'POST', furgonetkaOrderPath(API_ROUTES.furgonetkaConsent.path, orderId), furgonetkaOrderContracts.furgonetkaConsent.output, { consent }),
   publicMetaCapiConsent: (input: MetaCapiDecisionInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.publicMetaCapiConsent.method, API_ROUTES.publicMetaCapiConsent.path, metaCapiStateSchema, input, signal),
   metaCapiEvents: (signal?: AbortSignal) =>
@@ -3351,6 +3379,7 @@ const shopOrderMethods = (options: ApiClientOptions) => {
   const contracts = shopOrderContracts;
   const orderPath = (path: string, orderId: string): string => path.replace(':orderId', encodeURIComponent(orderId));
   return {
+    ...furgonetkaOrderMethods(options, routes),
     listOrders: (input: ShopOrderInput<'listOrders'> = {}, signal?: AbortSignal) =>
       request(options, routes.listOrders.method, withQuery(routes.listOrders.path, input), contracts.listOrders.output, undefined, signal),
     exportOrders: (input: ShopOrderInput<'exportOrders'>, signal?: AbortSignal) =>

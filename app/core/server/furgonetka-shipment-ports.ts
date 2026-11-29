@@ -25,7 +25,9 @@ export interface FurgonetkaShipmentRepository {
   beginStage(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaStageIntent): Promise<boolean>;
   recordPackage(tenantId: string, claim: FurgonetkaClaim, packageId: string, adopted: boolean): Promise<boolean>;
   beginCharge(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaChargeIntent): Promise<boolean>;
+  releaseRejectedCharge(tenantId: string, claim: FurgonetkaClaim, uuid: string): Promise<boolean>;
   confirmBought(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
-  finish(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
+  recordTracking(tenantId: string, claim: FurgonetkaClaim, trackingNumber: string): Promise<boolean>;
+  finish(tenantId: string, claim: FurgonetkaClaim, regulations?: readonly { service: string; version: number }[]): Promise<boolean>;
   discard(tenantId: string, orderId: string, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>): Promise<boolean>;
 }

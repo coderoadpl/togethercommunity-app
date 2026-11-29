@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { err, ok, orderListItemSchema, type Identity, type TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaConnection, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
+import type { FurgonetkaConnection, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
 import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, finishFurgonetkaOAuth, getFurgonetkaSettings, listFurgonetkaServices, startFurgonetkaOAuth, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
 
+import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
+import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
+import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
 
 const identity: Identity = {
@@ -286,5 +290,113 @@ describe('Furgonetka quote confirmation', () => {
     deps.provider.validatePackage.mockResolvedValueOnce(err('denied'));
     expect(await quote()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(deps.provider.calculateGrossCents).toHaveBeenCalledTimes(2);
+  });
+});
+
+const setupPurchase = async () => {
+  const { deps, quote, h } = await setupQuote();
+  let shipment: FurgonetkaShipmentRecord | null = null;
+  let currentOrder = quoteOrder;
+  const initial: FurgonetkaShipmentRecord = { orderId: quoteOrder.id, slot: sandbox, companyId: 42, packageId: null, stage: null, charge: null,
+    token: null, stageAttemptedAt: null, boughtAt: null, trackingNumber: null };
+  const changeShipment = (claim: FurgonetkaClaim, patch: Partial<FurgonetkaShipmentRecord>) => {
+    if (shipment?.token !== claim.token) return false;
+    shipment = { ...shipment, ...patch };
+    return true;
+  };
+  const shipments: FurgonetkaShipmentRepository = {
+    findByOrder: async () => shipment,
+    acquire: async (_tenant, input) => {
+      if (shipment?.token != null) return { kind: 'lease_held' };
+      shipment = { ...shipment ?? initial, token: input.token };
+      return { kind: 'acquired', shipment };
+    },
+    beginStage: async (_tenant, claim, stage) => changeShipment(claim, { stage, stageAttemptedAt: claim.now }),
+    recordPackage: async (_tenant, claim, packageId) => changeShipment(claim, { packageId }),
+    beginCharge: async (_tenant, claim, charge) => changeShipment(claim, { charge }),
+    releaseRejectedCharge: async (_tenant, claim) => changeShipment(claim, { charge: null }),
+    confirmBought: async (_tenant, claim) => changeShipment(claim, { boughtAt: claim.now }),
+    recordTracking: async (_tenant, claim, trackingNumber) => changeShipment(claim, { trackingNumber }),
+    finish: vi.fn(async (_tenant, claim) => changeShipment(claim, { token: null })),
+    discard: async () => false,
+  };
+  const remote: FurgonetkaPackage = { id: '47001', reference: 'a'.repeat(22), serviceId: 101, grossCents: 1199, ordered: false, trackingNumber: null, sendingCode: null };
+  const defaults: FurgonetkaFulfilmentProvider = {
+    ...deps.provider, stage: async () => ok(remote), recoverPackage: async () => ok(remote), packageDetails: async () => ok(remote),
+    regulations: async () => ok([]), acceptRegulations: async () => ok(null), order: async () => ok(null), orderResult: async () => ok('pending'),
+    label: async () => ok(null),
+  };
+  const provider = { ...defaults, stage: vi.fn(defaults.stage), recoverPackage: vi.fn(defaults.recoverPackage), order: vi.fn(defaults.order),
+    orderResult: vi.fn(defaults.orderResult), regulations: vi.fn(defaults.regulations), acceptRegulations: vi.fn(defaults.acceptRegulations),
+    packageDetails: vi.fn(defaults.packageDetails), label: vi.fn(defaults.label) };
+  const orderDetails = { findById: async () => currentOrder };
+  const fulfilment: OrderFulfilmentRepository = { ship: vi.fn(async (_tenant, command) => {
+    currentOrder = { ...currentOrder, fulfilmentStatus: 'shipped', shipment: command.shipment };
+    return ok(currentOrder);
+  }) };
+  const dispatchEmail = vi.fn();
+  const purchase: FurgonetkaPurchaseDeps = {
+    ...deps, provider, shipments, orderDetails, ids: { nextId: () => uuid }, settings: { ...deps.settings, randomState: () => remote.reference ?? '' },
+    ship: { orderDetails, fulfilment, tenants: { findSettings: async () => null }, members: { findById: async () => null },
+      tenantDomains: createInMemoryTenantDomainRepository(), appBaseUrl: browser.origin, baseDomain: browser.host, singleTenantMode: true,
+      ids: h.deps.ids, clock: deps.clock, dispatchEmail },
+  };
+  const input = { orderId: quoteOrder.id };
+  const confirmation = value(await quote()).handle;
+  return { deps, purchase, provider, shipments, remote, fulfilment, dispatchEmail, input, confirmation,
+    buy: (confirm = confirmation) => buyFurgonetkaShipment(ctx, { ...input, confirmation: confirm }, purchase), row: () => shipment };
+};
+
+describe('Furgonetka purchase reconciliation', () => {
+  it('reads a lost PUT answer with the stored UUID; refresh and buy retries never submit a second charge', async () => {
+    const h = await setupPurchase();
+    h.provider.order.mockResolvedValueOnce(err('ambiguous'));
+    h.provider.orderResult.mockResolvedValueOnce(err('ambiguous'));
+    expect(value(await h.buy()).state).toBe('charge_pending');
+    expect(h.row()?.charge?.uuid).toBe(uuid);
+    h.provider.orderResult.mockResolvedValue(ok('bought'));
+    h.provider.packageDetails.mockResolvedValue(ok({ ...h.remote, ordered: true, trackingNumber: 'TRACK001' }));
+    expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase))).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001' });
+    expect(value(await h.buy())).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001' });
+    expect(h.provider.order).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ companyId: 42 }), sandbox, uuid, h.remote.id, 'pdf_a6');
+    expect(h.provider.orderResult.mock.calls.map(([, , commandId]) => commandId)).toEqual([uuid, uuid]);
+    expect(h.provider.stage).toHaveBeenCalledTimes(1);
+    expect(h.fulfilment.ship).not.toHaveBeenCalled();
+    expect(value(await readFurgonetkaLabel(ctx, h.input, h.purchase))).toBeNull();
+    await refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase);
+    await refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase);
+    expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({ email: null }));
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+  });
+
+  it('never charges on a changed quote, stages once and adopts a package after a lost create response', async () => {
+    const h = await setupPurchase();
+    h.deps.provider.calculateGrossCents.mockResolvedValueOnce(ok(1200));
+    expect(await h.buy()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.provider.stage).not.toHaveBeenCalled();
+    h.provider.stage.mockResolvedValueOnce(err('ambiguous'));
+    expect(value(await h.buy()).state).toBe('reconciliation_required');
+    expect(h.provider.order).not.toHaveBeenCalled();
+    expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase))).toMatchObject({ state: 'staged', packageId: h.remote.id });
+    expect(h.provider.stage).toHaveBeenCalledTimes(1);
+    expect(h.provider.recoverPackage).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires the direct owner to accept the exact displayed terms and never buys as part of consent', async () => {
+    const h = await setupPurchase();
+    const term = { service: 'dpd', name: 'Example terms', version: 1, content: 'Example term', datetime: '2026-11-01T08:00:00Z', documents: [] };
+    h.provider.regulations.mockResolvedValue(ok([term]));
+    const displayed = value(await h.buy());
+    expect(displayed.state).toBe('regulations_required');
+    h.provider.regulations.mockResolvedValue(ok([{ ...term, version: 2 }]));
+    const consent = { ...h.input, consent: displayed.consent };
+    const admin = { identity: { ...identity, staffRole: 'admin' as const } };
+    expect(await acceptFurgonetkaRegulations(admin, consent, browser, h.purchase)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await acceptFurgonetkaRegulations(ctx, consent, browser, h.purchase)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.provider.acceptRegulations).not.toHaveBeenCalled();
+    const updated = value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase));
+    expect(value(await acceptFurgonetkaRegulations(ctx, { ...h.input, consent: updated.consent }, browser, h.purchase)).state).toBe('staged');
+    expect(h.provider.order).not.toHaveBeenCalled();
+    expect(h.shipments.finish).toHaveBeenLastCalledWith('tenant-one', expect.anything(), [{ service: 'dpd', version: 2 }]);
   });
 });

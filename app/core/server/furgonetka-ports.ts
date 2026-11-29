@@ -1,12 +1,12 @@
 import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
 
-import type { FurgonetkaPackagePayload } from '#core/domain/furgonetka-fulfilment.js';
+import type { FurgonetkaLabelFormat, FurgonetkaPackagePayload, FurgonetkaRegulation, FurgonetkaStageIntent } from '#core/domain/furgonetka-fulfilment.js';
 
 export type FurgonetkaGrant = FurgonetkaTokens & { expiresIn: number };
 export type FurgonetkaAccount = { tenantId: string; accessToken: string; companyId: number };
 export type FurgonetkaMapClient = { uuid: string; urls: string[]; status: string };
-export type FurgonetkaFailure = 'unauthorized' | 'denied' | 'retryable' | 'ambiguous';
+export type FurgonetkaFailure = 'unauthorized' | 'denied' | 'retryable' | 'ambiguous' | 'terms_required';
 export type FurgonetkaResponse<T> = Result<T, FurgonetkaFailure>;
 
 export interface FurgonetkaProvider {
@@ -77,4 +77,22 @@ export interface FurgonetkaQuoteSigner {
   fingerprint(serializedPayload: string): string;
   sign(message: string): string;
   verify(message: string, signature: string): boolean;
+}
+
+
+export type FurgonetkaPackage = {
+  id: string; reference: string | null; serviceId: number | null; grossCents: number | null;
+  ordered: boolean; trackingNumber: string | null; sendingCode: string | null;
+};
+export type FurgonetkaLabelFile = { bytes: Uint8Array; contentType: 'application/pdf' | 'text/plain; charset=utf-8'; filename: string };
+
+export interface FurgonetkaFulfilmentProvider extends FurgonetkaQuoteProvider {
+  stage(account: FurgonetkaAccount, slot: FurgonetkaSlot, payload: FurgonetkaPackagePayload, reference: string): Promise<FurgonetkaResponse<FurgonetkaPackage>>;
+  recoverPackage(account: FurgonetkaAccount, slot: FurgonetkaSlot, intent: FurgonetkaStageIntent, since: string): Promise<FurgonetkaResponse<FurgonetkaPackage | null>>;
+  packageDetails(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string): Promise<FurgonetkaResponse<FurgonetkaPackage>>;
+  regulations(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string): Promise<FurgonetkaResponse<FurgonetkaRegulation[]>>;
+  acceptRegulations(account: FurgonetkaAccount, slot: FurgonetkaSlot, regulations: FurgonetkaRegulation[]): Promise<FurgonetkaResponse<null>>;
+  order(account: FurgonetkaAccount, slot: FurgonetkaSlot, uuid: string, id: string, format: FurgonetkaLabelFormat): Promise<FurgonetkaResponse<null>>;
+  orderResult(account: FurgonetkaAccount, slot: FurgonetkaSlot, uuid: string, id: string, timeoutMs: number): Promise<FurgonetkaResponse<'pending' | 'bought' | 'failed'>>;
+  label(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string, format: Exclude<FurgonetkaLabelFormat, 'digital'>): Promise<FurgonetkaResponse<FurgonetkaLabelFile | null>>;
 }

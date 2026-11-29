@@ -69,6 +69,7 @@ import { changeProposalAppliedLine } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 import { emit, orderStatusLabel } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
+import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { formatProductStock } from './stock-commands.js';
@@ -799,6 +800,24 @@ export const registerShopKeyCommands = (
       await writeFile(options.out, result.value.bytes);
       return ok({ filename: result.value.filename, contentType: result.value.contentType, bytes: result.value.bytes.byteLength, out: options.out });
     }, (file) => `wrote ${file.filename} (${String(file.bytes)} bytes) to ${file.out}`));
+
+  const furgonetkaOrders = orders.command('furgonetka').description('Furgonetka shipment quotes, purchases and labels');
+  for (const [name, method] of [['show', 'furgonetkaShipment'], ['discard', 'furgonetkaDiscard']] as const) {
+    keyed(furgonetkaOrders.command(`${name} <orderId>`))
+      .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [orderId]) => client[method]({ orderId }), furgonetkaShipmentLine));
+  }
+  keyed(furgonetkaQuoteFlags(furgonetkaOrders.command('quote <orderId>').description('Quote a shipment using the workspace sender and parcel defaults')))
+    .action(run(z.tuple([idSchema, keyOnlySchema.merge(furgonetkaQuoteOptions)]), (client, [orderId, { format, receiverCompany }]) =>
+      client.furgonetkaQuote({ orderId, format, receiverCompany }), furgonetkaQuoteLine));
+  keyed(furgonetkaShipFlag(furgonetkaQuoteFlags(furgonetkaOrders.command('buy <orderId>').alias('create').description('Buy a shipment at the explicitly confirmed price')))
+    .requiredOption('--confirmation <handle>', 'confirmation from the quote command'))
+    .action(run(z.tuple([idSchema, keyOnlySchema.merge(furgonetkaBuyOptions)]), (client, [orderId, { format, receiverCompany, confirmation, markShipped }]) =>
+      client.furgonetkaBuy({ orderId, format, receiverCompany, confirmation, markShipped }), furgonetkaShipmentLine));
+  keyed(furgonetkaShipFlag(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again')))
+    .action(run(z.tuple([idSchema, keyOnlySchema.merge(furgonetkaRefreshOptions)]), (client, [orderId, { markShipped }]) =>
+      client.furgonetkaRefresh({ orderId, markShipped }), furgonetkaShipmentLine));
+  keyed(furgonetkaOrders.command('label <orderId>').description('Download the purchased PDF A6 or ZPL label').requiredOption('--out <file>', 'write the label to a new file'))
+    .action(run(z.tuple([idSchema, labelSchema]), async (client, [orderId, { out }]) => writeFurgonetkaLabel(await client.furgonetkaLabel({ orderId }), out), furgonetkaLabelLine));
 
   const settings = shop.command('settings').description('Shop settings of the key\'s workspace: brand, legal, seller, invoicing and shipping');
   keyed(settings.command('show').description('Show the shop settings'))

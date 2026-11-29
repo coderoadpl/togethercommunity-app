@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { err, furgonetkaPointCodeSchema, ok, storableText } from '#core/domain/index.js';
+import { furgonetkaRegulationSchema } from '#core/domain/furgonetka-fulfilment.js';
 import type { FurgonetkaApp, FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
-import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, pointsSchema, quotePricesSchema, servicesSchema } from './wire.js';
+import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
+import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, orderCommandIdSchema, orderResultSchema, packageDetailsSchema, packageRegulationsSchema, packagesSchema, pointsSchema, quotePricesSchema, regulationDocumentsSchema, regulationsSchema, servicesSchema } from './wire.js';
 
 const origins = { sandbox: 'https://api.sandbox.furgonetka.pl', production: 'https://api.furgonetka.pl' } as const;
 const v1 = 'application/vnd.furgonetka.v1+json';
@@ -66,16 +67,47 @@ const grossCents = (value: number | null | undefined) => {
   return Number.isSafeInteger(cents) ? cents : null;
 };
 
-export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): FurgonetkaProvider & FurgonetkaQuoteProvider => {
-  const request = async <T>(slot: FurgonetkaSlot, path: string, init: RequestInit, schema: z.ZodType<T, z.ZodTypeDef, unknown>, timeout = 5_000, expectedStatus?: 204): Promise<FurgonetkaResponse<T>> => {
+const packageView = (row: z.output<typeof packageDetailsSchema>): FurgonetkaPackage => ({
+  id: row.package_id, reference: row.user_reference_number ?? null, serviceId: row.service_id ?? null,
+  grossCents: grossCents(row.pricing?.price_gross), ordered: row.state === 'ordered',
+  trackingNumber: row.parcels?.length === 1 ? row.parcels[0]?.package_no ?? null : null, sendingCode: row.sendingCode,
+});
+
+const responseFailure = (status: number) => {
+  if (status === 401) return 'unauthorized';
+  if (status === 400 || status === 403) return 'denied';
+  return status === 429 ? 'retryable' : 'ambiguous';
+};
+
+const readLabel = async (response: Response, pdf: boolean): Promise<Uint8Array | null> => {
+  if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== (pdf ? 'application/pdf' : 'text/plain')) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body?.getReader();
+  if (reader === undefined) return null;
+  let size = 0;
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    size += chunk.value.length;
+    if (size > 2_097_152) { await reader.cancel(); return null; }
+    chunks.push(chunk.value);
+  }
+  const bytes = Buffer.concat(chunks);
+  if (pdf) return bytes.subarray(0, 5).toString('ascii') === '%PDF-' ? bytes : null;
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+  return text.startsWith('^XA') && text.endsWith('^XZ') ? bytes : null;
+};
+
+export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): FurgonetkaProvider & FurgonetkaFulfilmentProvider => {
+  const request = async <T>(slot: FurgonetkaSlot, path: string, init: RequestInit, schema: z.ZodType<T, z.ZodTypeDef, unknown>, timeout = 5_000, expectedStatus?: 204, orderCommand = false): Promise<FurgonetkaResponse<T>> => {
     try {
       const response = await fetcher(`${origins[slot]}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
       if (!response.ok) {
         await response.body?.cancel();
-        if (response.status === 401) return err('unauthorized');
-        if (response.status === 400 || response.status === 403) return err('denied');
-        if (response.status === 429) return err('retryable');
-        return err('ambiguous');
+        return err(orderCommand && response.status === 409 ? 'terms_required' : responseFailure(response.status));
       }
       if (expectedStatus !== undefined && response.status !== expectedStatus) {
         await response.body?.cancel();
@@ -146,6 +178,91 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
       const [row] = matches;
       if (matches.length !== 1 || row?.available !== true || (row.calculation_pending_in_background != null && row.calculation_pending_in_background !== false)) return ok(null);
       return ok(grossCents(row.pricing?.price_gross));
+    },
+    stage: async (account, slot, payload, reference) => {
+      const result = await request(slot, '/packages', jsonPost(account, v2, { ...payload, user_reference_number: reference }), packageDetailsSchema, 3_000);
+      return result.ok ? ok(packageView(result.value)) : result;
+    },
+    recoverPackage: async (account, slot, intent, since) => {
+      const seen = new Map<string, FurgonetkaPackage>();
+      const query = new URLSearchParams({ list_type: 'all', limit: '25' });
+      for (let page = 0; page < 2; page++) {
+        const result = await request(slot, `/packages?${query}`, { headers: { ...serviceHeaders(account), accept: v2 } }, packagesSchema, 2_000);
+        if (!result.ok) return result;
+        for (const row of result.value.packages) {
+          const added = Date.parse(row.datetime_add ?? '');
+          if (row.user_reference_number === intent.reference && row.service_id === intent.serviceId
+            && Number.isFinite(added) && added >= Date.parse(since) - 60_000 && added <= Date.parse(since) + 5 * 60_000) seen.set(row.package_id, packageView(row));
+        }
+        const last = result.value.packages.at(-1);
+        if (last === undefined || result.value.packages.length < 25) break;
+        query.set('last_package_id', last.package_id);
+      }
+      return ok(seen.size === 1 ? [...seen.values()][0] ?? null : null);
+    },
+    packageDetails: async (account, slot, id) => {
+      const result = await request(slot, `/packages/${id}`, { headers: { ...serviceHeaders(account), accept: v2 } }, packageDetailsSchema, 2_000);
+      if (!result.ok) return result;
+      return result.value.package_id === id ? ok(packageView(result.value)) : err('ambiguous');
+    },
+    regulations: async (account, slot, id) => {
+      const required = await request(slot, `/packages/regulations?${new URLSearchParams({ 'packagesIds[]': id })}`, { headers: serviceHeaders(account) }, packageRegulationsSchema, 2_000);
+      if (!required.ok) return required;
+      const services = [...new Set(required.value.servicesRegulation)].sort();
+      if (services.length === 0) return ok([]);
+      const current = await request(slot, '/regulations?companyOwnerRegulations=true', { headers: serviceHeaders(account) }, regulationsSchema, 2_000);
+      if (!current.ok) return current;
+      const regulations = [];
+      for (const service of services) {
+        const matches = current.value.regulations.filter((row) => row.service === service && row.accepted !== true && row.marketing !== true);
+        const [row] = matches;
+        if (matches.length !== 1 || row === undefined) return err('ambiguous');
+        const documents = regulationDocumentsSchema.safeParse(row.documents ?? []);
+        if (!documents.success) return err('ambiguous');
+        const parsed = furgonetkaRegulationSchema.safeParse({ ...row, documents: documents.data, content: row.content ?? null });
+        if (!parsed.success || (parsed.data.documents.length === 0 && !parsed.data.content?.trim())) return err('ambiguous');
+        regulations.push(parsed.data);
+      }
+      return ok(regulations);
+    },
+    acceptRegulations: async (account, slot, regulations) => {
+      if (regulations.some(({ datetime }) => datetime === null)) return err('denied');
+      const result = await request(slot, '/regulations', jsonPost(account, v1, {
+        regulations: regulations.map(({ service, version, datetime }) => ({ service, version, datetime, accepted: true })),
+      }), regulationsSchema, 3_000);
+      if (!result.ok) return result;
+      return regulations.every(({ service, version }) => result.value.regulations.some((row) => row.service === service && row.version === version && row.accepted === true))
+        ? ok(null) : err('ambiguous');
+    },
+    order: async (account, slot, uuid, id, format) => {
+      const label = format === 'pdf_a6' ? { file_format: 'pdf', page_format: 'a6' } : format === 'zpl' ? { file_format: 'zpl' } : undefined;
+      const result = await request(slot, `/order-commands/${uuid}`, {
+        ...jsonPost(account, v1, { packages: [{ id }], ...(label === undefined ? {} : { label }) }), method: 'PUT',
+      }, orderCommandIdSchema, 3_000, undefined, true);
+      if (!result.ok) return result;
+      return result.value.uuid === uuid ? ok(null) : err('ambiguous');
+    },
+    orderResult: async (account, slot, uuid, id, timeoutMs) => {
+      const result = await request(slot, `/order-commands/${uuid}`, { headers: serviceHeaders(account) }, orderResultSchema, timeoutMs);
+      if (!result.ok) return result;
+      if (result.value.uuid !== uuid) return err('ambiguous');
+      const { status, successfully_ordered_packages: packages } = result.value;
+      if (status === 'queueing' || status === 'running') return ok('pending');
+      return ok((status === 'successful' || status === 'partial_success') && packages?.includes(id) === true ? 'bought' : 'failed');
+    },
+    label: async (account, slot, id, format) => {
+      const pdf = format === 'pdf_a6';
+      const query = pdf ? `?${new URLSearchParams({ 'label[page_format]': 'a6' })}` : '';
+      const contentType = pdf ? 'application/pdf' : 'text/plain; charset=utf-8';
+      try {
+        const response = await fetcher(`${origins[slot]}/packages/${id}/label${query}`, {
+          headers: { ...serviceHeaders(account), accept: contentType }, redirect: 'error', signal: AbortSignal.timeout(4_000),
+        });
+        if (response.status === 204) return ok(null);
+        if (!response.ok) { await response.body?.cancel(); return err(responseFailure(response.status)); }
+        const bytes = await readLabel(response, pdf);
+        return bytes === null ? err('ambiguous') : ok({ bytes, contentType, filename: `furgonetka-${id}.${pdf ? 'pdf' : 'zpl'}` });
+      } catch { return err('ambiguous'); }
     },
     listMapClients: async (slot, account) => {
       const result = await request(slot, '/ecommerce/map/clients', { headers: serviceHeaders(account) }, mapClientsSchema);

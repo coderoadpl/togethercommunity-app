@@ -1249,6 +1249,21 @@ export const en: Messages = {
     memberBeingPrepared: 'Being prepared for shipping',
   },
   furgonetka: furgonetkaEn,
+  furgonetkaOrder: {
+    invalid: 'Check the parcel dimensions and the recipient company.',
+    name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',
+    code: 'Sending code', labelPending: 'The label is not available yet. Try again in a moment.', codePending: 'The sending code is not available yet.',
+    refresh: 'Refresh shipment', discard: 'Discard the local attempt', markShipped: 'Mark shipped', dispatchTitle: 'Mark the order shipped?',
+    dispatchLive: 'The buyer will receive an email with the tracking number.', dispatchTest: 'No buyer email will be sent in test mode.',
+    tracking: 'Tracking number', receiverCompany: 'Recipient company', workspaceDefault: 'Workspace default',
+    quotePrice: 'Carrier price incl. tax', quoteExpired: 'Request a fresh quote if this one expires.',
+    carrierTerms: 'Review the carrier terms', ownerMustAccept: 'A workspace owner must review and accept the current terms before you can buy this shipment.',
+    accept: 'I accept the listed terms', accepted: 'Terms accepted. Request a fresh quote before buying.', buyAfterTerms: 'Accepting terms does not buy the shipment.',
+    reconciliation_required: 'Furgonetka did not confirm package creation. Refresh this attempt instead of creating another.',
+    charge_pending: 'Furgonetka has not confirmed the purchase yet. Refresh this attempt. You will not be charged again.',
+    charge_failed: 'Furgonetka reports an unsuccessful command. Check the existing shipment in Furgonetka before taking further action.',
+    bought: 'Shipment bought', staged: 'Draft saved in Furgonetka',
+  },
 
   shipx: {
     settingsHeading: 'InPost ShipX',

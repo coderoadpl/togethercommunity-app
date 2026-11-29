@@ -1295,6 +1295,21 @@ export const pl: Messages = {
     memberBeingPrepared: 'Przygotowujemy do wysyłki',
   },
   furgonetka: furgonetkaPl,
+  furgonetkaOrder: {
+    invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
+    name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',
+    code: 'Kod nadania', labelPending: 'Etykieta nie jest jeszcze dostępna. Spróbuj ponownie za chwilę.', codePending: 'Kod nadania nie jest jeszcze dostępny.',
+    refresh: 'Odśwież przesyłkę', discard: 'Usuń lokalną próbę', markShipped: 'Oznacz jako wysłane', dispatchTitle: 'Oznaczyć zamówienie jako wysłane?',
+    dispatchLive: 'Kupujący otrzyma e-mail z numerem śledzenia.', dispatchTest: 'W trybie testowym nie wysyłamy e-maila do kupującego.',
+    tracking: 'Numer śledzenia', receiverCompany: 'Firma odbiorcy', workspaceDefault: 'Ustawienie domyślne',
+    quotePrice: 'Cena przewoźnika brutto', quoteExpired: 'Jeśli wycena wygaśnie, poproś o nową.',
+    carrierTerms: 'Przeczytaj regulaminy przewoźnika', ownerMustAccept: 'Właściciel przestrzeni musi przeczytać i zaakceptować aktualne regulaminy przed zakupem przesyłki.',
+    accept: 'Akceptuję wskazane regulaminy', accepted: 'Regulaminy zaakceptowane. Przed zakupem poproś o nową wycenę.', buyAfterTerms: 'Akceptacja regulaminów nie kupuje przesyłki.',
+    reconciliation_required: 'Furgonetka nie potwierdziła utworzenia paczki. Odśwież tę próbę zamiast tworzyć następną.',
+    charge_pending: 'Furgonetka nie potwierdziła jeszcze zakupu. Odśwież tę próbę. Nie pobierzemy opłaty ponownie.',
+    charge_failed: 'Furgonetka zgłasza nieudane polecenie. Sprawdź istniejącą przesyłkę w Furgonetce, zanim podejmiesz dalsze działania.',
+    bought: 'Przesyłka kupiona', staged: 'Szkic zapisany w Furgonetce',
+  },
 
   shipx: {
     settingsHeading: 'InPost ShipX',

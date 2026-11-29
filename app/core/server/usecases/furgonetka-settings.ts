@@ -1,7 +1,8 @@
 import { configureFurgonetkaSchema, FURGONETKA_APP_KEYS, FURGONETKA_CALLBACK_PATH, furgonetkaAppSchema, furgonetkaCheckoutMapSchema, furgonetkaTokensSchema, type FurgonetkaApp, type FurgonetkaSlot, type FurgonetkaSlotView } from '#core/domain/furgonetka.js';
-import { appError, err, forbidden, integrationAuth, integrationNotConfigured, integrationUnavailable, ok, validation, type AppError, type Result, type TenantSecret } from '#core/domain/index.js';
+import { appError, err, integrationAuth, integrationNotConfigured, integrationUnavailable, ok, validation, type AppError, type Result, type TenantSecret } from '#core/domain/index.js';
 import { authorizeTenant, requireDirectGrant } from '../authorize.js';
 import type { Ctx } from '../context.js';
+import { verifyFurgonetkaOwner, type FurgonetkaBrowser } from '../furgonetka-browser.js';
 import type { FurgonetkaCheckoutDirectory, FurgonetkaConnection, FurgonetkaPointLookup, FurgonetkaFailure, FurgonetkaGrant, FurgonetkaProvider, FurgonetkaResponse, FurgonetkaSettingsStore } from '../furgonetka-ports.js';
 import type { TenantSecretDeps } from './tenant-secrets.js';
 import { buildTenantSecret } from './tenant-secrets.js';
@@ -16,7 +17,6 @@ export type FurgonetkaSettingsDeps = Pick<TenantSecretDeps, 'clock' | 'ids' | 's
   wait(ms: number): Promise<void>;
 };
 
-type Browser = { host: string; origin?: string | undefined; sessionId: string };
 const now = (deps: FurgonetkaSettingsDeps): number => Date.parse(deps.clock.nowIso());
 const conflict = (message = 'The Furgonetka connection changed. Try again.'): AppError => appError('conflict', message);
 const reconnect = () => integrationAuth('Reconnect Furgonetka in Studio.');
@@ -118,17 +118,8 @@ export const configureFurgonetka = async (ctx: Ctx, input: unknown, deps: Furgon
   return saved.ok ? ok(await slotView(tenant.value, slot, origin, deps)) : saved;
 };
 
-const owner = async (ctx: Ctx, browser: Browser, deps: FurgonetkaSettingsDeps, allowed: Result<string, AppError>) => {
-  const tenant = requireDirectGrant(ctx, allowed, 'A directly granted workspace owner is required.');
-  if (!tenant.ok) return tenant;
-  if (ctx.identity.staffRole !== 'owner' || !ctx.identity.emailVerified || browser.sessionId === '') return err(forbidden('A verified workspace owner browser session is required.'));
-  const origin = await deps.origin(tenant.value);
-  if (new URL(origin).host !== browser.host || (browser.origin !== undefined && origin !== browser.origin)) return err(forbidden('Open Studio on the canonical workspace origin.'));
-  return ok({ tenantId: tenant.value, origin, redirectUri: `${origin}${FURGONETKA_CALLBACK_PATH}` });
-};
-
-export const startFurgonetkaOAuth = async (ctx: Ctx, browser: Browser, slot: FurgonetkaSlot, replaceCompany: boolean, deps: FurgonetkaSettingsDeps) => {
-  const target = await owner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
+export const startFurgonetkaOAuth = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, replaceCompany: boolean, deps: FurgonetkaSettingsDeps) => {
+  const target = await verifyFurgonetkaOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
   if (!target.ok) return target;
   const { tenantId, redirectUri } = target.value;
   const state = deps.randomState();
@@ -144,8 +135,8 @@ export const startFurgonetkaOAuth = async (ctx: Ctx, browser: Browser, slot: Fur
   });
 };
 
-export const finishFurgonetkaOAuth = async (ctx: Ctx, browser: Browser, input: { state: string; code?: string | undefined }, deps: FurgonetkaSettingsDeps) => {
-  const target = await owner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
+export const finishFurgonetkaOAuth = async (ctx: Ctx, browser: FurgonetkaBrowser, input: { state: string; code?: string | undefined }, deps: FurgonetkaSettingsDeps) => {
+  const target = await verifyFurgonetkaOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
   if (!target.ok) return target;
   const { tenantId, redirectUri } = target.value;
   const hash = deps.hashState(input.state);
@@ -180,8 +171,8 @@ export const finishFurgonetkaOAuth = async (ctx: Ctx, browser: Browser, input: {
   });
 };
 
-export const disconnectFurgonetka = async (ctx: Ctx, browser: Browser, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps) => {
-  const target = await owner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
+export const disconnectFurgonetka = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps) => {
+  const target = await verifyFurgonetkaOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
   if (!target.ok) return target;
   return deps.store.change(target.value.tenantId, slot, (connection) => {
     invalidate(connection, deps);
@@ -323,8 +314,8 @@ export const createFurgonetkaCheckoutDirectory = (deps: FurgonetkaSettingsDeps, 
   },
 });
 
-export const createFurgonetkaMapClient = async (ctx: Ctx, browser: Browser, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps): Promise<Result<FurgonetkaSlotView, AppError>> => {
-  const target = await owner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
+export const createFurgonetkaMapClient = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, deps: FurgonetkaSettingsDeps): Promise<Result<FurgonetkaSlotView, AppError>> => {
+  const target = await verifyFurgonetkaOwner(ctx, browser, deps, authorizeTenant(ctx, 'tenant:secret:write'));
   if (!target.ok) return target;
   const { tenantId, origin } = target.value;
   if (!origin.startsWith('https://')) return err(validation('The verified checkout origin must use HTTPS.'));
@@ -385,6 +376,7 @@ export const withFurgonetkaReadAccount = async <T>(
   deps: FurgonetkaSettingsDeps,
   operation: (account: Account, defaults: FurgonetkaConnection['defaults']) => Promise<FurgonetkaResponse<Result<T, AppError>>>,
   failure: (reason: FurgonetkaFailure) => AppError,
+  retryUnauthorized = true,
 ): Promise<Result<T, AppError>> => {
   const read = async (account: Account): Promise<FurgonetkaResponse<Result<T, AppError>>> => {
     if (account.companyId !== companyId) return ok(err(conflict('This order belongs to a different Furgonetka account.')));
@@ -399,7 +391,7 @@ export const withFurgonetkaReadAccount = async <T>(
   let account = await accountFor(tenantId, slot, deps);
   if (!account.ok) return account;
   let result = await read(account.value);
-  if (!result.ok && result.error === 'unauthorized') {
+  if (retryUnauthorized && !result.ok && result.error === 'unauthorized') {
     account = await accountFor(tenantId, slot, deps, account.value);
     if (!account.ok) return account;
     result = await read(account.value);

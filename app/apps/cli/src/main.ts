@@ -75,6 +75,7 @@ import {
 } from './config.js';
 import { registerReportCommands } from './report-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
+import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
@@ -2087,6 +2088,30 @@ ordersShipx
       );
     }),
   );
+const furgonetkaOrders = ordersCommand.command('furgonetka').description('Furgonetka shipment quotes, purchases and labels');
+for (const [name, method] of [['show', 'furgonetkaShipment'], ['discard', 'furgonetkaDiscard']] as const) {
+  furgonetkaOrders.command(`${name} <orderId>`).action(withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
+    emit(await ctx.api[method]({ orderId }), ctx.json, furgonetkaShipmentLine);
+  }));
+}
+furgonetkaQuoteFlags(furgonetkaOrders.command('quote <orderId>').description('Quote a shipment using the workspace sender and parcel defaults'))
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaQuoteOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaQuote({ orderId, ...options }), ctx.json, furgonetkaQuoteLine);
+  }));
+furgonetkaShipFlag(furgonetkaQuoteFlags(furgonetkaOrders.command('buy <orderId>').alias('create').description('Buy a shipment at the explicitly confirmed price')))
+  .requiredOption('--confirmation <handle>', 'confirmation from the quote command')
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaBuyOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaBuy({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
+  }));
+furgonetkaShipFlag(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again'))
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaRefreshOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaRefresh({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
+  }));
+furgonetkaOrders.command('label <orderId>').description('Download the purchased PDF A6 or ZPL label')
+  .requiredOption('--out <file>', 'write the label to a new file')
+  .action(withInput(z.tuple([z.string().min(1), ordersShipxLabelOptionsSchema]), async (ctx, [orderId, { out }]) => {
+    emit(await writeFurgonetkaLabel(await ctx.api.furgonetkaLabel({ orderId }), out), ctx.json, furgonetkaLabelLine);
+  }));
 ordersCommand
   .command('packing-list')
   .description('Export the orders to pack as a CSV packing list')

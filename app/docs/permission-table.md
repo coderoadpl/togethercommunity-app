@@ -34,7 +34,7 @@ The staging use-cases of `key-download-files.ts` authorize through the same-file
 
 The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.
 
-Closed capability count: 145. Route rows: 585. Exported `Ctx` use-case rows: 438.
+Closed capability count: 145. Route rows: 599. Exported `Ctx` use-case rows: 445.
 
 ## Human-readable diff
 
@@ -223,6 +223,12 @@ no changes
 | `POST /api/m2m/shop/orders/:orderId/shipx/refresh` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
 | `POST /api/m2m/shop/orders/:orderId/shipx/discard` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
 | `POST /api/m2m/shop/orders/:orderId/shipx/label` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
+| `GET /api/m2m/shop/orders/:orderId/furgonetka` | order:read | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | Shop management key |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/quote` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/refresh` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/discard` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/label` | order:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
 | `GET /api/m2m/shop/settings` | tenant:settings:read | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | Shop management key |
 | `POST /api/m2m/shop/settings` | tenant:settings:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key |
 | `POST /api/m2m/shop/image-assets/branding/upload (direct-mode key)` | tenant:settings:write | shop-management-key (scope intersect issuing owner) | shop-management-key (scope intersect issuing owner) | yes | Shop management key, direct mode: tenant:settings:write; uploads an image that the key publishes live |
@@ -356,6 +362,14 @@ no changes
 | `POST /api/orders/:orderId/shipx` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/shipx/discard` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/orders/:orderId/shipx/label` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/orders/:orderId/furgonetka` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka/quote` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka/refresh` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka/discard` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka/label` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka/sending-code` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/orders/:orderId/furgonetka/regulations/accept` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/integrations/furgonetka` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/integrations/furgonetka/configure` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/integrations/furgonetka/services` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -744,6 +758,13 @@ no changes
 | `events.ts#listUpcomingEvents` | event:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#getEventIcs` | event:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/events.ts authorization call |
 | `furgonetka-fulfilment.ts#quoteFurgonetkaShipment` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-fulfilment.ts authorization call |
+| `furgonetka-purchase.ts#getFurgonetkaShipment` | order:read | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
+| `furgonetka-purchase.ts#buyFurgonetkaShipment` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
+| `furgonetka-purchase.ts#refreshFurgonetkaShipment` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
+| `furgonetka-purchase.ts#acceptFurgonetkaRegulations` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
+| `furgonetka-purchase.ts#discardFurgonetkaShipment` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
+| `furgonetka-purchase.ts#readFurgonetkaLabel` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
+| `furgonetka-purchase.ts#getFurgonetkaSendingCode` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-purchase.ts authorization call |
 | `furgonetka-settings.ts#getFurgonetkaSettings` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-settings.ts authorization call |
 | `furgonetka-settings.ts#configureFurgonetka` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-settings.ts authorization call |
 | `furgonetka-settings.ts#startFurgonetkaOAuth` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-settings.ts authorization call |
@@ -1081,14 +1102,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 |---|---|---|
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
-| api-key | `apps/server/src/internal-app.ts:38` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:223` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1328` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1330` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1352` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1366` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1901` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1901` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:39` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:224` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1329` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1331` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1353` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1367` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1903` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1903` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:45` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1122,7 +1143,6 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | member-scope | `core/server/usecases/entitlements.ts:232` | `if (!ctx.identity.memberId) return err(forbidden('Only members can list their courses'));` |
 | member-scope | `core/server/usecases/entitlements.ts:258` | `if (!isStaff(ctx) && !ctx.identity.memberId) {` |
 | member-scope | `core/server/usecases/entitlements.ts:269` | `const location = isStaff(ctx) \|\| !ctx.identity.memberId` |
-| staff-role | `core/server/usecases/furgonetka-settings.ts:124` | `if (ctx.identity.staffRole !== 'owner' \|\| !ctx.identity.emailVerified \|\| browser.sessionId === '') return err(forbidden('A verified workspace owner browser session is required.'));` |
 | member-scope | `core/server/usecases/image-assets.ts:357` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
 | member-scope | `core/server/usecases/image-assets.ts:368` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |
 | member-scope | `core/server/usecases/image-assets.ts:452` | `if (ctx.identity.memberId === null) return err(validation('Only tenant members can manage an avatar'));` |

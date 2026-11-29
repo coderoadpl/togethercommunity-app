@@ -185,6 +185,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/orders/:orderId/shipx/refresh` | self-authenticating | mutating | api m2m shop orders orderId shipx refresh |
 | `POST /api/m2m/shop/orders/:orderId/shipx/discard` | self-authenticating | mutating | api m2m shop orders orderId shipx discard |
 | `POST /api/m2m/shop/orders/:orderId/shipx/label` | self-authenticating | mutating | api m2m shop orders orderId shipx label |
+| `GET /api/m2m/shop/orders/:orderId/furgonetka` | self-authenticating | read | api m2m shop orders orderId furgonetka |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/quote` | self-authenticating | mutating | api m2m shop orders orderId furgonetka quote |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka` | self-authenticating | mutating | api m2m shop orders orderId furgonetka |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/refresh` | self-authenticating | mutating | api m2m shop orders orderId furgonetka refresh |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/discard` | self-authenticating | mutating | api m2m shop orders orderId furgonetka discard |
+| `POST /api/m2m/shop/orders/:orderId/furgonetka/label` | self-authenticating | mutating | api m2m shop orders orderId furgonetka label |
 | `GET /api/m2m/shop/settings` | self-authenticating | read | api m2m shop settings |
 | `POST /api/m2m/shop/settings` | self-authenticating | mutating | api m2m shop settings |
 | `POST /api/m2m/shop/image-assets/branding/upload` | self-authenticating | mutating | api m2m shop image-assets branding upload |
@@ -215,6 +221,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/integrations/storage/configure` | self-authenticating | mutating | api m2m shop integrations storage configure |
 | `GET /api/m2m/shop/integrations/shipx` | self-authenticating | read | api m2m shop integrations shipx |
 | `POST /api/m2m/shop/integrations/shipx/configure` | self-authenticating | mutating | api m2m shop integrations shipx configure |
+| `GET /api/m2m/shop/integrations/furgonetka` | self-authenticating | read | api m2m shop integrations furgonetka |
+| `POST /api/m2m/shop/integrations/furgonetka/configure` | self-authenticating | mutating | api m2m shop integrations furgonetka configure |
+| `GET /api/m2m/shop/integrations/furgonetka/services` | self-authenticating | read | api m2m shop integrations furgonetka services |
 | `GET /api/m2m/shop/proposals` | self-authenticating | read | api m2m shop proposals |
 | `GET /api/m2m/shop/proposals/:id` | self-authenticating | read | api m2m shop proposals id |
 | `POST /api/m2m/shop/proposals/:id/withdraw` | self-authenticating | mutating | api m2m shop proposals id withdraw |
@@ -303,6 +312,21 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/orders/:orderId/shipx` | authenticated | mutating | shipx create |
 | `POST /api/orders/:orderId/shipx/discard` | authenticated | mutating | shipx discard |
 | `POST /api/orders/:orderId/shipx/label` | authenticated | mutating | shipx label |
+| `GET /api/orders/:orderId/furgonetka` | authenticated | read | furgonetka shipment |
+| `POST /api/orders/:orderId/furgonetka/quote` | authenticated | mutating | furgonetka quote |
+| `POST /api/orders/:orderId/furgonetka` | authenticated | mutating | furgonetka buy |
+| `POST /api/orders/:orderId/furgonetka/refresh` | authenticated | mutating | furgonetka refresh |
+| `POST /api/orders/:orderId/furgonetka/discard` | authenticated | mutating | furgonetka discard |
+| `POST /api/orders/:orderId/furgonetka/label` | authenticated | mutating | furgonetka label |
+| `POST /api/orders/:orderId/furgonetka/sending-code` | authenticated | mutating | furgonetka sending code |
+| `POST /api/orders/:orderId/furgonetka/regulations/accept` | authenticated | mutating | furgonetka consent |
+| `GET /api/integrations/furgonetka` | authenticated | read | furgonetka settings |
+| `POST /api/integrations/furgonetka/configure` | authenticated | mutating | furgonetka configure |
+| `GET /api/integrations/furgonetka/services` | authenticated | read | furgonetka services |
+| `POST /api/integrations/furgonetka/oauth/start` | authenticated | mutating | furgonetka oauth start |
+| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | read | furgonetka oauth callback |
+| `POST /api/integrations/furgonetka/disconnect` | authenticated | mutating | furgonetka disconnect |
+| `POST /api/integrations/furgonetka/map-client` | authenticated | mutating | furgonetka map client |
 | `GET /api/organizations` | authenticated | read | organizations |
 | `GET /api/organizations/:organizationId` | authenticated | read | organization |
 | `POST /api/organizations/:organizationId/update` | authenticated | mutating | organization update |

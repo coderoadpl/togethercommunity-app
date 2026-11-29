@@ -10,6 +10,7 @@ import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { furgonetkaMachineRoutes, registerFurgonetkaRoutes } from './furgonetka-routes.js';
 
+import { furgonetkaOrderMachineRoutes, registerFurgonetkaOrderRoutes } from './furgonetka-order-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
@@ -1378,7 +1379,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerMarketingImportWorkerRoute(app, deps);
   registerM2mImportRoutes(app, deps);
   registerReportRoutes(app, deps);
-  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...furgonetkaMachineRoutes(deps.furgonetka), ...shopProposalRoutes(deps)]);
+  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...furgonetkaOrderMachineRoutes(deps.furgonetkaPurchase), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...furgonetkaMachineRoutes(deps.furgonetka), ...shopProposalRoutes(deps)]);
 
   assertSelfAuthenticatingRouteManifest(
     app.routes.slice(selfAuthenticatingRouteStart),
@@ -1450,6 +1451,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerChangeProposalRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
   registerShipxRoutes(app, deps);
+  registerFurgonetkaOrderRoutes(app, deps.furgonetkaPurchase);
   registerFurgonetkaRoutes(app, deps.furgonetka);
   registerOrganizationRoutes(app, deps);
 

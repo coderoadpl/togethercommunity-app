@@ -1263,8 +1263,8 @@ storing their KSeF credentials.
   A direct shop key cannot connect or disconnect the company OAuth grant,
   create a map client, accept carrier terms, or write OAuth tokens, company
   bindings or webhook capabilities. Read routes return masked settings and
-  slot-specific services. There are no Furgonetka purchase, label or tracking
-  routes to automate yet. See [Furgonetka setup](shop.md#furgonetka).
+  slot-specific services. Furgonetka order automation is available only with
+  the fake provider. See [Furgonetka setup](shop.md#furgonetka).
 
 A body that carries a secret (an iFirma or KSeF value, the Stripe restricted
 key, the storage `secretAccessKey`, the ShipX `token`) is built by `jq` from a

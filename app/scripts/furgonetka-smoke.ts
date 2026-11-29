@@ -6,10 +6,10 @@ import { z } from 'zod';
 import { createAuthE2eClient, sessionCookieOf } from '#adapters/auth/e2e-http.js';
 import { FAKE_FURGONETKA_POINT } from '#adapters/furgonetka/fake.js';
 import {
-  API_PATHS, EXIT_CODE_BY_ERROR_CODE, checkoutSessionOutputSchema, looseEnvelopeSchema,
+  API_PATHS, API_ROUTES, EXIT_CODE_BY_ERROR_CODE, checkoutSessionOutputSchema, looseEnvelopeSchema,
   orderFulfilmentContracts, ordersListOutputSchema, publicPaymentConfigOutputSchema, shipxContracts, simulatePurchaseOutputSchema,
 } from '#core/contract/index.js';
-import { FURGONETKA_PATHS, furgonetkaContracts } from '#core/contract/furgonetka.js';
+import { FURGONETKA_PATHS, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
 import { checkoutShippingSnapshotSchema, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, SMOKE_TENANT_SLUG, type ShippingRate } from '#core/domain/index.js';
 
 import { createAuthE2eTransport } from './auth-e2e-transport.js';
@@ -85,11 +85,12 @@ export const runFurgonetkaSmoke = async ({ url, databaseUrl, productId, productC
   };
   const [sandboxPoint, sandboxDoor] = await listServices('sandbox');
   const [productionPoint, productionDoor] = await listServices('production');
-  const savedDefaults = await request(FURGONETKA_PATHS.configure, { slot: 'sandbox', defaults: {
+  const defaults = {
     sender: { name: 'Example Sender', email: 'sender@example.org', phone: '+48500000000', street: 'Example Street 1', city: 'Warsaw', postcode: '00-001' },
     sendingPoints: { dpd: 'any_apm', orlen: null }, parcel: { lengthCm: 20, widthCm: 15, heightCm: 10, weightKg: 1, contents: 'Example parcel' },
     labelMode: 'digital',
-  } });
+  };
+  const savedDefaults = await request(FURGONETKA_PATHS.configure, { slot: 'sandbox', defaults });
   assert(savedDefaults.ok, `save sandbox defaults failed (HTTP ${savedDefaults.status})`);
   const settings = cliOk(furgonetkaContracts.settings.output, await cli(['tenant', 'furgonetka'], 'owner'), 'read both connections');
   assert(settings.slots.sandbox.status === 'connected' && settings.slots.production.status === 'connected'
@@ -158,17 +159,43 @@ export const runFurgonetkaSmoke = async ({ url, databaseUrl, productId, productC
     'door order did not keep its sandbox service and delivery address');
     const wrongCarrier = cliOk(shipxContracts.shipxShipment.output, await cli(['orders', 'shipx', 'show', live.id], 'owner'), 'ShipX readiness');
     assert(wrongCarrier.reason === 'not_inpost', 'ShipX accepted a Furgonetka order');
-    const tracking = 'FAKE-TRACK-001';
-    const ship = (id: string) => cli(['orders', 'ship', id, '--carrier', 'furgonetka', '--tracking', tracking], 'owner');
-    for (const order of [live, test]) {
-      const shipped = cliOk(orderFulfilmentContracts.shipOrder.output, await ship(order.id), 'record manual dispatch');
+    assert((await request(FURGONETKA_PATHS.configure, { slot: 'production', defaults })).ok, 'save production sender defaults for fake purchase');
+    const buy = async (orderId: string, args: string[]) => {
+      const trackingFrom = (result: RunResult) => cliOk(furgonetkaOrderContracts.furgonetkaBuy.output, result, 'quote-confirmed purchase');
+      const command = async () => {
+        const quote = cliOk(furgonetkaOrderContracts.furgonetkaQuote.output, await cli(['orders', 'furgonetka', 'quote', orderId, ...args], 'owner'), 'quote');
+        assert(quote.grossCents === 1549, 'carrier quote did not use the provider price');
+        return trackingFrom(await cli(['orders', 'furgonetka', 'buy', orderId, ...args, '--confirmation', quote.handle], 'owner'));
+      };
+      const terms = await command();
+      assert(terms.state === 'regulations_required' && terms.consent !== undefined, 'initial purchase skipped owner consent');
+      const accept = await request(API_ROUTES.furgonetkaConsent.path.replace(':orderId', encodeURIComponent(orderId)), { consent: terms.consent });
+      const accepted = readOk(furgonetkaOrderContracts.furgonetkaConsent.output, await accept.json(), 'accept carrier terms');
+      assert(accepted.state === 'staged', 'carrier consent placed a paid order');
+      const bought = await command();
+      assert(bought.state === 'bought' && bought.packageId === terms.packageId && bought.trackingNumber !== null, 'purchase did not confirm the staged package and store tracking');
+      return bought;
+    };
+    const printed = await buy(live.id, ['--format', 'pdf_a6', '--receiver-company', 'Example Company']);
+    const digital = await buy(test.id, []);
+    const label = await request(API_ROUTES.furgonetkaLabel.path.replace(':orderId', encodeURIComponent(live.id)), {});
+    assert(label.status === 200 && label.headers.get('content-type') === 'application/pdf' && (await label.text()).startsWith('%PDF-'), 'printed order did not return a PDF label');
+    const code = await request(API_ROUTES.furgonetkaSendingCode.path.replace(':orderId', encodeURIComponent(test.id)), {});
+    assert(readOk(furgonetkaOrderContracts.furgonetkaSendingCode.output, await code.json(), 'read sending code').code !== null, 'digital order did not return a sending code');
+    for (const [order, expected] of [[live, printed], [test, digital]] as const) {
+      assert(expected.trackingNumber !== null, 'tracking was not available for dispatch');
+      const tracking = expected.trackingNumber;
+      const ship = () => cli(['orders', 'ship', order.id, '--carrier', 'furgonetka', '--tracking', tracking], 'owner');
+      const shipped = cliOk(orderFulfilmentContracts.shipOrder.output, await ship(), 'record manual dispatch');
       assert(shipped.order.fulfilmentStatus === 'shipped' && shipped.order.shipment?.carrier === 'furgonetka', 'manual dispatch lost the carrier');
-      cliError(await ship(order.id), 'fulfilment_conflict', 'repeat manual dispatch');
+      cliError(await ship(), 'fulfilment_conflict', 'repeat manual dispatch');
+      const refreshed = cliOk(furgonetkaOrderContracts.furgonetkaRefresh.output, await cli(['orders', 'furgonetka', 'refresh', order.id, '--mark-shipped'], 'owner'), 'reconcile dispatch');
+      assert(refreshed.state === 'bought' && refreshed.trackingNumber === expected.trackingNumber, 'dispatch changed the confirmed tracking number');
     }
     const mail = (recipient: string) => db.query(`select payload from email_outbox where tenant_id = $1 and "to" = $2 and kind = 'order-shipped'`, [SMOKE_TENANT_ID, recipient]);
     const liveMail = z.array(shipmentMailRow).parse((await mail(pointBuyer)).rows);
-    assert(liveMail.length === 1 && liveMail[0]?.payload.shipment.trackingNumber === tracking && liveMail[0].payload.shipment.trackingUrl === null,
-      'live manual dispatch did not record exactly one tracking message without a ShipX URL');
+    assert(liveMail.length === 1 && liveMail[0]?.payload.shipment.trackingNumber === printed.trackingNumber && liveMail[0].payload.shipment.trackingUrl === null,
+      'live dispatch did not record exactly one tracking message without a ShipX URL');
     assert((await mail(doorBuyer)).rows.length === 0, 'simulated Furgonetka dispatch queued tracking mail');
   } finally {
     await db.end();

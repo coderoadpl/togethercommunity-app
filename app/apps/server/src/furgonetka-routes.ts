@@ -12,7 +12,7 @@ import type { ShopMachineRoute } from './shop-machine-auth.js';
 const disabled = () => respond(err(integrationNotConfigured('Furgonetka is not enabled.')));
 const invalidSlot = () => respond(err(validation('Select a Furgonetka slot.')));
 const browserRequired = () => respond(err(forbidden('A same-origin owner browser session is required.')));
-const browserFor = (c: Context<AppVars>, csrf: boolean) => {
+export const furgonetkaBrowserFor = (c: Context<AppVars>, csrf: boolean) => {
   const sessionId = c.get('sessionId');
   const host = new URL(c.req.url).host;
   const origin = csrf ? c.req.header('origin') : undefined;
@@ -34,7 +34,7 @@ export const registerFurgonetkaRoutes = (app: Hono<AppVars>, deps: FurgonetkaSet
   app.post(paths.start, async (c) => {
     c.set('noReferrer', true);
     if (deps === undefined) return disabled();
-    const browser = browserFor(c, true);
+    const browser = furgonetkaBrowserFor(c, true);
     if (browser === null) return browserRequired();
     const body = furgonetkaOAuthStartSchema.safeParse(await readJson(c.req.raw));
     return body.success ? respond(await startFurgonetkaOAuth(ctxOf(c), browser, body.data.slot, body.data.replaceCompany === true, deps)) : invalidSlot();
@@ -42,7 +42,7 @@ export const registerFurgonetkaRoutes = (app: Hono<AppVars>, deps: FurgonetkaSet
   app.get(paths.callback, async (c) => {
     const redirect = (status: string) => c.redirect(`/panel/settings?furgonetka=${status}#shipping`, 303);
     if (deps === undefined) return redirect('failed');
-    const browser = browserFor(c, false);
+    const browser = furgonetkaBrowserFor(c, false);
     if (browser === null || c.req.url.length > 8192) return redirect('failed');
     const query = [...new URL(c.req.url).searchParams];
     if (new Set(query.map(([key]) => key)).size !== query.length) return redirect('failed');
@@ -53,7 +53,7 @@ export const registerFurgonetkaRoutes = (app: Hono<AppVars>, deps: FurgonetkaSet
   });
   const ownerAction = (action: typeof disconnectFurgonetka | typeof createFurgonetkaMapClient) => async (c: Context<AppVars>) => {
     if (deps === undefined) return disabled();
-    const browser = browserFor(c, true);
+    const browser = furgonetkaBrowserFor(c, true);
     if (browser === null) return browserRequired();
     const parsed = furgonetkaSlotInputSchema.safeParse(await readJson(c.req.raw));
     if (!parsed.success) return invalidSlot();

@@ -1169,8 +1169,8 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
   provider requires terms, the verified owner must accept the current versions;
   a shop key cannot accept them. A confirmation must be bound to the same
   parcel, service, label choice and price. Reconcile a lost response rather
-  than starting another purchase. These purchase, recovery and label surfaces
-  are not yet available in Studio or the CLI.
+  than starting another purchase. Studio and CLI purchase, recovery and
+  label downloads are available only with the fake provider for now.
 - Once the tracking endpoint exists, install its URL manually in the sandbox
   provider account, without overwriting an existing integration. Send a test
   notification, confirm that it only schedules an authenticated tracking
@@ -1178,8 +1178,20 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
   email on live orders and none in test. The Furgonetka webhook and refresh job
   are not yet exposed. Do not use a production account to run these checks.
 
-CI smoke uses fake providers to check both OAuth slots, point and door
-checkout, immutable order data and explicit manual dispatch. The browser E2E
+In a fake-provider run, open a Furgonetka order in **Studio → Sales**. Choose
+**Get quote** to see the gross carrier price, then **Buy shipment** to confirm
+it. If terms are required, a verified workspace owner reviews and accepts them
+on the order page. Get a new quote after acceptance. **Refresh shipment**
+reconciles an existing attempt without charging again. After purchase, download
+the label or show the sending code for a digital shipment. **Mark shipped**
+is separate from purchase; only live, non-simulated orders send a buyer email.
+
+The CLI equivalents are `orders furgonetka quote`, `buy`, `refresh` and
+`label`. Pass the quote handle with `--confirmation` on `buy`. Use `--out` to
+save a printed label to a new file. Consent and sending codes stay in Studio.
+
+The CI smoke scenario covers both OAuth slots, point and door checkout,
+immutable order data, purchase, consent, labels and dispatch. The browser E2E
 serves a fake widget with CSP disabled in its isolated browser context; it
 checks gating and document navigation, not the vendor's CSP or wire contract.
 InPost label purchase and dispatch keep their own fake regression in the PoC

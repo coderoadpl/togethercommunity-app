@@ -1540,7 +1540,7 @@ provisioning key. Each step is optional unless the next one needs it.
 1. **Seller, legal and shipping settings** (`POST .../settings`): `termsUrl`
    and `privacyUrl` (checkout then requires `termsAccepted: true`),
    `supportEmail`, `invoiceSellerName`, `invoiceSellerAddress` and at least
-   one active entry in `shippingRates` for physical products.
+   one active non-DPD entry in `shippingRates` for physical products.
 2. **Storage** (`POST .../integrations/storage/configure`): needed for cover and
    branding uploads. The probe contacts the bucket and checks its CORS rules
    for the workspace origins before anything is stored.

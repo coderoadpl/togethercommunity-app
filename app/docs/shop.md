@@ -34,7 +34,7 @@ one Checkout Session) and the InPost parcel locker map token.
 | `vatRatePercent` | 5, 8 or 23; defaults to 23 |
 | `carrier` | `inpost` or `other`; `dpd` is read but cannot be saved yet (see [DPD rollout](#dpd-rollout)) |
 | `pickupPoint` | `none` (delivery to an address) or `inpost_locker`; `dpd_pickup` is read but cannot be saved yet |
-| `active` | inactive options stay configured but are not offered |
+| `active` | inactive options stay configured but are not offered; a stored DPD option is not offered even when active (see [DPD rollout](#dpd-rollout)) |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
 
 Options carry no currency: the fee is charged in the checkout currency. The
@@ -474,8 +474,9 @@ uninvoiced consumer sales summary use that allocation. The shipping line becomes
 an invoice position named after the option with its own VAT rate.
 
 The purchase confirmation e-mail lists the shipping line in its table and adds
-a **Delivery** paragraph with the option label and either the locker code, name
-and address or the postal address. The checkout success page shows no delivery
+a **Delivery** paragraph with the option label and either the pickup point code,
+name and address (labelled as a parcel locker or a DPD Pickup point) or the
+postal address. The checkout success page shows no delivery
 details because the session status endpoint returns no order data to buyers.
 
 Staff test purchases store the same snapshot and the pending test order

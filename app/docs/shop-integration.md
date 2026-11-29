@@ -131,9 +131,9 @@ settings are `invoiceVatMode`, `invoiceExemptionBasisKind` and
 `invoiceExemptionBasis`. Do not switch an existing seller to the numeric example
 merely to make an integration run.
 
-Shipping supports Poland and at most five uniquely identified rates. A rate uses
-`amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Settings reads can also return stored
+Shipping supports Poland and at most five uniquely identified rates. A rate written
+through the API uses `amountCents`, `vatRatePercent`, `carrier` (`other` or
+`inpost`), `pickupPoint` (`none` or `inpost_locker`) and `active`. Settings reads can also return stored
 rates with `carrier: 'dpd'` or `pickupPoint: 'dpd_pickup'`. Writes reject either
 value; replace or remove those rates before writing the list back. Public
 responses include only active non-DPD rates and omit `vatRatePercent`.

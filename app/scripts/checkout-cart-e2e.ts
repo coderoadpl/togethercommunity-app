@@ -76,10 +76,11 @@ const expectCheckoutPost = async (page: Page, path: string, button: Locator): Pr
 const assertOtherReturns = async (page: Page, cartUrl: string): Promise<void> => {
   const successUrl = `${cartUrl}?status=success&purchase_kind=one_time`;
   await page.clock.install();
-  const pendingResponse = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === API_PATHS.publicCheckoutSessionStatus);
-  await page.goto(`${successUrl}&session_id=cs_live_cartPending`);
-  const responseBody: unknown = await (await pendingResponse).json();
+  const [pendingResponse] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.publicCheckoutSessionStatus),
+    page.goto(`${successUrl}&session_id=cs_live_cartPending`),
+  ]);
+  const responseBody: unknown = await pendingResponse.json();
   assert.deepEqual(responseBody, { ok: true, data: { status: 'pending' } });
   await showHeading(page, en.checkout.successPendingTitle);
   await page.getByRole('progressbar', { name: en.checkout.successPendingTitle }).waitFor({ state: 'visible' });
@@ -178,7 +179,9 @@ export const runCartCheckout = async (page: Page, webBaseUrl: string, databaseUr
     await showHeading(page, en.checkout.cancelledTitle);
     await page.getByRole('button', { name: en.checkout.retry, exact: true }).click();
     await showHeading(page, en.checkout.cartTitle);
-    assert.equal(new URL(page.url()).searchParams.get('status'), null, 'cart retry did not clear the cancelled status');
+    await page.waitForURL((url) => !url.searchParams.has('status')).catch((cause: unknown) => {
+      throw new Error('cart retry did not clear the cancelled status', { cause });
+    });
     await waitForText(quantity, String(purchasedQuantity), 'cancelled cart retry lost the physical quantity');
     await waitForText(ebookTotal, formatPln(ebook.cents), 'cancelled cart retry lost the digital line');
     await waitForText(total, formatPln(subtotal(purchasedQuantity)), 'cancelled cart retry did not restore the original total');

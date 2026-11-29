@@ -69,7 +69,7 @@ export const verifyCrossWorkspaceAccess = async (
   const base = `http://localhost:${port}`;
   const requests = (workspace?: 'alfa' | 'beta') => {
     const origin = workspace === undefined ? base : `http://${workspace}.localhost:${port}`;
-    const { request } = createAuthE2eTransport(base, origin);
+    const { request } = createAuthE2eTransport(base, origin, 5_000);
     return (route: Endpoint, headers: RequestHeaders, input?: unknown): Promise<Response> => request(new URL(route.path, base), {
       method: route.method,
       headers: input === undefined ? headers : { ...headers, 'content-type': 'application/json' },

@@ -9,7 +9,7 @@ import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 import { en } from '../apps/web/src/i18n/en.js';
 import { prepareCartCheckout, runCartCheckout } from './checkout-cart-e2e.js';
 import { prepareDeliveryCheckout, runDeliveryCheckout } from './checkout-delivery-e2e.js';
-import { fillCheckoutEmail, formatPln, waitForText, withCheckoutPage } from './checkout-e2e-helpers.js';
+import { fillCheckoutEmail, formatPln, waitForDisabled, waitForText, withCheckoutPage } from './checkout-e2e-helpers.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import {
   bootServer,
@@ -116,7 +116,7 @@ const runCouponCheckout = async (page: Page, webBaseUrl: string): Promise<void> 
   assert(await pay.isVisible(), 'discounted checkout did not keep the payment affordance visible');
   await waitForText(page.getByRole('alert').filter({ hasText: en.checkout.paymentUnavailable }),
     en.checkout.paymentUnavailable, 'discounted checkout did not report that payments were unavailable');
-  assert(await pay.isDisabled(), 'discounted checkout allowed payment without a configured method');
+  await waitForDisabled(page, pay, 'discounted checkout allowed payment without a configured method');
 
   await page.goto(`${webBaseUrl}/checkout/product-studio-course-101?code=PARTNER20`, {
     waitUntil: 'networkidle',
@@ -143,6 +143,7 @@ const withCheckoutServer = async (
       APP_BASE_DOMAIN: 'localhost',
       WEB_DIST_DIR: 'dist/web',
       PAYMENT_PROVIDER: 'fake',
+      EMAIL_PROVIDER: 'dev',
       SIMULATED_PAYMENTS: String(simulatedPayments),
     },
   });

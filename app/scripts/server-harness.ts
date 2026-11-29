@@ -77,6 +77,7 @@ export interface BootServerOptions {
   appDir?: string;
   port: number;
   healthUrl: string;
+  healthFallbackUrl?: string;
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
   entry?: string;
@@ -95,6 +96,7 @@ export const bootServer = async ({
   appDir = rootDir,
   port,
   healthUrl,
+  healthFallbackUrl,
   env,
   timeoutMs = 20_000,
   entry = 'apps/server/src/entry.node.ts',
@@ -126,8 +128,10 @@ export const bootServer = async ({
       );
     }
     try {
-      const response = await fetch(healthUrl);
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(1_000, deadline - Date.now())));
+      const response = await fetch(healthUrl, { signal });
       if (response.ok) return child;
+      if (response.status === 404 && healthFallbackUrl !== undefined && (await fetch(healthFallbackUrl, { signal })).ok) return child;
     } catch {
       await delay(250);
       continue;

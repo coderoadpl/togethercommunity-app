@@ -40,7 +40,7 @@ type Mode = 'live' | 'test';
 
 const partialCents = 1250;
 const buyerEmail = 'staff-refund-buyer@together.dev';
-const paymentSecretKeys = ['stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.testRestrictedKey', 'stripe.testWebhookSecret'];
+const paymentSecretKeys = ['stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testLastEventAt'];
 const webhookSecrets = { live: 'whsec_staff_refund_live_fixture', test: 'whsec_staff_refund_test_fixture' };
 const decimal = (cents: number): string => (cents / 100).toFixed(2);
 

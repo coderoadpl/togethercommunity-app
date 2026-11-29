@@ -520,14 +520,15 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const first = refundDispatcher(h, gate);
     const second = refundDispatcher(h, gate);
-    const running = Promise.all([first.run(), second.run()]);
-    void running.catch(() => undefined);
+    const running = [first.run(), second.run()];
+    const settled = Promise.allSettled(running);
     try {
-      await waitForTestCondition(signal, () => first.calls.length + second.calls.length === 2);
+      await waitForTestCondition(AbortSignal.any([signal, AbortSignal.timeout(5_000)]), () => first.calls.length + second.calls.length >= 2);
     } finally {
       open();
+      await settled;
     }
-    const results = await running;
+    const results = await Promise.all(running);
 
     const calls = [...first.calls, ...second.calls];
     expect(calls.map((call) => call.paymentIntentId).toSorted()).toStrictEqual(['pi_oos_c1', 'pi_oos_c2']);

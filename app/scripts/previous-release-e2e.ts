@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import pg from 'pg';
 import { z } from 'zod';
@@ -75,7 +75,7 @@ const withReleaseCheckout = async <T>(sha: string, action: (appDir: string) => P
     const checkout = join(temporaryDir, 'source');
     const archive = join(temporaryDir, 'release.tar');
     await mkdir(checkout);
-    await command('git', ['archive', '--format=tar', `--output=${archive}`, sha]);
+    await command('git', ['archive', '--format=tar', `--output=${archive}`, sha], dirname(rootDir));
     await command('tar', ['-xf', archive, '-C', checkout]);
     const appDir = join(checkout, 'app');
     await command('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], appDir);
@@ -94,6 +94,7 @@ const withServer = async <T>(appDir: string, label: string, action: (transport: 
     port,
     // Fresh HEAD databases may have no legacy migration journal. Probe liveness, not deploy readiness.
     healthUrl: `${connectUrl}${API_ROUTES.healthLive.path}`,
+    healthFallbackUrl: `${connectUrl}${API_ROUTES.health.path}`,
     env: {
       DATABASE_URL: smokeDatabaseUrl,
       NODE_ENV: 'test',
@@ -107,7 +108,7 @@ const withServer = async <T>(appDir: string, label: string, action: (transport: 
     timeoutMs: 45_000,
   });
   try {
-    return await action(createAuthE2eTransport(connectUrl, origin));
+    return await action(createAuthE2eTransport(connectUrl, origin, 5_000));
   } catch (error) {
     throw new Error(`${label}: ${String(error)}\n${readServerOutput(server)}`, { cause: error });
   } finally {

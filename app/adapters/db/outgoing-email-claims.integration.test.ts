@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import type { MarketingSignupForm } from '#core/domain/index.js';
@@ -25,7 +25,7 @@ import {
   createMemberRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository,
   createProductRepository, createTenantAccessReader, createTenantRepository,
 } from './repositories.js';
-import { emailOutbox, members, orders, products, suppressions, tenants, user } from './schema.js';
+import { emailOutbox, marketingConsents, marketingContacts, members, orders, products, suppressions, tenants, user } from './schema.js';
 import { createStockRepository } from './stock.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -39,6 +39,7 @@ const hmac = createEmailHmac(Buffer.alloc(32, 1).toString('base64'));
 const infrastructure = { clock, ids, hmac, contentHash: createContentHash() };
 const dispatchEmail = () => undefined;
 const suppressedAddress = 'suppressed@example.test';
+const originalAddress = 'before-erasure@example.test';
 const erasedAddress = 'erased+deleted@example.invalid';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let form: MarketingSignupForm;
@@ -73,7 +74,6 @@ beforeAll(async () => {
   await db.insert(suppressions).values({
     id: 'suppressed', tenantId, email: suppressedAddress, emailHmac: hmac.compute(tenantId, suppressedAddress), reason: 'manual', createdAt: legacyNow,
   });
-  const originalAddress = 'before-erasure@example.test';
   await createMarketingContactRepository(db, infrastructure).upsertByEmail(tenantId, { email: originalAddress });
   await db.transaction((tx) => eraseMarketingMemberContact(tx, tenantId, {
     memberId: 'erased-member', email: originalAddress, tombstoneEmail: erasedAddress, deletedAt: legacyNow,
@@ -147,7 +147,6 @@ it.each([
   { name: 'live staff refund', email: 'live-buyer@example.test', run: refund('live'), state: { mode: 'live', refundStatus: 'succeeded', buyerNoticeRecorded: true }, outbox: [{ kind: 'm2m-transactional', sourceApp: 'staff-refunds' }] },
   { name: 'zero-total sold-out cancellation', email: 'sold-out@example.test', run: cancelUnchargedCheckout, state: { response: { status: 'cancelled', charged: false }, refundJob: null }, outbox: [{ kind: 'order-sold-out-refund', payload: { amountCents: 0 } }] },
   { name: 'suppressed sign-up', email: suppressedAddress, run: signup, state: { status: 'pending' }, outbox: [] },
-  { name: 'erased sign-up', email: erasedAddress, run: signup, state: { status: 'pending' }, outbox: [] },
   { name: 'normal sign-up', email: 'signup@example.test', run: signup, state: { status: 'pending' }, outbox: [{ kind: 'marketing-consent-confirmation' }] },
 ])('keeps outgoing email and response state aligned: $name', async ({ name, email, run, state, outbox }) => {
   const actualState = await run(email);
@@ -155,4 +154,18 @@ it.each([
     .from(emailOutbox).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.to, email)));
   expect(queued, `${name}: recipient outbox must match the expected email decision`).toMatchObject(outbox.map((message) => ({ ...message, status: 'queued' })));
   expect(actualState, `${name}: response state must not overstate the email or refund`).toStrictEqual(state);
+});
+
+it('silently refuses sign-up with the original address of an erased contact', async () => {
+  const { db } = database;
+  const addresses = [originalAddress, erasedAddress];
+  const contacts = () => db.select().from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.email, addresses)));
+  const before = await contacts();
+  expect(before).toMatchObject([{ email: erasedAddress, source: 'erasure' }]);
+
+  expect(await signup(originalAddress)).toStrictEqual({ status: 'pending' });
+
+  expect(await db.select().from(emailOutbox).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.to, addresses)))).toStrictEqual([]);
+  expect(await db.select().from(marketingConsents).where(and(eq(marketingConsents.tenantId, tenantId), inArray(marketingConsents.email, addresses)))).toStrictEqual([]);
+  expect(await contacts()).toStrictEqual(before);
 });

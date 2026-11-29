@@ -238,7 +238,8 @@ for throttling and transient network failures.
 The Vitest projects currently discover <!--count:test-files-->829<!--/count-->
 test files across the Node and browser suites. The separate `poc` end-to-end
 leg checks workspace isolation for staff sessions, member sessions, and shop
-keys, as well as shop key scopes and revocation.
+keys, shop key scopes and revocation, staff refunds, and automatic sold-out refunds.
+The `e2e:coupon` leg checks coupon rules, cart checkout, and courier and locker delivery in the browser.
 
 ## Tenant resolution
 

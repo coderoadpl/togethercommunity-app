@@ -341,7 +341,7 @@ describe('propose-mode shop management keys', () => {
     const h = harness({ keys: [shopKey({ mode: 'propose', scopes: ['shop:catalog:write'] })] });
     const result = await authenticate(h, 'shop:catalog:write');
     if (!result.ok) throw new Error(result.error.message);
-    const capabilities = shopManagementKeyCapabilities({ mode: 'propose', scopes: ['shop:fulfilment:write', 'shop:integrations:write'] });
+    const capabilities = shopManagementKeyCapabilities({ mode: 'propose', scopes: ['shop:fulfilment:write'] });
     expect(capabilities).toEqual(['proposal:own:manage']);
     const ctx: Ctx = { ...result.value.ctx, capabilities };
     expect(ctx.identity.staffRole).toBe('owner');

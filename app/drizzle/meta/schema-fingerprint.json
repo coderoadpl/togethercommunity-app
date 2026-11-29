@@ -1,6 +1,6 @@
 {
-  "hash": "2cbb2ea5b71d1397c0889182a171acfbb0e6d55d82ada7f1453714c51edb1237",
-  "shortId": "2cbb2ea5b71d",
+  "hash": "b69615f00d2363008ef22acceeba342b96145e464e92fe4214ef4aaec58c1aba",
+  "shortId": "b69615f00d23",
   "schema": {
     "constraints": [
       {
@@ -174,7 +174,7 @@
         "table": "shop_management_keys"
       },
       {
-        "definition": "CHECK (((mode <> 'propose'::text) OR (NOT (scopes ?| ARRAY['shop:fulfilment:write'::text, 'shop:integrations:write'::text]))))",
+        "definition": "CHECK (((mode <> 'propose'::text) OR (NOT ((scopes ? 'shop:fulfilment:write'::text) OR ((scopes ? 'shop:integrations:read'::text) AND (scopes ? 'shop:integrations:write'::text))))))",
         "name": "shop_management_keys_propose_scopes_check",
         "table": "shop_management_keys"
       },

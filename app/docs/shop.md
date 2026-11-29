@@ -697,9 +697,9 @@ one non-null workspace default, and `production` and `sandbox` each take `organi
 Saving or clearing one connection never reads, writes or deletes the other
 connection's secrets. The single-connection fields of the earlier body
 (`environment`, top-level `organizationId`, `token` and `clearCredentials`) are
-refused with `validation`. A shop management key with
+refused with `validation`. A direct-mode shop management key with
 `shop:integrations:write` can also update both sending methods through its
-ShipX configuration route.
+ShipX configuration route; that route refuses a propose-mode key.
 
 On rollback to a release that predates migration `0175_shipx_sending_method`,
 new shipments are again created without `sending_method` until a release with
@@ -720,6 +720,21 @@ is sent as it is, and since InPost validates a sender object with its e-mail
 and a 9-digit phone
 ([ShipX documentation: sender form](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731043)),
 Studio, the CLI and the API refuse a sender without them.
+
+A [shop management key](shop-management-keys.md) can also reach the sender
+alone, without any credential, on `POST /api/m2m/shop/integrations/shipx/sender`:
+a direct-mode key with `shop:integrations:write` saves it live, and a
+propose-mode key with that scope proposes it as `shipx.set-sender`, which only
+the owner's approval stores. That route's input is stricter (single-line
+values, the phone stored as its nine digits). Label creation reads the
+workspace settings, the sender with both sending methods, once, after it has
+loaded the order and before it resolves the credentials, so an approved or
+saved sender is used by every label creation that reads the workspace settings
+afterwards, and a request that has already read them keeps its sender. An
+unconfirmed attempt that is adopted later and a shipment already created at the
+carrier are not rewritten. If the carrier refuses the sender, that label
+creation fails; the sender has to be corrected for label creation to succeed
+([Integration data](change-proposals.md#integration-data)).
 
 ### Parcel size
 
@@ -1639,7 +1654,7 @@ the organization data. Both `tenant shipx-set` and
 `shop integrations shipx configure` accept
 `--locker-sending-method <parcel_locker|pop|dispatch_order>` and
 `--courier-sending-method <pop|dispatch_order>` without a slot; the key command
-requires `shop:integrations:write`. `tenant shipx` prints both methods, the
+requires `shop:integrations:write` on a direct-mode key. `tenant shipx` prints both methods, the
 sender and both connections with masked credentials.
 
 ## Stock

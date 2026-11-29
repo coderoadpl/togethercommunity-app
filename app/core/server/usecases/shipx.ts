@@ -762,3 +762,11 @@ export const inpostShipmentLabel = async (
   const name = (shipment.trackingNumber ?? shipment.shipxShipmentId).replace(/[^A-Za-z0-9-]/g, '');
   return ok({ filename: `inpost-${name}.pdf`, contentType: label.value.contentType, bytes: label.value.bytes });
 };
+
+export const shipxConnectionsConfigured = async (
+  tenantId: string,
+  deps: Pick<ShipxOrderDeps, 'tenantSecrets' | 'shipxSettings'>,
+): Promise<Record<ShipxEnvironment, boolean>> => {
+  const [sandbox, production] = await Promise.all([credentialsPresent(tenantId, 'sandbox', deps), credentialsPresent(tenantId, 'production', deps)]);
+  return { sandbox, production };
+};

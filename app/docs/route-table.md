@@ -215,6 +215,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/integrations/storage/configure` | self-authenticating | mutating | api m2m shop integrations storage configure |
 | `GET /api/m2m/shop/integrations/shipx` | self-authenticating | read | api m2m shop integrations shipx |
 | `POST /api/m2m/shop/integrations/shipx/configure` | self-authenticating | mutating | api m2m shop integrations shipx configure |
+| `GET /api/m2m/shop/integrations/shipx/sender` | self-authenticating | read | api m2m shop integrations shipx sender |
+| `POST /api/m2m/shop/integrations/shipx/sender` | self-authenticating | mutating | api m2m shop integrations shipx sender |
 | `GET /api/m2m/shop/proposals` | self-authenticating | read | api m2m shop proposals |
 | `GET /api/m2m/shop/proposals/:id` | self-authenticating | read | api m2m shop proposals id |
 | `POST /api/m2m/shop/proposals/:id/withdraw` | self-authenticating | mutating | api m2m shop proposals id withdraw |

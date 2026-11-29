@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { capabilitiesForPrincipal, PRINCIPALS, requiresVerifiedEmail } from './authorization.js';
 import {
   CHANGE_PROPOSAL_EVENT_KIND_BY_STATUS,
+  CHANGE_PROPOSAL_FAMILY_CAPABILITIES,
   CHANGE_PROPOSAL_LIMITS,
   changeProposalApplicable,
   changeProposalCapExceeded,
@@ -59,7 +60,7 @@ const proposal = (overrides: Partial<ChangeProposal> = {}): ChangeProposal => ch
 });
 
 describe('change proposal operations', () => {
-  it('lists the catalogue, sales-link, settings and product access operations', () => {
+  it('lists the catalogue, sales-link, settings, product access and integration operations', () => {
     expect(changeProposalOperationSchema.options).toEqual([
       'product.create',
       'product.update',
@@ -76,15 +77,31 @@ describe('change proposal operations', () => {
       'sales-link.delete',
       'settings.update',
       'product.set-access',
+      'shipx.set-sender',
     ]);
   });
 
   it('submits every operation under its family\'s proposal capability', () => {
+    const familyOf = (operation: string) => {
+      if (operation === 'settings.update') return 'settings';
+      return operation === 'shipx.set-sender' ? 'integrations' : 'catalog';
+    };
     for (const operation of changeProposalOperationSchema.options) {
-      const family = operation === 'settings.update' ? 'settings' : 'catalog';
-      expect(changeProposalFamily(operation)).toBe(family);
-      expect(changeProposalSubmitCapability(operation)).toBe(`proposal:submit:${family}`);
+      expect(changeProposalFamily(operation)).toBe(familyOf(operation));
+      expect(changeProposalSubmitCapability(operation)).toBe(`proposal:submit:${familyOf(operation)}`);
     }
+  });
+
+  it('pairs every family with its submission capability and the read of that family, held by the owner alone', () => {
+    expect(CHANGE_PROPOSAL_FAMILY_CAPABILITIES).toEqual({
+      catalog: { submit: 'proposal:submit:catalog', read: 'product:read' },
+      settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
+      integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
+    });
+    for (const capability of ['proposal:submit:integrations', 'integration:settings:read'] as const) {
+      expect(PRINCIPALS.filter((principal) => capabilitiesForPrincipal(principal).includes(capability))).toEqual(['owner']);
+    }
+    expect(changeProposalTargetKind('shipx.set-sender')).toBe('settings');
   });
 
   it('targets the price only when deactivating it, and the sales link or the settings for their operations', () => {

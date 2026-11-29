@@ -13,6 +13,8 @@ import type {
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
   ShipxLockerSendingMethod,
+  ShipxSenderField,
+  ShipxSenderFieldChange,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -21,6 +23,17 @@ import type {
 } from '#core/domain/index.js';
 
 export type MessageParams = Record<string, string | number>;
+
+interface SenderSentenceParams {
+  name: string;
+  company: string | null;
+  email: string;
+  phone: string;
+  street: string;
+  building: string;
+  postCode: string;
+  city: string;
+}
 
 export const format = (template: string, params: MessageParams): string =>
   template.replace(/\{(\w+)\}/g, (_match, key: string) =>
@@ -804,6 +817,21 @@ export interface Messages {
     approveGroupProductSetAccessRefusedDeleted: (params: { target: string }) => string;
     approveProductSetAccessUnchanged: (params: { target: string; access: string }) => string;
     approveProductSetAccessUnchangedNothing: (params: { target: string }) => string;
+    senderField: Record<ShipxSenderField, string>;
+    senderChange: Record<ShipxSenderFieldChange | 'replaced', string>;
+    senderFieldHeading: (params: { field: string; change: string }) => string;
+    senderNoCompany: string;
+    senderUnreadableValue: string;
+    senderUnreadablePending: string;
+    senderUnreadableDecided: string;
+    senderSharedNote: string;
+    approveSenderChange: (params: { fields: string }) => string;
+    approveSenderSet: (params: SenderSentenceParams) => string;
+    approveSenderReplaceUnreadable: (params: SenderSentenceParams) => string;
+    approveSenderNoVisibleChange: string;
+    approveSenderRemove: string;
+    approveSenderCutover: string;
+    approveSenderRemoveCutover: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;

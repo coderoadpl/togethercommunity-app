@@ -128,6 +128,8 @@ export const CAPABILITIES = [
   'webhook:process',
   'proposal:submit:catalog',
   'proposal:submit:settings',
+  'proposal:submit:integrations',
+  'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
   'proposal:read',
@@ -307,12 +309,14 @@ const ownerOnlyCapabilities = [
 const ownerDelegatedProposalCapabilities = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
+  'proposal:submit:integrations',
   'proposal:asset:upload',
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
 
-// Only a shop management key exercises these (its use-cases refuse every session); the owner holds them so the key's owner intersection keeps them.
+// Only a shop management key exercises these, and no session route uses them; the owner holds them so the key's owner intersection keeps them.
 const ownerDelegatedKeyCapabilities = [
+  'integration:settings:read',
   'course:catalog:read',
 ] as const satisfies readonly Capability[];
 

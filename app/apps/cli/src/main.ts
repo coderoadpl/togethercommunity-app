@@ -85,7 +85,7 @@ import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
-import { changeProposalAppliedLine, changeProposalNoteText, changeProposalStaleReason } from './change-proposal-output.js';
+import { changeProposalAppliedLine, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
 const wantsJson = process.argv.includes('--json');
@@ -4347,6 +4347,20 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
 
+const changeProposalChangeLines = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
+  const sender = changeProposalSenderLines(proposal);
+  if (sender === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
+  const rest = changeProposalEffectLines(effectOutsideSenderReview(proposal.effect));
+  return [...sender, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+};
+
+const changeProposalItemChangeLines = (item: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
+  const sender = changeProposalSenderLines(item);
+  return sender === null
+    ? changeProposalEffectLines(item.effect)
+    : [...sender.map((line) => `  ${line}`), ...changeProposalEffectLines(effectOutsideSenderReview(item.effect))];
+};
+
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
   proposal.groupId === null ? '-' : `group ${proposal.groupTitle ?? proposal.groupId} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
 
@@ -4390,8 +4404,7 @@ const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
   `proposed by key: ${proposal.proposedBy.keyName} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
-  'effect:',
-  ...changeProposalEffectLines(proposal.effect),
+  ...changeProposalChangeLines(proposal),
   ...changeProposalAccessLabelLines(proposal),
   ...(proposal.proposedFiles === undefined ? [] : ['files:', ...changeProposalFileLines(proposal)]),
   ...(proposal.decidedAt === null ? [] : [`decided: ${proposal.decidedAt} by ${proposal.decidedByUserId ?? 'the key'}`]),
@@ -4507,7 +4520,7 @@ const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] =>
   group.items.flatMap((item) => [
     `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalEffectLines(item.effect),
+    ...changeProposalItemChangeLines(item),
     ...changeProposalAccessLabelLines(item).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),

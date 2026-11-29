@@ -42,6 +42,7 @@ import {
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
+  SHOP_INTEGRATION_ROUTES,
   SHOP_PROPOSAL_ROUTES,
   SHOP_SETTINGS_ROUTES,
   shopAssetsContracts,
@@ -221,7 +222,17 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_ASSETS_ROUTES.updateSalesLink.path]: { ...salesLinkFields(), id: fixture.salesLink, expectedRevision: 1, heading: 'Proposed heading' },
   [SHOP_SETTINGS_ROUTES.updateSettings.path]: { name: 'Proposed shop name' },
   [SHOP_DOWNLOAD_ROUTES.removeProductDownload.path]: { productId: fixture.digital, assetId: OWNER_FILE.id },
+  [SHOP_INTEGRATION_ROUTES.shipxSetSender.path]: {
+    sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
+  },
 });
+
+const SENDER_ROUTES: ReadonlySet<string> = new Set([
+  `${SHOP_INTEGRATION_ROUTES.shipxSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSender.path}`,
+  `${SHOP_INTEGRATION_ROUTES.shipxSetSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSetSender.path}`,
+]);
+
+const SENDER_SCOPES = ['shop:integrations:write'];
 
 const storageKeyOf = (url: string): string => decodeURIComponent(new URL(url).pathname.slice(1));
 
@@ -427,6 +438,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/integrations/storage/configure': 'refuse secret',
       'GET /api/m2m/shop/integrations/shipx': 'read',
       'POST /api/m2m/shop/integrations/shipx/configure': 'refuse secret',
+      'GET /api/m2m/shop/integrations/shipx/sender': 'read',
+      'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
       'GET /api/m2m/shop/proposals': 'proposal-management',
       'GET /api/m2m/shop/proposals/:id': 'proposal-management',
       'POST /api/m2m/shop/proposals/:id/withdraw': 'proposal-management',
@@ -459,6 +472,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/products/downloads': 'proposal download.add',
       'POST /api/m2m/shop/products/downloads/replace': 'proposal download.replace',
       'POST /api/m2m/shop/products/downloads/remove': 'proposal download.remove',
+      'GET /api/m2m/shop/integrations/shipx/sender': 'read',
+      'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -486,6 +501,7 @@ describe('a propose-mode key on every registered shop route', () => {
     const publicBefore = imageStorage.keysUnder('image-assets/');
     const candidate: { key: string | null } = { key: null };
     const outcomes: string[] = [];
+    const sender = await createShopKey(SENDER_SCOPES, 'propose');
     for (const route of registeredShopRoutes()) {
       const label = `${route.method} ${route.path}`;
       const mode = route.proposeMode;
@@ -497,8 +513,9 @@ describe('a propose-mode key on every registered shop route', () => {
         outcomes.push(`${label} quarantined`);
         continue;
       }
-      const body = route.method === 'GET' || route.method === 'DELETE' ? undefined : await bodyFor(proposer.secret, route.path, bodies);
-      const response = await keyed(proposer.secret, route.method, salesLinkPath(route.path), body);
+      const secret = SENDER_ROUTES.has(label) ? sender.secret : proposer.secret;
+      const body = route.method === 'GET' || route.method === 'DELETE' ? undefined : await bodyFor(secret, route.path, bodies);
+      const response = await keyed(secret, route.method, salesLinkPath(route.path), body);
       if (mode === undefined) {
         expect([401, 403], label).not.toContain(response.status);
         outcomes.push(`${label} read`);
@@ -518,16 +535,19 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(18);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(19);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
     expect(stored).toHaveLength(18);
+    expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
+      .toEqual(['shipx.set-sender']);
   });
 
   it('never reaches a live write with the group header either: every proposal joins its group, refusals stay 403, reads still read', async () => {
     const bodies = proposalBodies();
     const grouper = await createShopKey(PROPOSE_SCOPES, 'propose');
+    const senderGrouper = await createShopKey(SENDER_SCOPES, 'propose');
     const before = await liveState();
     const publicBefore = imageStorage.keysUnder('image-assets/');
     const candidate: { key: string | null } = { key: null };
@@ -538,13 +558,14 @@ describe('a propose-mode key on every registered shop route', () => {
       if (mode?.kind === 'proposal-management') continue;
       minute += 1;
       now = new Date(START + minute * 60_000).toISOString();
-      const created = await keyed(grouper.secret, 'POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: label });
+      const actor = SENDER_ROUTES.has(label) ? senderGrouper : grouper;
+      const created = await keyed(actor.secret, 'POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: label });
       expect(created.status, label).toBe(201);
       const group = envelope(shopProposalContracts.createGroup.output).parse(await created.json()).data.group;
-      const body = route.method === 'GET' || route.method === 'DELETE' || mode?.kind === 'direct' ? undefined : await bodyFor(grouper.secret, route.path, bodies);
+      const body = route.method === 'GET' || route.method === 'DELETE' || mode?.kind === 'direct' ? undefined : await bodyFor(actor.secret, route.path, bodies);
       const response = mode?.kind === 'direct'
         ? null
-        : await keyed(grouper.secret, route.method, salesLinkPath(route.path), body, acmeHost, { 'x-proposal-group': group.id });
+        : await keyed(actor.secret, route.method, salesLinkPath(route.path), body, acmeHost, { 'x-proposal-group': group.id });
       if (response === null) {
         expect(await directRoute(grouper.secret, route, candidate, { 'x-proposal-group': group.id }), label).toBe(200);
       } else if (mode === undefined) {
@@ -558,14 +579,15 @@ describe('a propose-mode key on every registered shop route', () => {
       } else {
         expect(response.status, label).toBe(403);
       }
-      const withdrawn = await keyed(grouper.secret, 'POST', SHOP_PROPOSAL_ROUTES.withdrawGroup.path.replace(':id', group.id), {});
+      const withdrawn = await keyed(actor.secret, 'POST', SHOP_PROPOSAL_ROUTES.withdrawGroup.path.replace(':id', group.id), {});
       expect(withdrawn.status, label).toBe(200);
     }
     expect(await liveState()).toBe(before);
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
-    expect(proposed).toHaveLength(18);
-    const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === grouper.apiKey.id);
-    expect(stored).toHaveLength(18);
+    expect(proposed).toHaveLength(19);
+    const stored = (await database.db.select().from(changeProposals))
+      .filter((row) => row.proposedByKeyId === grouper.apiKey.id || row.proposedByKeyId === senderGrouper.apiKey.id);
+    expect(stored).toHaveLength(19);
     expect(stored.every((row) => row.groupId !== null && row.groupPosition === 1)).toBe(true);
   });
 
@@ -600,6 +622,8 @@ describe('a propose-mode key on every registered shop route', () => {
   it.each([
     [['shop:catalog:write'], 'shop:catalog:write on a propose-mode key needs shop:catalog:read as well'],
     [['shop:catalog:read', 'shop:settings:write'], 'shop:settings:write on a propose-mode key needs shop:settings:read as well'],
+    [['shop:integrations:read', 'shop:integrations:write'], 'shop:integrations:read and shop:integrations:write cannot be granted together to a propose-mode key'],
+    [['shop:catalog:read', 'shop:fulfilment:write'], 'shop:fulfilment:write cannot be granted to a propose-mode key'],
   ])('refuses to issue a propose-mode key with %j', async (scopes, message) => {
     const response = await sessionRequest(ownerToken, API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
       name: 'Blind proposer', scopes, expiresAt, mode: 'propose',

@@ -2,6 +2,9 @@ import {
   archiveCourseInputSchema,
   attachModuleToCourseInputSchema,
   buildSnapshot,
+  CHANGE_PROPOSAL_COURSE_REFUSALS,
+  courseReachActivatesStoredSalesUrl,
+  courseSalesUrlPassesProposalRule,
   computeCourseModuleName,
   deleteCourseLessonInputSchema,
   detachModuleFromCourseInputSchema,
@@ -40,12 +43,16 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
   Clock,
+  CourseArchiveRepository,
   CourseFieldChanges,
   CourseLessonRepository,
   CourseModuleFieldChanges,
   CourseModuleRepository,
   CourseRepository,
+  CourseReachChanges,
+  CourseReachRepository,
   CourseRenameRepository,
+  CourseStoredReachState,
   CourseWriteTransaction,
   EntityVersionRecord,
   IdGenerator,
@@ -365,6 +372,84 @@ export const renameCourse = async (
   if (!saved) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
   if (saved.publiclyVisible && saved.name !== existing.name) await deps.products.bumpContentVersion(tenant.value);
   return ok(saved);
+};
+
+type CourseReachCourses = Pick<CourseRepository, 'findById'> & Pick<CourseReachRepository, 'findStoredReachState'>;
+
+const storedSalesUrlRefusedOnOpening = (
+  stored: CourseStoredReachState,
+  after: { publiclyVisible: boolean; archived: boolean },
+  salesUrlProposed: boolean,
+): boolean => stored.salesUrl !== null
+  && courseReachActivatesStoredSalesUrl(stored, after, salesUrlProposed)
+  && !courseSalesUrlPassesProposalRule(stored.salesUrl);
+
+const courseInScope = async (
+  tenantId: string,
+  courseId: string,
+  courses: CourseReachCourses,
+): Promise<Result<{ existing: Course; stored: CourseStoredReachState }, AppError>> => {
+  const existing = await courses.findById(tenantId, courseId);
+  const stored = existing === null ? null : await courses.findStoredReachState(tenantId, courseId);
+  return existing === null || stored === null ? err(notFound(`No course "${courseId}" in this tenant`)) : ok({ existing, stored });
+};
+
+/**
+ * The proposal write of a course's name, visibility or sales address, inside the caller's transaction: it writes only the
+ * given columns, keeps its history snapshot and content version as the live editor does for the same change, and refuses
+ * to open a page whose stored sales address the rule for a proposed one would not accept.
+ */
+export const updateCourseReach = async (
+  ctx: Ctx,
+  input: CourseReachChanges & { id: string },
+  deps: CourseShellDeps & { courses: CourseReachCourses & Pick<CourseReachRepository, 'patchReach'> },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const found = await courseInScope(tenant.value, input.id, deps.courses);
+  if (!found.ok) return found;
+  const { existing, stored } = found.value;
+  const publiclyVisible = input.publiclyVisible ?? stored.publiclyVisible;
+  if (storedSalesUrlRefusedOnOpening(stored, { publiclyVisible, archived: stored.archived }, input.salesUrl !== undefined)) {
+    return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBecomesActive));
+  }
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const changes: CourseReachChanges = {
+    ...(input.name === undefined ? {} : { name: input.name }),
+    ...(input.publiclyVisible === undefined ? {} : { publiclyVisible: input.publiclyVisible }),
+    ...(input.salesUrl === undefined ? {} : { salesUrl: input.salesUrl }),
+  };
+  const saved = await deps.courses.patchReach(tenant.value, existing.id, changes, snapshot.value);
+  if (!saved) return err(notFound(`No course "${input.id}" in this tenant`));
+  const offerChanged = (input.name !== undefined && input.name !== stored.name)
+    || (input.salesUrl !== undefined && input.salesUrl !== stored.salesUrl);
+  if (publiclyVisible !== stored.publiclyVisible || (publiclyVisible && offerChanged)) await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved);
+};
+
+/** The proposal write of a course's archive state, inside the caller's transaction; a refusal names no product. */
+export const changeCourseArchiveInScope = async (
+  ctx: Ctx,
+  input: { courseId: string; archived: boolean },
+  deps: CourseShellDeps & { courses: CourseReachCourses & Pick<CourseArchiveRepository, 'setArchived'> },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const found = await courseInScope(tenant.value, input.courseId, deps.courses);
+  if (!found.ok) return found;
+  const { existing, stored } = found.value;
+  if (stored.archived === input.archived) return ok(existing);
+  if (storedSalesUrlRefusedOnOpening(stored, { publiclyVisible: stored.publiclyVisible, archived: input.archived }, false)) {
+    return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBecomesActive));
+  }
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const saved = await deps.courses.setArchived(tenant.value, existing.id, input.archived ? deps.clock.nowIso() : null, snapshot.value);
+  if (saved.kind === 'not_found') return err(notFound(`No course "${input.courseId}" in this tenant`));
+  if (saved.kind === 'referenced') return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.namedByProduct));
+  await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved.course);
 };
 
 export const createModule = async (

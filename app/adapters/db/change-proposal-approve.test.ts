@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +19,9 @@ import {
 import {
   approveChangeProposal,
   approveChangeProposalGroup,
+  attachModuleToCourse,
   createChangeProposalGroup,
+  detachModuleFromCourse,
   getChangeProposal,
   getChangeProposalGroup,
   getChangeProposalSummary,
@@ -30,6 +32,9 @@ import {
   shopManagementKeyCapabilities,
   submitChangeProposal,
   submitGroupedChangeProposal,
+  updateCourse,
+  updateLesson,
+  updateModule,
   withdrawOwnChangeProposal,
   type ChangeProposalTransaction,
   type ChangeProposalTransactionScope,
@@ -41,10 +46,24 @@ import { createChangeProposalGroupRepository } from './change-proposal-groups.js
 import { createQuarantinedImageRepository } from './change-proposal-images.js';
 import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } from './change-proposal-people.js';
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
-import { createChangeProposalEventRepository, createChangeProposalRepository, createChangeProposalTargetLabelReader } from './change-proposals.js';
+import {
+  createChangeProposalEventRepository,
+  createChangeProposalRepository,
+  createChangeProposalTargetLabelReader,
+  createChangeProposalTargetLocks,
+} from './change-proposals.js';
 import { closeDb, createDb, type Db } from './client.js';
+import { createCourseWriteTransaction } from './course-writes.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
-import { createProductRepository, createTenantSecretRepository } from './repositories.js';
+import {
+  createCourseLessonRepository,
+  createCourseModuleRepository,
+  createCourseRepository,
+  createLessonAttachmentRepository,
+  createMemberCourseProgressRepository,
+  createProductRepository,
+  createTenantSecretRepository,
+} from './repositories.js';
 import {
   changeProposalEvents,
   changeProposalGroups,
@@ -719,6 +738,212 @@ describe('approving course proposals over the database', () => {
     }
     expect(await courseRow('course-held')).toMatchObject({ name: 'Held course, renamed' });
     expect((await productRow('draft'))?.accessItems).toEqual([{ level: 'course', courseId: 'course-intro' }]);
+  }, 30_000);
+});
+
+describe('approving course reach proposals over the database', () => {
+  const OTHER = 't-change-proposal-approve-reach-other';
+
+  beforeAll(async () => {
+    await database.db.insert(tenants).values({ id: OTHER, slug: 'akademia', name: 'Akademia', createdAt: NOW });
+  });
+
+  const courseRow = async (id: string, tenantId = TENANT) =>
+    (await database.db.select().from(courses).where(and(eq(courses.tenantId, tenantId), eq(courses.id, id))))[0];
+
+  const contentVersion = async () => (await database.db.select({ contentVersion: tenants.contentVersion }).from(tenants).where(eq(tenants.id, TENANT)))[0]?.contentVersion;
+
+  const seedReachCourse = async (id: string, values: { name?: string; salesUrl?: string; publiclyVisible?: boolean; tenantId?: string } = {}) => {
+    const tenantId = values.tenantId ?? TENANT;
+    await database.db.insert(courses).values({
+      id, tenantId, name: values.name ?? `Course ${id}`, description: 'Kept', salesUrl: values.salesUrl ?? null,
+      publiclyVisible: values.publiclyVisible ?? false, moduleOrder: [`${id}-module`], createdAt: NOW,
+    });
+    await database.db.insert(courseLessons).values([
+      { id: `${id}-preview`, tenantId, name: `Preview of ${id}`, isPreview: true, createdAt: NOW },
+      { id: `${id}-paid`, tenantId, name: `Paid lesson of ${id}`, createdAt: NOW },
+    ]);
+    await database.db.insert(courseModules).values({
+      id: `${id}-module`, tenantId, courseIds: [id], title: `Module of ${id}`, createdAt: NOW,
+      chapters: [{ id: `${id}-chapter`, name: 'Chapter', contents: [
+        { id: `${id}-content-preview`, lessonId: `${id}-preview`, name: 'Preview' },
+        { id: `${id}-content-paid`, lessonId: `${id}-paid`, name: 'Paid' },
+      ] }],
+    });
+  };
+
+  const rawColumns = async (id: string, without: string) => {
+    const client = await connectedClient();
+    try {
+      const found = await client.query<{ rest: string }>('select (to_jsonb(c) - $3::text)::text as rest from courses c where tenant_id = $1 and id = $2', [TENANT, id, without]);
+      return found.rows[0]?.rest;
+    } finally {
+      await client.end();
+    }
+  };
+
+  it('writes only the visibility, keeping a stored name and sales address byte for byte, with one version and one content version bump', async () => {
+    await seedReachCourse('reach-open', { name: '  Spaced name  ', salesUrl: 'https://acme.example.test/Kept?x=1' });
+    const before = await rawColumns('reach-open', 'publicly_visible');
+    const id = await submit('course.update', { id: 'reach-open', publiclyVisible: true });
+    const stored = (await database.db.select({ effect: changeProposals.effect }).from(changeProposals).where(eq(changeProposals.id, id)))[0]?.effect;
+    expect(stored).toEqual({
+      publiclyVisible: { before: false, after: true },
+      archived: { before: false, after: false },
+      salesUrl: { before: 'https://acme.example.test/Kept?x=1', after: 'https://acme.example.test/Kept?x=1' },
+      placedModuleIds: { before: ['reach-open-module'], after: ['reach-open-module'] },
+      previewLessonIds: { before: ['reach-open-preview'], after: ['reach-open-preview'] },
+      previewsOpenElsewhere: { before: [], after: [] },
+    });
+    const versionBefore = await contentVersion();
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'reach-open' } });
+
+    expect(await courseRow('reach-open')).toMatchObject({ publiclyVisible: true, name: '  Spaced name  ', salesUrl: 'https://acme.example.test/Kept?x=1' });
+    expect(await rawColumns('reach-open', 'publicly_visible')).toBe(before);
+    expect(await contentVersion()).toBe((versionBefore ?? 0) + 1);
+    const versions = await database.db.select({ createdBy: entityVersions.createdBy }).from(entityVersions)
+      .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, 'reach-open')));
+    expect(versions).toEqual([{ createdBy: OWNER }]);
+  });
+
+  it('ends stale, writing nothing, when a module was placed in the course before the approval took its locks', async () => {
+    await seedReachCourse('reach-moved');
+    const id = await submit('course.update', { id: 'reach-moved', publiclyVisible: true });
+    await database.db.insert(courseModules).values({ id: 'reach-moved-late', tenantId: TENANT, courseIds: ['reach-moved'], title: 'Late', chapters: [], createdAt: NOW });
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await courseRow('reach-moved')).toMatchObject({ publiclyVisible: false });
+  });
+
+  it('records only modules and lessons of its own workspace, and the preview a public course of its own workspace keeps open', async () => {
+    await seedReachCourse('reach-twin');
+    await seedReachCourse('reach-twin', { tenantId: OTHER, publiclyVisible: true });
+    await database.db.insert(courses).values({ id: 'reach-holder', tenantId: TENANT, name: 'Holder', description: '', publiclyVisible: true, createdAt: NOW });
+    await database.db.insert(courseModules).values({
+      id: 'reach-holder-module', tenantId: TENANT, courseIds: ['reach-holder'], title: 'Holder module', createdAt: NOW,
+      chapters: [{ id: 'reach-holder-chapter', name: 'Chapter', contents: [{ id: 'reach-holder-content', lessonId: 'reach-twin-preview', name: 'Shared' }] }],
+    });
+    const otherBefore = await courseRow('reach-twin', OTHER);
+    const id = await submit('course.archive', { courseId: 'reach-twin' });
+    const stored = (await database.db.select({ effect: changeProposals.effect }).from(changeProposals).where(eq(changeProposals.id, id)))[0]?.effect;
+    expect(stored).toEqual({
+      archived: { before: false, after: true },
+      publiclyVisible: { before: false, after: false },
+      previewLessonIds: { before: ['reach-twin-preview'], after: ['reach-twin-preview'] },
+      previewsOpenElsewhere: { before: [{ courseId: 'reach-holder', lessonId: 'reach-twin-preview' }], after: [{ courseId: 'reach-holder', lessonId: 'reach-twin-preview' }] },
+    });
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(await courseRow('reach-twin')).toMatchObject({ archivedAt: expect.any(String) });
+    expect(await courseRow('reach-twin', OTHER)).toEqual(otherBefore);
+    expect(await database.db.select().from(entityVersions).where(eq(entityVersions.tenantId, OTHER))).toEqual([]);
+  });
+
+  it('refuses an archive while a product names the course and fails one whose product started naming it after submission, naming no product', async () => {
+    await seedReachCourse('reach-named');
+    const id = await submit('course.archive', { courseId: 'reach-named' });
+    await database.db.update(products).set({ accessItems: [{ level: 'course', courseId: 'reach-named' }] }).where(and(eq(products.tenantId, TENANT), eq(products.id, 'draft')));
+    const approved = await approve(id);
+    expect(approved).toMatchObject({ ok: true, value: { status: 'failed', failureCode: 'validation' } });
+    expect(JSON.stringify(approved)).not.toContain('Title of draft');
+    expect(await courseRow('reach-named')).toMatchObject({ archivedAt: null });
+    const refused = await submitChangeProposal(keyCtx, { operation: 'course.archive', input: { courseId: 'reach-named' } }, deps());
+    expect(refused).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(JSON.stringify(refused)).not.toContain('Title of draft');
+  });
+
+  const liveDeps = (db: Db = database.db) => {
+    const unused = (): never => { throw new Error('Not used by these course writes'); };
+    const bounded = new Proxy(db, {
+      get: (target, property, receiver): unknown => property === 'transaction'
+        ? (...args: Parameters<Db['transaction']>) => target.transaction(async (tx) => {
+          await tx.execute(sql`set local lock_timeout = '5s'`);
+          return args[0](tx);
+        }, args[1])
+        : Reflect.get(target, property, receiver),
+    });
+    return {
+      courses: createCourseRepository(db),
+      modules: createCourseModuleRepository(db),
+      lessons: createCourseLessonRepository(db),
+      products: createProductRepository(db),
+      progress: createMemberCourseProgressRepository(db),
+      attachments: createLessonAttachmentRepository(db),
+      courseWrites: createCourseWriteTransaction(bounded),
+      storage: { ...storage, delete: unused },
+      secretResolver: { resolve: unused },
+      logger: { error: unused },
+      ids: { nextId: () => `reach-live-${String(++sequence)}` },
+      clock: { nowIso: () => NOW },
+    };
+  };
+
+  const holdingReachLocks = async <T>(courseId: string, whileHeld: (observer: pg.Client) => Promise<T>): Promise<T> => {
+    let release = (): void => undefined;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let locked = (): void => undefined;
+    const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+    const holding = database.db.transaction(async (tx) => {
+      expect(await createChangeProposalTargetLocks(tx).lock(TENANT, { kind: 'course', id: courseId }, 'reach')).toBe(true);
+      locked();
+      await released;
+    });
+    await isLocked;
+    const observer = await connectedClient();
+    try {
+      return await whileHeld(observer);
+    } finally {
+      release();
+      await holding;
+      await observer.end();
+    }
+  };
+
+  const staff = { identity: identity(OWNER) };
+
+  it.each([
+    ['an editor save of the course', (courseId: string) => updateCourse(staff, { id: courseId, description: 'Saved while held' }, liveDeps())],
+    ['an attach of a module to the course', (courseId: string) => attachModuleToCourse(staff, { courseId, moduleId: `${courseId}-spare` }, liveDeps())],
+    ['a detach of a module from the course', (courseId: string) => detachModuleFromCourse(staff, { courseId, moduleId: `${courseId}-module` }, liveDeps())],
+    ['an edit of a module placed in the course', (courseId: string) => updateModule(staff, { id: `${courseId}-module`, title: 'Edited while held' }, liveDeps())],
+  ])('makes %s wait for the locks an approval holds, then lets it commit', async (_label, write) => {
+    const courseId = `reach-held-${String(++sequence)}`;
+    await seedReachCourse(courseId);
+    await database.db.insert(courseModules).values({ id: `${courseId}-spare`, tenantId: TENANT, courseIds: [], title: 'Spare', chapters: [], createdAt: NOW });
+    const { writing } = await holdingReachLocks(courseId, async (observer) => {
+      const started = write(courseId);
+      await untilLockWaiters(observer, 1);
+      return { writing: started };
+    });
+    expect(await writing).toMatchObject({ ok: true });
+  }, 30_000);
+
+  it('does not block a preview flag change of a lesson in the course, which counts as made after the approval', async () => {
+    await seedReachCourse('reach-preview');
+    const timeBound = createDb('node-postgres', `${database.url}?options=-c%20lock_timeout%3D2000`);
+    try {
+      const flipped = await holdingReachLocks('reach-preview', async () =>
+        updateLesson(staff, { id: 'reach-preview-preview', isPreview: false }, liveDeps(timeBound)));
+      expect(flipped).toMatchObject({ ok: true, value: { isPreview: false } });
+    } finally {
+      await closeDb(timeBound);
+    }
+  }, 30_000);
+
+  it('takes no lock on another workspace\'s course or modules', async () => {
+    await seedReachCourse('reach-lonely');
+    await seedReachCourse('reach-lonely', { tenantId: OTHER });
+    await holdingReachLocks('reach-lonely', async () => {
+      const other = await connectedClient();
+      try {
+        await other.query('begin');
+        await other.query('select id from courses where tenant_id = $1 and id = $2 for update nowait', [OTHER, 'reach-lonely']);
+        await other.query('select id from course_modules where tenant_id = $1 and id = $2 for update nowait', [OTHER, 'reach-lonely-module']);
+        await other.query('rollback');
+      } finally {
+        await other.end();
+      }
+    });
   }, 30_000);
 });
 

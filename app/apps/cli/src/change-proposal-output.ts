@@ -1,5 +1,9 @@
 import {
+  changeProposalChangesCourseReach,
   changeProposalCourseSummary,
+  courseReachGroupSummary,
+  courseReachKeptFields,
+  courseReachSentences,
   changeProposalCreatedProductAccess,
   changeProposalReference,
   isChangeProposalReference,
@@ -11,6 +15,11 @@ import {
   type ChangeProposalEffect,
   type ChangeProposalInput,
   type ChangeProposalOwnerView,
+  type CourseReachGroupSummary,
+  type CourseReachLabel,
+  type CourseReachLabels,
+  type CourseReachSentence,
+  type CourseSalesAddress,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
 } from '#core/domain/index.js';
@@ -40,6 +49,8 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'download.remove': 'product',
   'course.create': 'course',
   'course.update': 'course',
+  'course.archive': 'course',
+  'course.restore': 'course',
 };
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
@@ -191,4 +202,125 @@ export const changeProposalCreatedProductCourseLines = (
     return title === null ? [] : [`  course ${terminalSafeText(id)}: ${title}`];
   });
   return lines.length === 0 ? [] : ['names:', ...lines];
+};
+
+const nameList = (labels: readonly CourseReachLabel[]): string =>
+  labels.map((label) => (label.title === null ? `${terminalSafeText(label.id)} (no longer exists)` : quoted(label.title))).join(', ');
+
+const addressText = ({ address, host, asciiHost }: CourseSalesAddress): string => {
+  const site = host === null ? '' : `; site ${terminalSafeText(host)}${asciiHost === null ? '' : `, written in ASCII as ${terminalSafeText(asciiHost)}`}`;
+  return `${quoted(address)}${site}`;
+};
+
+const PAGE_CHECK = 'if the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check';
+
+const LESSON_RULE = 'its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline';
+
+export const courseReachSentenceText = (sentence: CourseReachSentence): string => {
+  switch (sentence.kind) {
+    case 'renamed':
+      return `the course name changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}${sentence.publicPage ? '; its public page shows the new name' : ''}`;
+    case 'page-opens': {
+      const modules = sentence.modules.length === 0 ? 'with no modules yet' : `with these modules: ${nameList(sentence.modules)}`;
+      const lessons = sentence.previewLessons.length === 0
+        ? '; no preview lesson opens with it'
+        : `, and these preview lessons with their content as they are when you approve: ${nameList(sentence.previewLessons)}`;
+      return `the course page becomes open to anyone on the internet: its name, description, cover and outline ${modules}${lessons}; ${PAGE_CHECK}`;
+    }
+    case 'previews-already-open':
+      return `these preview lessons are already open to anyone through another public course: ${nameList(sentence.lessons)}`;
+    case 'page-closes':
+      return `the course page closes: it leaves the public course list and visitors can no longer open it${sentence.previewLessons.length === 0
+        ? ''
+        : `; these preview lessons stop being open to anyone on the internet: ${nameList(sentence.previewLessons)}`}`;
+    case 'previews-stay-open':
+      return `these preview lessons stay open to anyone through another public course: ${nameList(sentence.lessons)}`;
+    case 'no-page':
+      return sentence.archived
+        ? 'visitors see no change: the course is archived, so it has no public page'
+        : 'visitors see no change: the course is not public, so it has no public page';
+    case 'page-when-restored':
+      return sentence.opens ? 'if the course is restored later, its public page opens' : 'if the course is restored later, it stays without a public page';
+    case 'sales-address-active':
+      return `visitors who press the offer link on its public page are sent to ${addressText(sentence.address)}; the page shows that link only while it offers no product of the shop`;
+    case 'sales-address-unused':
+      return `nobody is sent to ${addressText(sentence.address)} now: the course has no public page`;
+    case 'sales-address-removed':
+      return sentence.pageShown
+        ? 'the offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale'
+        : 'the sales address is removed; visitors see no change now: the course has no public page';
+    case 'member-access-unchanged':
+      return 'member access does not change';
+    case 'members-without-page':
+      return sentence.archived
+        ? `it is on no course list, neither the public one nor those of members; ${LESSON_RULE}`
+        : `it is not on the public course list; ${LESSON_RULE}`;
+    case 'members-list-leaves':
+      return 'members no longer see it in their course lists';
+    case 'members-list-returns':
+      return 'members who can open one of its lessons through a product they hold see it in their course list again';
+  }
+};
+
+const reachLabels = (labels: ChangeProposalOwnerView['accessLabels']): CourseReachLabels => {
+  const title = (entries: ReadonlyArray<{ id: string; title: string | null }> | undefined) => (id: string) =>
+    entries?.find((entry) => entry.id === id)?.title ?? null;
+  return { module: title(labels?.modules), lesson: title(labels?.lessons) };
+};
+
+const REACH_FIELD_LABEL: Readonly<Record<string, string>> = {
+  name: 'name',
+  publiclyVisible: 'publicly visible',
+  salesUrl: 'sales address',
+  archived: 'archived',
+};
+
+const reachValue = (value: unknown): string => {
+  if (value === null) return '(none)';
+  if (typeof value === 'string') return quoted(value);
+  return typeof value === 'boolean' ? (value ? 'yes' : 'no') : terminalSafeText(JSON.stringify(value));
+};
+
+export const changeProposalCourseReachLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>,
+  group: CourseReachGroupSummary | null = null,
+): ChangeProposalReview | null => {
+  if (!changeProposalChangesCourseReach(proposal)) return null;
+  const summarized = group?.summarizedLessonIds.get(proposal.id);
+  const sentences = courseReachSentences(proposal, {
+    labels: reachLabels(proposal.accessLabels),
+    ...(summarized === undefined ? {} : { summarizedLessonIds: summarized }),
+  });
+  if (sentences === null) return null;
+  const kept = new Set(courseReachKeptFields(proposal));
+  const changed = Object.entries(proposal.effect).flatMap(([field, change]) =>
+    kept.has(field) || !('before' in change) ? [] : [`  ${REACH_FIELD_LABEL[field] ?? terminalSafeText(field)}: ${reachValue(change.before)} -> ${reachValue(change.after)}`]);
+  return {
+    lines: [
+      'course (now -> after approval):',
+      ...changed,
+      proposal.status === 'pending' ? 'once approved:' : 'what the approval stated:',
+      ...sentences.map((sentence) => `  ${courseReachSentenceText(sentence)}`),
+    ],
+    rest: {},
+  };
+};
+
+export const changeProposalGroupReachSummary = (
+  items: ReadonlyArray<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'effect' | 'target'> & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>>,
+): CourseReachGroupSummary | null => courseReachGroupSummary(items, reachLabels({
+  courses: [],
+  modules: items.flatMap((item) => item.accessLabels?.modules ?? []),
+  lessons: items.flatMap((item) => item.accessLabels?.lessons ?? []),
+}));
+
+export const changeProposalGroupReachLines = (summary: CourseReachGroupSummary | null): string[] => {
+  if (summary === null || summary.lessons.length === 0) return [];
+  const open = summary.lessons.filter((entry) => entry.openAfterGroup).map((entry) => entry.lesson);
+  const closed = summary.lessons.filter((entry) => !entry.openAfterGroup).map((entry) => entry.lesson);
+  return [
+    'preview lessons shared by courses this group changes, as they are after the whole group:',
+    ...(open.length === 0 ? [] : [`  stay open to anyone through a public course: ${nameList(open)}`]),
+    ...(closed.length === 0 ? [] : [`  no longer open to anyone on the internet: ${nameList(closed)}`]),
+  ];
 };

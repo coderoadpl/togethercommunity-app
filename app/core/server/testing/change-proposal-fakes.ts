@@ -6,7 +6,9 @@ import {
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
+  changeProposalCourseReachRepeat,
   changeProposalGroupRepeatedItem,
+  courseReachGroupSummary,
   changeProposalImageReferences,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
@@ -58,6 +60,7 @@ import type {
   ChangeProposalPage,
   ChangeProposalPeopleReader,
   ChangeProposalRepositories,
+  CoursePlacementFacts,
   ChangeProposalRepository,
   ChangeProposalTargetLabelReader,
   ChangeProposalTransaction,
@@ -230,10 +233,33 @@ interface FakeCourseLock {
   targetLocksBefore: number;
 }
 
+const lessonIdsOf = (module: CourseModule): string[] => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId));
+
+export const fakeCoursePlacement = (
+  state: Pick<FakeCatalogState, 'courses' | 'modules' | 'lessons'>,
+  tenantId: string,
+  courseId: string,
+  limits: { placedModules: number; lessonPlacements: number },
+): CoursePlacementFacts => {
+  const placing = (id: string) => state.modules.filter((module) => module.tenantId === tenantId && module.courseIds.includes(id));
+  const placed = placing(courseId);
+  if (placed.length > limits.placedModules || placed.flatMap(lessonIdsOf).length > limits.lessonPlacements) return { kind: 'too_large' };
+  const placedLessons = new Set(placed.flatMap(lessonIdsOf));
+  const previewLessonIds = state.lessons.filter((lesson) => lesson.tenantId === tenantId && lesson.isPreview && placedLessons.has(lesson.id)).map((lesson) => lesson.id);
+  const previewsOpenElsewhere = state.courses
+    .filter((course) => course.tenantId === tenantId && course.id !== courseId && course.publiclyVisible && !course.archivedAt)
+    .flatMap((course) => {
+      const lessons = new Set(placing(course.id).flatMap(lessonIdsOf));
+      return previewLessonIds.filter((lessonId) => lessons.has(lessonId)).map((lessonId) => ({ lessonId, courseId: course.id }));
+    });
+  return { kind: 'read', placedModuleIds: placed.map((module) => module.id), previewLessonIds, previewsOpenElsewhere };
+};
+
 const catalogRepositoriesOver = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
   locks: ChangeProposalStoredTarget[],
+  reachLocks: ChangeProposalStoredTarget[],
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
 ): ChangeProposalRepositories => {
@@ -351,6 +377,38 @@ const catalogRepositoriesOver = (
         const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
         return found === undefined ? null : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt) };
       },
+      findStoredReachState: async (tenantId, courseId) => {
+        const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
+        return found === undefined
+          ? null
+          : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt), salesUrl: found.salesUrl ?? null };
+      },
+      readPlacement: async (tenantId, courseId, limits) => fakeCoursePlacement(state, tenantId, courseId, limits),
+      patchReach: async (tenantId, courseId, changes, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return null;
+        const patched = { ...found, ...changes };
+        state.courses[index] = patched;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { ...patched };
+      },
+      setArchived: async (tenantId, courseId, archivedAt, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return { kind: 'not_found' };
+        if (archivedAt !== null) {
+          const naming = state.products.filter((candidate) => candidate.tenantId === tenantId && candidate.accessItems.some((item) => item.courseId === courseId));
+          if (naming.length > 0) return { kind: 'referenced', productTitles: naming.map((candidate) => candidate.title) };
+        }
+        if (Boolean(found.archivedAt) === Boolean(archivedAt)) return { kind: 'saved', course: { ...found } };
+        const saved = { ...found, archivedAt };
+        state.courses[index] = saved;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { kind: 'saved', course: { ...saved } };
+      },
     },
     modules: {
       findByIds: async (tenantId, ids) => state.modules.filter((module) => module.tenantId === tenantId && ids.includes(module.id)),
@@ -377,8 +435,9 @@ const catalogRepositoriesOver = (
     changeProposalEvents: store.events,
     changeProposalGroups: store.groups,
     targets: {
-      lock: async (tenantId, target) => {
+      lock: async (tenantId, target, purpose = 'change') => {
         locks.push(target);
+        if (purpose === 'reach') reachLocks.push(target);
         const kind = knownChangeProposalTargetKind(target.kind);
         if (kind === null) return false;
         const { id } = target;
@@ -631,6 +690,9 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       }
       const repeated = changeProposalGroupRepeatedItem(current.items, proposal.operation);
       if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
+      const reachRepeated = changeProposalCourseReachRepeat(current.items, proposal);
+      if (reachRepeated !== null) return { kind: 'course_reach_repeated', existingId: reachRepeated };
+      if (courseReachGroupSummary([...current.items, proposal]) === null) return { kind: 'course_reach_summary_unavailable' };
       const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
@@ -980,6 +1042,7 @@ export interface FakeChangeProposalTransaction extends ChangeProposalTransaction
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
   locks: ChangeProposalStoredTarget[];
+  reachLocks: ChangeProposalStoredTarget[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
   deferredDropped: number;
@@ -995,11 +1058,12 @@ export const createChangeProposalTransactionFake = (
   const calls: Array<'run' | 'dryRun'> = [];
   const dryRunGroups: Array<string | null> = [];
   const locks: ChangeProposalStoredTarget[] = [];
+  const reachLocks: ChangeProposalStoredTarget[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };
   const scopeOver = (target: FakeCatalogState, effects: Array<() => Promise<void>>): ChangeProposalTransactionScope => ({
-    repositories: catalogRepositoriesOver(target, store, locks, courseLocks, repositoryCourseLocks),
+    repositories: catalogRepositoriesOver(target, store, locks, reachLocks, courseLocks, repositoryCourseLocks),
     secretResolver,
     afterCommit: { defer: (effect) => { effects.push(effect); } },
     savepoint: async (operation) => {
@@ -1019,6 +1083,7 @@ export const createChangeProposalTransactionFake = (
     calls,
     dryRunGroups,
     locks,
+    reachLocks,
     courseLocks,
     repositoryCourseLocks,
     deferredDropped: 0,

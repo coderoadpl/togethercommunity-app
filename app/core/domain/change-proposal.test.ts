@@ -81,6 +81,8 @@ describe('change proposal operations', () => {
       'shipx.set-sender',
       'course.create',
       'course.update',
+      'course.archive',
+      'course.restore',
     ]);
   });
 
@@ -412,13 +414,18 @@ describe('course proposal inputs', () => {
     }
   });
 
-  it('takes only the id and the new name of a course rename', () => {
+  it('takes the id and at least one of a new name, a visibility and a sales address of a course update', () => {
     expect(courseUpdateProposalInputSchema.parse({ id: 'course-1', name: ' Basics ' })).toEqual({ id: 'course-1', name: 'Basics' });
+    expect(courseUpdateProposalInputSchema.parse({ id: 'course-1', name: 'Basics', publiclyVisible: false }))
+      .toEqual({ id: 'course-1', name: 'Basics', publiclyVisible: false });
+    expect(courseUpdateProposalInputSchema.parse({ id: 'course-1', salesUrl: null })).toEqual({ id: 'course-1', salesUrl: null });
     for (const input of [
       { id: 'course-1' },
       { name: 'Basics' },
       { id: '', name: 'Basics' },
-      { id: 'course-1', name: 'Basics', publiclyVisible: false },
+      { id: 'course-1', name: 'Basics', description: 'About' },
+      { id: 'course-1', publiclyVisible: 'yes' },
+      { id: 'course-1', salesUrl: 'http://acme.example.test/' },
       { id: 'course-1', name: 'Basics', moduleOrder: [] },
       { id: 'course-1', name: 'Basics\r' },
     ]) {

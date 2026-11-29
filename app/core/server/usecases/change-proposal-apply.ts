@@ -1,5 +1,7 @@
 import {
   appError,
+  CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
+  changeProposalCourseReachTooLarge,
   changeProposalApplicable,
   changeProposalCreatedKind,
   changeProposalExpired,
@@ -108,6 +110,7 @@ export const previewChangeProposal = async (
 ): Promise<Result<ChangeProposalEffect, AppError>> => {
   await lockTarget(operation, tenantId, scope);
   const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
+  if (operation.exceedsBounds(before)) return err(changeProposalCourseReachTooLarge());
   const ran = await operation.run(ctx, scope, deps, proposer);
   if (!ran.ok) return ran;
   recordCreated(group, ran.value);
@@ -160,6 +163,7 @@ export const applyLockedProposal = async (
   const at = deps.clock.nowIso();
   if (changeProposalExpired(proposal, at)) return { status: 'expired', at };
   const before = storedForm(operation, itemContext, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
+  if (operation.exceedsBounds(before)) return { status: 'stale', note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE, at };
   if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable)) return { status: 'stale', note: null, at };
   const effectChanged = appError('conflict', 'The live state changed since this change was proposed');
   const applied = await scope.savepoint(async (nested) => {

@@ -225,6 +225,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
     const course = courseSummaryOf(proposal);
     return course === null ? fallback : { text: <CourseApprovalText summary={course} />, names: course.reviewedFields };
   }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

@@ -338,6 +338,40 @@ export interface CourseRenameRepository {
   findStoredRenameState(tenantId: string, courseId: string): Promise<CourseStoredRenameState | null>;
 }
 
+export interface CourseStoredReachState {
+  name: string;
+  publiclyVisible: boolean;
+  archived: boolean;
+  salesUrl: string | null;
+}
+
+export type CoursePlacementFacts =
+  | { kind: 'too_large' }
+  | {
+    kind: 'read';
+    placedModuleIds: string[];
+    previewLessonIds: string[];
+    previewsOpenElsewhere: Array<{ lessonId: string; courseId: string }>;
+  };
+
+export interface CourseReachChanges {
+  name?: string;
+  publiclyVisible?: boolean;
+  salesUrl?: string | null;
+}
+
+export interface CourseReachRepository {
+  /** The columns exactly as stored, so a comparison sees every change and an untouched value is never rewritten. */
+  findStoredReachState(tenantId: string, courseId: string): Promise<CourseStoredReachState | null>;
+  /**
+   * Ids and flags only, read from the modules that place the course and the preview lessons in them: no lesson body is
+   * loaded. `too_large` once the course places more modules or lesson placements than the limits allow.
+   */
+  readPlacement(tenantId: string, courseId: string, limits: { placedModules: number; lessonPlacements: number }): Promise<CoursePlacementFacts>;
+  /** Writes only the given columns. */
+  patchReach(tenantId: string, courseId: string, changes: CourseReachChanges, version: EntityVersionRecord): Promise<Course | null>;
+}
+
 export interface CourseArchiveRepository {
   setArchived(
     tenantId: string,
@@ -3288,7 +3322,9 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
   | { kind: 'group_full' }
   | { kind: 'group_changed' }
-  | { kind: 'repeated_item'; existingId: string };
+  | { kind: 'repeated_item'; existingId: string }
+  | { kind: 'course_reach_repeated'; existingId: string }
+  | { kind: 'course_reach_summary_unavailable' };
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3408,13 +3444,15 @@ export interface ChangeProposalOwnerNotifier {
   ): Promise<ChangeProposalWrite<Notification[]>>;
 }
 
-export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
+export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files' | 'reach';
 
 export interface ChangeProposalTargetLocks {
   /**
    * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
+   * `reach` takes a course exclusively, then shares the rows of the modules that place it, in id order, so a live writer
+   * of the course or of those modules waits until the transaction ends.
    */
   lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /**
@@ -3574,7 +3612,7 @@ export interface ChangeProposalRepositories {
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
   spaces: Pick<SpaceRepository, 'list' | 'findById'>;
-  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository;
+  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository & CourseReachRepository & CourseArchiveRepository;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
   lessons: CourseLessonIdLookup;
   stock: StockRepository;

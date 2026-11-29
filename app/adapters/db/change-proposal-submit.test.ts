@@ -147,6 +147,7 @@ beforeAll(async () => {
   await database.db.insert(courses).values([
     { id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', createdAt: NOW },
     { id: 'course-public', tenantId: TENANT, name: 'Public course', description: '', publiclyVisible: true, createdAt: NOW },
+    { id: 'course-old', tenantId: TENANT, name: 'Old course', description: '', archivedAt: NOW, createdAt: NOW },
   ]);
   await database.db.insert(productPrices).values([
     { id: 'price-mug', tenantId: TENANT, productId: 'mug', kind: 'one_time', amountCents: 900, currency: 'EUR', active: true, createdAt: NOW },
@@ -187,6 +188,8 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   },
   'course.create': { name: 'Field course' },
   'course.update': { id: 'course-public', name: 'Public tea course' },
+  'course.archive': { courseId: 'course-intro' },
+  'course.restore': { courseId: 'course-old' },
 };
 
 describe('submitChangeProposal over the database', () => {

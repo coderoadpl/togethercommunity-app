@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   changeProposalCreatedKind,
   changeProposalReference,
+  courseReachKeptFields,
   isChangeProposalReference,
   parseProposalImagePath,
   type ChangeProposalOwnerView,
@@ -251,18 +252,19 @@ export const proposalCreatesRecord = (proposal: Pick<ChangeProposalOwnerView, 'e
   existenceChange(proposal) === 'created';
 
 export const proposalRows = (
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'>,
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>,
   references: GroupReferences = NO_REFERENCES,
   pendingProposalId: string | null = null,
 ): DisplayRow[] => {
   const existence = existenceChange(proposal);
+  const kept = proposal.operation === undefined ? [] : courseReachKeptFields({ operation: proposal.operation, input: proposal.input, effect: proposal.effect });
   const contextOn = (side: Side): ValueContext => ({
     references,
     currency: currencyOn(proposal, side),
     pendingProposalId: side === 'after' ? pendingProposalId : null,
   });
   return Object.entries(proposal.effect)
-    .filter(([field]) => !HIDDEN_FIELDS.has(field))
+    .filter(([field]) => !HIDDEN_FIELDS.has(field) && !kept.includes(field))
     .sort(([left], [right]) => fieldRank(left) - fieldRank(right))
     .map(([field, change]): DisplayRow => 'delta' in change
       ? { kind: 'delta', field, delta: change.delta }

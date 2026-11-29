@@ -179,6 +179,8 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
   'download.remove': [productId('productId')],
   'course.create': [],
   'course.update': [at('course', 'id')],
+  'course.archive': [],
+  'course.restore': [],
 };
 
 const CREATED_KIND: Readonly<Partial<Record<RegisteredChangeProposalOperation, ChangeProposalReferenceKind>>> = {

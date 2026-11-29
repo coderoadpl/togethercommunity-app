@@ -3,6 +3,7 @@ import {
   changeProposalAccessChange,
   changeProposalKeyState,
   changeProposalStagedFileId,
+  courseReachFacts,
   isChangeProposalReference,
   knownChangeProposalTargetKind,
   type ChangeProposal,
@@ -86,9 +87,15 @@ const labelKey = ({ kind, id }: ChangeProposalTargetLabelRequest): string => `${
 const distinct = (values: ReadonlyArray<string | null>): string[] =>
   [...new Set(values.filter((value): value is string => value !== null))];
 
-type AccessSubject = Pick<ChangeProposal, 'operation' | 'effect'>;
+type AccessSubject = Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
 
 const accessIdsOf = (proposal: AccessSubject) => {
+  const reach = courseReachFacts(proposal);
+  if (reach !== null) {
+    return reach.placement === null
+      ? null
+      : { courseIds: [], moduleIds: reach.placement.placedModuleIds ?? [], lessonIds: reach.placement.previewLessonIds };
+  }
   const change = changeProposalAccessChange(proposal);
   return change === null ? null : accessItemIds([...change.before, ...change.after]);
 };

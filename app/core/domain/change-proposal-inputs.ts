@@ -8,7 +8,12 @@ import {
 } from './change-proposal.js';
 import { keyDownloadAddInputSchema, keyDownloadRemoveInputSchema, keyDownloadReplaceInputSchema } from './change-proposal-download.js';
 import { newProductPriceSchema } from './commerce.js';
-import { courseCreateProposalInputSchema, courseUpdateProposalInputSchema } from './course-proposal.js';
+import {
+  courseArchiveProposalInputSchema,
+  courseCreateProposalInputSchema,
+  courseRestoreProposalInputSchema,
+  courseUpdateProposalInputSchema,
+} from './course-proposal.js';
 import {
   accessItemSchema,
   newProductSchema,
@@ -56,6 +61,8 @@ export const CHANGE_PROPOSAL_INPUT_SCHEMAS = {
   'download.remove': strictInput(keyDownloadRemoveInputSchema),
   'course.create': courseCreateProposalInputSchema,
   'course.update': courseUpdateProposalInputSchema,
+  'course.archive': courseArchiveProposalInputSchema,
+  'course.restore': courseRestoreProposalInputSchema,
 } as const satisfies Record<RegisteredChangeProposalOperation, z.ZodTypeAny>;
 
 const storedAccessItemsSchema = z.array(accessItemSchema).nullable().transform((items) => items ?? []);

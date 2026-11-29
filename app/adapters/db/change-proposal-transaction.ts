@@ -24,6 +24,7 @@ import {
   createChangeProposalTargetLocks,
 } from './change-proposals.js';
 import type { Db } from './client.js';
+import { createCourseReachRepository } from './course-reach.js';
 import { createChangeProposalProductFiles, createKeyDownloadAttachRepository } from './key-download-files.js';
 import { createProductDraftRepository } from './product-drafts.js';
 import {
@@ -49,6 +50,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
   const downloadAssets = createProductDownloadAssetRepository(tx);
   const spaces = createSpaceRepository(tx);
   const courses = createCourseRepository(tx);
+  const courseReach = createCourseReachRepository(tx);
   const modules = createCourseModuleRepository(tx);
   const lessons = createCourseLessonRepository(tx);
   return {
@@ -72,6 +74,10 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       create: (tenantId, course) => courses.create(tenantId, course),
       rename: (tenantId, courseId, name, version) => courses.rename(tenantId, courseId, name, version),
       findStoredRenameState: (tenantId, courseId) => courses.findStoredRenameState(tenantId, courseId),
+      findStoredReachState: (tenantId, courseId) => courseReach.findStoredReachState(tenantId, courseId),
+      readPlacement: (tenantId, courseId, limits) => courseReach.readPlacement(tenantId, courseId, limits),
+      patchReach: (tenantId, courseId, changes, version) => courseReach.patchReach(tenantId, courseId, changes, version),
+      setArchived: (tenantId, courseId, archivedAt, version) => courses.setArchived(tenantId, courseId, archivedAt, version),
     },
     modules: {
       findByIds: (tenantId, ids) => modules.findByIds(tenantId, ids),

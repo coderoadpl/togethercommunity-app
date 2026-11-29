@@ -41,6 +41,8 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'shipx.set-sender', family: 'integrations', targetKind: 'settings' },
   { operation: 'course.create', family: 'courses', targetKind: 'course' },
   { operation: 'course.update', family: 'courses', targetKind: 'course' },
+  { operation: 'course.archive', family: 'courses', targetKind: 'course' },
+  { operation: 'course.restore', family: 'courses', targetKind: 'course' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [

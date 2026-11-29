@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import type { ChangeProposalEffect, ChangeProposalOwnerView } from './change-proposal.js';
+import type { ChangeProposalEffect, ChangeProposalInput, ChangeProposalOwnerView } from './change-proposal.js';
+import { hasControlOrBidiCharacters } from './change-proposal-download.js';
 import { isChangeProposalReference } from './change-proposal-group.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { singleLine } from './shipx-sender-proposal.js';
@@ -10,10 +11,65 @@ const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 
 export const courseCreateProposalInputSchema = strictInput(z.object({ name: proposedCourseNameSchema }).strict());
 
-export const courseUpdateProposalInputSchema = strictInput(z.object({
-  id: shopCourseCatalogIdSchema,
-  name: proposedCourseNameSchema,
-}).strict());
+export const COURSE_SALES_URL_MAX_LENGTH = 2_000;
+
+const WHITESPACE = /\s/u;
+
+const parsedUrl = (text: string): URL | null => {
+  try {
+    return new URL(text);
+  } catch {
+    return null;
+  }
+};
+
+/** The rule for a sales address a proposal writes; a stored address is compared and shown as stored, never rewritten. */
+export const courseSalesUrlPassesProposalRule = (text: string): boolean => {
+  if (text.length > COURSE_SALES_URL_MAX_LENGTH || hasControlOrBidiCharacters(text) || WHITESPACE.test(text)) return false;
+  const url = parsedUrl(text);
+  return url !== null && url.protocol === 'https:' && url.username === '' && url.password === '';
+};
+
+export const COURSE_SALES_URL_RULE_MESSAGE = `must be an https address of at most ${String(COURSE_SALES_URL_MAX_LENGTH)} characters, without spaces, control characters, a user name or a password`;
+
+const proposedSalesUrlSchema = z.string().refine(courseSalesUrlPassesProposalRule, COURSE_SALES_URL_RULE_MESSAGE);
+
+const COURSE_UPDATE_FIELDS = ['name', 'publiclyVisible', 'salesUrl'] as const;
+
+const courseUpdateFields = z.object({
+  name: proposedCourseNameSchema.optional(),
+  publiclyVisible: z.boolean().optional(),
+  salesUrl: proposedSalesUrlSchema.nullable().optional(),
+}).strict();
+
+const namesAField = (input: Partial<Record<(typeof COURSE_UPDATE_FIELDS)[number], unknown>>): boolean =>
+  COURSE_UPDATE_FIELDS.some((field) => input[field] !== undefined);
+
+const AT_LEAST_ONE_FIELD = { message: 'A course update names at least one of name, publiclyVisible and salesUrl' };
+
+export const courseUpdateProposalInputSchema = strictInput(
+  courseUpdateFields.extend({ id: shopCourseCatalogIdSchema }).strict().refine(namesAField, AT_LEAST_ONE_FIELD),
+);
+
+export const courseUpdateProposalBodySchema = strictInput(courseUpdateFields.refine(namesAField, AT_LEAST_ONE_FIELD));
+
+export type CourseUpdateProposalInput = z.output<typeof courseUpdateProposalInputSchema>;
+
+const courseIdProposalInputSchema = strictInput(z.object({ courseId: shopCourseCatalogIdSchema }).strict());
+
+export type CourseIdProposalInput = z.output<typeof courseIdProposalInputSchema>;
+
+export const courseArchiveProposalInputSchema = courseIdProposalInputSchema;
+
+export const courseRestoreProposalInputSchema = courseIdProposalInputSchema;
+
+/** A `course.update` that names its visibility or sales address changes who can reach the course; a name alone does not. */
+export const courseUpdateChangesReach = (input: ChangeProposalInput): boolean =>
+  Object.hasOwn(input, 'publiclyVisible') || Object.hasOwn(input, 'salesUrl');
+
+export const changeProposalChangesCourseReach = (item: { operation: string; input: ChangeProposalInput }): boolean =>
+  item.operation === 'course.archive' || item.operation === 'course.restore'
+  || (item.operation === 'course.update' && courseUpdateChangesReach(item.input));
 
 export type ChangeProposalCourseReview =
   | { operation: 'course.create'; name: string }
@@ -25,13 +81,14 @@ const createdNameSchema = z.object({ before: z.null(), after: z.string() });
 
 // A rename of a course that is public and not archived changes its public page, so the review carries the live visibility; null when no live course is read.
 export const changeProposalCourseReview = (
-  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'targetCourse'>,
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect' | 'targetCourse'>,
 ): ChangeProposalCourseReview | null => {
   if (proposal.operation === 'course.create') {
     const created = createdNameSchema.safeParse(proposal.effect['name']);
     return created.success ? { operation: 'course.create', name: created.data.after } : null;
   }
   if (proposal.operation !== 'course.update') return null;
+  if (courseUpdateChangesReach(proposal.input)) return null;
   const renamed = nameChangeSchema.safeParse(proposal.effect['name']);
   if (!renamed.success) return null;
   return {
@@ -95,7 +152,8 @@ const publicPageOf = (recorded: CourseReach | null, live: CourseReach | null, id
 const privateEmptyFields = (effect: ChangeProposalEffect): string[] | null =>
   privateEmptyCourseEffectSchema.safeParse(effect).success ? Object.keys(effect).filter((field) => Object.hasOwn(privateEmptyCourseEffectShape, field)) : null;
 
-// A course created earlier in the same group is private when this release renames it, so a rename of a reference shows no public page.
+// Without a recorded reach the summary falls back to the live course, and for a course created earlier in the same group,
+// which the group creates private, to no public page. A reach update has its own review and no summary here.
 export const changeProposalCourseSummary = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect' | 'targetCourse'>,
 ): ChangeProposalCourseSummary | null => {

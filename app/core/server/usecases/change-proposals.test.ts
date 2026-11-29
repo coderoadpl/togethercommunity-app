@@ -223,6 +223,9 @@ const harness = (keys: ShopManagementKey[] = [shopKey()], accounts: FakeProposal
   state.courses.push({
     id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false,
     archivedAt: null, legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
+  }, {
+    id: 'course-old', tenantId: TENANT, name: 'Old course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false,
+    archivedAt: '2026-01-02T00:00:00.000Z', legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
   });
   const store = createChangeProposalStoreFake(keys);
   const transaction = createChangeProposalTransactionFake(state, store, storageSecrets);
@@ -293,6 +296,8 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   },
   'course.create': { name: 'Field course' },
   'course.update': { id: 'course-intro', name: 'Intro to tea' },
+  'course.archive': { courseId: 'course-intro' },
+  'course.restore': { courseId: 'course-old' },
 };
 
 describe('submitChangeProposal dry run', () => {

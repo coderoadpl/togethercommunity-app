@@ -290,7 +290,7 @@ describe('proposing a course rename', () => {
   });
 
   it.each([
-    ['a visibility change', { id: 'course-intro', name: 'Intro', publiclyVisible: true }],
+    ['a description', { id: 'course-intro', name: 'Intro', description: 'About tea' }],
     ['a module order', { id: 'course-intro', name: 'Intro', moduleOrder: [] }],
     ['an archive flag', { id: 'course-intro', name: 'Intro', archived: true }],
     ['no name', { id: 'course-intro' }],

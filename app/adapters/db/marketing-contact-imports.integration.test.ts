@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, memberTombstone, ok, type MarketingImportRowReceipt, type TenantApiKey } from '#core/domain/index.js';
+import { capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, MARKETING_IMPORT_LIMITS, marketingImportCountsSchema, memberTombstone, ok, type MarketingImportRowReceipt, type TenantApiKey } from '#core/domain/index.js';
 import { mapMarketingImportCsv, parseMarketingImportCsv } from '#core/domain/marketing-import-csv.js';
 import { appendMarketingContactImportRows, commitMarketingContactImport, createMarketingContactImport, processMarketingContactImport, processMarketingContactImportPreview, getMarketingContactImport, getMarketingContactImportRows, retryMarketingContactImport, uploadMarketingContactImport, previewMarketingContactImport, validateMarketingContactImport, upsertMarketingContact } from '#core/server/index.js';
 
@@ -22,10 +22,14 @@ let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 const attest = (importId: string, validationHash: string) => ({ importId, validationHash, attestation: { accepted: true, version: MARKETING_IMPORT_ATTESTATION_VERSION, locale: 'en', note: 'Synthetic newsletter export; permission evidence retained in test records.' } });
-const stage = async (key: string, rows: Record<string, unknown>[], consentDefinitionId: string | null = 'newsletter', kind = 'contacts', defaults?: { reason: 'manual'; at: string }) => {
+const stageDraft = async (key: string, rows: Record<string, unknown>[], consentDefinitionId: string | null = 'newsletter', kind = 'contacts', defaults?: { reason: 'manual'; at: string }) => {
   const metadata = { datasetVersion: 'together-marketing-contacts/v1', kind, fileName: 'contacts.csv', rowCount: rows.length, consentDefinitionId, defaults, idempotencyKey: key };
   const batch = directoryValue(await createMarketingContactImport(directoryCtx(), metadata, fixture.deps)).import;
   for (let offset = 0; offset < rows.length; offset += 200) directoryValue(await appendMarketingContactImportRows(directoryCtx(), { importId: batch.id, offset, rows: rows.slice(offset, offset + 200) }, fixture.deps));
+  return { batch, metadata };
+};
+const stage = async (...args: Parameters<typeof stageDraft>) => {
+  const { batch, metadata } = await stageDraft(...args);
   const preview = directoryValue(await validateMarketingContactImport(directoryCtx(), { importId: batch.id }, fixture.deps));
   return { batch, preview, metadata };
 };
@@ -197,13 +201,13 @@ describe('durable contact imports', () => {
     const csv = ['email', ...Array.from({ length: 501 }, (_, index) => `bulk-${index}@example.test`)].join('\n');
     let chunks = 0;
     const bulk = { ...fixture.deps, transaction: {
-      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1]) => fixture.deps.transaction.run(tenantId, async (repos) => {
+      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1], options?: Parameters<typeof fixture.deps.transaction.run<T>>[2]) => fixture.deps.transaction.run(tenantId, async (repos) => {
         const stageRows = repos.imports.stageRows;
         repos.imports.stageRows = async (scope, rows) => { chunks += 1; await stageRows(scope, rows); };
         repos.imports.saveRow = async () => { throw new Error('Upload must not write rows one by one'); };
         repos.imports.rows = async () => { throw new Error('Upload must not load the entire batch'); };
         return operation(repos);
-      }),
+      }, options),
     } };
     const started = directoryValue(await uploadMarketingContactImport(directoryCtx(), { csv, metadata: { datasetVersion: 'together-marketing-contacts/v1', kind: 'contacts', fileName: 'bulk.csv', idempotencyKey: 'bulk-upload' } }, bulk));
     expect(started).toMatchObject({ import: { status: 'preview_queued', rowCount: 501 } });
@@ -327,10 +331,10 @@ describe('durable contact imports', () => {
     const staged = await stage('receipt-failure', [{ email: 'atomic@example.test', lists: ['atomic-list'] }]);
     await commit(staged.batch.id, staged.preview.validationHash);
     const failing = { ...fixture.deps, transaction: {
-      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1]) => fixture.deps.transaction.run(tenantId, async (repos) => {
+      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1], options?: Parameters<typeof fixture.deps.transaction.run<T>>[2]) => fixture.deps.transaction.run(tenantId, async (repos) => {
         repos.imports.saveRow = async () => { throw new Error('Injected receipt failure'); };
         return operation(repos);
-      }),
+      }, options),
     } };
     await expect(processMarketingContactImport(directoryWorkerCtx(), { importId: staged.batch.id, workerId: 'interrupted', maxRows: 1, deadlineAt: '2026-09-08T10:01:00.000Z' }, failing)).rejects.toThrow('Injected receipt failure');
     expect(await fixture.deps.contacts.findByEmail('directory-a', 'atomic@example.test')).toBeNull();
@@ -353,7 +357,7 @@ describe('durable contact imports', () => {
     await commit(staged.batch.id, staged.preview.validationHash);
     const fetched: number[] = [];
     const bounded = { ...fixture.deps, transaction: {
-      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1]) => fixture.deps.transaction.run(tenantId, async (repos) => {
+      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1], options?: Parameters<typeof fixture.deps.transaction.run<T>>[2]) => fixture.deps.transaction.run(tenantId, async (repos) => {
         const nextRow = repos.imports.nextRow;
         repos.imports.rows = async () => { throw new Error('Worker must not load the entire batch'); };
         repos.imports.nextRow = async (scope, importId) => {
@@ -362,7 +366,7 @@ describe('durable contact imports', () => {
           return row;
         };
         return operation(repos);
-      }),
+      }, options),
     } };
     const run = async (maxRows: number) => directoryValue(await processMarketingContactImport(directoryWorkerCtx(), { importId: staged.batch.id, workerId: 'bounded', maxRows, deadlineAt: '2026-09-08T10:01:00.000Z' }, bounded));
     expect((await run(7)).import.resultCounts).toMatchObject({ created: 7, membershipsAdded: 7, listsCreated: 1 });
@@ -379,10 +383,10 @@ describe('durable contact imports', () => {
     const staged = await stage('bounded-requests', [{ email: 'page-one@example.test' }, { email: 'page-two@example.test', lists: ['paged-list'] }, { email: 'page-three@example.test' }], null);
     const noFullRead = async (): Promise<never> => { throw new Error('Request must not load the entire batch'); };
     const bounded = { ...fixture.deps, imports: { ...fixture.deps.imports, rows: noFullRead }, transaction: {
-      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1]) => fixture.deps.transaction.run(tenantId, async (repos) => {
+      run: <T>(tenantId: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1], options?: Parameters<typeof fixture.deps.transaction.run<T>>[2]) => fixture.deps.transaction.run(tenantId, async (repos) => {
         repos.imports.rows = noFullRead;
         return operation(repos);
-      }),
+      }, options),
     } };
     expect(directoryValue(await getMarketingContactImportRows(directoryCtx(), { importId: staged.batch.id, offset: 0, limit: 2 }, bounded))).toMatchObject({ rows: [{ rowNumber: 1 }, { rowNumber: 2 }], nextOffset: 2 });
     expect(directoryValue(await getMarketingContactImportRows(directoryCtx(), { importId: staged.batch.id, offset: 2, limit: 2 }, bounded))).toMatchObject({ rows: [{ rowNumber: 3 }], nextOffset: null });
@@ -522,6 +526,48 @@ describe('suppression import and transactional enqueue ordering', () => {
     } finally {
       await closeDb(sender);
     }
+  });
+
+  it('allows another address to enqueue while a large direct validation is checking a chunk', async () => {
+    const rowCount = MARKETING_IMPORT_LIMITS.previewChunkRows + 1;
+    const { batch } = await stageDraft('concurrent-validation', Array.from({ length: rowCount }, (_, index) => ({ email: `validation-${index}@example.test` })), null);
+    const checking = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const lookupsPerTransaction: number[] = [];
+    const validating = { ...fixture.deps, transaction: {
+      run: <T>(scope: string, operation: Parameters<typeof fixture.deps.transaction.run<T>>[1], options?: Parameters<typeof fixture.deps.transaction.run<T>>[2]) => fixture.deps.transaction.run(scope, async (repos) => {
+        const findByEmail = repos.contacts.findByEmail;
+        let lookups = 0;
+        repos.contacts.findByEmail = async (tenantId, email) => {
+          lookups += 1;
+          if (email === 'validation-0@example.test') {
+            checking.resolve();
+            await resume.promise;
+          }
+          return findByEmail(tenantId, email);
+        };
+        const result = await operation(repos);
+        if (lookups > 0) lookupsPerTransaction.push(lookups);
+        return result;
+      }, options),
+    } };
+    const validation = validateMarketingContactImport(directoryCtx(), { importId: batch.id }, validating);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let enqueue: ReturnType<typeof sendReceipt> | undefined;
+    try {
+      await Promise.race([checking.promise, validation.then(() => { throw new Error('Validation finished before the check barrier'); })]);
+      enqueue = sendReceipt('unrelated-validation-receipt@example.test');
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { reject(new Error('Transactional enqueue waited for validation')); }, 1500);
+      });
+      expect(await Promise.race([enqueue, timeout])).toMatchObject({ ok: true });
+    } finally {
+      clearTimeout(timer);
+      resume.resolve();
+      await Promise.allSettled([validation, enqueue]);
+    }
+    expect(await validation).toMatchObject({ ok: true, value: { counts: { validRows: rowCount } } });
+    expect(lookupsPerTransaction).toEqual([MARKETING_IMPORT_LIMITS.previewChunkRows, 1]);
   });
 
   it('lets erasure finish while an import waits for the tenant lock', async () => {

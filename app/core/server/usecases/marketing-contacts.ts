@@ -35,7 +35,7 @@ export const upsertMarketingContact = async (ctx: Ctx, input: unknown, deps: Mar
     if (new Set([...(existing?.tags ?? []), ...(parsed.data.tags ?? [])]).size > 50) return err(validation('Merged contact exceeds 50 tags'));
     const result = await repos.contacts.upsertByEmail(tenant.value, parsed.data);
     return ok({ contact: marketingContactPublicSchema.parse(result.contact), outcome: result.outcome });
-  });
+  }, { lockErasure: true });
 };
 export const updateMarketingContact = async (ctx: Ctx, input: unknown, deps: MarketingContactDeps): Promise<Result<{ contact: MarketingContactPublic }, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:contact:write');

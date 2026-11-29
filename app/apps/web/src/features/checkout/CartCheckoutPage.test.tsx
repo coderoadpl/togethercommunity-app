@@ -193,6 +193,8 @@ describe('hosted cart checkout', () => {
     if (accepted === null) expect(bodies[0]).not.toHaveProperty('returnUrl');
     else expect(bodies[0]).toHaveProperty('returnUrl', accepted);
     expect(bodies[0]).not.toHaveProperty('cancelUrl');
+    expect(bodies[0]).toHaveProperty('invoiceRequested', false);
+    expect(bodies[0]).not.toHaveProperty('billing');
   });
 
   it('renders the lines of the query string and posts the cart payload through the client', async () => {
@@ -235,6 +237,7 @@ describe('hosted cart checkout', () => {
       language: 'en',
       marketingConsentDefinitionIds: ['news'],
       termsAccepted: true,
+      invoiceRequested: true,
       billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
       shipping: { rateId: 'courier' },
     });

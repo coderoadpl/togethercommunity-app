@@ -233,6 +233,7 @@ export const orderSchema = z.object({
   couponId: z.string().nullable(),
   discountCents: z.number().int().nonnegative(),
   billing: orderBillingDataSchema.nullable().optional(),
+  invoiceRequested: z.boolean().nullable().optional(),
   salesLinkId: z.string().nullable().optional(),
   lines: z.array(orderLineSchema).optional(),
   shipping: orderShippingSchema.nullable().optional(),
@@ -290,11 +291,13 @@ export type OrderExportFile = z.infer<typeof orderExportFileSchema>;
 
 export const orderInvoiceFilterSchema = z.enum(['with', 'without']);
 export const orderBillingFilterSchema = z.enum(['requested', 'company', 'private', 'none']);
+export const orderInvoiceRequestedFilterSchema = z.enum(['yes', 'no', 'unknown']);
 export const orderSortFieldSchema = z.enum(['createdAt', 'amountCents']);
 export const orderSortDirectionSchema = z.enum(['asc', 'desc']);
 
 export type OrderInvoiceFilter = z.infer<typeof orderInvoiceFilterSchema>;
 export type OrderBillingFilter = z.infer<typeof orderBillingFilterSchema>;
+export type OrderInvoiceRequestedFilter = z.infer<typeof orderInvoiceRequestedFilterSchema>;
 export type OrderSortField = z.infer<typeof orderSortFieldSchema>;
 export type OrderSortDirection = z.infer<typeof orderSortDirectionSchema>;
 
@@ -314,6 +317,7 @@ export const listOrdersQuerySchema = z.object({
   search: z.string().trim().min(1).max(ORDER_SEARCH_MAX_LENGTH).optional(),
   invoice: orderInvoiceFilterSchema.optional(),
   billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
   sortBy: orderSortFieldSchema.optional(),
   sortDirection: orderSortDirectionSchema.optional(),
   page: z.coerce.number().int().min(1).default(1),

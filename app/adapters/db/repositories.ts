@@ -1,3 +1,4 @@
+import { eraseMemberSendSubjects } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -183,7 +184,6 @@ import { fingerprintHash, introspectSchema, shortFingerprint } from './schema-fi
 import {
   account,
   consents,
-  campaignSends,
   checkoutSnapshots,
   checkoutConsentCaptures,
   couponCheckoutSessions,
@@ -3002,7 +3002,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
       await scrubMemberEmailEvents(tx, tenantId, {
         memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email),
       }, emailHmac);
-      await eraseMarketingDeliveryPayloads(tx, tenantId, { email: member.email, deletedAt: input.deletedAt });
+      await eraseMarketingDeliveryPayloads(tx, tenantId, { memberId: input.memberId, email: member.email, deletedAt: input.deletedAt });
       await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
 
       await tx.insert(erasedMemberImports).values({
@@ -3125,14 +3125,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         emailHmac: emailHmac.compute(tenantId, member.email), reason: 'erasure',
         sourceRef: input.memberId, createdAt: input.deletedAt,
       }).onConflictDoNothing();
-      await tx
-        .update(campaignSends)
-        .set({ memberId: null, email: input.tombstoneEmail })
-        .where(and(
-          eq(campaignSends.tenantId, tenantId),
-          eq(campaignSends.memberId, input.memberId),
-          eq(campaignSends.email, member.email),
-        ));
+      await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
       await tx
         .update(couponRedemptions)
         .set({ email: input.tombstoneEmail })
@@ -3531,6 +3524,9 @@ export const createOrderRepository = (
     if (query.billing === 'none') conditions.push(isNull(orders.billing));
     if (query.billing === 'company') conditions.push(sql`${orders.billing} IS NOT NULL AND ${orders.billing}->>'nip' IS NOT NULL`);
     if (query.billing === 'private') conditions.push(sql`${orders.billing} IS NOT NULL AND ${orders.billing}->>'nip' IS NULL`);
+    if (query.invoiceRequested === 'yes') conditions.push(eq(orders.invoiceRequested, true));
+    if (query.invoiceRequested === 'no') conditions.push(eq(orders.invoiceRequested, false));
+    if (query.invoiceRequested === 'unknown') conditions.push(isNull(orders.invoiceRequested));
     if (query.search !== undefined) {
       const pattern = `%${query.search.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
       const search = or(
@@ -3589,6 +3585,7 @@ export const createOrderRepository = (
       const [row] = await tx.update(orders).set({
         status: 'paid', paidAt: order.paidAt, providerObjectIds: order.providerObjectIds,
         billing: order.billing ?? null,
+        invoiceRequested: order.invoiceRequested ?? null,
         attribution: order.attribution ?? null,
         shipping: order.shipping ?? null,
         fulfilmentStatus: order.fulfilmentStatus ?? null,
@@ -3623,6 +3620,7 @@ export const createOrderRepository = (
           couponId: order.couponId,
           discountCents: order.discountCents,
           billing: order.billing ?? null,
+          invoiceRequested: order.invoiceRequested ?? null,
           attribution: order.attribution ?? null,
           clientReference: order.clientReference ?? null,
           paidAt: order.paidAt ?? null,
@@ -3892,7 +3890,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3900,6 +3898,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         and(
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+          ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))

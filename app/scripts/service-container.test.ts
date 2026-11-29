@@ -489,13 +489,22 @@ describe('service container entry point', () => {
 
   type JobCacheFixture = 'stray-entries' | 'blocked-parent' | 'linked-index';
   type JobCommand = { command: 'job-images-plan' | 'job-images-load'; manifest: string | null; missingDocker?: boolean; fixture?: JobCacheFixture };
+  type ClockAdvance = { afterCalls: number; elapsedMs: number };
+
+  const fakeClock = ({ afterCalls, elapsedMs }: ClockAdvance): string => `data:text/javascript,${encodeURIComponent(String.raw`
+    import { readFileSync } from 'node:fs';
+    Object.defineProperty(performance, 'now', { value: () => {
+      const calls = readFileSync(process.env.STUB_LOG, 'utf8').split('\n').filter(Boolean).length;
+      return calls >= ${String(afterCalls)} ? ${String(elapsedMs)} : 0;
+    } });
+  `)}`;
 
   const runEntry = (
     extra: Record<string, string | undefined>,
     cache?: 'empty' | 'restored' | 'directory' | 'symbolic link' | 'blocked parent',
     imageIds?: string | null,
     dockerCacheTimeoutMs?: number,
-    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean; job?: JobCommand } = {},
+    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean; job?: JobCommand; clock?: ClockAdvance } = {},
   ) => {
     const { job } = options;
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
@@ -558,8 +567,9 @@ describe('service container entry point', () => {
         '--import',
         `data:text/javascript,Object.defineProperty(process,'arch',{value:${JSON.stringify(options.arch)}})`,
       ];
+      const clock = options.clock === undefined ? [] : ['--import', fakeClock(options.clock)];
       const command = job === undefined ? [] : [job.command];
-      const result = spawnSync(process.execPath, [...architecture, ...args, ...command], {
+      const result = spawnSync(process.execPath, [...architecture, ...clock, ...args, ...command], {
         encoding: 'utf8',
         timeout: dockerCacheTimeoutMs === undefined ? 20_000 : 5_000,
         env: {
@@ -1167,6 +1177,32 @@ describe('service container entry point', () => {
     expect(output).toBe('');
   });
 
+  it.each([
+    ['before the archive check', 0, 110_000],
+    ['between archive reads', 1, 80_001],
+    ['before the pre-load listing', 2, 80_001],
+    ['before the load', 3, 15_001],
+  ] as const)('warns, pulls and starts when the service cache budget runs out %s', (_phase, cacheCalls, elapsedMs) => {
+    const { result, calls, output, imageFile } = runEntry({ SERVICE_CONTAINER_CACHE_HIT: 'true' }, 'restored', undefined, undefined, {
+      clock: { afterCalls: initialInspections.length + cacheCalls, elapsedMs },
+    });
+
+    expect(result.status).toBe(0);
+    expect(calls).toEqual([
+      ...initialInspections,
+      ...[...archiveCheck(imageFile), listImages].slice(0, cacheCalls),
+      `pull ${spec.image}`,
+      inspectImage(spec.image),
+      runArguments({ ...spec, image: imageId }).join(' '),
+      'inspect --format {{json .State}} postgres',
+    ]);
+    expect(result.stdout.split('\n').filter((line) => line.startsWith(warning))).toEqual([
+      `${warning}Time budget is used up for postgres; skipping the cached image.`,
+    ]);
+    expect(result.stdout).toContain('postgres is healthy');
+    expect(output).toBe('');
+  });
+
   it('warns and pulls without loading when the tar read times out', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
     try {
@@ -1497,10 +1533,11 @@ describe('service container entry point', () => {
       runEntry(extra, undefined, undefined, undefined, { job: { command: 'job-images-plan', manifest: value } });
     const load = (extra: Record<string, string> = {}, options: {
       hit?: boolean; restored?: boolean; images?: string[]; imageIds?: string | null; missingDocker?: boolean;
-      fixture?: JobCacheFixture; arch?: NodeJS.Architecture;
+      fixture?: JobCacheFixture; arch?: NodeJS.Architecture; clock?: ClockAdvance;
     } = {}) => runEntry({ SERVICE_CONTAINER_JOB_IMAGES_HIT: String(options.hit === true), ...extra },
       options.restored === true ? 'restored' : 'empty', options.imageIds, undefined, {
         ...(options.arch === undefined ? {} : { arch: options.arch }),
+        ...(options.clock === undefined ? {} : { clock: options.clock }),
         job: {
           command: 'job-images-load',
           manifest: manifest(options.images ?? [spec.image]),
@@ -1586,6 +1623,71 @@ describe('service container entry point', () => {
       expect(result.status).toBe(0);
       expect(calls).toEqual([...jobInspections, ...archiveCheck(imageFile), ...loadCheckedArchive(imageFile), ...jobInspections]);
       expect(result.stdout).toContain(`job-image: ${spec.image} from cache`);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('');
+    });
+
+    it('warns and pulls when the job image load and its listing no longer fit', () => {
+      const { result, calls, output, imageFile } = load({}, {
+        hit: true, restored: true, clock: { afterCalls: jobInspections.length + 3, elapsedMs: 15_001 },
+      });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, ...archiveCheck(imageFile), listImages, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(warnings(result.stdout)).toEqual([
+        `${jobWarning}Time budget is used up for ${spec.image}; skipping the cached image.`,
+      ]);
+      expect(output).toBe('');
+    });
+
+    it('still compares names after an attempted load when there is no time left', () => {
+      const { result, calls, output, imageFile } = load({ STUB_AFTER_LIST: `app\t1\t<none>\t${unlistedId}` }, {
+        hit: true, restored: true, clock: { afterCalls: jobInspections.length + 4, elapsedMs: 110_000 },
+      });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, ...archiveCheck(imageFile), ...loadCheckedArchive(imageFile)]);
+      expect(warnings(result.stdout)).toEqual([
+        expect.stringContaining(`${jobWarning}The cached image for ${spec.image} was unusable (docker load): the archive registered 1 new image name; removed 0 of 1.`),
+        `${jobWarning}Time budget is used up for ${spec.image}: skipping the pull attempt. The job will pull it itself.`,
+      ]);
+      expect(output).toBe('');
+    });
+
+    it.each([
+      ['after lookup', jobInspections.length, 95_001],
+      ['after exhaustion', jobInspections.length, 110_000],
+      ['after slow startup', 0, 110_000],
+    ] as const)('warns and leaves the pull to the job %s', (_phase, afterCalls, elapsedMs) => {
+      const { result, calls, output } = load({}, { clock: { afterCalls, elapsedMs } });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual(jobInspections.slice(0, afterCalls));
+      expect(warnings(result.stdout)).toEqual([
+        `${jobWarning}Time budget is used up for ${spec.image}: skipping the pull attempt. The job will pull it itself.`,
+      ]);
+      expect(output).toBe('');
+    });
+
+    it('does not retry a throttled pull when time for another attempt runs out', () => {
+      const { result, calls, output } = load({ STUB_PULL_ERROR: 'toomanyrequests: Rate exceeded' }, {
+        clock: { afterCalls: jobInspections.length + 1, elapsedMs: 95_001 },
+      });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`]);
+      expect(warnings(result.stdout)).toEqual([
+        `${jobWarning}Time budget is used up for ${spec.image}: skipping the pull attempt. The job will pull it itself.`,
+      ]);
+      expect(output).toBe('');
+    });
+
+    it('pulls and verifies without saving when the save and archive check no longer fit', () => {
+      const { result, calls, output } = load({}, { clock: { afterCalls: jobInspections.length + 2, elapsedMs: 20_001 } });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
       expect(warnings(result.stdout)).toEqual([]);
       expect(output).toBe('');
     });

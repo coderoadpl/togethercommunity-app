@@ -151,15 +151,18 @@ its scope before its base branch's.
 Both paths reuse accepted IDs already in Docker. Otherwise, they read and load
 only regular-file archives from exact cache hits, with a real index directory
 for each job image. The archive must have valid member paths, one manifest
-describing one untagged image, and no image names in
-its optional OCI index. The script compares named references and IDs from
+describing one untagged image, and no image names in its optional OCI index.
+The script compares named references and IDs from
 Docker's stdout before and after an attempted load. A failed or malformed
 listing, failed load or new or moved name makes the entry unusable. The script
 tries to remove new names and restore moved tags. Both paths save by verified
 ID on a miss and check the resulting archives before upload. Each tar read and
 Docker image inspection, listing, removal or re-tag command has a 30-second
 limit; `docker load` and `docker save` each have a 60-second limit. Job image
-planning is limited to 20 seconds and the job image load step to 120 seconds.
+planning is limited to 20 seconds; the job image load command budgets 110
+seconds inside its two-minute limit and skips loads, pulls or saves that cannot
+fit. The service path budgets 110 seconds for cache work before falling back to
+a pinned pull; saving after health is outside that budget.
 Cache restore and save failures are non-fatal, but a restore that stalls despite
 the downloader's socket timeout and retries still fails the job at the calling
 step's six-minute limit.

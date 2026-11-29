@@ -55,6 +55,17 @@ export const HEALTH_WAIT_MS = 180_000;
 export const HEALTH_POLL_MS = 2_000;
 const DOCKER_CACHE_TIMEOUT_MS = 60_000;
 const DOCKER_IMAGE_METADATA_TIMEOUT_MS = 30_000;
+const ARCHIVE_READ_TIMEOUT_MS = 30_000;
+const CACHE_BUDGET_MS = 110_000;
+const LOAD_RESERVATION_MS = DOCKER_CACHE_TIMEOUT_MS + DOCKER_IMAGE_METADATA_TIMEOUT_MS + 5_000;
+const SAVE_RESERVATION_MS = DOCKER_CACHE_TIMEOUT_MS + ARCHIVE_READ_TIMEOUT_MS;
+const MIN_JOB_PULL_TIME_MS = 15_000;
+const CACHE_BUDGET_USED_UP = Symbol('cache budget used up');
+
+type TimeRemaining = () => number;
+
+const timeRemaining = (deps: ServiceDeps, deadline: number): TimeRemaining =>
+  () => Math.max(0, Math.floor(deadline - deps.now()));
 
 export const isTransientPullFailure = (output: string): boolean =>
   /toomanyrequests|Rate exceeded|TLS handshake timeout|unexpected EOF|connection reset/i.test(output);
@@ -191,10 +202,24 @@ export const parseContainerState = (output: string): ContainerState | null => {
   };
 };
 
-const pullImage = async (image: string, deps: ServiceDeps, maxAttempts = MAX_PULL_ATTEMPTS): Promise<StartResult> => {
+const pullBudgetFailure = (image: string): StartResult => ({
+  ok: false,
+  infrastructure: false,
+  problem: `Time budget is used up for ${image}`,
+  lastMessage: 'skipping the pull attempt',
+});
+
+const pullImage = async (
+  image: string,
+  deps: ServiceDeps,
+  maxAttempts = MAX_PULL_ATTEMPTS,
+  remaining?: TimeRemaining,
+): Promise<StartResult> => {
   for (let attempt = 1; ; attempt += 1) {
+    const available = remaining?.();
+    if (available !== undefined && available < MIN_JOB_PULL_TIME_MS) return pullBudgetFailure(image);
     const args = ['pull', image];
-    const result = await deps.docker(args);
+    const result = await (available === undefined ? deps.docker(args) : deps.docker(args, available));
     if (result.code === 0) return { ok: true, pullAttempts: attempt };
     const transient = isTransientPullFailure(result.output);
     if (!transient || attempt === maxAttempts) {
@@ -207,6 +232,7 @@ const pullImage = async (image: string, deps: ServiceDeps, maxAttempts = MAX_PUL
       };
     }
     const wait = backoffDelayMs(attempt, deps.random);
+    if (remaining !== undefined && remaining() < wait + MIN_JOB_PULL_TIME_MS) return pullBudgetFailure(image);
     logCommandOutput(deps, `docker pull failed with a transient error (attempt ${String(attempt)}/${String(maxAttempts)}): ${lastMessage(result.output)}; retrying in ${String(Math.round(wait / 1000))} s`);
     await deps.sleep(wait);
   }
@@ -247,8 +273,13 @@ const unusableCache = (deps: ServiceDeps, { warn, keyFamily }: CacheDiagnostics,
   warn(deps, `The cached image for ${name} was unusable (${check}): ${reason}. Raise the cache generation for the ${keyFamily} keys in .github/actions/service-container/action.yml to retire the entry.`);
 };
 
-const inspectImage = (image: string, deps: ServiceDeps): Promise<CommandResult> =>
-  deps.docker(['image', 'inspect', '--format', '{{.Id}}', image], DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+const warnCacheBudgetUsedUp = (deps: ServiceDeps, warn: typeof cacheWarning, name: string): undefined => {
+  warn(deps, `Time budget is used up for ${name}; skipping the cached image.`);
+  return undefined;
+};
+
+const inspectImage = (image: string, deps: ServiceDeps, timeoutMs = DOCKER_IMAGE_METADATA_TIMEOUT_MS): Promise<CommandResult> =>
+  deps.docker(['image', 'inspect', '--format', '{{.Id}}', image], timeoutMs);
 
 type ArchivePath = { kind: 'missing' | 'file' } | { kind: 'unusable'; problem: string };
 
@@ -272,7 +303,7 @@ const archivePathStatus = (file: string): ArchivePath => {
 const readArchive = (file: string, deps: ServiceDeps, member?: 'manifest.json' | 'index.json'): Promise<ArchiveRead> =>
   new Promise((resolve) => {
     const args = member === undefined ? ['-tf', file] : ['-xOf', file, member];
-    const timeout = deps.archiveTimeoutMs ?? 30_000;
+    const timeout = deps.archiveTimeoutMs ?? ARCHIVE_READ_TIMEOUT_MS;
     execFile('tar', args, { maxBuffer: 8 * 1024 * 1024, timeout, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
       if (error === null) {
         resolve({ ok: true, output: stdout });
@@ -323,8 +354,16 @@ const archiveIndexProblem = (output: string): string | undefined => {
   return named ? 'index.json must not include image names' : undefined;
 };
 
-const checkArchive = async (file: string, deps: ServiceDeps): Promise<string | undefined> => {
-  const listing = await readArchive(file, deps);
+const checkArchive = async (
+  file: string,
+  deps: ServiceDeps,
+  remaining?: TimeRemaining,
+): Promise<string | typeof CACHE_BUDGET_USED_UP | undefined> => {
+  const read = async (member?: 'manifest.json' | 'index.json'): Promise<ArchiveRead | typeof CACHE_BUDGET_USED_UP> =>
+    remaining !== undefined && remaining() < (deps.archiveTimeoutMs ?? ARCHIVE_READ_TIMEOUT_MS)
+      ? CACHE_BUDGET_USED_UP : readArchive(file, deps, member);
+  const listing = await read();
+  if (listing === CACHE_BUDGET_USED_UP) return listing;
   if (!listing.ok) return listing.problem;
   const members = listing.output.replace(/\n$/, '').split('\n');
   const invalid = members.find((name) => name === '' || name.startsWith('/') || name.startsWith('./') || name.split('/').includes('..'));
@@ -333,21 +372,25 @@ const checkArchive = async (file: string, deps: ServiceDeps): Promise<string | u
   const indexCount = members.filter((name) => name === 'index.json').length;
   if (indexCount > 1) return 'archive must not contain more than one index.json';
 
-  const manifest = await readArchive(file, deps, 'manifest.json');
+  const manifest = await read('manifest.json');
+  if (manifest === CACHE_BUDGET_USED_UP) return manifest;
   if (!manifest.ok) return manifest.problem;
   const problem = archiveManifestProblem(manifest.output);
   if (problem !== undefined || indexCount === 0) return problem;
 
-  const index = await readArchive(file, deps, 'index.json');
+  const index = await read('index.json');
+  if (index === CACHE_BUDGET_USED_UP) return index;
   return index.ok ? archiveIndexProblem(index.output) : index.problem;
 };
 
 const findAcceptedImage = async (
   acceptedIds: ReadonlySet<string>,
   deps: ServiceDeps,
-): Promise<{ id: string } | { id?: undefined; failures: CommandResult[] }> => {
+  remaining: TimeRemaining,
+): Promise<{ id: string } | { id?: undefined; failures: CommandResult[] } | typeof CACHE_BUDGET_USED_UP> => {
   const failures: CommandResult[] = [];
   for (const id of acceptedIds) {
+    if (remaining() < DOCKER_IMAGE_METADATA_TIMEOUT_MS) return CACHE_BUDGET_USED_UP;
     const inspected = await inspectImage(id, deps);
     if (inspected.code === 0 && inspected.output.trim() === id) return { id };
     failures.push(inspected);
@@ -391,6 +434,7 @@ const removeNewImageNames = async (
   before: ReadonlySet<string>,
   after: ReadonlySet<string>,
   deps: ServiceDeps,
+  remaining: TimeRemaining,
 ): Promise<string | undefined> => {
   const previousIds = new Map<string, string[]>();
   for (const row of before) {
@@ -416,15 +460,20 @@ const removeNewImageNames = async (
   let moved = 0;
   let restored = 0;
   for (const { name, tagged } of names.values()) {
-    const result = await deps.docker(['image', 'rm', name], DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+    const previousId = previousIds.get(name)?.at(-1);
+    if (previousId !== undefined) moved += 1;
+    const available = remaining();
+    const removalBudget = previousId !== undefined && tagged ? Math.floor(available / 2) : available;
+    const removalTimeout = Math.min(removalBudget, DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+    if (removalTimeout === 0) continue;
+    const result = await deps.docker(['image', 'rm', name], removalTimeout);
     if (result.code === 0) removed += 1;
     else logFailedCommand(deps, 'docker image rm', result);
 
-    const previousId = previousIds.get(name)?.at(-1);
-    if (previousId === undefined) continue;
-    moved += 1;
-    if (!tagged) continue;
-    const retagged = await deps.docker(['tag', previousId, name], DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+    if (previousId === undefined || !tagged) continue;
+    const retagTimeout = Math.min(remaining(), DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+    if (retagTimeout === 0) continue;
+    const retagged = await deps.docker(['tag', previousId, name], retagTimeout);
     if (retagged.code === 0) restored += 1;
     else logFailedCommand(deps, 'docker tag', retagged);
   }
@@ -437,27 +486,35 @@ const loadCachedImage = async (
   cache: ImageCache,
   acceptedIds: ReadonlySet<string>,
   deps: ServiceDeps,
+  remaining: TimeRemaining,
   diagnostics: CacheDiagnostics = { warn: cacheWarning, keyFamily: 'service-image-v…' },
 ): Promise<string | undefined> => {
+  if (remaining() < (deps.archiveTimeoutMs ?? ARCHIVE_READ_TIMEOUT_MS)) {
+    return warnCacheBudgetUsedUp(deps, diagnostics.warn, name);
+  }
   const pathStatus = archivePathStatus(cache.file);
   if (pathStatus.kind !== 'file') {
     unusableCache(deps, diagnostics, name, 'archive', pathStatus.kind === 'unusable' ? pathStatus.problem : 'image.tar is missing');
     return undefined;
   }
-  const problem = await checkArchive(cache.file, deps);
+  const problem = await checkArchive(cache.file, deps, remaining);
+  if (problem === CACHE_BUDGET_USED_UP) return warnCacheBudgetUsedUp(deps, diagnostics.warn, name);
   if (problem !== undefined) {
     unusableCache(deps, diagnostics, name, 'archive', problem);
     return undefined;
   }
+  if (remaining() < DOCKER_IMAGE_METADATA_TIMEOUT_MS) return warnCacheBudgetUsedUp(deps, diagnostics.warn, name);
   const before = await listImageRows(deps);
   if (before === undefined) {
     unusableCache(deps, diagnostics, name, 'docker image ls', 'could not list images before loading the archive');
     return undefined;
   }
-  const loaded = await deps.docker(['load', '--input', cache.file], deps.dockerCacheTimeoutMs ?? DOCKER_CACHE_TIMEOUT_MS);
+  if (remaining() < LOAD_RESERVATION_MS) return warnCacheBudgetUsedUp(deps, diagnostics.warn, name);
+  const loaded = await deps.docker(['load', '--input', cache.file], deps.dockerCacheTimeoutMs ?? DOCKER_CACHE_TIMEOUT_MS)
+    .catch((cause: unknown): CommandResult => ({ code: 1, output: errorMessage(cause), stdout: '' }));
   if (loaded.code !== 0) logFailedCommand(deps, 'docker load', loaded);
   const after = await listImageRows(deps);
-  const namesProblem = after === undefined ? undefined : await removeNewImageNames(before, after, deps);
+  const namesProblem = after === undefined ? undefined : await removeNewImageNames(before, after, deps, remaining);
   if (loaded.code !== 0) {
     const reason = lastMessage(loaded.output);
     unusableCache(deps, diagnostics, name, 'docker load', namesProblem === undefined ? reason : `${reason}; ${namesProblem}`);
@@ -472,7 +529,8 @@ const loadCachedImage = async (
     return undefined;
   }
 
-  const accepted = await findAcceptedImage(acceptedIds, deps);
+  const accepted = await findAcceptedImage(acceptedIds, deps, remaining);
+  if (accepted === CACHE_BUDGET_USED_UP) return warnCacheBudgetUsedUp(deps, diagnostics.warn, name);
   if (accepted.id !== undefined) return accepted.id;
   const reasons = new Set<string>();
   for (const inspected of accepted.failures) {
@@ -491,6 +549,7 @@ const saveCachedImage = async (
   id: string,
   deps: ServiceDeps,
   warn = cacheWarning,
+  remaining?: TimeRemaining,
 ): Promise<boolean> => {
   try {
     const directory = dirname(cache.file);
@@ -502,7 +561,8 @@ const saveCachedImage = async (
       warn(deps, `${name} could not write image cache: ${lastMessage(result.output)}`);
       return false;
     }
-    const problem = await checkArchive(cache.file, deps);
+    const problem = await checkArchive(cache.file, deps, remaining);
+    if (problem === CACHE_BUDGET_USED_UP) return false;
     if (problem !== undefined) {
       warn(deps, `The saved archive failed its check for ${name}: ${problem}; not cached.`);
       return false;
@@ -521,8 +581,9 @@ const verifyPulledImage = async (
   deps: ServiceDeps,
   label: string,
   warn = cacheWarning,
+  timeoutMs = DOCKER_IMAGE_METADATA_TIMEOUT_MS,
 ): Promise<string | undefined> => {
-  const inspected = await inspectImage(image, deps);
+  const inspected = await inspectImage(image, deps, timeoutMs);
   if (inspected.code !== 0) logFailedCommand(deps, 'docker image inspect', inspected);
   const id = inspected.output.trim();
   const reported = inspected.code === 0 ? id || '(no output)' : `(${lastMessage(inspected.output)})`;
@@ -541,6 +602,7 @@ export const startServiceContainer = async (
   cache?: ImageCache,
   arch = process.arch,
 ): Promise<StartResult> => {
+  const remaining = timeRemaining(deps, deps.now() + CACHE_BUDGET_MS);
   const digest = pinnedReference.exec(spec.image)?.[1];
   if (digest === undefined) {
     return {
@@ -558,11 +620,13 @@ export const startServiceContainer = async (
     cacheWarning(deps, `Cannot use ${imageIdsPath}: ${errorMessage(cause)}. Pulling without the cache.`);
     acceptedIds = null;
   }
-  const presentId = cache !== undefined && acceptedIds != null
-    ? (await findAcceptedImage(acceptedIds, deps)).id
+  const present = cache !== undefined && acceptedIds != null
+    ? await findAcceptedImage(acceptedIds, deps, remaining)
     : undefined;
-  const loadedId = presentId === undefined && cache?.hit === true && acceptedIds != null
-    ? await loadCachedImage(spec.name, cache, acceptedIds, deps)
+  if (present === CACHE_BUDGET_USED_UP) warnCacheBudgetUsedUp(deps, cacheWarning, spec.name);
+  const presentId = present === CACHE_BUDGET_USED_UP ? undefined : present?.id;
+  const loadedId = present !== CACHE_BUDGET_USED_UP && presentId === undefined && cache?.hit === true && acceptedIds != null
+    ? await loadCachedImage(spec.name, cache, acceptedIds, deps, remaining)
     : undefined;
   let pulledId: string | undefined;
   let pullAttempts = 0;
@@ -639,7 +703,7 @@ const runDocker = (args: string[], timeoutMs?: number): Promise<CommandResult> =
 const commandDeps: ServiceDeps = {
   docker: runDocker,
   sleep: async (milliseconds) => { await delay(milliseconds); },
-  now: Date.now,
+  now: () => performance.now(),
   random: Math.random,
   log: (line) => { process.stdout.write(`${line}\n`); },
 };
@@ -710,38 +774,51 @@ const jobArchiveDirectoryProblem = (file: string): string | undefined => {
   }
 };
 
-const prepareJobImage = async (image: string, cache: ImageCache & { writable: boolean }, deps: ServiceDeps): Promise<boolean> => {
+const prepareJobImage = async (
+  image: string,
+  cache: ImageCache & { writable: boolean },
+  deps: ServiceDeps,
+  remaining: TimeRemaining,
+): Promise<boolean> => {
   const acceptedIds = acceptedJobImageIds(image, deps);
   if (acceptedIds === undefined) return false;
 
   const label = `job-image: ${image}`;
-  if ((await findAcceptedImage(acceptedIds, deps)).id !== undefined) {
+  const present = await findAcceptedImage(acceptedIds, deps, remaining);
+  if (present !== CACHE_BUDGET_USED_UP && present.id !== undefined) {
     deps.log(`${label} already present`);
     return false;
   }
   const diagnostics: CacheDiagnostics = { warn: jobImageWarning, keyFamily: 'job-images-v…' };
   if (cache.hit) {
-    const problem = jobArchiveDirectoryProblem(cache.file);
-    if (problem !== undefined) {
-      unusableCache(deps, diagnostics, image, 'archive', problem);
-    } else if (await loadCachedImage(image, cache, acceptedIds, deps, diagnostics) !== undefined) {
-      deps.log(`${label} from cache`);
-      return false;
+    if (present === CACHE_BUDGET_USED_UP) {
+      warnCacheBudgetUsedUp(deps, jobImageWarning, image);
+    } else {
+      const problem = jobArchiveDirectoryProblem(cache.file);
+      if (problem !== undefined) {
+        unusableCache(deps, diagnostics, image, 'archive', problem);
+      } else if (await loadCachedImage(image, cache, acceptedIds, deps, remaining, diagnostics) !== undefined) {
+        deps.log(`${label} from cache`);
+        return false;
+      }
     }
   }
 
-  const result = await pullImage(image, deps, 2);
+  const result = await pullImage(image, deps, 2, remaining);
   if (!result.ok) {
     jobImageWarning(deps, `${result.problem}: ${result.lastMessage}. The job will pull it itself.`);
     return false;
   }
-  const id = await verifyPulledImage(image, acceptedIds, deps, label, jobImageWarning);
+  const verifyTimeout = Math.min(remaining(), DOCKER_IMAGE_METADATA_TIMEOUT_MS);
+  if (verifyTimeout === 0) return false;
+  const id = await verifyPulledImage(image, acceptedIds, deps, label, jobImageWarning, verifyTimeout);
   if (id === undefined) return false;
   deps.log(`${label} pulled`);
-  return cache.writable && await saveCachedImage(image, cache, id, deps, jobImageWarning);
+  return cache.writable && remaining() >= SAVE_RESERVATION_MS
+    && await saveCachedImage(image, cache, id, deps, jobImageWarning, remaining);
 };
 
-const loadJobImages = async (env: Env, deps: ServiceDeps): Promise<void> => {
+const loadJobImages = async (env: Env, deps: ServiceDeps, remaining: TimeRemaining): Promise<void> => {
   const images = readJobImages(env, deps);
   if (images.length === 0) return;
   const directory = required(env, 'SERVICE_CONTAINER_JOB_IMAGES_DIR');
@@ -751,7 +828,7 @@ const loadJobImages = async (env: Env, deps: ServiceDeps): Promise<void> => {
   for (const [index, image] of images.entries()) {
     const cache = { file: join(directory, String(index), 'image.tar'), hit, writable, outputFile: undefined };
     try {
-      if (await prepareJobImage(image, cache, deps)) saved += 1;
+      if (await prepareJobImage(image, cache, deps, remaining)) saved += 1;
     } catch (cause) {
       jobImageWarning(deps, `Could not prepare ${image}: ${errorMessage(cause)}. The job will pull it itself.`);
     }
@@ -762,7 +839,7 @@ const loadJobImages = async (env: Env, deps: ServiceDeps): Promise<void> => {
 const runJobImages = async (command: 'job-images-plan' | 'job-images-load', env: Env, deps: ServiceDeps): Promise<void> => {
   try {
     if (command === 'job-images-plan') planJobImages(env, deps);
-    else await loadJobImages(env, deps);
+    else await loadJobImages(env, deps, timeRemaining(deps, CACHE_BUDGET_MS));
   } catch (cause) {
     jobImageWarning(deps, `Job image cache skipped: ${errorMessage(cause)}. The job will pull its images itself.`);
   }

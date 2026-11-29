@@ -279,7 +279,10 @@ describe('ProposalsPanel', () => {
 
     const card = await screen.findByTestId('proposal-card-proposal-future');
     expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
-    expect(within(card).getByText(t.unknownOperationName({ operation: 'coupon.create' }))).toBeInTheDocument();
+    const technical = within(card).getByTestId('proposal-unknown-operation');
+    expect(technical).toHaveTextContent(t.unknownOperationName({ operation: 'coupon.create' }));
+    expect(technical).toHaveTextContent(t.unknownTargetKindName({ kind: 'settings' }));
+    expect(within(technical).getAllByText(/^(coupon\.create|settings)$/u).map((value) => value.tagName)).toEqual(['BDI', 'BDI']);
     expect(within(card).getByText(t.unknownOperationNotApprovable)).toBeInTheDocument();
     expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
     expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
@@ -293,8 +296,8 @@ describe('ProposalsPanel', () => {
     const card = await screen.findByTestId('proposal-card-proposal-course');
     expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
     expect(within(card).getByTestId('proposal-target')).toHaveTextContent(normalized(t.unknownTargetKind({ kind: 'course' })));
-    expect(within(card).getByText(t.unknownOperationName({ operation: 'course.update' }))).toBeInTheDocument();
-    expect(within(card).getByText(t.unknownTargetKindName({ kind: 'course' }))).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownOperationName({ operation: 'course.update' }));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownTargetKindName({ kind: 'course' }));
     expect(within(card).getByText(t.unknownOperationNotApprovable)).toBeInTheDocument();
     expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
     expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
@@ -307,11 +310,57 @@ describe('ProposalsPanel', () => {
 
     const card = await screen.findByTestId('proposal-card-proposal-misfiled');
     expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
-    expect(within(card).getByText(t.unknownOperationName({ operation: settingsProposal.operation }))).toBeInTheDocument();
-    expect(within(card).getByText(t.unknownTargetKindName({ kind: 'product' }))).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownOperationName({ operation: settingsProposal.operation }));
+    expect(within(card).getByTestId('proposal-unknown-operation')).toHaveTextContent(t.unknownTargetKindName({ kind: 'product' }));
     expect(within(card).getByTestId('proposal-target')).toHaveTextContent(t.targetKind.product);
     expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
     expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
+  });
+
+  it('offers only the rejection of a whole group that holds an item it cannot apply, and says so on that item', async () => {
+    const archived = <T extends { groupPosition: number | null; operation: string }>(item: T): T =>
+      (item.groupPosition === 4 ? { ...item, operation: 'product.archive' } : item);
+    usePending(pendingChangeProposals.filter((proposal) => proposal.groupId !== null).map(archived), { ...changeProposalGroup, items: changeProposalGroup.items.map(archived) });
+
+    renderPanel();
+
+    const group = await screen.findByTestId(`proposal-group-card-${CHANGE_PROPOSAL_GROUP_ID}`);
+    const step = await within(group).findByTestId('proposal-group-item-proposal-field-guide-publish');
+    expect(within(step).getByRole('heading', { level: 3 })).toHaveTextContent(t.groupStep({ position: 4, operation: t.unknownOperation }));
+    const technical = within(step).getByTestId('proposal-unknown-operation');
+    expect(technical).toHaveTextContent(t.unknownOperationName({ operation: 'product.archive' }));
+    expect(technical).toHaveTextContent(t.unknownTargetKindName({ kind: 'product' }));
+    expect(technical).toHaveTextContent(t.unknownOperationNotApprovableInGroup);
+    expect(technical).not.toHaveTextContent(t.unknownOperationNotApprovable);
+    expect(within(group).getByTestId('proposal-group-approve')).toBeDisabled();
+    expect(within(group).getByTestId('proposal-group-reject')).toBeEnabled();
+  });
+
+  it('titles a history row of a known operation stored with another target kind as a change of an unknown kind', async () => {
+    usePending([]);
+    const misfiled = settledView({ ...settingsProposal, id: 'proposal-history-misfiled', target: { kind: 'product', id: 'product-1' } }, { status: 'rejected' });
+    server.use(http.get('/api/change-proposals', ({ request }) => HttpResponse.json({
+      ok: true,
+      data: { proposals: new URL(request.url).searchParams.get('status') === 'decided' ? [misfiled] : [], nextCursor: null, hasMore: false },
+    })));
+
+    renderPanel();
+
+    await userEvent.click(await screen.findByRole('tab', { name: t.tabHistory }));
+    const row = await screen.findByTestId(`proposal-history-${misfiled.id}`);
+    expect(row).toHaveTextContent(t.unknownOperation);
+    expect(row).not.toHaveTextContent(t.operation['settings.update']);
+  });
+
+  it.each(['lesson_image', 'Lesson-Image'])('never loads a content-addressed image whose kind segment is %s', async (kind) => {
+    const later = `/api/public/assets/${kind}/${'a'.repeat(64)}.png`;
+    usePending([{ ...settingsProposal, id: 'proposal-later-image', input: { logoUrl: later }, effect: { logoUrl: { before: null, after: later } } }]);
+
+    const { container } = renderPanel();
+
+    const row = await screen.findByTestId('proposal-field-logoUrl');
+    expect(within(row).getByTestId('proposal-image-unavailable')).toHaveTextContent(t.imageUnavailableInThisVersion);
+    expect([...container.querySelectorAll('img')].map((image) => image.getAttribute('src'))).not.toContain(later);
   });
 
   it('says an image of a kind this version does not know is not available, and never loads it', async () => {

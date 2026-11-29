@@ -86,6 +86,12 @@ describe('proposal display', () => {
     expect(proposedImagePaths([{ id: 'proposal-1', input: { coverUrl: later }, effect: { coverUrl: { before: null, after: later } } }])).toEqual([]);
   });
 
+  it.each(['lesson_image', 'Lesson-Image', 'lesson.image'])('shows a content-addressed image whose kind segment is %s as not available', (kind) => {
+    const later = `/api/public/assets/${kind}/${'a'.repeat(64)}.png`;
+    expect(proposalRows({ input: {}, effect: { coverUrl: { before: null, after: later } } }, undefined, 'proposal-1'))
+      .toEqual([{ kind: 'change', field: 'coverUrl', before: { kind: 'empty' }, after: { kind: 'unavailable-image', path: later } }]);
+  });
+
   it('keeps a stock adjustment a delta', () => {
     expect(proposalRows({ input: { productId: 'p1', delta: -3, reason: 'Damaged' }, effect: { onHand: { delta: -3 } } }))
       .toEqual([{ kind: 'delta', field: 'onHand', delta: -3 }]);

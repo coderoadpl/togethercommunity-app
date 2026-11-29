@@ -89,7 +89,7 @@ const FIELD_ORDER = [
 
 const PUBLIC_ASSET_PATH = /^\/api\/public\/assets(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
 
-const CONTENT_ADDRESSED_ASSET_PATH = /^\/api\/public\/assets\/[a-z0-9-]+\/[0-9a-f]{64}\.[a-z0-9]+$/;
+const CONTENT_ADDRESSED_ASSET_PATH = /^\/api\/public\/assets\/[^/]+\/[0-9a-f]{64}\.[^/.]+$/;
 
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 

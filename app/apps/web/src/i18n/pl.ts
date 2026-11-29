@@ -699,6 +699,7 @@ export const pl: Messages = {
     unknownOperation: 'Zmiana nieznanego rodzaju',
     unknownOperationName: ({ operation }) => format('Nazwa techniczna: {operation}', { operation }),
     unknownOperationNotApprovable: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc tutaj możesz ją tylko odrzucić.',
+    unknownOperationNotApprovableInGroup: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc tę grupę możesz tylko odrzucić w całości.',
     unknownTargetKind: ({ kind }) => format('Nieznany rodzaj obiektu: {kind}', { kind }),
     unknownTargetKindName: ({ kind }) => format('Rodzaj obiektu (nazwa techniczna): {kind}', { kind }),
     targetKind: {

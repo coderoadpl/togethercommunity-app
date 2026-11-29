@@ -6,20 +6,17 @@ import { z } from 'zod';
 import { ApiError } from '#core/client/index.js';
 import {
   CHANGE_PROPOSAL_LIMITS,
-  changeProposalApplicable,
   changeProposalImageReferences,
   changeProposalRefusalOf,
   changeProposalStagedFileId,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
-  knownChangeProposalTargetKind,
-  registeredChangeProposalOperation,
   type ChangeProposalEventView,
   type ChangeProposalGroupOwnerView,
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
-import { actions } from '../../../api.js';
+import { actions, changeProposalApplicable, knownChangeProposalTargetKind } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { useToast } from '../../../components/ui/Toast.js';
@@ -231,7 +228,7 @@ export const ProposalBody = ({
   live,
   labelComponent,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels'>;
+  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
@@ -243,11 +240,11 @@ export const ProposalBody = ({
     <Stack useFlexGap spacing="0.75rem">
       {changeProposalApplicable(proposal) ? null : (
         <Stack useFlexGap spacing="0.25rem" data-testid="proposal-unknown-operation">
-          <FinePrint component="p">{t.unknownOperationName({ operation: proposal.operation })}</FinePrint>
-          {registeredChangeProposalOperation(proposal.operation) === null && targetKind !== null
-            ? null
-            : <FinePrint component="p">{t.unknownTargetKindName({ kind: proposal.target.kind })}</FinePrint>}
-          {live ? <Typography variant="body2">{t.unknownOperationNotApprovable}</Typography> : null}
+          <FinePrint component="p"><Isolated sentence={(operation) => t.unknownOperationName({ operation })} value={proposal.operation} /></FinePrint>
+          <FinePrint component="p"><Isolated sentence={(kind) => t.unknownTargetKindName({ kind })} value={proposal.target.kind} /></FinePrint>
+          {live
+            ? <Typography variant="body2">{proposal.groupId === null ? t.unknownOperationNotApprovable : t.unknownOperationNotApprovableInGroup}</Typography>
+            : null}
         </Stack>
       )}
       <ProposalFieldRows

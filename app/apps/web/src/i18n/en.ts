@@ -692,6 +692,7 @@ export const en: Messages = {
     unknownOperation: 'Change of an unknown kind',
     unknownOperationName: ({ operation }) => format('Technical name: {operation}', { operation }),
     unknownOperationNotApprovable: 'This version of the app cannot apply this kind of change, so it can only be rejected here.',
+    unknownOperationNotApprovableInGroup: 'This version of the app cannot apply this kind of change, so this group can only be rejected as a whole.',
     unknownTargetKind: ({ kind }) => format('Unknown kind of item: {kind}', { kind }),
     unknownTargetKindName: ({ kind }) => format('Technical item kind: {kind}', { kind }),
     targetKind: {

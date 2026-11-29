@@ -669,6 +669,7 @@ export interface Messages {
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
+    unknownOperationNotApprovableInGroup: string;
     unknownTargetKind: (params: { kind: string }) => string;
     unknownTargetKindName: (params: { kind: string }) => string;
     targetKind: Record<ChangeProposalTargetKind, string>;

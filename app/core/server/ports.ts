@@ -2094,6 +2094,7 @@ export interface EmailOutboxEnqueueInput {
   now: string;
   sourceApp?: string | null;
   tenantTransportRequired?: boolean;
+  recipientSuppressionHmac?: string;
   onConflict?: 'keep-existing';
 }
 

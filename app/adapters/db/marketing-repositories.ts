@@ -11,6 +11,7 @@ import {
   consentDefinitionVersionSchema,
   emailLayoutSchema,
   emailEventSchema,
+  isTransactionalSuppressionReason,
   marketingConsentSchema,
   normalizeEmail,
   snsWebhookDeliverySchema,
@@ -45,6 +46,7 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
   campaigns,
@@ -596,8 +598,9 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   record: async (tenantId, suppression, event) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
+      await lockEmailSuppression(tx, tenantId, parsed.emailHmac);
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
-      const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
+      const [upgraded] = inserted === undefined && isTransactionalSuppressionReason(parsed.reason)
         ? await tx.update(suppressions).set({
             email: parsed.email,
             reason: parsed.reason,
@@ -625,8 +628,15 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   isSuppressed: async (tenantId, emailHmac) => (await db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt))).limit(1)).length > 0,
   lift: async (tenantId, suppression) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
-    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt))).returning();
-    return row === undefined ? null : parseSuppression(row);
+    if (parsed.reason === 'complaint') return null;
+    return db.transaction(async (tx) => {
+      await lockEmailSuppression(tx, tenantId, parsed.emailHmac);
+      const [row] = await tx.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(
+        eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), eq(suppressions.emailHmac, parsed.emailHmac),
+        eq(suppressions.reason, parsed.reason), isNull(suppressions.liftedAt),
+      )).returning();
+      return row === undefined ? null : parseSuppression(row);
+    });
   },
   findById: async (tenantId, id) => {
     const [row] = await db.select().from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.id, id))).limit(1);

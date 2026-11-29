@@ -1,13 +1,14 @@
 import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
-import { emailEventSchema, emailOutboxPayloadSchema, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, emailOutboxPayloadSchema, err, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
+import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
-import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
+import { emailEvents, emailOutbox, suppressions, tenantTransactionalEmailPools } from './schema.js';
 
 const reservationAbandoned = sql`${tenantTransactionalEmailPools.reservedAt} < now() - interval '15 minutes'`;
 
@@ -148,7 +149,25 @@ export const createEmailOutboxRepository = (
   enqueue: async (input) => {
     try {
       const payload = emailOutboxPayloadSchema.parse(input.payload);
-      await db.transaction(async (tx) => {
+      const { id, now, recipientSuppressionHmac, tenantId } = input;
+      if (payload.kind === 'm2m-transactional' && input.tenantTransportRequired === true && recipientSuppressionHmac === undefined) {
+        return err(internal('Transactional API email requires a recipient suppression key'));
+      }
+      return await db.transaction(async (tx) => {
+        if (recipientSuppressionHmac !== undefined) {
+          if (tenantId === null) return err(internal('Recipient suppression requires a tenant'));
+          await lockEmailSuppression(tx, tenantId, recipientSuppressionHmac);
+          const [active] = await tx.select({ reason: suppressions.reason }).from(suppressions).where(and(
+            eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, recipientSuppressionHmac), isNull(suppressions.liftedAt),
+          )).limit(1);
+          if (active !== undefined && isTransactionalSuppressionReason(active.reason)) {
+            await tx.insert(emailEvents).values(emailEventSchema.parse({
+              id: `${id}:skipped`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
+              occurredAt: now, meta: { reason: `suppressed:${active.reason}` }, createdAt: now,
+            }));
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: active.reason }));
+          }
+        }
         const inserted = await tx.insert(emailOutbox).values({
           id: input.id,
           tenantId: input.tenantId,
@@ -184,8 +203,8 @@ export const createEmailOutboxRepository = (
             createdAt: input.now,
           }));
         }
+        return ok({ id });
       });
-      return ok({ id: input.id });
     } catch (cause) {
       return { ok: false, error: internal(`Could not enqueue email: ${safeErrorMessage(cause)}`) };
     }

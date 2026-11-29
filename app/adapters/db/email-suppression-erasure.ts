@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { Db } from './client.js';
+import { lockEmailSuppression } from './email-suppression-lock.js';
 import { suppressions } from './schema.js';
 
 export const preserveErasureSuppressions = async (
@@ -8,8 +9,9 @@ export const preserveErasureSuppressions = async (
   tenantId: string,
   input: { memberId: string; emailHmacs: string[]; deletedAt: string },
 ): Promise<void> => {
-  const emailHmacs = [...new Set(input.emailHmacs)];
+  const emailHmacs = [...new Set(input.emailHmacs)].sort();
   if (emailHmacs.length === 0) return;
+  for (const emailHmac of emailHmacs) await lockEmailSuppression(tx, tenantId, emailHmac);
   const existing = await tx.update(suppressions).set({
     email: null,
     meta: null,
@@ -21,7 +23,7 @@ export const preserveErasureSuppressions = async (
   const replacements = emailHmacs.filter((emailHmac) => !stillActive.has(emailHmac));
   if (replacements.length === 0) return;
   await tx.insert(suppressions).values(replacements.map((emailHmac) => ({
-    id: sql`gen_random_uuid()::text`, tenantId, email: null, emailHmac, reason: 'erasure',
+    id: sql`gen_random_uuid()::text`, tenantId, email: null, emailHmac, reason: 'erasure' as const,
     sourceRef: input.memberId, createdAt: input.deletedAt,
   })));
 };

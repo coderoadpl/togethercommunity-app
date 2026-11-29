@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, memberTombstone, ok, type MarketingImportRowReceipt, type TenantApiKey } from '#core/domain/index.js';
 import { mapMarketingImportCsv, parseMarketingImportCsv } from '#core/domain/marketing-import-csv.js';
@@ -7,13 +8,15 @@ import { appendMarketingContactImportRows, commitMarketingContactImport, createM
 import { liftMarketingSuppression } from '#core/server/usecases/marketing-email.js';
 import { sendM2mTransactionalMessage, type M2mTransactionalEmailDeps } from '#core/server/usecases/m2m-transactional-email.js';
 
+import { closeDb, createDb } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
-import { createAutomationIdempotencyRepository } from './marketing-repositories.js';
+import { createAutomationIdempotencyRepository, createSuppressionRepository } from './marketing-repositories.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { createDirectoryFixture, directoryCtx, directoryWorkerCtx, directoryValue, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
-import { marketingContacts, members, user } from './schema.js';
+import { emailEvents, emailOutbox, marketingContacts, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
@@ -60,9 +63,9 @@ const seedMember = async (email: string) => {
   await fixture.db.insert(members).values({ id, tenantId, userId: id, email, createdAt: DIRECTORY_NOW });
   return id;
 };
-const eraseMember = (memberId: string) => {
+const eraseMember = (memberId: string, db = fixture.db) => {
   const tombstone = memberTombstone(memberId);
-  return createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize(tenantId, {
+  return createMemberErasureRepository(db, fixture.deps.hmac).pseudonymize(tenantId, {
     memberId, deletedAt: DIRECTORY_NOW, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
   });
 };
@@ -446,5 +449,66 @@ describe('member erasure and transactional recipient suppression', () => {
     expect(await activeSuppression(email)).toMatchObject({ id: complaintId, reason: 'complaint', email: null, meta: null, liftedAt: null });
     expect(await lift(complaintId)).toMatchObject({ ok: false });
     expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'complaint' } } });
+  });
+});
+
+describe('suppression import and transactional enqueue ordering', () => {
+  beforeEach(() => { fixture.setNow(DIRECTORY_NOW); });
+
+  it.each([['complaint', 'complaint'], ['bounce', 'hard_bounce']] as const)('refuses enqueue if an imported %s commits after the pre-check', async (reason, storedReason) => {
+    const email = `ordering-${reason}@example.test`;
+    const { batch, preview } = await stage(`ordering-${reason}`, [{ email, reason, at: DIRECTORY_NOW }], null, 'suppressions');
+    await commit(batch.id, preview.validationHash);
+    const sender = createDb('node-postgres', fixture.url, { max: 1 });
+    const suppressions = createSuppressionRepository(sender);
+    const messageId = crypto.randomUUID();
+    try {
+      const sent = await sendReceipt(email, {
+        outbox: createEmailOutboxRepository(sender), ids: { nextId: () => messageId },
+        suppressions: { ...suppressions, findActive: async (tenantId, key) => {
+          const before = await suppressions.findActive(tenantId, key);
+          expect(before).toBeNull();
+          expect(await processBatch(batch.id)).toMatchObject({ import: { status: 'completed' } });
+          expect(await activeSuppression(email)).toMatchObject({ reason: storedReason });
+          return before;
+        } },
+      });
+      expect(sent).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: storedReason } } });
+      expect(await sender.select().from(emailOutbox).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, messageId)))).toEqual([]);
+      expect(await sender.select({ type: emailEvents.type, meta: emailEvents.meta }).from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.refId, messageId))))
+        .toEqual([{ type: 'skipped', meta: { reason: `suppressed:${storedReason}` } }]);
+    } finally {
+      await closeDb(sender);
+    }
+  });
+
+  it('lets erasure finish while an import waits for the tenant lock', async () => {
+    const email = 'ordering-erasure@example.test';
+    const memberId = await seedMember(email);
+    const { batch, preview } = await stage('ordering-erasure', [{ email, reason: 'complaint', at: DIRECTORY_NOW }], null, 'suppressions');
+    await commit(batch.id, preview.validationHash);
+
+    let importing: ReturnType<typeof processBatch> | undefined;
+    try {
+      await fixture.db.transaction(async (tx) => {
+        await tx.execute(sql`set local lock_timeout = '2s'`);
+        await lockEmailEventErasure(tx, tenantId);
+        importing = processBatch(batch.id);
+        let finished = false;
+        void importing.then(() => { finished = true; }, () => { finished = true; });
+        const blocked = () => tx.select({ pid: sql<number>`pid` }).from(sql`pg_locks`)
+          .where(sql`locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`).limit(1);
+        const deadline = Date.now() + 2_000;
+        while ((await blocked()).length === 0) {
+          if (finished || Date.now() > deadline) throw new Error('Expected the import to wait for erasure');
+          await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+        }
+        expect(await eraseMember(memberId, tx)).toMatchObject({ alreadyDeleted: false });
+      });
+      expect(await importing).toMatchObject({ import: { status: 'cancelled' }, processed: 0 });
+      expect(await activeSuppression(email)).toMatchObject({ reason: 'erasure' });
+    } finally {
+      await importing?.catch(() => undefined);
+    }
   });
 });

@@ -3,6 +3,7 @@ import {
   emailEventSchema,
   err,
   integrationNotConfigured,
+  isTransactionalSuppressionReason,
   m2mTransactionalMessageInputSchema,
   normalizeEmail,
   notFound,
@@ -144,11 +145,9 @@ export const sendM2mTransactionalMessage = async (
     return err(integrationNotConfigured('Configure tenant SES, SMTP or Resend before using the transactional e-mail API'));
   }
   const recipient = normalizeEmail(parsed.data.to);
-  const suppression = await deps.suppressions.findActive(
-    tenantId.value,
-    deps.hmac.compute(tenantId.value, recipient),
-  );
-  if (suppression !== null && ['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)) {
+  const recipientSuppressionHmac = deps.hmac.compute(tenantId.value, recipient);
+  const suppression = await deps.suppressions.findActive(tenantId.value, recipientSuppressionHmac);
+  if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
     await deps.events.append(tenantId.value, emailEventSchema.parse({
       id: deps.ids.nextId(),
       tenantId: tenantId.value,
@@ -178,6 +177,7 @@ export const sendM2mTransactionalMessage = async (
     now,
     sourceApp: apiKey.name,
     tenantTransportRequired: true,
+    recipientSuppressionHmac,
   });
   if (!queued.ok) {
     await release();

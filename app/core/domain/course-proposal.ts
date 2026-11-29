@@ -23,7 +23,7 @@ const nameChangeSchema = z.object({ before: z.string(), after: z.string() });
 
 const createdNameSchema = z.object({ before: z.null(), after: z.string() });
 
-// A rename of a publicly visible course changes its public page, so the review carries that visibility; null when no live course is read.
+// A rename of a course that is public and not archived changes its public page, so the review carries the live visibility; null when no live course is read.
 export const changeProposalCourseReview = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'targetCourse'>,
 ): ChangeProposalCourseReview | null => {

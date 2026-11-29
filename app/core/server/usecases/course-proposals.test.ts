@@ -195,7 +195,7 @@ describe('proposing a new course', () => {
 });
 
 describe('proposing a course rename', () => {
-  it('stores the name before and after, locks the course and changes nothing live', async () => {
+  it('stores the name before and after with the visibility and archive state at submission, locks the course and changes nothing live', async () => {
     const h = harness();
     const before = structuredClone(h.state);
 

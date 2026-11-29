@@ -309,7 +309,11 @@ configured and the InPost sender, the narrow read a propose-mode key with
 removes it. A direct-mode key saves the sender alone, live; a propose-mode key
 prints the proposal receipt and accepts `--group <id>`
 ([Integration data](change-proposals.md#integration-data)). `proposals show`
-prints a sender proposal with its generic effect.
+and `proposals group show` print a sender proposal as its review: all eight
+sender fields, each with the value now and after approval and its state
+(unchanged, set, changed, removed, or replaced when the stored sender could not
+be read), in place of the sender fields of its raw effect
+([InPost sender review](change-proposals.md#inpost-sender-review)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

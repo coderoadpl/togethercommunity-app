@@ -28,7 +28,7 @@ exactly the effect the owner saw, or applies nothing.
 | Download files of digital products: private staging, proposed attach, replacement and removal, owner download link, review and decision in the owner panel, release on decisions ([Download files](#download-files)) | Available |
 | What a product grants: one shared check of courses, modules and lessons, proposed replacement of the whole list, course, module and lesson titles in the owner view, rows and confirmation in the owner panel ([Product access](#product-access)) | Available |
 | The InPost sender: a narrow read and the sender proposal `shipx.set-sender` for a key with `shop:integrations:write` ([Integration data](#integration-data)) | Available |
-| A dedicated review of a sender proposal in the owner panel and the owner CLI ([Not yet available](#not-yet-available)) | Not yet available |
+| A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -548,7 +548,9 @@ included ("New download file", "New version of a download file", "Remove a
 download file"); their file rows, download and confirmation are described under
 [Download files](#download-files). A change of what a product grants ("What a
 product grants") shows its two access lists in words; its row and confirmation
-are described under [Product access](#product-access).
+are described under [Product access](#product-access). A change of the InPost
+sender ("InPost sender") has its own review, described under
+[InPost sender review](#inpost-sender-review).
 
 A single proposal has **Approve** and **Reject**; a group has **Approve all N
 changes** ("Approve the change" for a group of one) and **Reject group**.
@@ -569,7 +571,8 @@ public at the address shown unless it is public there already, and if it no
 longer exists nothing is changed (for a group: none of the changes is applied). A file proposal, alone or as a group
 item, adds the sentences described under [Download files](#download-files),
 and a product access proposal, alone or as a group item, the sentence described
-under [Product access](#product-access).
+under [Product access](#product-access). A sender proposal has its own sentences,
+described under [InPost sender review](#inpost-sender-review).
 Reject opens a
 dialog with an optional comment that is shown to the proposer.
 
@@ -664,8 +667,58 @@ course, a course and a lesson that no longer exist; a list that lifts the
 exclusion of a module; and a list cleared to nothing,
 each in English and Polish), and in `Pages/PanelProposalAccess` (those four
 next to a group that creates a product and sets what it grants, and sets what
-an existing product grants; English and Polish, desktop and mobile). These
-stories have no committed golden.
+an existing product grants; English and Polish, desktop and mobile). InPost
+sender proposals are in `Panel/ProposalChanges` too (a first sender, a phone
+change, a removal and a stored sender that could not be read, each in English
+and Polish) and in `Pages/PanelProposalSender` (a group with a settings change,
+a sender change and a publication next to those four single proposals; English
+and Polish, desktop and mobile, and the group's confirmation open in English and
+Polish). These stories have no committed golden.
+
+### InPost sender review
+
+A `shipx.set-sender` proposal is titled "InPost sender" on its card, as a group
+step and in history, and has no target line. Its card shows all eight sender
+fields (name, company, e-mail, phone, street, building number, city and post
+code), each as one row with the value now and after approval, and the heading
+of each row names the field and its state in a word: unchanged, set, changed or
+removed. A row whose state is not unchanged is also highlighted, but the word
+carries the state. A missing value reads "— empty —" and a missing company "— no
+company —". Every value is literal text in its own `<bdi>` element: no value is
+read as a date, a reference or an image. The digest and the state of the stored
+value are not shown as rows. The rows are built only from the stored proposal
+(`shipxSenderReview` over its input and effect); the page reads no live sender to
+show them. When the stored sender could not be read when the key proposed the
+change, a warning says so, every row is marked "replaced" and its value now
+reads "— could not be read —"; while the proposal is pending, the warning adds
+that approving replaces it with the values after approval. A line under the rows
+says that the sandbox and the production connection use the same sender and
+that the InPost credentials are not part of the change. An effect field outside
+the sender review, which the server does not store for this operation, would be
+shown as a generic row after it. A group shows the rows in the sender's step;
+a group holds at most one sender item.
+
+The confirmation names the changed fields ("The InPost sender will change:
+Phone."), the whole new sender when none was stored ("The InPost sender will be
+set to …" with the name, the street and building number, the post code and the
+city), the replacement of a stored sender that could not be read, or the removal,
+after which InPost uses the organization's own data. "Nothing else changes."
+follows under the rule above, since the sentence accounts for every sender field
+of the effect. A further sentence says that the change applies to carrier
+shipments created after approval and that a label already being created, an
+unconfirmed attempt adopted later and a shipment already created at the carrier
+keep the previous sender; unless the sender is removed, it adds that if the
+carrier refuses the new sender, no new label can be created until the sender is
+corrected. A group's confirmation adds the sender sentence, without "Nothing else
+changes.", and the further sentence once.
+
+`proposals show` and `proposals group show` in the owner CLI print the same
+review as text: a line `InPost sender (now -> after approval):`, then one line
+per field with the value now and after approval as JSON strings (`(empty)`,
+`(no company)` or `(could not be read)` for a missing value) and the state in
+parentheses, and the line that the stored sender could not be read when it
+could not. The digest and the state of the stored value are not printed; any
+other field of the effect follows as a generic effect line.
 
 ## Approval
 
@@ -2662,10 +2715,6 @@ and the modules and products whose exclusions close again, with the query in
   saying that the image cannot be proposed yet. Clearing them, leaving them
   unchanged and the other appearance fields stay proposable; an owner session
   and a direct-mode key set them as before.
-- **A dedicated sender review.** The owner panel shows a sender proposal with
-  the generic field rows (each `sender*` field by its raw name) and the generic
-  confirmation, and the owner CLI prints its generic effect; the review of the
-  eight sender fields is a follow-up.
 - **Other integration data.** No other integration setting can be proposed:
   credentials, clearing credentials, the Stripe mode and probe, the storage
   connection and the invoicing secrets stay with the owner's session and with

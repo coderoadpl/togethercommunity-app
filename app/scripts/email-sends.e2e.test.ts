@@ -203,7 +203,7 @@ describe('send subjects after member erasure', () => {
     expect(dispatched).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
     expect(subjects).toEqual([]);
     const detail = directoryValue(await api.getEmailSend('transactional', 'order-refund-issued:queued-refund'));
-    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'failed', failureCode: 'suppressed' });
+    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'skipped', failureCode: null });
   });
 
   it('stores a neutral refund notice subject only for the erased order buyer', async () => {

@@ -159,6 +159,16 @@ its stack trace.
 | `drizzle.__drizzle_migrations holds <n> row(s) that public.__drizzle_migrations lacks` | An earlier release's migrator wrote the old journal while it had no fence. | [Diverged journals](#diverged-journals). |
 | `The database has <n> application table(s) but no migration journal` | The database was restored or copied without its journal. | See the last paragraph of [upgrade from the drizzle schema](#upgrade-from-the-drizzle-schema). |
 
+### Erasure suppression lookup index (0176)
+
+Migration `0176_suppressions_erasure_lookup` creates one partial index on
+`suppressions (tenant_id, email_hmac)` for `reason = 'erasure'`. It takes a
+`SHARE` lock on `suppressions` until the migration transaction commits.
+Reads can continue; writes wait. The build took 203.097 ms on local PostgreSQL
+16.15 with 100,000 suppression rows (25,000 indexed), excluding lock waits and
+commit. [Lookup measurements](../tasks/design-erasure-boundary.md#lookup-measurements)
+explain why this index is the only schema change.
+
 ### Upgrade from the drizzle schema
 
 Earlier releases kept the journal in `drizzle.__drizzle_migrations`. On such a

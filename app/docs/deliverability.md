@@ -86,8 +86,8 @@ suppression, SES readiness and shared tenant quota before submitting to SES. Sup
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
 The transactional API checks the recipient atomically with enqueue. Before submitting each claimed
 row, the transactional outbox applies the same rule. Active complaints and hard bounces take
-precedence. Otherwise the latest erasure comes from immutable member records, erased contact
-address records and the creation timestamps of erasure suppressions, including lifted entries.
+precedence. Otherwise the cutoff is the latest timestamp in the workspace's member erasure
+records or its erasure suppressions, including lifted entries.
 Mail queued at or before that cutoff, or queued later without a current live owner at the
 checkpoint, is refused at checked enqueue and permanently skipped at dispatch with reason
 `suppressed:erasure`.
@@ -104,6 +104,15 @@ Lifting an erasure suppression does not override the cutoff, reopen mail to an a
 live owner, or requeue skipped mail. Creating a new live member for the same address lifts only an
 active `erasure` suppression, never an active complaint or hard bounce.
 Marketing signups and consent do not lift suppressions.
+
+Both transactional and campaign SES feedback can write a hard-bounce suppression for a send
+queued after the cutoff if a live member currently owns the address. For a previously erased
+address, the suppression contains the recipient HMAC and no address or provider metadata. Feedback
+stays redacted, and an existing erasure entry keeps its original timestamp. This does not carry a
+hard bounce from an older send over to a new owner.
+
+The [erasure cutoff limits](member-erasure.md#out-of-scope-and-known-gaps) apply at both
+checkpoints.
 
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an

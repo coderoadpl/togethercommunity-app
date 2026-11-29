@@ -42,8 +42,8 @@ at all.
   [Product drafts](products.md); stored-object cleanup follows commit.
 - Privacy and identity: `MemberErasurePort.pseudonymize` erases all member
   identifiers as one unit. It writes immutable erasure evidence in the same
-  transaction, including each contact's original address HMAC beside the
-  `contact_erased` event; `MemberErasureRequestRepository.create` and
+  transaction, including the member erasure record, erasure suppressions and
+  terminal skips for eligible queued mail; `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together. `MemberRepository.create` inserts a new live member and lifts only
   an active erasure suppression for that address in one transaction.
@@ -123,12 +123,16 @@ at all.
   `EmailOutboxRepository.markSent`, `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts, reservations
   and events consistent. Recipient-checked enqueue evaluates active complaint
-  and hard-bounce suppressions, the immutable erasure cutoff and current live
-  ownership under the shared locks. It inserts the message and queued event or
+  and hard-bounce suppressions, the latest member-erasure or erasure-suppression
+  timestamp, and current live ownership under the shared locks. Lifted erasure
+  suppressions still count. Enqueue uses the original creation time when
+  checking an existing message. It inserts the message and queued event or
   records a refusal event. Send preparation locks the same suppression scope
   and the claimed row and applies the same rule to the row's original creation
   time. A terminal skip and its event commit together. Lock contention defers a
-  still-owned claim without spending an attempt.
+  still-owned claim without spending an attempt. Both SES hard-bounce paths
+  validate a correlated send against the same cutoff and live owner under the
+  recipient lock before recording a redacted suppression for an erased address.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only

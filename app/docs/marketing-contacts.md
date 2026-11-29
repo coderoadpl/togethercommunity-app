@@ -140,8 +140,9 @@ by the additive migration. Import transactions take the tenant erasure advisory
 lock before taking import, contact address or recipient suppression locks.
 Member erasure gives each contact a distinct placeholder, keeps the address
 HMAC, removes identifying metadata and staged payloads, and cancels affected
-unfinished imports. Active complaints remain permanent. Other erased addresses
-receive an `erasure` suppression that marketing signup and consent cannot lift.
+unfinished imports. Erasure records an `erasure` suppression without replacing
+an active complaint, which stays permanent. Marketing signup and consent do not
+lift any suppression.
 
 Uncommitted staging expires after 24 hours. Completed/cancelled payloads are purged
 after 30 days; unresolved failed batches remain available. Attestations, hashes,

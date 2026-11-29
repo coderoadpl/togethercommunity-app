@@ -212,46 +212,47 @@ Campaign send rows survive evidence expiry for delivery auditing. Purging the
 referenced marketing-consent row sets `campaign_sends.consent_row_id` to null;
 the stale-pending cleanup does the same when removing never-confirmed evidence.
 
-Erasure keeps one active suppression per original member or linked contact
-address, keyed by a tenant-scoped HMAC without plaintext address or provider
-metadata. Each erased contact receives its own `deleted-…@anonymized.invalid`
-placeholder, and its original HMAC is retained separately as erasure evidence.
-An active complaint remains permanent; otherwise the active reason at erasure
-is `erasure`. An attested complaint import for an erased address, including a
-traced alias, records only the HMAC and clears the staged CSV and row payloads.
-A complaint from an import or verified SES feedback supersedes an active
-`erasure` entry without restoring the address or provider metadata.
+Erasure records an erasure suppression for each original member or linked
+contact address. It stores a workspace-scoped HMAC and the erasure time,
+without the address or provider metadata. Any older active suppression is
+lifted except a complaint, which remains permanent. If a complaint is active,
+the new erasure entry is recorded as lifted. Each erased contact receives a
+distinct placeholder. An attested complaint import for an erased address
+clears the staged CSV and row payloads. A complaint from an import or verified
+SES feedback supersedes an active erasure entry without restoring identifying
+payloads or changing the original erasure timestamp.
 
-Staff can lift an `erasure` suppression explicitly. Creating a new live member
-for the same address also closes an active `erasure` entry with `lifted_by = rejoin`
-in the member-creation transaction. Creation does not lift an active complaint
-or hard-bounce suppression; marketing signup and consent do not lift any
+Staff can lift an erasure suppression explicitly. Creating a live member for
+the address also lifts an active erasure entry in the member-creation
+transaction. Neither operation lifts a complaint, and member creation does not
+lift a hard bounce. Marketing signup and consent lift neither type of
 suppression. A lift restores neither the erased identity nor withdrawn consent.
 Permanently skipped messages are not requeued.
 
-At recipient-checked enqueue and again at dispatch, the transactional outbox
-looks up the latest recorded erasure by workspace and recipient HMAC. The
-cutoff is the greatest timestamp in `erased_member_imports.erased_at`,
-`erased_contact_addresses.erased_at`, and `suppressions.created_at` for
-`reason = 'erasure'`, including lifted entries. Erasure writes the contact
-address HMAC and timestamp to `erased_contact_addresses` in the same transaction
-as the `contact_erased` event. From migration 0176 onward, an event trigger also
-captures that evidence for erasures done by the previous release during deploy
-or application rollback. Later contact edits and non-erasure suppression writes
-do not affect the cutoff.
+### Transactional recipient cutoff
 
-An active complaint or hard bounce blocks mail regardless of ownership. With
-recorded erasure, mail queued at or before the cutoff is permanently skipped;
-recipient-checked enqueue at or before it is refused. Newer mail is allowed only
-if a live member currently owns the normalized address in the same workspace.
-A live member has `deleted_at IS NULL` and `lower(btrim(email))` equal to the
-normalized recipient; `members.created_at` does not affect the rule. Lifting an
-erasure suppression does not reopen transactional mail without a live owner.
-A verified hard bounce from a transactional send queued after the cutoff for
-a current live owner blocks subsequent sends. The feedback and suppression
-stay redacted; replacing an active `erasure` entry leaves its original cutoff
-in the historical row. A bounce from an older send does not suppress the new
-owner. Marketing continues to use its own suppression and eligibility checks.
+At recipient-checked enqueue and at dispatch, the transactional outbox looks up
+the latest erasure for the workspace and recipient HMAC. The cutoff is the
+latest of the matching `erased_member_imports.erased_at` timestamps and the
+`suppressions.created_at` timestamps of erasure entries written by erasure,
+including lifted entries. Other suppression reasons do not set the cutoff.
+
+Active complaints and hard bounces block transactional mail regardless of
+ownership. With recorded erasure, mail queued at or before the cutoff is
+permanently skipped; enqueue at or before it is refused. Mail queued later is
+allowed only if a live member currently owns the normalized address in the same
+workspace. A live member has `deleted_at IS NULL` and a matching
+`lower(btrim(email))`. The member's creation date does not affect the rule.
+Lifting an erasure entry does not reopen transactional mail without a live
+owner.
+
+A verified SES hard bounce from a transactional or campaign send queued after
+the cutoff can block the current live owner. The feedback is still redacted;
+the suppression stores the recipient HMAC without the address, source
+reference or provider metadata. If it replaces an active erasure entry, that
+entry is lifted without changing its recorded cutoff. Feedback from an older
+send does not write a hard bounce against the new owner. Marketing keeps its
+own suppression and eligibility checks.
 
 ### Meta purchase-sharing evidence
 
@@ -327,12 +328,10 @@ references remains backlog item B1.
 The `dm_reports.snapshot` message bodies are moderation evidence and keep their
 original text; only the `senderDisplay` labels on the erased side are rewritten.
 
-Historical contact erasures contribute to the cutoff only if the contact's
-`updated_at` still matched the `contact_erased` event's `occurred_at` at backfill.
-If the contact was rewritten and no member erasure or erasure suppression
-record remains for that HMAC, transactional mail has no recorded cutoff.
-The same gap exists for member erasures that predate member-import evidence
-and did not leave an erasure suppression.
+Contact-only erasures without a member erasure record or an erasure suppression
+are not covered by the transactional cutoff. Erasures handled by an older
+release during a deployment window are not covered beyond the evidence that
+release records. Both cases remain follow-up work.
 
 Self-service data-subject export and deletion remain backlog item B1.
 Provider-side customer deletion and durable cancellation retry scheduling are

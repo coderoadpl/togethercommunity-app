@@ -51,10 +51,12 @@ A message accepted with `202` can later be skipped. The outbox checks active com
 hard bounces first. Otherwise it skips messages queued at or before the latest recorded erasure
 of that address in the workspace. Messages queued later are skipped if no live member in that
 workspace owns the normalized address at dispatch. Lifting an erasure suppression changes
-neither condition. The [erasure cutoff](member-erasure.md#consent-evidence-retention-policy)
-comes from immutable member erasure records, erased contact address records, and creation
-timestamps of erasure suppressions (even lifted ones). A skipped message has status `failed`,
+neither condition. The [erasure cutoff](member-erasure.md#transactional-recipient-cutoff)
+uses the latest member erasure record or erasure suppression for the recipient HMAC in that
+workspace, including lifted erasure suppressions. A skipped message has status `failed`,
 with `failureCode: suppressed` and a `skipped` event. It is not retried.
+[Contact-only erasures and older releases](member-erasure.md#out-of-scope-and-known-gaps)
+have limited coverage.
 
 ## Message language
 

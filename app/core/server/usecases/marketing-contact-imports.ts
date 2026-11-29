@@ -417,7 +417,7 @@ export const processMarketingContactImport = async (ctx: Ctx, input: { importId:
       current.lockedUntil = new Date(Date.parse(deps.clock.nowIso()) + 30_000).toISOString();
       await repos.imports.save(tenant.value, current);
       return ok({ batch: current, processed: true });
-    });
+    }, { writesSuppressions: batch.kind === 'suppressions' });
     if (!result.ok) {
       await deps.transaction.run(tenant.value, async (repos) => {
         await repos.imports.lock(tenant.value, batch.id);

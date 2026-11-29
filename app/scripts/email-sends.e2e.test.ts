@@ -7,7 +7,7 @@ import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { DELIVERY_NOW, deliveryWebhookCtx } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, suppressions, tenantAdmins, user } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingOutbox, members, orders, orderStaffRefunds, products, suppressions, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { memberTombstone, ok, type EmailOutboxPayload } from '#core/domain/index.js';
 import { applyVerifiedSesEvent, dispatchEmailBatch } from '#core/server/index.js';
@@ -366,4 +366,61 @@ it('clears suppression details for the erased member and linked addresses in bot
   expect(await fixture.deps.suppressions.isSuppressed(tenantId, emailHmac)).toBe(true);
   expect(await fixture.deps.suppressions.isSuppressed(tenantId, linkedHmac)).toBe(true);
   expect(await fixture.deps.suppressions.findActive('delivery-b', emailHmac)).toMatchObject({ email: address, meta: raw });
+});
+
+it.each([
+  { marker: 'member', scope: 'all_marketing', pathSuffix: '' },
+  { marker: 'suppression', scope: 'consent:consent', pathSuffix: '/all' },
+  { marker: 'contact', scope: 'consent:consent', pathSuffix: '/all' },
+  { marker: 'contact-one-click', scope: 'all_marketing', pathSuffix: '' },
+  { marker: 'other-workspace', scope: 'all_marketing', pathSuffix: '' },
+] as const)('applies workspace erasure markers to global unsubscribe: $marker', async ({ marker, scope, pathSuffix }) => {
+  const address = `unsubscribe-${marker}@example.test`;
+  const emailHmac = fixture.deps.hmac.compute(tenantId, address);
+  const tokenId = `token-${marker}`;
+  const token = `unsubscribe-${marker}-preexisting-token`;
+  const contactId = `contact-${marker}`;
+  const sendId = `send-${marker}`;
+  const contactAddress = `current-${marker}@example.test`;
+  await fixture.db.insert(marketingContacts).values({
+    id: contactId, tenantId, email: contactAddress, emailHmac: fixture.deps.hmac.compute(tenantId, contactAddress),
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+  });
+  await fixture.db.insert(campaignSends).values({
+    id: sendId, tenantId, contactId, email: address, subject: 'News', source: 'api', status: 'sent', createdAt: DELIVERY_NOW,
+  });
+  await fixture.deps.unsubscribes.create(tenantId, {
+    id: tokenId, tenantId, token, email: address, memberId: null, campaignSendId: sendId, scope, createdAt: DELIVERY_NOW, usedAt: null,
+  });
+  if (marker === 'member') {
+    await fixture.db.insert(erasedMemberImports).values({ tenantId, memberId: 'previous-member', emailHmac, erasedAt: DELIVERY_NOW });
+  } else if (marker === 'suppression') {
+    await fixture.db.insert(suppressions).values({ id: 'lifted-erasure-marker', tenantId, emailHmac, reason: 'erasure', createdAt: DELIVERY_NOW,
+      liftedAt: DELIVERY_NOW, liftedBy: owner.userId });
+  } else {
+    const markerTenant = marker === 'other-workspace' ? 'delivery-b' : tenantId;
+    await fixture.directory.directoryEvents.append(markerTenant, {
+      id: `erasure-${marker}`, tenantId: markerTenant, subjectKind: 'contact', subjectId: contactId, type: 'contact_erased', actor: 'member_erasure',
+      importId: null, payload: {}, occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW,
+    });
+  }
+
+  const path = `/u/${token}${pathSuffix}`;
+  const headers = { host, origin: `https://${host}` };
+  expect((await app.request(path, { method: 'POST', headers })).status).toBe(200);
+  expect((await app.request(path, { method: 'POST', headers })).status).toBe(200);
+  const active = await fixture.deps.suppressions.findActive(tenantId, emailHmac);
+  expect(active).toMatchObject({ email: marker === 'other-workspace' ? address : null, emailHmac, reason: 'unsubscribe_global', meta: null, sourceRef: tokenId });
+  expect(await fixture.deps.suppressions.isSuppressed(tenantId, emailHmac)).toBe(true);
+});
+
+it('stores and returns a key-only manual block for a previously erased address', async () => {
+  const address = 'manual-erased@example.test';
+  const emailHmac = fixture.deps.hmac.compute(tenantId, address);
+  await fixture.db.insert(erasedMemberImports).values({ tenantId, memberId: 'manual-erased', emailHmac, erasedAt: DELIVERY_NOW });
+
+  const saved = directoryValue(await api.addMarketingSuppression({ email: address, sourceRef: `Address: ${address}` })).suppression;
+
+  expect(saved).toMatchObject({ email: null, emailHmac, reason: 'manual', meta: null, sourceRef: null });
+  expect(await fixture.deps.suppressions.findActive(tenantId, emailHmac)).toEqual(saved);
 });

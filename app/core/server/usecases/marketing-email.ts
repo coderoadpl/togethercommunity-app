@@ -47,6 +47,7 @@ import {
   type MarketingIneligibilityReason,
   type Result,
   type Suppression,
+  type UnsubscribeToken,
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
@@ -376,8 +377,11 @@ export const addManualSuppression = async (
     emailHmac: deps.hmac.compute(tenantId.value, email), reason: 'manual', sourceRef: input.sourceRef,
     meta: null, createdAt: deps.clock.nowIso(), liftedAt: null, liftedBy: null,
   };
-  await deps.suppressions.record(tenantId.value, suppression);
-  return ok(suppression);
+  const created = await deps.suppressions.record(tenantId.value, suppression);
+  const stored = created
+    ? await deps.suppressions.findById(tenantId.value, suppression.id)
+    : await deps.suppressions.findActive(tenantId.value, suppression.emailHmac);
+  return stored === null ? err(validation('Suppression could not be saved')) : ok(stored);
 };
 
 export const liftMarketingSuppression = async (
@@ -520,6 +524,21 @@ export const saveMarketingConsentPreferences = async (
   return ok({ pendingConfirmations, subscriptionsRefused });
 };
 
+const recordGlobalUnsubscribe = async (tenantId: string, token: UnsubscribeToken, deps: UnsubscribeDeps): Promise<void> => {
+  await deps.suppressions.record(
+    tenantId,
+    {
+      id: deps.ids.nextId(), tenantId, email: token.email, emailHmac: deps.hmac.compute(tenantId, token.email),
+      reason: 'unsubscribe_global', sourceRef: token.id, meta: null, createdAt: deps.clock.nowIso(),
+      liftedAt: null, liftedBy: null,
+    },
+    token.campaignSendId === null
+      ? undefined
+      : lifecycleEvent(deps, tenantId, 'marketing', token.campaignSendId, 'suppressed_written', { reason: 'unsubscribe_global' }),
+    { memberId: token.memberId, campaignSendId: token.campaignSendId },
+  );
+};
+
 export const unsubscribeOneClick = async (
   ctx: Ctx,
   input: { token: string },
@@ -554,27 +573,7 @@ export const unsubscribeOneClick = async (
       email: consumed.token.email, definitionId: definition.id, evidence: { collectedAt: deps.clock.nowIso() },
     }, deps);
   }
-  if (consumed.token.scope === 'all_marketing') {
-    const emailHmac = deps.hmac.compute(tenantId.value, consumed.token.email);
-    await deps.suppressions.record(
-      tenantId.value,
-      {
-        id: deps.ids.nextId(), tenantId: tenantId.value, email: consumed.token.email, emailHmac,
-        reason: 'unsubscribe_global', sourceRef: consumed.token.id, meta: null, createdAt: deps.clock.nowIso(),
-        liftedAt: null, liftedBy: null,
-      },
-      consumed.token.campaignSendId === null
-        ? undefined
-        : lifecycleEvent(
-            deps,
-            tenantId.value,
-            'marketing',
-            consumed.token.campaignSendId,
-            'suppressed_written',
-            { reason: 'unsubscribe_global' },
-          ),
-    );
-  }
+  if (consumed.token.scope === 'all_marketing') await recordGlobalUnsubscribe(tenantId.value, consumed.token, deps);
   return ok({ unsubscribed: true });
 };
 
@@ -617,25 +616,7 @@ export const unsubscribeAllMarketing = async (
     }, deps);
     if (!withdrawn.ok) return withdrawn;
   }
-  const emailHmac = deps.hmac.compute(tenantId.value, token.email);
-  await deps.suppressions.record(
-    tenantId.value,
-    {
-      id: deps.ids.nextId(), tenantId: tenantId.value, email: token.email, emailHmac,
-      reason: 'unsubscribe_global', sourceRef: token.id, meta: null, createdAt: deps.clock.nowIso(),
-      liftedAt: null, liftedBy: null,
-    },
-    token.campaignSendId === null
-      ? undefined
-      : lifecycleEvent(
-          deps,
-          tenantId.value,
-          'marketing',
-          token.campaignSendId,
-          'suppressed_written',
-          { reason: 'unsubscribe_global' },
-        ),
-  );
+  await recordGlobalUnsubscribe(tenantId.value, token, deps);
   return ok({ unsubscribed: true });
 };
 

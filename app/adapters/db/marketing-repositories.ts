@@ -1,5 +1,5 @@
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 
 import {
   automationIdempotencyKeySchema,
@@ -45,6 +45,8 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { isSuppressionSubjectErased, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
   campaigns,
@@ -53,8 +55,6 @@ import {
   consentDefinitions,
   consentDefinitionVersions,
   emailLayouts,
-  erasedMemberImports,
-  marketingContacts,
   emailEvents,
   marketingConsents,
   marketingOutbox,
@@ -67,7 +67,6 @@ import {
   tenantDocuments,
   tenantDocumentVersions,
   tenantSesSettings,
-  tenants,
   unsubscribeTokens,
 } from './schema.js';
 import { uniqueViolation } from './pg-errors.js';
@@ -584,18 +583,13 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
 });
 
 export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
-  isErased: async (tenantId, input) => {
-    const [row] = await db.select({ erased: sql<boolean>`${or(
-      exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)))),
-      exists(db.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt), or(sql`lower(btrim(${members.email})) = ${normalizeEmail(input.email)}`, input.memberId == null ? undefined : eq(members.id, input.memberId))))),
-      exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.source, 'erasure'), or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId))))),
-      exists(db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), eq(suppressions.emailHmac, input.emailHmac)))),
-    )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    return row?.erased === true;
-  },
-  record: async (tenantId, suppression, event) => {
-    const parsed = suppressionSchema.parse({ ...suppression, tenantId });
+  isErased: (tenantId, input) => isSuppressionSubjectErased(db, tenantId, input),
+  record: async (tenantId, suppression, event, subject) => {
+    const input = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const erased = await isSuppressionSubjectErased(tx, tenantId, { ...subject, email: input.email ?? '', emailHmac: input.emailHmac });
+      const parsed = erased ? scrubErasedSuppression(input) : input;
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({

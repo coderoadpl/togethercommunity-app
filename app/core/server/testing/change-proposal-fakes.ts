@@ -348,11 +348,19 @@ const catalogRepositoriesOver = (
     targets: {
       lock: async (tenantId, target) => {
         locks.push(target);
-        if (knownChangeProposalTargetKind(target.kind) === null) return false;
-        if (target.id === null) return target.kind !== 'price';
-        if (target.kind === 'price') return state.prices.some((price) => price.tenantId === tenantId && price.id === target.id);
-        if (target.kind === 'sales-link') return state.salesLinks.some((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted);
-        return product(tenantId, target.id) !== null;
+        const kind = knownChangeProposalTargetKind(target.kind);
+        if (kind === null) return false;
+        const { id } = target;
+        switch (kind) {
+          case 'settings':
+            return true;
+          case 'price':
+            return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
+          case 'sales-link':
+            return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
+          case 'product':
+            return id === null || product(tenantId, id) !== null;
+        }
       },
       lockCourses: async (_tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });

@@ -10,6 +10,7 @@ import {
   changeProposalSchema,
   changeProposalTargetPriceSchema,
   computeCourseModuleName,
+  knownChangeProposalTargetKind,
   storedChangeProposalSchema,
   type ChangeProposal,
   type ChangeProposalCountCap,
@@ -517,7 +518,9 @@ const lockProductForDeletion = async (db: Db, tenantId: string, productId: strin
 
 export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLocks => ({
   lock: async (tenantId, target, purpose = 'change') => {
-    switch (target.kind) {
+    const kind = knownChangeProposalTargetKind(target.kind);
+    if (kind === null) return false;
+    switch (kind) {
       case 'settings':
         return lockedRowExists(db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update'));
       case 'product': {
@@ -542,8 +545,6 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
         if (target.id === null) return true;
         return lockedRowExists(db.select({ id: salesLinks.id }).from(salesLinks)
           .where(and(eq(salesLinks.tenantId, tenantId), eq(salesLinks.id, target.id), isNull(salesLinks.deletedAt))).for('no key update'));
-      default:
-        return false;
     }
   },
   lockCourses: async (tenantId, courseIds) => {

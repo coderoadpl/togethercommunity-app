@@ -1,6 +1,5 @@
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
-import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -147,7 +146,7 @@ beforeAll(async () => {
     { id: 'module-studio', tenantId: 'studio', courseIds: ['course-private'], title: 'Studio module', prefix: null, chapters: [], createdAt: T0 },
     { id: 'module-bad', tenantId: 'akademia', courseIds: [], title: 'Bad chapters', prefix: null, chapters: [], createdAt: T0 },
   ]);
-  await db.execute(sql`update course_modules set chapters = ${JSON.stringify([{ id: 'chapter-bad', name: SENTINEL, contents: SENTINEL }])}::jsonb where tenant_id = 'akademia' and id = 'module-bad'`);
+  await db.execute(`update course_modules set chapters = '${JSON.stringify([{ id: 'chapter-bad', name: SENTINEL, contents: SENTINEL }])}'::jsonb where tenant_id = 'akademia' and id = 'module-bad'`);
   await db.insert(courseLessons).values([
     {
       id: 'lesson-paid', tenantId: 'acme', name: 'Paid lesson', isPreview: false, durationMinutes: 15, legacyId: 'legacy-lesson', createdAt: T0,
@@ -167,8 +166,8 @@ beforeAll(async () => {
     { id: 'lesson-3', tenantId: 'akademia', name: 'Scalar blocks', contents: [], createdAt: T1 },
     { id: 'lesson-4', tenantId: 'akademia', name: 'Unknown block', contents: [], createdAt: T2 },
   ]);
-  await db.execute(sql`update course_lessons set contents = '"not a list"'::jsonb where tenant_id = 'akademia' and id = 'lesson-3'`);
-  await db.execute(sql`update course_lessons set contents = ${JSON.stringify([{ type: 'html', html: '<p>4</p>' }, { type: SENTINEL }])}::jsonb where tenant_id = 'akademia' and id = 'lesson-4'`);
+  await db.execute(`update course_lessons set contents = '"not a list"'::jsonb where tenant_id = 'akademia' and id = 'lesson-3'`);
+  await db.execute(`update course_lessons set contents = '${JSON.stringify([{ type: 'html', html: '<p>4</p>' }, { type: SENTINEL }])}'::jsonb where tenant_id = 'akademia' and id = 'lesson-4'`);
   await db.insert(lessonAttachments).values([
     { id: 'attachment-ready', tenantId: 'acme', lessonId: 'lesson-paid', fileName: 'worksheet-name.pdf', contentType: 'application/pdf', sizeBytes: 4321, storageKey: 'lesson-attachments/acme/worksheet-storage-key.pdf', status: 'ready', createdAt: T0 },
     { id: 'attachment-pending', tenantId: 'acme', lessonId: 'lesson-paid', fileName: 'pending-name.pdf', contentType: 'application/pdf', sizeBytes: 99, storageKey: 'lesson-attachments/acme/pending-storage-key.pdf', status: 'pending', createdAt: T0 },

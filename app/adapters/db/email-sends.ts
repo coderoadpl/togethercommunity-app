@@ -11,6 +11,7 @@ import {
 import type { EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { TERMINAL_OUTBOX_ATTEMPTS } from './email-outbox-suppression.js';
 import { buyerNoticeOrderId, buyerRefundNoticeMatch } from './email-send-ownership.js';
 import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders, orderStaffRefunds } from './schema.js';
 
@@ -40,7 +41,7 @@ const beforeCursor = (
   and(eq(createdAt, cursor.createdAt), sql`(${kind + ':'} || ${id}) < ${cursor.key}`),
 ) ?? sql`false`;
 
-const suppressionSkip = sql`${emailOutbox.status} = 'failed' and ${emailOutbox.lastErrorCode} = 'suppressed'`;
+const suppressionSkip = sql`${emailOutbox.status} = 'failed' and ${emailOutbox.lastErrorCode} = 'suppressed' and ${emailOutbox.attempts} = ${TERMINAL_OUTBOX_ATTEMPTS}`;
 
 const marketingStatus = (status: EmailSendListQuery['status']): status is 'pending' | 'sending' | 'sent' | 'failed' | 'skipped' =>
   status === 'pending' || status === 'sending' || status === 'sent' || status === 'failed' || status === 'skipped';
@@ -64,7 +65,7 @@ const transactionalProjection = (
 ): EmailSendProjection | null => {
   const content = transactionalSubject(row.payload, subjectRedacted);
   if (content === null) return null;
-  const skipped = row.status === 'failed' && row.lastErrorCode === 'suppressed';
+  const skipped = row.status === 'failed' && row.lastErrorCode === 'suppressed' && row.attempts === TERMINAL_OUTBOX_ATTEMPTS;
   return emailSendProjectionSchema.parse({
     id: row.id,
     tenantId,
@@ -144,7 +145,7 @@ const transactionalRows = async (
   if (sendId !== undefined) filters.push(eq(emailOutbox.id, sendId));
   if (query.status === 'skipped') filters.push(suppressionSkip);
   else if (query.status !== undefined) filters.push(eq(emailOutbox.status, query.status));
-  if (query.status === 'failed') filters.push(sql`${emailOutbox.lastErrorCode} is distinct from 'suppressed'`);
+  if (query.status === 'failed') filters.push(sql`(${suppressionSkip}) is not true`);
   if (query.deliveryStatus !== undefined) filters.push(eq(emailOutbox.deliveryStatus, query.deliveryStatus));
   if (query.transport !== undefined) filters.push(eq(emailOutbox.transport, query.transport));
   if (query.sourceApp !== undefined) filters.push(eq(emailOutbox.sourceApp, query.sourceApp));

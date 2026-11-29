@@ -6,7 +6,7 @@ import type { Db } from './client.js';
 import { emailEvents, emailOutbox, members, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
-const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
+export const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
 export const DEFAULT_OUTBOX_ATTEMPTS_CAP = 5;
 export const platformAuthOutboxKinds = [...REDACTED_AUTH_EMAIL_KINDS];
 export const dispatchableOutboxKinds = notInArray(emailOutbox.kind, platformAuthOutboxKinds);

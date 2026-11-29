@@ -63,6 +63,25 @@ const detail = (kind: 'marketing' | 'transactional', id: string, contactId?: str
   },
 );
 
+describe('transactional send status', () => {
+  it('shows only terminal suppression failures as skipped in lists and details', async () => {
+    const recipient = 'suppression-status@example.test';
+    const payload = { kind: 'm2m-transactional', subject: 'Receipt', text: 'Paid' };
+    const base = { tenantId, to: recipient, kind: payload.kind, payload, status: 'failed' as const, lastErrorCode: 'suppressed', lastError: 'suppressed', nextAttemptAt: DELIVERY_NOW, createdAt: DELIVERY_NOW };
+    await fixture.db.insert(emailOutbox).values([
+      { ...base, id: 'suppression-retry', attempts: 1 },
+      { ...base, id: 'suppression-terminal', attempts: 2_147_483_647 },
+    ]);
+
+    const failed = { id: 'suppression-retry', status: 'failed', failureCode: 'suppressed', skipReason: null };
+    const skipped = { id: 'suppression-terminal', status: 'skipped', failureCode: null, skipReason: 'suppressed' };
+    expect((await list({ recipient, status: 'failed' })).sends).toMatchObject([failed]);
+    expect((await list({ recipient, status: 'skipped' })).sends).toMatchObject([skipped]);
+    expect(directoryValue(await detail('transactional', failed.id)).send).toMatchObject(failed);
+    expect(directoryValue(await detail('transactional', skipped.id)).send).toMatchObject(skipped);
+  });
+});
+
 describe('contact send history', () => {
   it('shows only campaign sends owned by the currently linked member', async () => {
     const address = 'shared@example.test';

@@ -329,7 +329,10 @@ const configureStorage = async (page: Page, baseUrl: string, endpoint: string): 
 const expectImageLoaded = async (page: Page, testId: string, label: string): Promise<void> => {
   const image = page.getByTestId(testId);
   await image.waitFor(visible);
-  const naturalWidth = await image.evaluate((element) =>
+  const imageElement = await image.elementHandle({ timeout: 20000 });
+  await page.waitForFunction((element) => element instanceof HTMLImageElement && element.complete === true,
+    imageElement, { timeout: 20000 });
+  const naturalWidth = await imageElement.evaluate((element) =>
     element instanceof HTMLImageElement ? element.naturalWidth : 0);
   assert(naturalWidth > 0, `${label}: image naturalWidth was ${String(naturalWidth)}`);
 };

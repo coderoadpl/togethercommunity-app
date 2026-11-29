@@ -448,18 +448,28 @@ describe('a change proposal group over the database', () => {
     for (const id of itemIds) expect((await eventsOf(id)).map((event) => event.kind)).toEqual(['proposed', 'applied']);
   }, 30_000);
 
-  it('admits one of two concurrent joins at the same position and answers the other 409', async () => {
+  it('admits one of two joins that both read the group empty and answers the other 409', async () => {
     const groupId = await newGroup();
     const first = createDb('node-postgres', database.url, { max: 1 });
     const second = createDb('node-postgres', database.url, { max: 1 });
+    const blocker = await connectedClient();
+    const observer = await connectedClient();
     try {
-      const results = await Promise.all([
+      await blocker.query('begin');
+      await blocker.query('select id from change_proposal_groups where tenant_id = $1 and id = $2 for update', [TENANT, groupId]);
+      const joins = Promise.all([
         join(groupId, 'product.update', { id: 'mug', title: 'Big mug' }, keyCtx(), first),
         join(groupId, 'stock.adjust', { productId: 'live', delta: 1, reason: 'Count' }, keyCtx(), second),
       ]);
+      await untilLockWaiters(observer, 2);
+      await blocker.query('commit');
+
+      const results = await joins;
       expect(results.filter((result) => result.ok)).toHaveLength(1);
       expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, error: expect.objectContaining({ code: 'conflict' }) }]);
     } finally {
+      await blocker.end();
+      await observer.end();
       await closeDb(first);
       await closeDb(second);
     }

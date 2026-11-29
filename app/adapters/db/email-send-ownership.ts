@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, ne, not, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac, EmailSendOwner } from '#core/server/ports.js';
@@ -123,9 +123,21 @@ const erasedContact = (db: Db, send: SendTable, id: typeof campaignSends.contact
     or(eq(marketingContacts.source, 'erasure'), legacy ? erasurePlaceholder(marketingContacts.email) : undefined),
   )));
 
-export const erasedSendConsent = (db: Db) => exists(db.select({ id: marketingConsents.id }).from(marketingConsents)
+export const hasLiveCampaignRecipient = (db: Db, exceptMemberId?: string): SQL<boolean> => {
+  const liveMember = and(eq(members.tenantId, campaignSends.tenantId), isNull(members.deletedAt),
+    exceptMemberId === undefined ? undefined : ne(members.id, exceptMemberId));
+  const direct = db.select({ id: members.id }).from(members)
+    .where(and(liveMember, eq(members.id, campaignSends.memberId)));
+  const throughContact = db.select({ id: marketingContacts.id }).from(marketingContacts)
+    .innerJoin(members, and(eq(members.tenantId, marketingContacts.tenantId), eq(members.id, marketingContacts.memberId)))
+    .where(and(liveMember, eq(marketingContacts.tenantId, campaignSends.tenantId), eq(marketingContacts.id, campaignSends.contactId)));
+  return sql<boolean>`(${exists(direct)} or ${exists(throughContact)})`;
+};
+
+export const erasedConsentRedaction = (db: Db) => exists(db.select({ id: marketingConsents.id }).from(marketingConsents)
   .innerJoin(members, and(eq(members.tenantId, marketingConsents.tenantId), eq(members.id, marketingConsents.memberId)))
-  .where(and(eq(marketingConsents.tenantId, campaignSends.tenantId), eq(marketingConsents.id, campaignSends.consentRowId), isNotNull(members.deletedAt))));
+  .where(and(eq(marketingConsents.tenantId, campaignSends.tenantId), eq(marketingConsents.id, campaignSends.consentRowId),
+    isNotNull(members.deletedAt), not(hasLiveCampaignRecipient(db)))));
 
 export const sendBuyerOrders = (db: Db, buyerCondition: SQL) => db.select({ id: orders.id }).from(orders)
   .where(and(eq(orders.tenantId, emailOutbox.tenantId), eq(orders.id, buyerNoticeOrderId(db)), buyerCondition));
@@ -139,7 +151,7 @@ export const sendRedaction = (db: Db, send: SendTable, { recipientHmac }: { reci
   const addressErasure = recipientHmac === undefined ? undefined
     : exists(erasedAddressHmacProofs(db, send.tenantId, [recipientHmac]));
   const legacyErasure = send === campaignSends
-    ? or(erasedMember(db, send, send.memberId), erasedContact(db, send, send.contactId, true), erasedSendConsent(db))
+    ? or(erasedMember(db, send, send.memberId), erasedContact(db, send, send.contactId, true), erasedConsentRedaction(db))
     : exists(sendBuyerOrders(db, erasedMember(db, send, orders.memberId)));
   const address = 'to' in send ? send.to : send.email;
   const ownerlessErasure = and(isOwnerlessSend(send), or(erasurePlaceholder(address), legacyErasure, addressErasure));

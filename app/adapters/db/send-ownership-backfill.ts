@@ -7,7 +7,7 @@ import type { EmailHmac } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { needsOutboxSubjectRedaction, redactedOutboxPayload } from './email-send-erasure.js';
-import { buyerNoticeOrderId, erasedSendConsent, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
+import { buyerNoticeOrderId, erasedConsentRedaction, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
 import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
@@ -44,7 +44,7 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
     or (${noticeMember.id} is not null and ${noticeMember.deletedAt} is null)`,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${noticeMember.deletedAt} is not null`,
   ownerRecordedAt: emailOutbox.ownerRecordedAt,
-  consentErased: sql<boolean>`false`,
+  consentRedaction: sql<boolean>`false`,
   redactedAt: emailOutbox.redactedAt,
   needsSubjectRedaction: outboxNeedsSubjectRedaction,
 }).from(emailOutbox)
@@ -72,7 +72,7 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
     or (${contactMember.id} is not null and ${contactMember.deletedAt} is null)`,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${marketingContacts.source} is not distinct from 'erasure'`,
   ownerRecordedAt: campaignSends.ownerRecordedAt,
-  consentErased: sql<boolean>`${erasedSendConsent(db)}`,
+  consentRedaction: sql<boolean>`${erasedConsentRedaction(db)}`,
   redactedAt: campaignSends.redactedAt,
   needsSubjectRedaction: sql<boolean>`${campaignNeedsSubjectRedaction}`,
 }).from(campaignSends)
@@ -80,7 +80,7 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
   .leftJoin(contactMember, and(eq(contactMember.tenantId, tenantId), eq(contactMember.id, marketingContacts.memberId)))
   .where(backfillBatch(campaignSends, tenantId, cursor, campaignNeedsSubjectRedaction, and(
-    isOwnerlessSend(campaignSends), isNull(campaignSends.redactedAt), erasedSendConsent(db),
+    isOwnerlessSend(campaignSends), isNull(campaignSends.redactedAt), erasedConsentRedaction(db),
   ))).orderBy(asc(campaignSends.id)).limit(limit);
 
 const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: EmailHmac, options: BackfillOptions): Promise<Changes> => {
@@ -96,7 +96,7 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
       for (const row of hashed) {
         const link = row.ownerRecordedAt === null && (row.memberId !== null || row.contactId !== null);
         const addressErased = !(link && row.liveOwner) && erased.has(row.hash);
-        const redact = row.redactedAt === null && (row.ownerErased || row.consentErased || addressErased);
+        const redact = row.redactedAt === null && (row.ownerErased || row.consentRedaction || addressErased);
         const repair = row.redactedAt !== null && row.needsSubjectRedaction;
         const redactSubject = redact || repair;
         if (link) counts.linked += 1;

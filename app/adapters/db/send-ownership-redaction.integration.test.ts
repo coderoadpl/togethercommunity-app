@@ -220,6 +220,47 @@ it('keeps a new and a legacy consent-only send masked when its evidence expires'
   expect(await timeline(currentMember)).toEqual([]);
 });
 
+it('keeps the confirmed recipient subject when another member supplies the erased consent', async () => {
+  const { db, deps } = fixture;
+  const email = 'prior-consent@example.test';
+  const consentOwner = 'prior-consent-owner';
+  const recipient = 'prior-consent-recipient';
+  const contactId = 'prior-consent-contact';
+  const subject = 'Campaign subject';
+  await addMember(consentOwner, email);
+  await fixture.consent(email, consentOwner);
+  await db.update(members).set({ email: 'prior-consent-changed@example.test' }).where(eq(members.id, consentOwner));
+  await addMember(recipient, email);
+  await db.insert(marketingContacts).values({ id: contactId, tenantId, memberId: recipient, email,
+    emailHmac: deps.hmac.compute(tenantId, email), createdAt: at, updatedAt: at });
+  const [consent] = await db.select().from(marketingConsents).where(eq(marketingConsents.memberId, consentOwner));
+  if (consent === undefined) throw new Error('Missing consent fixture');
+  const base = { tenantId, email, subject, source: 'api', status: 'sent', createdAt: at, consentRowId: consent.id } as const;
+  const owned = [
+    { ...base, id: 'prior-consent-member-send', memberId: recipient },
+    { ...base, id: 'prior-consent-contact-send', contactId },
+  ];
+  const ownerlessId = 'prior-consent-ownerless-send';
+  await db.insert(campaignSends).values([...owned, { ...base, id: ownerlessId }]);
+  await erase(consentOwner);
+  const expectSubjects = async () => {
+    for (const { id } of owned) {
+      expect.soft(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) })).toMatchObject({ subject, redactedAt: null });
+      expect.soft(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subject });
+      expect.soft(await deps.sends.findForApi(tenantId, id, deps.hmac)).toMatchObject({ subject });
+    }
+    expect(await sends().findById(tenantId, 'marketing', ownerlessId)).toMatchObject({ subjectRedacted: true });
+  };
+  await expectSubjects();
+  await db.update(campaignSends).set({ subject, redactedAt: null }).where(inArray(campaignSends.id, [...owned.map(({ id }) => id), ownerlessId]));
+  await expectSubjects();
+  await db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
+  expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, '2001-01-01T00:00:00.000Z', {
+    batchSize: 10, deadlineMs: Date.now() + 10000,
+  })).toBe(1);
+  await expectSubjects();
+});
+
 it('sets a marker when a transactional send is enqueued for an erased recorded owner', async () => {
   const memberId = 'erased-before-enqueue';
   const email = 'erased-before-enqueue@example.test';

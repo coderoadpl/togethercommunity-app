@@ -214,9 +214,9 @@ allow only the values it knows. What it does with such a row:
   ([Images](#images), Cleanup).
 
 `6befddc8`, the release this one follows, reads such rows the same way. The
-server of a release before `6befddc8` checks the rows it reads more strictly
-than its clients do: a read fails when it parses a row that holds one of these
-values, whatever the status of that row:
+server of a release before `6befddc8` that reads these tables checks the rows
+it reads more strictly than its clients do: a read fails when it parses a row
+that holds one of these values, whatever the status of that row:
 
 - a key with a scope it does not know;
 - a proposal with a target kind it does not know, or with an operation it knows
@@ -248,15 +248,17 @@ that release does not know.
 
 **A scope a release before `6befddc8` does not know.** This release issues
 `shop:courses:read` ([Course structure routes](shop-management-keys.md#course-structure-routes)),
-a scope no release before `6befddc8` knows, so such a release fails on every
-key created with it: its key authentication, the workspace's key list and
-revocation. This release may therefore reach production only after
-`6befddc8` or a later release is on production, and once a key with
-`shop:courses:read` exists, no release before `6befddc8`, such as the
-production release before the promotion that carried it, may be a rollback
-target. A retreat to `6befddc8` itself needs no data
-step; what that release does with such a key is under
-[Rollback](shop-management-keys.md#rollback).
+a scope no release before `6befddc8` knows. A release before `6befddc8` that
+reads shop management keys (migration `0159_shop_management_keys` or later)
+parses their scopes with a closed list, so it fails on every key created with
+that scope: its key authentication, the workspace's key list and revocation;
+a release before `0159` never reads shop management keys. This release is
+therefore merged into the staging branch only after a separate promotion that
+carries `6befddc8` or a later release is deployed to production, and once a
+key with `shop:courses:read` exists, no release before `6befddc8`, such as the
+production release before that promotion, may be a rollback target. A retreat
+to `6befddc8` itself needs no data step; what that release does with such a
+key is under [Rollback](shop-management-keys.md#rollback).
 
 ## Route classes
 
@@ -403,15 +405,17 @@ the panel reads one page and makes no further call per item:
 | `accessLabels` | only on a `product.set-access`, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }` for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after, read from live state at read time; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either list ([Product access](#product-access)) |
 | `proposedFiles` | only on a `download.add` or `download.replace`, absent on every other proposal: `[{ id, available, copiedFrom }]` for the staged file it attaches, read at read time: `available` says whether the proposal still holds that staged file, and `copiedFrom` is `{ productId, productTitle, versionNumber }` for a server-side copy (`productTitle` `null` when that product is gone), `null` for an upload or once the staged file is gone ([Download files](#download-files)) |
 
-`proposedFiles` is a key that a panel page or a CLI built from a release before
-this one does not know, and those clients parse these answers with a strict
+`proposedFiles` is a key that a panel page or a CLI built from a release
+without download file proposals, such as `8141fd15`, does not know, and those
+clients parse these answers with a strict
 schema: once a file proposal exists, a list page that holds it, its show and
 the group that holds it fail to parse there. A panel tab loaded before the
 deploy shows its error state until it is reloaded, and an earlier CLI reports
 the parse failure until it is updated; the server and the stored data are not
 affected. This is accepted and not worked around
 ([Rolling back](#download-files) under Download files). `accessLabels` is such
-a key too, with the same consequence once a `product.set-access` proposal
+a key too for a release without `product.set-access` proposals, such as
+`8141fd15`, with the same consequence once a `product.set-access` proposal
 exists ([Product access](#product-access)).
 
 An e-mail (`issuerEmail`, `decidedByEmail`) is returned only for an account
@@ -2112,8 +2116,8 @@ file still linked to a rejected, withdrawn or expired proposal, in case the
 release after that decision did not finish.
 
 **Rolling back.** The release on production when these operations were added,
-`8141fd15`, ends at migration `0167` (there is no `0168`; this release adds
-`0169` and `0170`), so a rollback to it also retreats past
+`8141fd15`, ends at migration `0167` (there is no `0168`; the releases after
+it added `0169` and `0170`), so a rollback to it also retreats past
 `0170_key_download_files`; the tables and columns it then
 ignores are listed under the [key rollback](shop-management-keys.md#rollback).
 What that release does with what this release stores is proven by

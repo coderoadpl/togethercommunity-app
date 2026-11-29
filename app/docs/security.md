@@ -672,15 +672,23 @@ scopes on every shop key.
   `course:read`, which the staff course routes need. The routes answer the
   names and structure of every course, module and lesson of the workspace,
   unpublished, unattached and archived ones and those of paid courses
-  included: a course without its image or sales address, a module with its
-  chapters as lesson ids, and a lesson with the types of its blocks and the
-  number of its ready attachments. They answer no lesson body, no field of a
-  block other than its type, no attachment name, type or size, no address,
-  and nothing about members, buyers, grants, products, progress, legacy ids or
-  storage. Every lookup, join, count and page boundary carries the workspace,
-  an id of another workspace answers the same `404` as a missing id, and a
-  list cursor is bound to its workspace and list. Revoking a key does not take
-  back what it read.
+  included: a course without its description, image or sales address, a
+  module with its chapters as lesson ids, and a lesson with the types of its
+  blocks and the number of its ready attachments. Names and titles are
+  answered exactly as written. The answers have no field for a lesson body, a
+  field of a block other than its type, an attachment name, type or size, or
+  an address, and none about members, buyers, grants, products, progress,
+  legacy ids or storage. A stored row the answer cannot hold (an unknown block
+  type, malformed chapters) answers `500` with a fixed message that names only
+  its id, so no other stored value reaches the answer or the request span. Every
+  lookup, join, count and page boundary carries the workspace, an id of
+  another workspace answers the same `404` as a missing id, and a list cursor
+  is opaque and bound to its workspace and list, but not signed: it holds a
+  position that is validated before any read, and another valid position only
+  skips or repeats rows of that list the key may read anyway. The routes write
+  no course data and no proposal; as every keyed `GET`, a request counts
+  against the key's rate limit and writes no key history row. Revoking a key
+  does not take back what it read.
 - **Fulfilment scope.** `shop:fulfilment:write` grants `order:write`, which
   includes creating carrier shipments (InPost ShipX), a paid action at the
   carrier charged to the workspace's carrier account. A key reaches it through
@@ -846,9 +854,15 @@ scopes on every shop key.
   accepts or refuses a proposal depends on live state (a negative stock
   adjustment, the effect size), so a write-only key could otherwise probe
   values it cannot read; with the rule, a propose-mode key learns nothing from
-  a refused or accepted proposal that it could not read with its read scope;
-  the course, module and lesson checks of a product's access list, which no
-  read scope covers, therefore run only at the approval
+  a refused or accepted proposal that it could not read with its read scope.
+  The course, module and lesson checks of a product's access list therefore run
+  only at the approval, for every propose-mode key, whether or not it holds
+  `shop:courses:read`: the submission picks the approval-time check from its
+  stage alone and never reads the key's scopes (`accessCheckOf` in
+  `core/server/usecases/change-proposal-operations.ts`), and the
+  `product.create` and `product.set-access` submissions need only the
+  catalogue scopes, so the answer to a submission tells a key without
+  `shop:courses:read` nothing about the courses it names
   ([What a product grants](#shop-management-keys), below). Every shop write route declares a propose-mode class in
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
@@ -1083,14 +1097,19 @@ scopes on every shop key.
   or not, with its rate-limit buckets, in one transaction. The legacy keys are
   untouched.
 - **Rollback.** Migration 0159 only adds the three shop tables and leaves
-  `tenant_api_keys` untouched, and the previous release never reads the new
-  tables, so a retreat to it needs no purge; the off switch and the purge stay
-  owner controls, not rollback steps. A release that predates migration 0163
-  reads shop keys but not their mode, and refuses a propose-mode key with
-  `401`: the key's stored hash is taken in a separate propose-mode hash
-  domain, so the plain hash of the presented secret finds no row. Such a key
-  never gains live write access, direct-mode keys keep working, and pending
-  change proposals stay untouched until the roll forward; no purge is needed.
+  `tenant_api_keys` untouched, and a release that predates 0159 never reads
+  the new tables, so a retreat to it needs no purge; the off switch and the
+  purge stay owner controls, not rollback steps. A release that predates
+  migration 0163 reads shop keys but not their mode, and refuses a propose-mode
+  key with `401`: the key's stored hash is taken in a separate propose-mode
+  hash domain, so the plain hash of the presented secret finds no row. Such a
+  key never gains live write access, direct-mode keys whose scopes that release
+  knows keep working, and pending change proposals stay untouched until the
+  roll forward; no purge is needed. A release from 0159 on that predates
+  `6befddc8` reads key scopes with a closed list and fails on a key holding a
+  scope it does not know, such as `shop:courses:read`; `6befddc8` and later
+  releases read such a key and grant nothing for that scope
+  ([Rollback](shop-management-keys.md#rollback)).
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or
@@ -1108,8 +1127,10 @@ scopes on every shop key.
   rate limit or a missing scope) writes no row and is recorded in its request
   span only, so those refusals cannot grow the table. A refusal returned by the
   handler (a validation error, an id of another workspace, a conflict) does
-  have a request row, written before the handler ran, which does not record
-  the refusal. The rate limits bound the rows of one key to 10,000 a day; the
+  have a request row when the request is one of those keyed `POST`, `PUT`,
+  `PATCH` or `DELETE` requests, written before the handler ran, which does not
+  record the refusal. A keyed `GET` writes no row, answered or refused, and is
+  recorded in its request span only. The rate limits bound the rows of one key to 10,000 a day; the
   bound multiplies by the number of keys, which is not capped per workspace,
   and a retention job for `shop_management_key_events` is a follow-up, so the
   history grows until its workspace is deleted. A row keeps a resource id

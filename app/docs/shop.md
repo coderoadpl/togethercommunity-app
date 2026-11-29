@@ -701,12 +701,14 @@ refused with `validation`. A shop management key with
 `shop:integrations:write` can also update both sending methods through its
 ShipX configuration route.
 
-On rollback to the previous release, new shipments are again created without
-`sending_method` until this release is restored. The InPost account default
-applies in the meantime and may be courier pickup. The workspace settings stay
-in the database and apply again after rolling forward. The new CLI and typed
-shop-management client need a server of this release for the ShipX settings
-and order shipment views: both responses gained required fields.
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup. The
+workspace settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views: both responses
+gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no

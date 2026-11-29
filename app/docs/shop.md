@@ -1098,14 +1098,18 @@ connection and a test-mode order:
 
 ## Furgonetka
 
-**Release status:** the workspace connection and service catalogue are
-implemented. Production checkout, the buyer map and Furgonetka label purchase
-are not enabled. Tracking notifications also use the fake provider only for now.
-Use InPost ShipX or a manual delivery option for live orders.
-The deployment switch `FURGONETKA_HTTP=enabled` enables real connection and
-catalogue requests, not production checkout or label purchase. With
-`PAYMENT_PROVIDER=fake` those requests use local fakes even if the HTTP switch
-is set; they never contact Furgonetka.
+**Enablement:** the deployment switch `FURGONETKA_HTTP=enabled` turns on the
+real Furgonetka adapter for the workspace connection, the service catalogue,
+checkout point verification and the buyer map, shipment pricing and purchase,
+labels, and tracking. With the switch unset or `disabled` the integration is
+absent. With `PAYMENT_PROVIDER=fake` every Furgonetka request uses local fakes
+even if the switch is set; they never contact Furgonetka. The checkout form
+documents allow the map sources described in
+[Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map)
+and in the Furgonetka points map decision in `CLAUDE.md`. The first real
+shipment runs through the checklist in "First sandbox run and release acceptance" below; until it has
+passed, keep an InPost ShipX or manual delivery option available for live
+orders.
 
 ### Connect the workspace
 
@@ -1627,6 +1631,25 @@ form document.
 
 Follow-up: a browser check on staging lists the exact origins the map calls;
 any `connect-src` change for them needs a separate owner decision.
+
+### Furgonetka points map
+
+Following the owner decision of 2026-11-28 (with the `blob:` sources decided on
+2026-11-29), the same three checkout form documents also allow the Furgonetka
+map: `https://furgonetka.pl` and `blob:` in `script-src`,
+`https://fonts.googleapis.com` in `style-src`, `https://fonts.gstatic.com` in
+`font-src`, and `worker-src 'self' blob:`. The map bundle at
+`https://furgonetka.pl/js/dist/map/map.js` starts its runtime from a `blob:`
+script and renders tiles in `blob:` workers, so the HTTPS origin alone does not
+run it. Server-rendered `/offer/*` form documents, whose `connect-src` is
+`'self' https://*.sentry.io`, add `https://api.furgonetka.pl` and
+`https://c.furgonetka.pl`; documents whose `connect-src` already allows
+`https:` keep it unchanged. The page injects the script under the same
+conditions as the InPost map (live-slot map key configured, a Furgonetka
+pickup-point option chosen and the picker opened, live mode, no staff session
+or impersonation), keeps the typed point code available, and applies the same
+full-navigation exit. Success, sign-in, member and Studio documents never list
+these sources.
 
 ## CLI
 

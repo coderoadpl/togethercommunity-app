@@ -4786,11 +4786,13 @@ describe('server edge security baseline', () => {
     };
     for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
       const directives = await htmlDocument(path);
-      expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
-      expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
-      expect(directives.get('script-src'), path).not.toContain('blob:');
-      expect(directives.get('worker-src')?.has('blob:') ?? false, path).toBe(false);
-      expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", path.startsWith('/offer/') ? 'https://*.sentry.io' : 'https:']));
+      expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://furgonetka.pl', 'blob:']));
+      expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl', 'https://fonts.googleapis.com']));
+      expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:', 'https://fonts.gstatic.com']));
+      expect(directives.get('worker-src'), path).toEqual(new Set(["'self'", 'blob:']));
+      expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
+        ? ["'self'", 'https://*.sentry.io', 'https://api.furgonetka.pl', 'https://c.furgonetka.pl']
+        : ["'self'", 'https:']));
     }
     for (const path of [
       '/checkout/product-1?status=success', '/checkout/product-1?status=success&session_id=cs_live_one',
@@ -4802,6 +4804,7 @@ describe('server edge security baseline', () => {
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", 'https:']));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     for (const path of [
       '/', '/login', '/login?status=cancelled', '/register', '/my', '/my?checkout=together', '/my/products', '/my/products?status=cancelled',
@@ -4810,9 +4813,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives)]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
+    expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -4831,7 +4836,7 @@ describe('server edge security baseline', () => {
       return directives;
     };
     const lines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const form = new Set(["'self'", 'https://geowidget.inpost.pl']);
+    const form = new Set(["'self'", 'https://geowidget.inpost.pl', 'https://furgonetka.pl', 'blob:']);
     const success = new Set(["'self'", 'https://www.googletagmanager.com/gtag/', 'https://connect.facebook.net']);
     for (const [query, scriptSources] of [
       ['', form], ['status=cancelled', form], ['code=SPRING', form], ['checkout=together', form], ['status=successful', form],
@@ -4841,7 +4846,8 @@ describe('server edge security baseline', () => {
       expect(cart, query).toEqual(await policy(`/checkout/product-1${query === '' ? '' : `?${query}`}`));
       expect(await policy(`/checkout/cart${query === '' ? '' : `?${query}`}`), query).toEqual(cart);
       expect(cart.get('script-src'), query).toEqual(scriptSources);
-      expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
+      expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl', 'https://fonts.googleapis.com'] : [])]));
+      expect(cart.get('worker-src'), query).toEqual(scriptSources === form ? new Set(["'self'", 'blob:']) : undefined);
       expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
@@ -4864,13 +4870,15 @@ describe('server edge security baseline', () => {
     ]) {
       const response = await h.app.request(path, { headers: { host: 'acme.localhost' } });
       const directives = parseCsp(response);
+      const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled') ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl', 'https://furgonetka.pl', 'blob:'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
       expect(directives.get('connect-src')).toEqual(new Set([
         "'self'", serverDocument ? 'https://*.sentry.io' : 'https:',
+        ...(formDocument && serverDocument ? ['https://api.furgonetka.pl', 'https://c.furgonetka.pl'] : []),
       ]));
       expect(directives.get('img-src')).toEqual(new Set(["'self'", 'data:', 'https:']));
     }

@@ -357,8 +357,15 @@ sign-in, member and Studio documents never list that origin. Once the map
 script has been injected, leaving the form document by any in-app navigation
 becomes a full document navigation, as on the analytics success document, so the
 map code never runs in sign-in or signed-in views. See [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
-No other directive changes: `connect-src` and `img-src 'self' data: https:`
-keep their base values. Routes and rewrites are unchanged.
+For the InPost map no other directive changes: `connect-src` and
+`img-src 'self' data: https:` keep their base values. Routes and rewrites are
+unchanged. The same form documents also allow the Furgonetka points map
+(owner decision 2026-11-28, `blob:` sources decided 2026-11-29):
+`https://furgonetka.pl` and `blob:` in `script-src`,
+`https://fonts.googleapis.com` in `style-src`, `https://fonts.gstatic.com` in
+`font-src`, `worker-src 'self' blob:`, and on server-rendered `/offer/*` form
+documents `https://api.furgonetka.pl` and `https://c.furgonetka.pl` in
+`connect-src`. See [Shop](shop.md#furgonetka-points-map).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.

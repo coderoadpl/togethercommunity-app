@@ -194,6 +194,33 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
+Furgonetka points map (owner decision 2026-11-28; `blob:` sources decided for
+the owner on 2026-11-29 because the vendor bundle requires them): this amends
+the parcel locker paragraph above, which named InPost as the only foreign code
+on the checkout form documents. The same three checkout form documents may
+additionally allow `https://furgonetka.pl` and `blob:` in `script-src`,
+`https://fonts.googleapis.com` in `style-src`, `https://fonts.gstatic.com` in
+`font-src`, and `'self' blob:` in a `worker-src` directive; on server-rendered
+`/offer/*` form documents, whose `connect-src` is not `https:`,
+`https://api.furgonetka.pl` and `https://c.furgonetka.pl` are added to
+`connect-src`. No other directive and no other document changes; the success,
+sign-in, member and Studio documents never list these sources. Load conditions
+mirror the InPost map: the Furgonetka script loads only when the workspace has
+a live-slot map key, the buyer has chosen a Furgonetka pickup-point delivery
+option and opened the picker, the checkout runs in live mode and the viewer
+holds no staff session or impersonation for the workspace; a typed point code
+stays available for every buyer, and staff and test-mode purchases use it
+instead of the map. Exit rule: once the script has been injected, leaving the
+document uses a full document navigation. The server middleware and the static
+hosting headers list the sources only for the three document kinds, and
+regression tests assert the headers and the load conditions. Risk accepted by
+the owner: the Furgonetka library, and scripts and workers it creates from
+`blob:` URLs, run on buyer checkout documents with the same session-cookie
+exposure described for the InPost map; `blob:` lets any script already running
+on those documents execute code it generates itself, which the owner accepts
+on the strength of the two vendors being the only foreign code there, the load
+conditions and the full-navigation exit.
+
 Direct sales-link checkout (owner decision 2026-10-11): `/offer/` is forwarded
 so public sales links can render the server checkout handoff and crawler metadata.
 The explicit `checkout=together` fallback and `status=success|cancelled` return

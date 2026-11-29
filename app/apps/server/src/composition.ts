@@ -1169,14 +1169,16 @@ export const createDeps = (
   const resolveOrigin = createTenantOriginResolver({
     tenants, tenantDomains, appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
   });
-  const furgonetkaFake = env.PAYMENT_PROVIDER === 'fake' ? createFakeFurgonetkaProvider() : undefined;
-  const furgonetka: FurgonetkaSettingsDeps | undefined = furgonetkaFake !== undefined || env.FURGONETKA_HTTP === 'enabled' ? {
+  const furgonetkaProvider = env.PAYMENT_PROVIDER === 'fake'
+    ? createFakeFurgonetkaProvider()
+    : env.FURGONETKA_HTTP === 'enabled' ? createFurgonetkaHttpProvider() : undefined;
+  const furgonetka: FurgonetkaSettingsDeps | undefined = furgonetkaProvider === undefined ? undefined : {
     store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
-    provider: furgonetkaFake ?? createFurgonetkaHttpProvider(),
+    provider: furgonetkaProvider,
     randomState: () => randomBytes(32).toString('base64url'),
     hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
     wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-  } : undefined;
+  };
   const metaCapiReaders = (connection: Db) => {
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
@@ -1636,8 +1638,8 @@ export const createDeps = (
     }),
   });
 
-  const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaFake === undefined ? undefined : {
-    settings: furgonetka, provider: furgonetkaFake, orderDetails: orderRepository, clock,
+  const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaProvider === undefined ? undefined : {
+    settings: furgonetka, provider: furgonetkaProvider, orderDetails: orderRepository, clock,
     signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
     ids,
     ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
@@ -1721,7 +1723,7 @@ export const createDeps = (
     ...(furgonetka === undefined ? {} : {
       furgonetka,
       ...furgonetkaFulfilment,
-      ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaCheckout: createFurgonetkaCheckoutDirectory(furgonetka, { buckets: lookupBudgetSpentOnError(publicRateLimitBuckets, logger), clock }) } : {}),
+      furgonetkaCheckout: createFurgonetkaCheckoutDirectory(furgonetka, { buckets: lookupBudgetSpentOnError(publicRateLimitBuckets, logger), clock }),
     }),
 
     shipxIntegration: {

@@ -1,4 +1,4 @@
-import { changeProposalListStatusSchema, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -81,7 +81,7 @@ import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
-import { emit, orderStatusLabel } from './output.js';
+import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
@@ -4247,13 +4247,16 @@ shopManagementKey
     }),
   );
 
+const shopScopeText = (scope: string): string =>
+  isKnownShopManagementScope(scope) ? scope : `${terminalSafeText(scope)} (unknown to this version, grants nothing)`;
+
 shopManagementKey.command('list').description('List shop management keys (no secrets)').action(
   withCtx(async (ctx) => {
     emit(await ctx.api.listShopManagementKeys(), ctx.json, (data) =>
       data.apiKeys.length === 0
         ? 'no shop management keys'
         : data.apiKeys
-            .map((k) => `${k.name}\t${k.revokedAt ? 'revoked' : 'active'}\texpires ${k.expiresAt}\t${k.scopes.join(',')}\t(${k.id})\t${k.mode}`)
+            .map((k) => `${k.name}\t${k.revokedAt ? 'revoked' : 'active'}\texpires ${k.expiresAt}\t${k.scopes.map(shopScopeText).join(',')}\t(${k.id})\t${k.mode}`)
             .join('\n'),
     );
   }),
@@ -4341,8 +4344,18 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
   proposal.groupId === null ? '-' : `group ${proposal.groupTitle ?? proposal.groupId} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
 
+const notApplicableLabel = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string => {
+  if (changeProposalApplicable(proposal)) return '';
+  return registeredChangeProposalOperation(proposal.operation) === null
+    ? ' (unknown to this version, cannot be applied)'
+    : ' (cannot be applied by this version)';
+};
+
+const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string =>
+  `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
+
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${proposal.operation}\t${proposal.target.kind}:${proposal.target.id ?? '(new)'}\t${proposal.proposedBy.keyName}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${proposal.proposedBy.keyName}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
 
 const changeProposalFileState = (pending: boolean, available: boolean): string => {
   if (!pending) return '';
@@ -4365,9 +4378,9 @@ const changeProposalAccessLabelLines = (proposal: Pick<ChangeProposalOwnerView, 
 };
 
 const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
-  `proposal ${proposal.id}: ${proposal.operation} [${proposal.status}]`,
+  `proposal ${proposal.id}: ${terminalSafeText(proposal.operation)} [${proposal.status}]${notApplicableLabel(proposal)}`,
   ...(proposal.groupId === null ? [] : [`in ${changeProposalGroupLabel(proposal)}; decide it with the whole group`]),
-  `target: ${proposal.target.kind}${proposal.target.id === null ? ' (new)' : ` ${proposal.target.id}`}`,
+  `target: ${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`,
   `proposed by key: ${proposal.proposedBy.keyName} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
@@ -4376,7 +4389,7 @@ const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
   ...changeProposalAccessLabelLines(proposal),
   ...(proposal.proposedFiles === undefined ? [] : ['files:', ...changeProposalFileLines(proposal)]),
   ...(proposal.decidedAt === null ? [] : [`decided: ${proposal.decidedAt} by ${proposal.decidedByUserId ?? 'the key'}`]),
-  ...(proposal.decisionNote === null ? [] : [`decision note: ${proposal.decisionNote}`]),
+  ...(proposal.decisionNote === null ? [] : [`decision note: ${terminalSafeText(proposal.decisionNote)}`]),
 ];
 
 changeProposals
@@ -4412,7 +4425,7 @@ changeProposals
       emit(await ctx.api.getChangeProposal({ id }), ctx.json, (data) => [
         ...changeProposalDetail(data.proposal),
         'history:',
-        ...data.proposal.events.map((event) => `  ${event.at}\t${event.kind}\t${event.actorUserId ?? event.apiKeyId ?? '-'}${event.note === null ? '' : `\t${changeProposalNoteText(event.note)}`}`),
+        ...data.proposal.events.map((event) => `  ${event.at}\t${event.kind}\t${event.actorUserId ?? event.apiKeyId ?? '-'}${event.note === null ? '' : `\t${terminalSafeText(changeProposalNoteText(event.note))}`}`),
       ].join('\n'));
     }),
   );
@@ -4445,10 +4458,12 @@ changeProposals
   );
 
 const changeProposalApprovalLine = (proposal: ChangeProposalOwnerView, gone: string | null): string => {
+  const notApplicable = changeProposalNotApplicableNote(proposal);
   switch (proposal.status) {
     case 'applied':
       return changeProposalAppliedLine(proposal.operation, proposal.appliedResourceId);
     case 'stale':
+      if (notApplicable !== null) return `stale: ${terminalSafeText(notApplicable)}. This version cannot apply this proposal, so the change needs a new proposal.`;
       return gone === null
         ? 'stale: the live state changed since this change was proposed; nothing was applied. The key can propose the change again from the current state.'
         : `stale: ${gone}`;
@@ -4485,13 +4500,13 @@ const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[
 
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] =>
   group.items.flatMap((item) => [
-    `item ${String(item.groupPosition ?? 0)}: ${item.operation} [${item.status}] ${item.target.kind}${item.target.id === null ? ' (new)' : ` ${item.target.id}`} (${item.id})`,
+    `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
     ...changeProposalEffectLines(item.effect),
     ...changeProposalAccessLabelLines(item).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
     ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),
-    ...item.events.filter((event) => event.note !== null).map((event) => `  ${event.kind}: ${changeProposalNoteText(event.note ?? '')}`),
+    ...item.events.filter((event) => event.note !== null).map((event) => `  ${event.kind}: ${terminalSafeText(changeProposalNoteText(event.note ?? ''))}`),
   ]);
 
 const changeProposalGroupOutcomeLine = (group: ChangeProposalGroupOwnerView): string => {
@@ -4499,6 +4514,10 @@ const changeProposalGroupOutcomeLine = (group: ChangeProposalGroupOwnerView): st
     case 'applied':
       return `applied: all ${String(group.items.length)} items of the group`;
     case 'stale': {
+      const notApplicable = group.items.find((item) => !changeProposalApplicable(item));
+      if (notApplicable !== undefined) {
+        return `stale: item ${String(notApplicable.groupPosition ?? 0)}: ${terminalSafeText(changeProposalNotApplicableNote(notApplicable) ?? '')}; nothing in the group was applied`;
+      }
       const gone = group.items.flatMap((item) => {
         const reason = changeProposalStaleReason(item.events);
         return reason === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${reason}`];
@@ -4521,31 +4540,36 @@ const changeProposalGroups = changeProposals
   .command('group')
   .description('Groups of change proposals: approved or rejected as one unit, applied completely or not at all');
 
-interface ReviewedChangeProposalGroup {
-  group: ChangeProposalGroupOwnerView;
-  itemsDigest: string;
-  approveCommand: string;
-}
+type ReviewedChangeProposalGroup =
+  | { group: ChangeProposalGroupOwnerView; itemsDigest: string; approveCommand: string }
+  | { group: ChangeProposalGroupOwnerView; itemsDigest: string; notApplicableItem: string; rejectCommand: string }
+  | { group: ChangeProposalGroupOwnerView; itemsDigest: string; notApplicableItem: string };
 
 const reviewedChangeProposalGroup = (ctx: CliCtx, group: ChangeProposalGroupOwnerView): ReviewedChangeProposalGroup => {
   const itemsDigest = changeProposalGroupItemsDigest(group.items.map((item) => item.id));
-  return {
-    group,
-    itemsDigest,
-    approveCommand: `together${ctx.tenant === null ? '' : ` --tenant ${ctx.tenant}`} proposals group approve ${group.id} --items-digest ${itemsDigest}`,
-  };
+  const command = `together${ctx.tenant === null ? '' : ` --tenant ${ctx.tenant}`} proposals group`;
+  const notApplicable = group.items.find((item) => !changeProposalApplicable(item));
+  if (notApplicable === undefined) return { group, itemsDigest, approveCommand: `${command} approve ${group.id} --items-digest ${itemsDigest}` };
+  return group.status === 'open'
+    ? { group, itemsDigest, notApplicableItem: notApplicable.id, rejectCommand: `${command} reject ${group.id}` }
+    : { group, itemsDigest, notApplicableItem: notApplicable.id };
 };
+
+const groupNotApprovableLine = (reviewed: Extract<ReviewedChangeProposalGroup, { notApplicableItem: string }>): string =>
+  `this version cannot approve this group: item ${String(reviewed.group.items.find((item) => item.id === reviewed.notApplicableItem)?.groupPosition ?? 0)} (${reviewed.notApplicableItem}) cannot be applied by it; ${'rejectCommand' in reviewed
+    ? `reject the group with: ${reviewed.rejectCommand}`
+    : `the group is ${reviewed.group.status} and needs no decision`}`;
 
 const reviewedChangeProposalGroupLines = (reviewed: ReviewedChangeProposalGroup): string[] => [
   ...changeProposalGroupHeader(reviewed.group),
   ...changeProposalGroupItemLines(reviewed.group),
   `items digest: ${reviewed.itemsDigest}`,
-  `approve exactly these items with: ${reviewed.approveCommand}`,
+  'approveCommand' in reviewed ? `approve exactly these items with: ${reviewed.approveCommand}` : groupNotApprovableLine(reviewed),
 ];
 
 changeProposalGroups
   .command('show <id>')
-  .description('Show a group with its items in order, each with its full before/after effect, the digest of those items and the command that approves exactly them')
+  .description('Show a group with its items in order, each with its full before/after effect, and the digest of those items; the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       const shown = await ctx.api.getChangeProposalGroup({ id });
@@ -4568,6 +4592,19 @@ changeProposalGroups
         return;
       }
       const reviewed = reviewedChangeProposalGroup(ctx, current.value.group);
+      if (!('approveCommand' in reviewed)) {
+        if (!ctx.json) console.log(['the group holds:', ...reviewedChangeProposalGroupLines(reviewed)].join('\n'));
+        emit(err('rejectCommand' in reviewed
+          ? appError('conflict', 'This group holds an item this version cannot apply, so it cannot approve the group; nothing was sent. Reject the group instead', {
+            changeProposalGroupItem: reviewed.notApplicableItem,
+            rejectCommand: reviewed.rejectCommand,
+          })
+          : appError('conflict', `This group holds an item this version cannot apply, so it cannot approve the group; nothing was sent. The group is ${reviewed.group.status} and needs no decision`, {
+            changeProposalGroupItem: reviewed.notApplicableItem,
+            changeProposalGroupStatus: reviewed.group.status,
+          })), ctx.json, () => '');
+        return;
+      }
       if (reviewed.itemsDigest !== options.itemsDigest) {
         if (!ctx.json) console.log(['the group now holds:', ...reviewedChangeProposalGroupLines(reviewed)].join('\n'));
         emit(err(appError('conflict', 'The items of this group differ from the ones you reviewed; nothing was sent. Review the current items and approve them with their digest', {

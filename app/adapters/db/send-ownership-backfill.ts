@@ -25,6 +25,7 @@ const campaignNeedsSubjectRedaction = ne(campaignSends.subject, REDACTED_MARKETI
 
 const noticePrefix = 'notification:';
 const noticeMember = alias(members, 'notice_member');
+const contactMember = alias(members, 'contact_member');
 const notificationEmailKind = sql<string>`case ${notifications.kind}
   when 'dm-message' then 'direct-message'
   when 'dm-report' then 'thread-reply'
@@ -39,6 +40,8 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
   address: emailOutbox.to,
   memberId: sql<string | null>`coalesce(${orders.memberId}, ${noticeMember.id})`,
   contactId: sql<null>`null`,
+  liveOwner: sql<boolean>`(${members.id} is not null and ${members.deletedAt} is null)
+    or (${noticeMember.id} is not null and ${noticeMember.deletedAt} is null)`,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${noticeMember.deletedAt} is not null`,
   ownerRecordedAt: emailOutbox.ownerRecordedAt,
   consentErased: sql<boolean>`false`,
@@ -65,6 +68,8 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   address: campaignSends.email,
   memberId: members.id,
   contactId: marketingContacts.id,
+  liveOwner: sql<boolean>`(${members.id} is not null and ${members.deletedAt} is null)
+    or (${contactMember.id} is not null and ${contactMember.deletedAt} is null)`,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${marketingContacts.source} is not distinct from 'erasure'`,
   ownerRecordedAt: campaignSends.ownerRecordedAt,
   consentErased: sql<boolean>`${erasedSendConsent(db)}`,
@@ -73,6 +78,7 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
 }).from(campaignSends)
   .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
   .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
+  .leftJoin(contactMember, and(eq(contactMember.tenantId, tenantId), eq(contactMember.id, marketingContacts.memberId)))
   .where(backfillBatch(campaignSends, tenantId, cursor, campaignNeedsSubjectRedaction, and(
     isOwnerlessSend(campaignSends), isNull(campaignSends.redactedAt), erasedSendConsent(db),
   ))).orderBy(asc(campaignSends.id)).limit(limit);
@@ -89,7 +95,8 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
       const erased = await findErasedAddressHmacs(tx, tenantId, [...new Set(hashed.filter((row) => row.redactedAt === null).map(({ hash }) => hash))]);
       for (const row of hashed) {
         const link = row.ownerRecordedAt === null && (row.memberId !== null || row.contactId !== null);
-        const redact = row.redactedAt === null && (row.ownerErased || row.consentErased || erased.has(row.hash));
+        const addressErased = !(link && row.liveOwner) && erased.has(row.hash);
+        const redact = row.redactedAt === null && (row.ownerErased || row.consentErased || addressErased);
         const repair = row.redactedAt !== null && row.needsSubjectRedaction;
         const redactSubject = redact || repair;
         if (link) counts.linked += 1;

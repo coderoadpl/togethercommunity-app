@@ -26,13 +26,16 @@ beforeAll(async () => {
   await db.insert(tenants).values([tenantId, anotherTenant].map((id) => ({ id, slug: id, name: 'Workspace', createdAt: at })));
   await db.insert(members).values([
     { id: 'buyer', tenantId, userId: 'buyer-user', email: 'new@example.test', createdAt: at },
-    { id: 'successor', tenantId, userId: 'successor-user', email: formerAddress, createdAt: at },
+    { id: 'successor', tenantId, userId: 'successor-user', email: erasedAddress, createdAt: at },
     { id: 'erased', tenantId, userId: 'erased-user', email: 'deleted-erased@anonymized.invalid', createdAt: at, deletedAt: at },
     { id: 'buyer', tenantId: anotherTenant, userId: 'separate-user', email: formerAddress, createdAt: at },
   ]);
   await db.insert(suppressions).values({ id: 'erasure-tombstone', tenantId, email: null, emailHmac: hmac.compute(tenantId, suppressedAddress), reason: 'erasure', createdAt: at });
   await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased', emailHmac: hmac.compute(tenantId, erasedAddress), erasedAt: at });
-  await db.insert(marketingContacts).values({ id: 'erased-contact', tenantId, source: 'erasure', email: 'deleted-erased@anonymized.invalid', emailHmac: hmac.compute(tenantId, erasedAddress), createdAt: at, updatedAt: at });
+  await db.insert(marketingContacts).values([
+    { id: 'erased-contact', tenantId, source: 'erasure', email: 'deleted-erased@anonymized.invalid', emailHmac: hmac.compute(tenantId, formerAddress), createdAt: at, updatedAt: at },
+    { id: 'successor-contact', tenantId, memberId: 'successor', source: 'api', email: erasedAddress, emailHmac: hmac.compute(tenantId, erasedAddress), createdAt: at, updatedAt: at },
+  ]);
   const offer = { type: 'physical', slug: 'print', title: 'Print', description: '', priceCents: 1000, currency: 'PLN', published: true, accessItems: [], createdAt: at } as const;
   await db.insert(products).values([{ ...offer, id: 'print', tenantId, accessItems: [] }, { ...offer, id: 'other-print', tenantId: anotherTenant, accessItems: [] }]);
   const purchase = { kind: 'one_time', status: 'paid', amountCents: 1000, currency: 'PLN', provider: 'simulated', createdAt: at } as const;
@@ -76,6 +79,8 @@ beforeAll(async () => {
   const campaign = { tenantId, source: 'api', status: 'sent', email: formerAddress, subject: 'Campaign subject', createdAt: at, sentAt: at } as const;
   await db.insert(campaignSends).values([
     { ...campaign, id: 'campaign-member', memberId: 'buyer' },
+    { ...campaign, id: 'campaign-successor-member', email: erasedAddress, memberId: 'successor' },
+    { ...campaign, id: 'campaign-successor-contact', email: erasedAddress, contactId: 'successor-contact' },
     { ...campaign, id: 'campaign-contact', contactId: 'erased-contact' },
     { ...campaign, id: 'campaign-hmac', email: erasedAddress },
     { ...campaign, id: 'campaign-consent', consentRowId: 'consent-evidence', ownerRecordedAt: at },
@@ -100,7 +105,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   expect(await sends.findById(tenantId, 'transactional', '07-recorded-address')).toMatchObject({ subject: privatePayload.kind, subjectRedacted: true });
   const originalOutbox = await db.query.emailOutbox.findMany();
   const originalCampaigns = await db.query.campaignSends.findMany();
-  const expected = { tenantId, transactional: { linked: 5, redacted: 3 }, marketing: { linked: 2, redacted: 4 } };
+  const expected = { tenantId, transactional: { linked: 5, redacted: 3 }, marketing: { linked: 4, redacted: 4 } };
   expect(await run(false)).toEqual({ ...expected, mode: 'dry-run' });
   expect(await db.query.emailOutbox.findMany()).toEqual(originalOutbox);
   expect(await db.query.campaignSends.findMany()).toEqual(originalCampaigns);
@@ -124,8 +129,10 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   const marketing = await db.query.campaignSends.findMany();
   expect(marketing).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: 'campaign-member', ownerMemberId: 'buyer', ownerRecordedAt: expect.any(String), redactedAt: null }),
+    expect.objectContaining({ id: 'campaign-successor-member', ownerMemberId: 'successor', ownerRecordedAt: expect.any(String), redactedAt: null, subject: 'Campaign subject' }),
+    expect.objectContaining({ id: 'campaign-successor-contact', ownerContactId: 'successor-contact', ownerRecordedAt: expect.any(String), redactedAt: null, subject: 'Campaign subject' }),
     expect.objectContaining({ id: 'campaign-contact', ownerContactId: 'erased-contact', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) }),
-    expect.objectContaining({ id: 'campaign-hmac', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String) }),
+    expect.objectContaining({ id: 'campaign-hmac', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String), subject: 'marketing-campaign' }),
     expect.objectContaining({ id: 'campaign-consent', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) }),
     expect.objectContaining({ id: 'campaign-legacy-consent', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String) }),
     expect.objectContaining({ id: 'campaign-unlinked', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: null }),

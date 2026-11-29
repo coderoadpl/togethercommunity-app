@@ -34,7 +34,10 @@ const scrubLink = (value: unknown): string => {
   }
 };
 
-export const scrubErasedEmailEvent = (event: EmailEvent): EmailEvent => {
+export const scrubErasedEmailEvent = (
+  event: EmailEvent,
+  { redactLink = false }: { redactLink?: boolean } = {},
+): EmailEvent => {
   const meta = retain(event.meta, {
     sesMessageId: identifier, providerMessageId: identifier, campaignId: identifier,
     sendId: identifier, outboxId: identifier,
@@ -59,7 +62,7 @@ export const scrubErasedEmailEvent = (event: EmailEvent): EmailEvent => {
     meta['classification'] = classification.success ? classification.data : 'unresolved';
     meta['rawProviderPayload'] ??= {};
   }
-  if (event.type === 'clicked') meta['linkUrl'] = scrubLink(event.meta.linkUrl);
+  if (event.type === 'clicked') meta['linkUrl'] = redactLink ? '[erased]' : scrubLink(event.meta.linkUrl);
   if (event.type === 'accepted') meta['sesMessageId'] ??= '[erased]';
   if (event.type === 'failed' || event.type === 'uncertain') meta['error'] = '[erased]';
   if (event.type === 'skipped') meta['reason'] = '[erased]';

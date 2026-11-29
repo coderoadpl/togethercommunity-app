@@ -134,7 +134,7 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:courses:read': ['course:catalog:read'],
 };
 
-export const SHOP_COURSES_READ_DISCLOSURE = 'shop:courses:read shows the names and structure of every course, module and lesson of this workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many attachments it has; it shows no lesson content, no addresses and nothing about members or buyers.';
+export const SHOP_COURSES_READ_DISCLOSURE = 'shop:courses:read shows the names and structure of every course, module and lesson of this workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; it shows no lesson content, no addresses and nothing about members or buyers.';
 
 const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {
   direct: capabilitiesByShopManagementScope,

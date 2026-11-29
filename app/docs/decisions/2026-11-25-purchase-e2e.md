@@ -11,6 +11,11 @@ The owner confirmed on 2026-11-29 (the owner's wording is kept in the private no
 > Yes: staging receives the provider's webhooks through forwarding from CI. The
 > deployment-protection bypass value does not reach the provider.
 
+The confirmation approves the forwarding; the staging workflow that runs it is
+delivered separately (`app/docs/observability.md`, Purchase end-to-end on a
+deployed host), so the forwarding is in force only once that workflow and its
+repository secrets exist.
+
 Grants:
 
 - The staging purchase run stores a signing secret of its own as the

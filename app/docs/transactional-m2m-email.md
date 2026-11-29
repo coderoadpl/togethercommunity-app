@@ -45,7 +45,11 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 
 ## Read message status
 
-`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication.
+`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication. For an erased send, the projection
+uses the message type as the subject, sets `subjectRedacted`, and returns
+`redacted@anonymized.invalid` as the recipient. Delivery events retain their
+operational metadata, but omit personal fields such as recipient addresses,
+headers and tracked links.
 
 ## Message language
 

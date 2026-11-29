@@ -145,15 +145,20 @@ the member or a contact erased in that transaction. The mark does not change
 outbox payloads, recipients, attempts or dispatch status. Erasure also removes
 delivery address fields and personalisation text from outbox payloads and
 cancels pending marketing mail. Subjects of queued, sending or failed
-transactional mail are not rewritten.
+transactional mail are not rewritten. The stored subject of a sent buyer refund
+notice is replaced with its message type.
 
 Delivery lists, detail and export substitute a campaign name or neutral message
 label when the mark is set or a recorded owner is erased. Detail events omit
 personal fields such as headers and recipient addresses. The member timeline
 substitutes message types for copied email subjects without changing stored
-member events. Older sends without a recorded owner are also masked in the
-workspace delivery log when an erasure placeholder, erased buyer or contact,
-or an address HMAC establishes an erasure.
+member events. In the workspace delivery log, an owner-unknown transactional
+send is also masked for a tombstone delivery address, an erased order buyer,
+or a matching address HMAC in `erased_member_imports` or an erasure suppression.
+For an owner-unknown marketing send the proofs are a tombstone send or contact
+address, an erased campaign member or linked contact, or the same HMAC proof.
+Machine marketing reads also mask recorded address-only sends with that HMAC
+proof, without attributing them to a member.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address

@@ -268,6 +268,8 @@ describe('member email history', () => {
     const memberId = 'timeline-member';
     const address = 'timeline@example.test';
     await addMember(memberId, address);
+    await addMember('timeline-other-owner', 'timeline-other@example.test');
+    await addOutboxSend('timeline-other-send', address, { kind: 'm2m-transactional', subject: 'Other member subject', text: 'Update' }, null, 'sent', 'timeline-other-owner');
     await addOutboxSend('timeline-transactional', 'timeline-former@example.test', { kind: 'm2m-transactional', subject: 'Personal shipment subject', text: 'Shipment update' });
     await fixture.db.insert(campaignSends).values({ id: 'timeline-marketing', tenantId, email: address, source: 'broadcast', status: 'sent',
       memberId, ownerMemberId: memberId, ownerRecordedAt: DELIVERY_NOW, subject: 'Personal campaign subject', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW,
@@ -278,6 +280,10 @@ describe('member email history', () => {
     await appendEmailSentMemberEvents(fixture.db, {
       tenantId, ownerMemberId: memberId, sendId: 'timeline-address-only', mailKind: 'marketing', source: 'api',
       subject: 'Address-only subject', transport: 'tenant-ses', occurredAt: DELIVERY_NOW,
+    });
+    await appendEmailSentMemberEvents(fixture.db, {
+      tenantId, ownerMemberId: memberId, sendId: 'timeline-other-send', mailKind: 'transactional', source: 'm2m-transactional',
+      subject: 'Other member subject', transport: 'platform', occurredAt: DELIVERY_NOW,
     });
     await appendEmailSentMemberEvents(fixture.db, {
       tenantId, ownerMemberId: memberId, sendId: 'timeline-transactional', mailKind: 'transactional', source: 'order-shipped',
@@ -429,15 +435,24 @@ describe('machine email read models', () => {
     });
 
     await addMember('new-marketing-member', address, 'new-marketing-account@example.test');
+    await fixture.db.insert(marketingContacts).values({ id: 'new-marketing-contact', tenantId, memberId: 'new-marketing-member', email: address,
+      emailHmac: fixture.deps.hmac.compute(tenantId, address), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
     const seeded = { tenantId, email: address, campaignId: campaign.id, source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
     await fixture.db.insert(campaignSends).values([
       { ...seeded, id: 'aaa-legacy-marketing', subject: 'Historical update' },
+      { ...seeded, id: 'legacy-without-campaign', campaignId: null, subject: 'Other historical update', memberId: 'new-marketing-member', contactId: 'new-marketing-contact' },
+      { ...seeded, id: 'unaffected-legacy-marketing', email: 'other-legacy@example.test', subject: 'Other update' },
       { ...seeded, id: 'zzz-current-marketing', subject: 'Current update', ownerMemberId: 'new-marketing-member', ownerRecordedAt: DELIVERY_NOW },
     ]);
+    const legacyDetail = await requestM2m('/api/m2m/marketing/messages/legacy-without-campaign');
+    expect(await legacyDetail.json()).toMatchObject({ ok: true, data: {
+      email: 'redacted@anonymized.invalid', subject: 'marketing-campaign', subjectRedacted: true, memberId: null, contactId: null,
+    } });
     const path = '/api/m2m/marketing/messages?campaignKey=address-updates';
     const all = await requestM2m(path);
     expect.soft(await all.json()).toMatchObject({ ok: true, data: { sends: expect.arrayContaining([
-      expect.objectContaining({ id: 'aaa-legacy-marketing', email: 'redacted@anonymized.invalid', subjectRedacted: true }),
+      expect.objectContaining({ id: 'aaa-legacy-marketing', email: 'redacted@anonymized.invalid', subject: campaign.name, subjectRedacted: true }),
+      expect.objectContaining({ id: 'unaffected-legacy-marketing', email: 'other-legacy@example.test', subject: 'Other update' }),
       expect.objectContaining({ id: queuedId, email: 'redacted@anonymized.invalid', subjectRedacted: true }),
     ]) } });
     const filtered = await requestM2m(`${path}&limit=1&email=${encodeURIComponent(address)}`);

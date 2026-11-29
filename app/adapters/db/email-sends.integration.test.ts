@@ -1,7 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailOutboxPayload } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailEvent, type EmailOutboxPayload } from '#core/domain/index.js';
 import { createCampaign, getEmailSend, listEmailSends } from '#core/server/index.js';
 
 import { createEmailOutboxRepository } from './email-outbox.js';
@@ -128,6 +128,8 @@ describe('contact send history', () => {
       { id: 'send-buyer-contact', subject: title, subjectRedacted: true },
     ]);
     expect(directoryValue(await detail('marketing', 'send-buyer-contact')).send).toMatchObject({ subject: title, subjectRedacted: true });
+    expect(await createEmailSendRepository(fixture.db, fixture.deps.hmac).findById(tenantId, 'marketing', 'send-buyer-contact', { memberId: 'first-buyer' }))
+      .toMatchObject({ id: 'send-buyer-contact', subject: title, subjectRedacted: true });
   });
 
   it('attributes buyer notices to the order buyer and uses template labels for unattributed transactional sends', async () => {
@@ -202,13 +204,26 @@ describe('contact send history', () => {
 });
 
 describe('recorded contact ownership', () => {
-  it('unmasks backfilled contact-owned sends until the contact gains a member', async () => {
+  it('keeps the rendered subject for a backfilled send on an unlinked contact', async () => {
+    const address = 'unlinked-backfill@example.test';
+    await addMember('unlinked-backfill-member', address);
+    await addContact('unlinked-backfill', address, null);
+    await addCampaignSend('unlinked-backfill', address, null, 'Historical contact update');
+    await backfillSendOwnership(fixture.db, tenantId, fixture.deps.hmac, { apply: true, batchSize: 30, at: DELIVERY_NOW });
+    const [send] = (await list({ contactId: 'unlinked-backfill' })).sends;
+    expect(send).toMatchObject({ id: 'send-unlinked-backfill', subject: 'Historical contact update' });
+    expect(send).not.toHaveProperty('subjectRedacted');
+  });
+
+  it('masks a backfilled contact-owned send after the contact gains a member', async () => {
     const address = 'backfill-contact@example.test';
     await addContact('backfill-contact', address, null);
     await addCampaignSend('backfill-contact', address, null, 'Historical contact update');
     await backfillSendOwnership(fixture.db, tenantId, fixture.deps.hmac, { apply: true, batchSize: 30, at: DELIVERY_NOW });
     expect((await list({ contactId: 'backfill-contact' })).sends).toMatchObject([{ id: 'send-backfill-contact', subject: 'Historical contact update' }]);
     await addMember('backfill-member', address);
+    expect(await fixture.db.query.marketingContacts.findFirst({ where: and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, 'backfill-contact')) }))
+      .toMatchObject({ memberId: 'backfill-member' });
     expect((await list({ contactId: 'backfill-contact' })).sends).toMatchObject([{ id: 'send-backfill-contact', subject: title, subjectRedacted: true }]);
     expect(await detail('marketing', 'send-backfill-contact', 'backfill-contact')).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
@@ -260,11 +275,18 @@ describe('delivery redaction across workspaces', () => {
     const otherErased = await storedSend(otherErasedId);
     const preparation = { subject: 'Prepared subject', unsubscribeTokenId: 'preparation-token' };
 
-    await fixture.deps.sends.recordPreparation(tenantId, activeId, preparation);
+    const rendered = (refId: string): EmailEvent => ({ id: `rendered:${refId}`, tenantId, refId, mailKind: 'marketing', type: 'rendered', meta: null, occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+    await fixture.deps.sends.recordPreparation(tenantId, activeId, preparation, [rendered(activeId)]);
     expect(await storedSend(activeId)).toMatchObject(preparation);
     expect(await storedSend(otherErasedId)).toEqual(otherErased);
-    await fixture.deps.sends.recordPreparation(tenantId, ownErasedId, preparation);
+    await fixture.deps.sends.recordPreparation(tenantId, ownErasedId, preparation, [rendered(ownErasedId)]);
     expect(await storedSend(ownErasedId)).toEqual(ownErased);
+    const missingId = 'preparation-missing';
+    await fixture.deps.sends.recordPreparation(tenantId, missingId, preparation, [rendered(missingId)]);
+    const events = (id: string) => fixture.deps.events.listByRef(tenantId, 'marketing', id);
+    expect(await Promise.all([events(activeId), events(ownErasedId), events(missingId)])).toEqual([[rendered(activeId)], [], []]);
+    await fixture.deps.sends.recordPreparation(tenantId, activeId, { unsubscribeTokenId: 'replacement-token' });
+    expect(await storedSend(activeId)).toMatchObject({ subject: preparation.subject, unsubscribeTokenId: 'replacement-token' });
   });
 
   it('keeps another workspace’s sends and refund subjects independent of erasure', async () => {

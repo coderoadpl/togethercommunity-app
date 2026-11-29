@@ -13,14 +13,18 @@ afterEach(async () => { await fixture?.close(); });
 const message = (to: string) => ({ to, memberId: null, campaignId: null, source: 'api' as const, consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p><a href="https://courses.example.org/course">Learn</a></p>', data: {} });
 
 describe('durable marketing outbox', () => {
-  it.each(['sole', 'reassigned', 'ambiguous'])('records ownership only for a consent member who is the sole holder (%s)', async (scenario) => {
+  it.each(['sole', 'reassigned', 'ambiguous', 'no-contact', 'erasure-contact', 'other-member-contact', 'erased-member'])('records ownership only for a consent member who is the sole holder (%s)', async (scenario) => {
     fixture = await createDeliveryFixture();
     const email = 'member@example.test';
     await fixture.db.insert(members).values({ id: 'member-a', tenantId: 'delivery-a', userId: 'user-a', email, createdAt: DELIVERY_NOW });
-    await fixture.db.insert(marketingContacts).values({ id: 'contact-a', tenantId: 'delivery-a', memberId: 'member-a', email, emailHmac: fixture.deps.hmac.compute('delivery-a', email), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+    if (scenario !== 'no-contact') await fixture.db.insert(marketingContacts).values({ id: 'contact-a', tenantId: 'delivery-a', memberId: 'member-a', email, emailHmac: fixture.deps.hmac.compute('delivery-a', email), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW, ...(scenario === 'erasure-contact' ? { source: 'erasure' as const } : {}) });
     await fixture.consent(email, 'member-a');
     if (scenario === 'reassigned') await fixture.db.update(members).set({ email: 'new@example.test' }).where(eq(members.id, 'member-a'));
-    if (scenario !== 'sole') await fixture.db.insert(members).values({ id: 'member-b', tenantId: 'delivery-a', userId: 'user-b', email, createdAt: DELIVERY_NOW });
+    if (scenario === 'reassigned' || scenario === 'ambiguous' || scenario === 'other-member-contact') {
+      await fixture.db.insert(members).values({ id: 'member-b', tenantId: 'delivery-a', userId: 'user-b', email: scenario === 'other-member-contact' ? 'other@example.test' : email, createdAt: DELIVERY_NOW });
+    }
+    if (scenario === 'other-member-contact') await fixture.db.update(marketingContacts).set({ memberId: 'member-b' }).where(eq(marketingContacts.id, 'contact-a'));
+    if (scenario === 'erased-member') await fixture.db.update(members).set({ deletedAt: DELIVERY_NOW }).where(eq(members.id, 'member-a'));
     const owner = { ownerMemberId: scenario === 'sole' ? 'member-a' : null, ownerContactId: scenario === 'sole' ? 'contact-a' : null };
     const result = await sendMarketingMessages(deliveryCtx(), [message(email)], fixture.deps);
     expect(result.ok && result.value[0]?.status).toBe('queued');

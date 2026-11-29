@@ -214,27 +214,39 @@ send/outbox aggregates.
 
 The contact card uses `GET /api/marketing/sends` with `contactId`. Send rows
 record the intended member or contact when they are queued. A contact-owned
-send with a member owner does not follow the contact if it is reassigned to a
-different member. Studio member history follows the recorded member, including
-when the member changes address. Content is never attributed to a new holder
-of a delivery address. Recorded address-only sends stay out of person views.
-Send-detail requests from either person view recheck the same scope.
+send stays on the contact card after relinking, but if the recorded member no
+longer matches, the row shows a campaign name or neutral message label, an
+empty recipient and no detail link. Studio member history follows the recorded
+member even when the member changes address. Recorded address-only sends stay
+out of person views.
 
-Older sends with unknown ownership match the person's current address only.
-The contact and member email views keep delivery metadata but use a neutral
-label and have no detail link for these rows. The member timeline also masks
-older copied subjects and excludes events for sends recorded for other owners.
+Owner-unknown rows appear on a person view only at the person's current address
+and only if the campaign member or order buyer is unassigned or matches that
+person. Both views keep delivery metadata and use a neutral label with
+`subjectRedacted` and no detail link or failure text. The contact list also
+returns an empty recipient for masked rows. Contact-scoped detail returns
+`not_found` for any masked row. Member-scoped detail can return a masked row;
+workspace detail applies workspace erasure rules, not person-scoped masking.
+The member timeline masks legacy copied subjects and excludes events for
+recorded sends that do not name the requested member as owner.
 
 The workspace delivery log and CSV export are records by delivery address.
 They keep the rendered subject unless a send is marked redacted, its recorded
-member or contact is erased, or a legacy row has an erasure proof. Legacy proofs
-include an erased order buyer or contact, an erasure placeholder, and an address
-HMAC recorded by erasure. That HMAC can also mask later mail to a reused address
-when the older send rows do not record an owner. A redacted entry uses the
-campaign name or a neutral message label. Detail events omit personal fields
-such as headers and recipient addresses while retaining event types, timestamps
-and provider IDs. The log retains the delivery address, which can be a tombstone
-address. The CSV leaves redacted auth subjects empty.
+member or contact is erased, or an owner-unknown row has an erasure proof.
+Transactional legacy proofs are a tombstone delivery address, an erased order
+buyer, or the address HMAC in `erased_member_imports` or an erasure suppression.
+Marketing legacy proofs are a tombstone send or contact address, an erased
+campaign member or linked contact, or the same HMAC proof. The HMAC can also
+mask legacy mail to a reused address; a recorded owner is not inferred from
+it. Machine marketing reads check the HMAC for recorded address-only sends as
+well. Machine marketing address filters exclude masked rows before pagination.
+
+A redacted entry uses the campaign name or a neutral message label. Detail
+events omit personal fields such as headers and recipient addresses while
+retaining event types, timestamps and provider IDs. The workspace log retains
+the delivery address, which can be a tombstone address. The CSV leaves redacted
+auth subjects empty. Machine reads use `redacted@anonymized.invalid` for the
+masked recipient address.
 
 ### Backfill older send ownership
 
@@ -249,10 +261,14 @@ pnpm exec tsx scripts/backfill-send-ownership.ts --tenant <tenant-id>
 
 Check the counts and take a restorable database backup before adding `--apply`.
 Repeat per tenant. The operation is idempotent and uses bounded batches ordered
-by send ID. It records ownership only from an order notice, the recipient of a
-linked notification, or an existing campaign member or contact ID. An erased
+by send ID. Transactional rows record only the order buyer or the notification's
+member, never a contact. A notification links only when the outbox kind matches
+its notification kind and the member already existed when the notification was
+created. Marketing rows use existing campaign member or contact IDs. An erased
 owner or an address HMAC can mark a row redacted; an address match alone never
-assigns ownership. The command changes only the ownership and redaction
+assigns ownership. `--apply` takes the tenant erasure lock before reading each
+batch; a dry run does not. An unknown tenant ID fails without writing or
+printing a result. The command changes only the ownership and redaction
 columns, not payloads, statuses or member events.
 
 The synthetic end-to-end regression is

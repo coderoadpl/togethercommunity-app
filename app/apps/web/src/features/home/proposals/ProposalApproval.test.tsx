@@ -117,7 +117,8 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
   'download.remove': {
     ...product, operation: 'download.remove', input: { productId: 'product-mug', assetId: mugGuide.id },
     effect: { files: { before: [mugGuide], after: [] } },
-  },  'course.create': {
+  },
+  'course.create': {
     ...product, operation: 'course.create', target: { kind: 'course', id: null }, targetLabel: null, input: { name: 'Intro course' },
     effect: {
       exists: { before: false, after: true }, name: { before: null, after: 'Intro course' }, description: { before: null, after: '' },
@@ -162,6 +163,20 @@ describe('the approval confirmation', () => {
     expect(summaryOf(rename)).toBe(`${renamed} ${t.courseRenameMaybePublic} ${t.approveNothingElse}`);
     expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: true, archived: false } })).toBe(`${renamed} ${t.courseRenamePublic} ${t.approveNothingElse}`);
     expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: false, archived: false } })).toBe(`${renamed} ${t.approveNothingElse}`);
+  });
+
+  it('speaks of the public page only for a course that is public and not archived, reading the reach the rename recorded first', () => {
+    const rename = samples['course.update'];
+    const renamed = `${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen}`;
+    const recorded = (publiclyVisible: boolean, archived: boolean) => ({
+      ...rename,
+      effect: { ...rename.effect, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } },
+    });
+    expect(summaryOf(recorded(true, false))).toBe(`${renamed} ${t.courseRenamePublic} ${t.approveNothingElse}`);
+    expect(summaryOf(recorded(true, true))).toBe(`${renamed} ${t.approveNothingElse}`);
+    expect(summaryOf(recorded(false, false))).toBe(`${renamed} ${t.approveNothingElse}`);
+    expect(summaryOf({ ...recorded(false, false), targetCourse: { publiclyVisible: true, archived: false } })).toBe(`${renamed} ${t.approveNothingElse}`);
+    expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: true, archived: true } })).toBe(`${renamed} ${t.approveNothingElse}`);
   });
 
   it('never calls a new course private and empty when its effect says otherwise, and names the fields it leaves out', () => {
@@ -871,6 +886,19 @@ describe('the approval confirmation of a course proposal', () => {
     ].join(''));
     const created = { ...samples['course.update'], id: 'item-rename-created', target: { kind: 'course' as const, id: courseReference }, input: { id: courseReference, name: 'Basics course' } };
     expect(dialogText(<GroupCourseSentences items={[created]} />)).toBe(`${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen}`);
+  });
+
+  it('makes no claim about what a new product grants when a later step of the group deletes that product', () => {
+    const deletion: ApprovalFacts = {
+      ...samples['product.delete-draft'], id: 'item-delete', groupPosition: 3, target: { kind: 'product', id: '$proposal:item-pack' }, targetLabel: null,
+      input: { productId: '$proposal:item-pack' },
+    };
+    const items = [...courseGroup, deletion];
+    const text = dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    expect(text).not.toContain(t.approveProductSetAccessNewProduct({
+      target: 'Field pack', access: t.accessWholeCourse({ course: t.accessCreatedCourse({ name: 'Field course', position: 1 }) }),
+    }));
+    expect(text).not.toContain('Field pack');
   });
 
   it('isolates a course name written by a key in the sentences', () => {

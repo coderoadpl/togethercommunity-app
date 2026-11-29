@@ -3132,8 +3132,9 @@ describe('owner change proposal commands', () => {
     expect(printed).toEqual(expect.arrayContaining([
       'target: course (new)',
       String.raw`new course: "Field \"course\"\u202e"`,
-      '  private, not archived and without modules: nobody sees it until it is made public or a product grants it',
+      '  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name',
     ]));
+    expect(printed.join('\n')).not.toContain('nobody');
     expect(printed).not.toContain('effect:');
     expect(printed.join('\n')).not.toContain('\u202e');
 
@@ -3141,7 +3142,8 @@ describe('owner change proposal commands', () => {
       effect: { name: { before: 'Intro', after: 'Basics' } } };
     for (const [targetCourse, line] of [
       [{ publiclyVisible: true, archived: false }, '  the course is public, so its public page shows the new name'],
-      [undefined, '  if the course is public when this is approved, its public page shows the new name'],
+      [undefined, '  if the course is public and not archived when this is approved, its public page shows the new name'],
+      [{ publiclyVisible: true, archived: true }, null],
       [{ publiclyVisible: false, archived: false }, null],
     ] as const) {
       logSpy.mockClear();
@@ -3165,6 +3167,43 @@ describe('owner change proposal commands', () => {
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(group).toContain('    course $proposal:proposal-1: created by an earlier item of this group');
     expect(group.join('\n')).not.toContain('no longer exists');
+  });
+  it('says created by an earlier item only for a creation earlier in the shown group, and names any other reference for what it is', async () => {
+    const grant = (position: number, courseId: string) => groupItem(position, {
+      operation: 'product.set-access', input: { id: 'product-1', accessItems: [{ level: 'course', courseId }] },
+      effect: { accessItems: { before: [], after: [{ level: 'course', courseId }] } },
+      accessLabels: { courses: [{ id: courseId, title: null }], modules: [], lessons: [] },
+    });
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      grant(1, '$proposal:proposal-2'),
+      groupItem(2, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, effect: { name: { before: null, after: 'Field course' } } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group).toContain('    course $proposal:proposal-2: a reference to an item of its group');
+    expect(group.join('\n')).not.toContain('created by an earlier item');
+    logSpy.mockClear();
+    const ungrouped = { ...grant(1, '$proposal:proposal-9'), groupId: null, groupTitle: null, groupPosition: null };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: ungrouped }));
+    await run('proposals', 'show', 'proposal-1');
+    const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(shown).toContain('  course $proposal:proposal-9: no longer exists');
+    expect(shown.join('\n')).not.toContain('created by an earlier item');
+  });
+  it('gives the audience line of a course renamed twice in a group only to its last rename, and keeps the raw names in JSON', async () => {
+    const reach = { publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
+    const items = [
+      groupItem(1, { operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', name: 'Middle' }, effect: { name: { before: 'Intro', after: 'Middle' }, ...reach } }),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', name: 'Final \u202e' }, effect: { name: { before: 'Middle', after: 'Final \u202e' }, ...reach } }),
+    ];
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', items) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group.filter((line) => line.includes('public page'))).toEqual(['    the course is public, so its public page shows the new name']);
+    expect(group.indexOf('    the course is public, so its public page shows the new name')).toBe(group.indexOf(String.raw`  course name (now -> after approval): "Middle" -> "Final \u202e"`) + 1);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{ effect: { name: { after: 'Middle' } } }, { effect: { name: { after: 'Final \u202e' } } }] } } });
   });
   it('prints the course steps of a group indented, a visible new course without the private line, and a rename of the new course without a public page line', async () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [

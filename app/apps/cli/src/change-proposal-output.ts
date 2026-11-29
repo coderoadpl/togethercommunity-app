@@ -99,7 +99,7 @@ const quoted = (value: string): string => `"${terminalSafeText(value).replaceAll
 
 const PUBLIC_PAGE_LINE = {
   shown: '  the course is public, so its public page shows the new name',
-  unknown: '  if the course is public when this is approved, its public page shows the new name',
+  unknown: '  if the course is public and not archived when this is approved, its public page shows the new name',
   none: null,
 } as const;
 
@@ -110,6 +110,7 @@ export interface ChangeProposalReview {
 
 export const changeProposalCourseReviewLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>,
+  audience = true,
 ): ChangeProposalReview | null => {
   const summary = changeProposalCourseSummary({
     operation: proposal.operation,
@@ -122,11 +123,11 @@ export const changeProposalCourseReviewLines = (
   const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
   if (summary.operation === 'course.create') {
     const note = summary.privateAndEmpty && pending
-      ? ['  private, not archived and without modules: nobody sees it until it is made public or a product grants it']
+      ? ['  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name']
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
   }
-  const publicPage = pending ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
+  const publicPage = pending && audience ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
   return {
     lines: [
       `course name (now -> after approval): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,

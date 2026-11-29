@@ -69,7 +69,7 @@ export const CourseRenameRows = ({
   );
 };
 
-export const CourseApprovalText = ({ summary }: { summary: ChangeProposalCourseSummary }) => {
+export const CourseApprovalText = ({ summary, audience = true }: { summary: ChangeProposalCourseSummary; audience?: boolean }) => {
   const t = useTranslations().changeProposals;
   if (summary.operation === 'course.create') {
     return (
@@ -79,26 +79,35 @@ export const CourseApprovalText = ({ summary }: { summary: ChangeProposalCourseS
       </>
     );
   }
-  const publicPage = publicPageSentence(t, summary);
+  const publicPage = audience ? publicPageSentence(t, summary) : null;
   return (
     <>
       <Sentence
         text={(before, after) => t.approveCourseRename({ before, after })}
         parts={[<bdi key="before">{summary.nameBefore}</bdi>, <bdi key="after">{summary.nameAfter}</bdi>]}
       />
-      {` ${t.courseRenameSeen}`}
+      {audience ? ` ${t.courseRenameSeen}` : null}
       {publicPage === null ? null : ` ${publicPage}`}
     </>
   );
 };
 
-export const GroupCourseSentences = ({ items }: { items: readonly (CourseFacts & Pick<ChangeProposalOwnerView, 'id'>)[] }) => (
+type GroupCourseItem = CourseFacts & Pick<ChangeProposalOwnerView, 'id' | 'target'>;
+
+const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: number): boolean => {
+  const item = items[index];
+  return item !== undefined && item.operation === 'course.update' && items.slice(index + 1).some(
+    (later) => later.operation === 'course.update' && later.target.id === item.target.id,
+  );
+};
+
+export const GroupCourseSentences = ({ items }: { items: readonly GroupCourseItem[] }) => (
   <>
-    {items.flatMap((item) => {
+    {items.flatMap((item, index) => {
       const summary = courseSummaryOf(item);
       return summary === null ? [] : [
         <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-course-${item.id}`}>
-          <CourseApprovalText summary={summary} />
+          <CourseApprovalText summary={summary} audience={!renamedLaterInGroup(items, index)} />
         </WrapAnywhereText>,
       ];
     })}

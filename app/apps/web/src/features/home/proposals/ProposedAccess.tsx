@@ -45,9 +45,9 @@ export const accessFacts = (change: ChangeProposalAccessChange, labels: Labels, 
 
 const CreatedCourseName = ({ course }: { course: GroupItemReference }) => {
   const t = useTranslations().changeProposals;
-  return course.label === null
+  return course.finalLabel === null
     ? <>{t.accessCreatedCourseUnnamed({ position: course.position })}</>
-    : <Isolated sentence={(name) => t.accessCreatedCourse({ name, position: course.position })} value={course.label} />;
+    : <Isolated sentence={(name) => t.accessCreatedCourse({ name, position: course.position })} value={course.finalLabel} />;
 };
 
 const CourseName = ({ id, labels, references }: { id: string; labels: Labels; references: References }) => {

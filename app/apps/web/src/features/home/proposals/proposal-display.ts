@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import {
   changeProposalCreatedKind,
+  changeProposalReference,
   isChangeProposalReference,
   parseProposalImagePath,
   type ChangeProposalOwnerView,
@@ -57,6 +58,7 @@ export interface GroupItemReference {
   thing: ChangeProposalReferenceKind | 'item';
   position: number;
   label: string | null;
+  finalLabel: string | null;
 }
 
 export type GroupReferences = ReadonlyMap<string, GroupItemReference>;
@@ -270,13 +272,23 @@ const itemLabel = (item: LabelFacts): string | null =>
   stringField(item.input, 'title') ?? stringField(item.input, 'heading')
   ?? (item.operation === 'course.create' ? stringField(item.input, 'name') : null) ?? item.targetLabel;
 
+const lastCourseName = (items: readonly Pick<ChangeProposalOwnerView, 'operation' | 'input'>[], created: string): string | null => {
+  const last = items.findLast((item) => item.operation === 'course.update' && stringField(item.input, 'id') === changeProposalReference(created));
+  return last === undefined ? null : stringField(last.input, 'name');
+};
+
 export const groupReferences = (
   items: readonly Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'targetLabel' | 'groupPosition'>[],
-): GroupReferences => new Map(items.map((item, index) => [item.id, {
-  thing: changeProposalCreatedKind(item.operation) ?? 'item',
-  position: item.groupPosition ?? index + 1,
-  label: itemLabel(item),
-}]));
+): GroupReferences => new Map(items.map((item, index) => {
+  const label = itemLabel(item);
+  const renamed = item.operation === 'course.create' ? lastCourseName(items, item.id) : null;
+  return [item.id, {
+    thing: changeProposalCreatedKind(item.operation) ?? 'item',
+    position: item.groupPosition ?? index + 1,
+    label,
+    finalLabel: renamed ?? label,
+  }];
+}));
 
 export type TargetDisplay =
   | { kind: 'reference'; reference: GroupItemReference }

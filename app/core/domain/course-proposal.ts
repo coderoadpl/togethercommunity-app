@@ -23,7 +23,7 @@ const nameChangeSchema = z.object({ before: z.string(), after: z.string() });
 
 const createdNameSchema = z.object({ before: z.null(), after: z.string() });
 
-// A rename of a publicly visible course changes its public page, so the review carries that visibility; null once the course is gone.
+// A rename of a publicly visible course changes its public page, so the review carries that visibility; null when no live course is read.
 export const changeProposalCourseReview = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'targetCourse'>,
 ): ChangeProposalCourseReview | null => {
@@ -63,8 +63,27 @@ export type ChangeProposalCourseSummary =
   | { operation: 'course.create'; name: string; privateAndEmpty: boolean; reviewedFields: string[] }
   | { operation: 'course.update'; nameBefore: string; nameAfter: string; publicPage: ChangeProposalCoursePublicPage; reviewedFields: string[] };
 
-const publicPageOf = (publiclyVisible: boolean | null, id: unknown): ChangeProposalCoursePublicPage => {
-  if (publiclyVisible !== null) return publiclyVisible ? 'shown' : 'none';
+const unchangedFlagSchema = z.object({ before: z.boolean(), after: z.boolean() }).strict().refine((flag) => flag.before === flag.after);
+
+const REACH_FIELDS = ['publiclyVisible', 'archived'] as const;
+
+interface CourseReach {
+  publiclyVisible: boolean;
+  archived: boolean;
+}
+
+const recordedReach = (effect: ChangeProposalEffect): CourseReach | null => {
+  const publiclyVisible = unchangedFlagSchema.safeParse(effect['publiclyVisible']);
+  const archived = unchangedFlagSchema.safeParse(effect['archived']);
+  return publiclyVisible.success && archived.success
+    ? { publiclyVisible: publiclyVisible.data.before, archived: archived.data.before }
+    : null;
+};
+
+// An approval after the recorded reach moved ends stale, so the recorded reach is the one approval meets; the live one
+// only stands in when the effect records none.
+const publicPageOf = (reach: CourseReach | null, id: unknown): ChangeProposalCoursePublicPage => {
+  if (reach !== null) return reach.publiclyVisible && !reach.archived ? 'shown' : 'none';
   return typeof id === 'string' && isChangeProposalReference(id) ? 'none' : 'unknown';
 };
 
@@ -78,8 +97,14 @@ export const changeProposalCourseSummary = (
   const review = changeProposalCourseReview(proposal);
   if (review === null) return null;
   if (review.operation === 'course.update') {
-    const { publiclyVisible, ...names } = review;
-    return { ...names, publicPage: publicPageOf(publiclyVisible, proposal.input['id']), reviewedFields: ['name'] };
+    const recorded = recordedReach(proposal.effect);
+    return {
+      operation: review.operation,
+      nameBefore: review.nameBefore,
+      nameAfter: review.nameAfter,
+      publicPage: publicPageOf(recorded ?? proposal.targetCourse ?? null, proposal.input['id']),
+      reviewedFields: recorded === null ? ['name'] : ['name', ...REACH_FIELDS],
+    };
   }
   const fields = privateEmptyFields(proposal.effect);
   return { ...review, privateAndEmpty: fields !== null, reviewedFields: fields ?? ['exists', 'name'] };

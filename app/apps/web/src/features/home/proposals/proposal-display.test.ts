@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { changeProposalGroupItems } from '../../../test/change-proposal-fixtures.js';
-import { courseCreateProposal, courseGroupProposals } from '../../../test/course-proposal-fixtures.js';
+import { courseCreateProposal, courseGroupProposals, renamedCourseGroupProposals } from '../../../test/course-proposal-fixtures.js';
 import {
   groupReferences,
   imageFingerprint,
@@ -119,13 +119,13 @@ describe('proposal display', () => {
       kind: 'change',
       field: 'productIds',
       before: null,
-      after: { kind: 'list', items: [{ kind: 'reference', thing: 'product', position: 1, label: 'Field Guide (print)' }] },
+      after: { kind: 'list', items: [{ kind: 'reference', thing: 'product', position: 1, label: 'Field Guide (print)', finalLabel: 'Field Guide (print)' }] },
     });
     const price = changeProposalGroupItems[1];
     if (price === undefined) throw new Error('missing fixture');
     expect(proposalTarget(price, references)).toEqual({
       kind: 'reference',
-      reference: { thing: 'product', position: 1, label: 'Field Guide (print)' },
+      reference: { thing: 'product', position: 1, label: 'Field Guide (print)', finalLabel: 'Field Guide (print)' },
     });
   });
 
@@ -174,10 +174,18 @@ describe('proposal display', () => {
 
   it('labels a course a group creates by its proposed name and resolves a reference to it as a course', () => {
     const references = groupReferences(courseGroupProposals);
-    expect(referencedItem('$proposal:proposal-ink-course', references)).toEqual({ thing: 'course', position: 1, label: 'Ink and wash' });
+    expect(referencedItem('$proposal:proposal-ink-course', references)).toEqual({ thing: 'course', position: 1, label: 'Ink and wash', finalLabel: 'Ink and wash' });
     expect(referencedItem('$proposal:proposal-elsewhere', references)).toBeNull();
     expect(referencedItem('course-studio-drafts', references)).toBeNull();
     expect(proposalTarget(courseCreateProposal)).toEqual({ kind: 'pending', label: 'Watercolour basics' });
     expect(proposalTarget({ ...courseCreateProposal, operation: 'product.update' })).toEqual({ kind: 'pending', label: null });
+  });
+
+  it('keeps the proposed name of a course the group creates as its label and its last name in the group as its final label', () => {
+    const references = groupReferences(renamedCourseGroupProposals);
+    expect(referencedItem('$proposal:proposal-renamed-course', references))
+      .toEqual({ thing: 'course', position: 1, label: 'Ink and wash', finalLabel: 'Ink and wash, final' });
+    expect(referencedItem('$proposal:proposal-renamed-course-pack', references))
+      .toEqual({ thing: 'product', position: 4, label: 'Ink and wash pack', finalLabel: 'Ink and wash pack' });
   });
 });

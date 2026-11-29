@@ -61,6 +61,9 @@ import {
   courseGroupProposals,
   coursePublicRenameProposal,
   courseRenameProposal,
+  RENAMED_COURSE_GROUP_ID,
+  renamedCourseChangeProposalGroup,
+  renamedCourseGroupProposals,
 } from '../../../test/course-proposal-fixtures.js';
 import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
@@ -1623,6 +1626,47 @@ describe('ProposalsPanel course proposals', () => {
 
     await waitFor(() => expect(body).toEqual({ itemIds: courseChangeProposalGroup.items.map((item) => item.id) }));
   });
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'reviews a group that creates a course, renames it twice and grants it, with the last name and one audience sentence (%s)',
+    async (language, words) => {
+      usePending(renamedCourseGroupProposals, renamedCourseChangeProposalGroup);
+      let body: unknown;
+      server.use(http.post('/api/change-proposals/groups/:id/approve', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ ok: true, data: { group: { ...renamedCourseChangeProposalGroup, status: 'applied' } } });
+      }));
+      languagePreference.save(language);
+
+      renderPanel('owner', {}, true);
+
+      const group = await screen.findByTestId(`proposal-group-card-${RENAMED_COURSE_GROUP_ID}`);
+      const draft = await within(group).findByTestId('proposal-group-item-proposal-renamed-course-draft');
+      const final = within(group).getByTestId('proposal-group-item-proposal-renamed-course-final');
+      expect(normalized(within(draft).getByTestId('proposal-course-name').textContent ?? '')).toMatch(/Ink and wash.*Ink and wash, draft/u);
+      expect(normalized(within(final).getByTestId('proposal-course-name').textContent ?? '')).toMatch(/Ink and wash, draft.*Ink and wash, final/u);
+      expect(within(group).queryByTestId('proposal-course-public')).toBeNull();
+      const named = words.accessWholeCourse({ course: words.accessCreatedCourse({ name: 'Ink and wash, final', position: 1 }) });
+      const pack = within(group).getByTestId('proposal-group-item-proposal-renamed-course-pack');
+      expect(normalized(within(pack).getByTestId('proposal-field-accessItems').textContent ?? '')).toBe(`${words.fields.accessItems}${named}`);
+
+      await userEvent.click(within(group).getByRole('button', { name: words.approveGroup({ count: 4 }) }));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      const sentence = (id: string) => normalized(within(dialog).getByTestId(id).textContent ?? '');
+      expect(sentence('proposal-approve-course-proposal-renamed-course'))
+        .toBe(`${words.approveCourseCreate({ name: 'Ink and wash' })} ${words.courseCreatePrivate}`);
+      expect(sentence('proposal-approve-course-proposal-renamed-course-draft'))
+        .toBe(words.approveCourseRename({ before: 'Ink and wash', after: 'Ink and wash, draft' }));
+      expect(sentence('proposal-approve-course-proposal-renamed-course-final'))
+        .toBe(`${words.approveCourseRename({ before: 'Ink and wash, draft', after: 'Ink and wash, final' })} ${words.courseRenameSeen}`);
+      expect(normalized(dialog.textContent ?? '').split(words.courseRenameSeen)).toHaveLength(2);
+      expect(sentence('proposal-approve-access-proposal-renamed-course-pack')).toBe(words.approveProductSetAccessNewProduct({ target: 'Ink and wash pack', access: named }));
+      expect(dialog).not.toHaveTextContent(words.courseRenamePublic);
+      await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
+
+      await waitFor(() => expect(body).toEqual({ itemIds: renamedCourseGroupProposals.map((item) => item.id) }));
+    },
+  );
 
   it('keeps the review rows of a decided course proposal without the notes of a pending one', () => {
     const { unmount } = renderWithProviders(<ProposalFieldRows proposal={courseCreateProposal} pendingProposalId={null} />);

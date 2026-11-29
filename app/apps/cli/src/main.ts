@@ -1,4 +1,4 @@
-import { changeProposalApplicable, changeProposalListStatusSchema, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalReference, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -4354,9 +4354,9 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
 
 type ReviewedProposal = Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>;
 
-const changeProposalReview = (proposal: ReviewedProposal): ChangeProposalReview | null => {
+const changeProposalReview = (proposal: ReviewedProposal, audience = true): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
-  return sender === null ? changeProposalCourseReviewLines(proposal) : { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
+  return sender === null ? changeProposalCourseReviewLines(proposal, audience) : { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal): string[] => {
@@ -4366,8 +4366,8 @@ const changeProposalChangeLines = (proposal: ReviewedProposal): string[] => {
   return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
 };
 
-const changeProposalItemChangeLines = (item: ReviewedProposal): string[] => {
-  const review = changeProposalReview(item);
+const changeProposalItemChangeLines = (item: ReviewedProposal, audience: boolean): string[] => {
+  const review = changeProposalReview(item, audience);
   return review === null
     ? changeProposalEffectLines(item.effect)
     : [...review.lines.map((line) => `  ${line}`), ...changeProposalEffectLines(review.rest)];
@@ -4401,12 +4401,21 @@ const changeProposalFileLines = (proposal: Pick<ChangeProposalOwnerView, 'id' | 
   ...(file.available && proposal.status === 'pending' ? [`    download it with: together proposals file ${proposal.id} ${file.id} --out <path>`] : []),
 ]);
 
-const changeProposalAccessLabelLines = (proposal: Pick<ChangeProposalOwnerView, 'accessLabels'>): string[] => {
+const missingTitle = (id: string, grouped: boolean, createdCourses: ReadonlySet<string>): string => {
+  if (createdCourses.has(id)) return 'created by an earlier item of this group';
+  return grouped && isChangeProposalReference(id) ? 'a reference to an item of its group' : 'no longer exists';
+};
+
+const changeProposalAccessLabelLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'accessLabels' | 'groupId'>,
+  createdCourses: ReadonlySet<string> = new Set(),
+): string[] => {
   const labels = proposal.accessLabels;
   if (labels === undefined) return [];
-  const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>) =>
-    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title ?? (isChangeProposalReference(entry.id) ? 'created by an earlier item of this group' : 'no longer exists')}`);
-  return ['names:', ...lines('course', labels.courses), ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
+  const grouped = proposal.groupId !== null;
+  const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>, created: ReadonlySet<string>) =>
+    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title ?? missingTitle(entry.id, grouped, created)}`);
+  return ['names:', ...lines('course', labels.courses, createdCourses), ...lines('module', labels.modules, new Set()), ...lines('lesson', labels.lessons, new Set())];
 };
 
 const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
@@ -4450,7 +4459,7 @@ changeProposals
 
 changeProposals
   .command('show <id>')
-  .description('Show a change proposal with its full before/after effect and its history')
+  .description('Show a change proposal with its review and its history; --json prints the full stored effect')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       emit(await ctx.api.getChangeProposal({ id }), ctx.json, (data) => [
@@ -4529,11 +4538,20 @@ const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[
   `items: ${String(group.items.length)}`,
 ];
 
+const coursesCreatedBefore = (items: ChangeProposalGroupOwnerView['items'], index: number): ReadonlySet<string> =>
+  new Set(items.slice(0, index).filter((item) => item.operation === 'course.create').map((item) => changeProposalReference(item.id)));
+
+const renamedLaterInGroup = (items: ChangeProposalGroupOwnerView['items'], index: number): boolean => {
+  const item = items[index];
+  return item !== undefined && item.operation === 'course.update'
+    && items.slice(index + 1).some((later) => later.operation === 'course.update' && later.target.id === item.target.id);
+};
+
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] =>
-  group.items.flatMap((item) => [
+  group.items.flatMap((item, index) => [
     `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalItemChangeLines(item),
-    ...changeProposalAccessLabelLines(item).map((line) => `  ${line}`),
+    ...changeProposalItemChangeLines(item, !renamedLaterInGroup(group.items, index)),
+    ...changeProposalAccessLabelLines(item, coursesCreatedBefore(group.items, index)).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
     ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),
@@ -4600,7 +4618,7 @@ const reviewedChangeProposalGroupLines = (reviewed: ReviewedChangeProposalGroup)
 
 changeProposalGroups
   .command('show <id>')
-  .description('Show a group with its items in order, each with its full before/after effect, and the digest of those items; the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open')
+  .description('Show a group with its items in order, each with its review (--json prints the full stored effects), and the digest of those items; the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       const shown = await ctx.api.getChangeProposalGroup({ id });

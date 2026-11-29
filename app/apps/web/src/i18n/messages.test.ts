@@ -184,7 +184,10 @@ describe('i18n dictionaries', () => {
     ];
     expect(polishTexts.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
     expect(polish.courseCreatePrivate).not.toBe(english.courseCreatePrivate);
-    expect(english.courseCreatePrivate).toBe('It is private and empty: nobody can see it until it is made public or a product grants it.');
+    for (const text of [english.courseCreatePrivate, polish.courseCreatePrivate]) expect(text).not.toMatch(/nobody|nikt/u);
+    expect(english.courseCreatePrivate).toBe('It has no modules or lessons and is not on the public course list. Staff see it in the panel at once, and a signed-in member of this workspace who has its id can read its name.');
+    expect(english.courseRenameMaybePublic).toContain('public and not archived');
+    expect(polish.courseRenameMaybePublic).toContain('publiczny i nie będzie w archiwum');
   });
 
   it('share an identical key structure across every language', () => {

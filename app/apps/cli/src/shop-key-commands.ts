@@ -1009,12 +1009,12 @@ export const registerShopKeyCommands = (
   keyed(courses.command('show <id>').description('Show one course with the ids of its modules in display order'))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id]) => client.getCourse(id), (data) => courseLines(data.course)));
   const courseNameSchema = shopCourseContracts.createCourse.input.innerType().shape.name;
-  const courseWriteNote = 'propose-mode key with shop:courses:write only; a direct-mode key is refused';
-  proposableKeyed(courses.command('create').description(`Propose a new course by its name; once the owner approves, it is created private, not archived and without modules, so nobody sees it until it is made public or a product grants it (${courseWriteNote})`)
+  const courseWriteNote = 'requires a propose-mode key with shop:courses:read and shop:courses:write; a direct-mode key is refused';
+  proposableKeyed(courses.command('create').description(`Propose a new course by its name; once the owner approves, it is created private, not archived, without modules or lessons and off the public course list (${courseWriteNote})`)
     .requiredOption('--name <name>', 'the course name, one line'))
     .action(run(z.tuple([keyOnlySchema.extend({ name: courseNameSchema })]), (client, [options], proposal) =>
       client.proposeCourse({ name: options.name }, undefined, proposal), proposedLines));
-  proposableKeyed(courses.command('rename <id>').description(`Propose a new name for a course of the key's workspace, archived ones included; a public course shows the new name once the owner approves (${courseWriteNote})`)
+  proposableKeyed(courses.command('rename <id>').description(`Propose a new name for a course of the key's workspace, archived ones included; once the owner approves, a course that is public and not archived shows the new name on its public page (${courseWriteNote})`)
     .requiredOption('--name <name>', 'the new course name, one line'))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({ name: courseNameSchema })]), (client, [id, options], proposal) =>
       client.proposeCourseRename(id, { name: options.name }, undefined, proposal), proposedLines));

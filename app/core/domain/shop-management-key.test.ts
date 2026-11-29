@@ -297,9 +297,12 @@ describe('the course write scope', () => {
 
   it('states what a key with it can propose', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('propose a new course by its name');
-    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('created private, not archived and without modules');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('that also holds shop:courses:read');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('created private, not archived and without modules or lessons, and is not on the public course list');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a signed-in member of this workspace who has its id can read its name');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).not.toMatch(/nobody/u);
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for an existing course of this workspace, archived ones included');
-    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('nothing changes until the owner approves');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('Nothing changes until the owner approves');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
   });
 });

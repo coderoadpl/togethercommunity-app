@@ -12,6 +12,8 @@ describe('changeProposalAppliedLine', () => {
     ['settings.update', null, 'applied: settings'],
     ['image.attach', 'image-1', 'applied: image-1'],
     ['product.update', null, 'applied'],
+    ['course.create', 'course-1', 'applied: course course-1'],
+    ['course.update', 'course-1', 'applied: course course-1'],
   ] as const)('labels the resource %s applied as it is', (operation, appliedResourceId, line) => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });
@@ -115,7 +117,7 @@ describe('changeProposalCourseReviewLines', () => {
 
   it('prints a new course by its name, says it is private and empty while pending, and leaves nothing to the generic lines', () => {
     expect(changeProposalCourseReviewLines({ operation: 'course.create', status: 'pending', input: { name: 'Field course' }, effect: created })).toEqual({
-      lines: ['new course: "Field course"', '  private, not archived and without modules: nobody sees it until it is made public or a product grants it'],
+      lines: ['new course: "Field course"', '  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name'],
       rest: {},
     });
     expect(changeProposalCourseReviewLines({ operation: 'course.create', status: 'applied', input: { name: 'Field course' }, effect: created }))
@@ -144,5 +146,21 @@ describe('changeProposalCourseReviewLines', () => {
     ]);
     expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
     expect(changeProposalCourseReviewLines({ ...rename, operation: 'product.update', status: 'pending' })).toBeNull();
+  });
+
+  it('names the public page from the reach the rename recorded, only for a course public and not archived, and leaves no audience line to an earlier rename of a group', () => {
+    const recorded = (publiclyVisible: boolean, archived: boolean) => ({
+      operation: 'course.update', status: 'pending', input: { id: 'course-1', name: 'B' },
+      effect: { name: { before: 'A', after: 'B' }, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } },
+    });
+    expect(changeProposalCourseReviewLines(recorded(true, false))).toEqual({
+      lines: ['course name (now -> after approval): "A" -> "B"', '  the course is public, so its public page shows the new name'],
+      rest: {},
+    });
+    expect(changeProposalCourseReviewLines(recorded(true, true))?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ ...recorded(true, false), targetCourse: { publiclyVisible: false, archived: false } })?.lines).toHaveLength(2);
+    expect(changeProposalCourseReviewLines(recorded(true, false), false)?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ ...recorded(false, false), effect: { name: { before: 'A', after: 'B' } } })?.lines[1])
+      .toBe('  if the course is public and not archived when this is approved, its public page shows the new name');
   });
 });

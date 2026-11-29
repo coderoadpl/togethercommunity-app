@@ -56,6 +56,22 @@ describe('changeProposalCourseSummary', () => {
       .toMatchObject({ publicPage: 'none' });
     expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }))).toMatchObject({ publicPage: 'unknown' });
     expect(changeProposalCourseSummary(rename({ id: '$proposal:proposal-1', name: 'Basics' }))).toMatchObject({ publicPage: 'none' });
+    expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }, { publiclyVisible: true, archived: true }))).toMatchObject({ publicPage: 'none' });
+  });
+
+  it('reads the public page from the reach the rename recorded at submission before the live course, and reviews those fields', () => {
+    const recorded = (publiclyVisible: boolean, archived: boolean, live?: { publiclyVisible: boolean; archived: boolean }) => {
+      const base = rename({ id: 'course-intro', name: 'Basics' }, live);
+      return { ...base, effect: { ...base.effect, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } } };
+    };
+    expect(changeProposalCourseSummary(recorded(true, false))).toEqual({
+      operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', publicPage: 'shown', reviewedFields: ['name', 'publiclyVisible', 'archived'],
+    });
+    expect(changeProposalCourseSummary(recorded(true, true))).toMatchObject({ publicPage: 'none' });
+    expect(changeProposalCourseSummary(recorded(false, false, { publiclyVisible: true, archived: false }))).toMatchObject({ publicPage: 'none' });
+    const moved = rename({ id: 'course-intro', name: 'Basics' });
+    expect(changeProposalCourseSummary({ ...moved, effect: { ...moved.effect, publiclyVisible: { before: false, after: true }, archived: { before: false, after: false } } }))
+      .toMatchObject({ publicPage: 'unknown', reviewedFields: ['name'] });
   });
 
   it('has no summary for another operation or an effect without a name change', () => {

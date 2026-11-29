@@ -148,14 +148,16 @@ raise the affected generation in both its restore and save keys in
 A successful save writes to the run's own cache scope; a pull request looks in
 its scope before its base branch's.
 
-After writing its outputs, `plan` checks the cache keys for Postgres, MongoDB
-and the `check` job's images without downloading archives or starting containers.
-On a miss it pulls and verifies the image before saving it. On the first run in
-an empty cache scope, successful warm-up moves the registry pulls into `plan`,
-with one pull per image instead of parallel pulls by the consuming jobs. The
-warm-up steps do not fail `plan`. A `Service container cache` warning in `plan`
-means an entry could not be warmed and the jobs will fall back to their own
-pinned pulls if needed.
+After writing its outputs, `plan` warms the Postgres cache if `check`, `smoke`
+or `e2e` will run, the MongoDB cache if `telemetry-mongodb` will run, and the
+`check` job's image cache if `check` will run. The lookup does not download or
+load archives or start containers; on a miss it pulls, verifies and saves the
+image. A successful warm-up in an empty cache scope replaces parallel pulls by
+consuming jobs with one pull per image in `plan`. Each warm-up step has a
+5-minute limit within the 20-minute `plan` job, and the service warm-up script
+keeps its 180-second budget. Warm-up errors do not fail `plan`. A
+`Service container cache` or `Job image cache` warning in `plan` means an entry
+could not be warmed; consuming jobs fall back to their own pinned pulls if needed.
 
 In consuming jobs, both paths reuse accepted IDs already in Docker. Otherwise, they read and load
 only regular-file archives from exact cache hits, with a real index directory

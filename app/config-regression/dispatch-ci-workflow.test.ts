@@ -53,6 +53,10 @@ const workflowsDir = join(import.meta.dirname, '..', '..', '.github', 'workflows
 const manifest = loadManifest();
 const ciText = readFileSync(join(workflowsDir, manifest.workflow), 'utf8');
 const ci = workflowSchema.parse(parse(ciText));
+const jobImages = z.record(z.array(z.string())).parse(JSON.parse(readFileSync(
+  new URL('../ci/job-images.json', import.meta.url),
+  'utf8',
+)));
 
 const packageJson = z.object({ scripts: z.record(z.string()) }).parse(JSON.parse(readFileSync(
   join(import.meta.dirname, '..', 'package.json'),
@@ -127,22 +131,32 @@ describe('dispatch-ci workflow binding', () => {
     const plan = job(manifest.planJob);
     const planStep = plan.steps.findIndex((step) => step.id === 'plan');
     const warmSteps = plan.steps.slice(planStep + 1);
-    const startSteps = Object.entries(ci.jobs)
+    const consumers = Object.entries(ci.jobs)
       .filter(([id]) => id !== manifest.planJob)
-      .flatMap(([, entry]) => entry.steps)
-      .filter((step) => step.uses === serviceAction);
+      .flatMap(([id, entry]) => entry.steps.filter((step) => step.uses === serviceAction).map((step) => ({ id, step })));
+    const startSteps = consumers.map(({ step }) => step);
     const imagePair = (step: z.infer<typeof stepSchema>): string => JSON.stringify([step.with?.['name'], step.with?.['image']]);
 
     expect(planStep).toBe(2);
-    expect(plan['timeout-minutes']).toBe(15);
+    expect(plan['timeout-minutes']).toBe(20);
+    const warmMinutes = warmSteps.reduce((total, step) => total + (step['timeout-minutes'] ?? 0), 0);
+    expect(plan['timeout-minutes']).toBeGreaterThanOrEqual(warmMinutes + 5);
     expect(warmSteps.map((step) => step.name)).toEqual([
       'Warm image cache: postgres', 'Warm image cache: mongodb', 'Warm image cache: job images',
     ]);
     for (const step of warmSteps) {
       expect(step.uses).toBe(serviceAction);
       expect(step['continue-on-error']).toBe(true);
-      expect(step['timeout-minutes']).toBe(4);
+      expect(step['timeout-minutes']).toBe(5);
       expect(step.name?.startsWith(manifest.serviceContainerStepPrefix)).toBe(false);
+
+      const targetJob = step.with?.['job-images-job'];
+      const consumingJobs = new Set(consumers.filter(({ id, step: start }) => targetJob === undefined
+        ? imagePair(start) === imagePair(step)
+        : (start.with?.['job-images-job'] || id) === targetJob).map(({ id }) => id));
+      expect(consumingJobs.size, step.name).toBeGreaterThan(0);
+      const conditions = [...consumingJobs].map((id) => `steps.plan.outputs.run-${id} == 'true'`);
+      expect(String(step.if).split(' || ').sort(), step.name).toEqual(conditions.sort());
     }
     expect(startSteps.every((step) => step.with?.['mode'] === undefined)).toBe(true);
     const serviceWarmSteps = warmSteps.slice(0, 2);
@@ -152,6 +166,11 @@ describe('dispatch-ci workflow binding', () => {
       expect(step.name).toBe(`Warm image cache: ${String(step.with?.['name'])}`);
     }
     expect(warmSteps[2]?.with).toEqual({ mode: 'warm', 'job-images-job': 'check' });
+    const jobTargets = warmSteps.flatMap((step) => {
+      const target = step.with?.['job-images-job'];
+      return target === undefined ? [] : [target];
+    });
+    expect(new Set(jobTargets)).toEqual(new Set(Object.keys(jobImages)));
   });
 
   it('exposes the plan, one run flag per job and the matrix of each matrix job', () => {

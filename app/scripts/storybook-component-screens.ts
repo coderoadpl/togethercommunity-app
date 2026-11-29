@@ -130,6 +130,10 @@ const salesGridScreens: ScreenSpec[] = [{
     const phone = (page.viewportSize()?.width ?? 0) < 600;
     await page.getByTestId(phone ? 'sales-cards' : 'sales-grid').waitFor(visible);
     await page.getByTestId('studio-grid-count').filter({ hasText: /\d/u }).waitFor(visible);
+    if (!phone) {
+      await page.getByTestId('sales-grid').locator('.MuiDataGrid-row').first().waitFor(visible);
+      await page.getByTestId('sales-grid').getByRole('progressbar').first().waitFor({ state: 'detached' });
+    }
   },
 }];
 

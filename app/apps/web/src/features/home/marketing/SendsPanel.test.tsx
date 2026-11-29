@@ -10,8 +10,8 @@ import { pl } from '../../../i18n/pl.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
-import { sourceKindLabel } from './EmailSendSummary.js';
-import { SendDetailPage, SendsPanel, validateSendsSearch } from './SendsPanel.js';
+import { sendSubjectLabel, sourceKindLabel } from './EmailSendSummary.js';
+import { SendDetailPage, SendsPanel, validateSendDetailSearch, validateSendsSearch } from './SendsPanel.js';
 
 const baseSend: EmailSendProjection = {
   id: 'send-1',
@@ -74,6 +74,7 @@ const renderSendsPanel = async (initialEntry: string) => {
   const sendDetailRoute = createRoute({
     getParentRoute: () => root,
     path: '/panel/marketing/sends/$kind/$sendId',
+    validateSearch: validateSendDetailSearch,
     component: SendDetailPage,
   });
   const contactRoute = createRoute({
@@ -143,6 +144,20 @@ describe('sends panel scheduler run filter', () => {
   });
 });
 
+describe('person send detail', () => {
+  it.each(['contactId', 'memberId'] as const)('requests the detail with %s', async (personKey) => {
+    const requestedContext: string[] = [];
+    server.use(http.get('/api/marketing/sends/:kind/:id', ({ request }) => {
+      requestedContext.push(new URL(request.url).searchParams.get(personKey) ?? '');
+      return HttpResponse.json({ ok: true, data: { send: baseSend, events: [] } });
+    }));
+    await renderSendsPanel(`/panel/marketing/sends/marketing/send-1?${personKey}=person-1`);
+
+    expect(await screen.findByRole('heading', { name: baseSend.subject })).toBeInTheDocument();
+    expect(requestedContext).toEqual(['person-1']);
+  });
+});
+
 describe('sends panel delivery rendering', () => {
   it('keeps the log compact and reveals secondary columns behind a toggle', async () => {
     server.use(
@@ -185,6 +200,27 @@ describe('sends panel delivery rendering', () => {
     expect(within(table).getByRole('columnheader', { name: en.marketing.sourceApp })).toBeInTheDocument();
     expect(within(table).getAllByText(en.marketing.sourceKindLabels.marketingCampaign).length).toBeGreaterThan(0);
     expect(within(table).getAllByText(en.marketing.kindMarketing).length).toBeGreaterThan(0);
+  });
+
+  it('uses the localized subject in an erased buyer’s log row and detail heading', async () => {
+    const erasedBuyerSend: EmailSendProjection = {
+      ...baseSend, id: 'erased-buyer-send', kind: 'transactional', sourceKind: 'order-shipped',
+      subject: 'order-shipped', subjectRedacted: true, source: 'order-shipped',
+      campaignId: null, campaignName: null, contactId: null, transport: 'platform',
+    };
+    server.use(
+      http.get('/api/marketing/campaigns', () => HttpResponse.json({ ok: true, data: { campaigns: [] } })),
+      http.get('/api/marketing/sends', () => HttpResponse.json({ ok: true, data: { sends: [erasedBuyerSend], nextCursor: null } })),
+      http.get('/api/marketing/sends/:kind/:id', () => HttpResponse.json({ ok: true, data: { send: erasedBuyerSend, events: [] } })),
+    );
+    await renderSendsPanel('/panel/marketing/sends');
+
+    const row = await screen.findByTestId('email-send-row');
+    const label = en.marketing.sourceKindLabels.orderShipped;
+    expect(within(row).getByTitle(label)).toHaveTextContent(label);
+    expect(within(row).queryByTitle(erasedBuyerSend.subject)).not.toBeInTheDocument();
+    fireEvent.click(within(row).getByRole('link', { name: en.marketing.sendDetails }));
+    expect(await screen.findByRole('heading', { name: label })).toBeInTheDocument();
   });
 
   it('truncates long subjects in the log while keeping the full title', async () => {
@@ -279,5 +315,7 @@ describe('sends panel delivery rendering', () => {
 
     expect(labels.filter((label) => label.trim() === '')).toEqual([]);
     expect(new Set(labels).size).toBe(labels.length);
+    expect(sendSubjectLabel({ ...baseSend, subjectRedacted: true }, messages)).toBe(baseSend.campaignName);
+    expect(sendSubjectLabel({ ...baseSend, campaignName: null, subject: baseSend.sourceKind }, messages)).toBe(messages.marketing.sourceKindLabels.marketingCampaign);
   });
 });

@@ -221,12 +221,25 @@ and `custom-domain`. The `auth` job also runs `fixtures:check` and `visual:app`.
 workflow. These gates run for pushes and pull requests targeting `main` and
 `staging`.
 
+`pnpm run e2e:previous-release` checks whether an older server can read a
+shipped parcel-locker order, the staff refund notice, product safety data, and a
+pending proposal written by the current server. It uses a fresh PostgreSQL
+database, fake payments and e-mail, and a temporary release checkout. It never
+runs the old migrator and does not test deployment readiness. The default is
+the newest release tag reachable from HEAD; use full Git history and tags.
+Set `PREVIOUS_RELEASE_TAG` explicitly when the deployed release tag is not in
+the branch history, and `PREVIOUS_RELEASE_CHECKOUT_ROOT` to place the checkout
+outside the system temporary directory. This script is not part of Vitest or CI.
+
 ECR Public allows one unauthenticated pull per second, so the quickstart smoke
 probe, Caddyfile test, and browser suites pull images one at a time with retries
 for throttling and transient network failures.
 
-The Vitest projects currently discover <!--count:test-files-->826<!--/count-->
-test files across the Node and browser suites.
+The Vitest projects currently discover <!--count:test-files-->835<!--/count-->
+test files across the Node and browser suites. The separate `poc` end-to-end
+leg checks workspace isolation for staff sessions, member sessions, and shop
+keys, shop key scopes and revocation, staff refunds, and automatic sold-out refunds.
+The `e2e:coupon` leg checks coupon rules, cart checkout, and courier and locker delivery in the browser.
 
 ## Tenant resolution
 

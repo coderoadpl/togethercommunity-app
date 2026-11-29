@@ -138,12 +138,41 @@ changes before the correction is saved, it exits with code 38
 ## InPost labels and dispatch
 
 `order shipx create <orderId>` creates and pays for the label, stores the
-tracking number and leaves the order **to pack**. This default changed: label
-creation no longer marks an order as shipped or e-mails the buyer.
-`order shipx create <orderId> --mark-shipped` restores the one-step flow
-(a test-mode order is marked shipped without an e-mail).
+tracking number and leaves the order **to pack** without e-mailing the buyer.
+`order shipx create <orderId> --mark-shipped` buys the label and marks the
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
+
+Every new shipment explicitly sends `custom_attributes.sending_method` to
+ShipX; it never uses the carrier account default. Workspace defaults apply to
+both the sandbox and production connections:
+
+- `--locker-sending-method <parcel_locker|pop|dispatch_order>` sets the
+  method for locker shipments.
+- `--courier-sending-method <pop|dispatch_order>` sets the method for
+  courier shipments.
+
+Omitting either flag leaves that stored setting unchanged. A workspace that
+has never set these methods uses `parcel_locker` (locker drop-off) for lockers
+and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
+has to be selected. Neither flag needs `--slot`. Use them with
+`tenant shipx-set` or `shop integrations shipx configure` (scope
+`shop:integrations:write`).
+For a single new shipment, pass `--sending-method` to either create
+command. The allowed values depend on the order's service, as above. A retry
+that finishes or reconciles an existing attempt rejects `--sending-method`
+with `409 conflict`. Omit the flag to continue the existing shipment, or
+choose a method for a new shipment after a successful discard.
+
+On rollback to the previous release, new shipments are again created without
+`sending_method` until this release is restored. The InPost account default
+applies in the meantime and may be courier pickup. Stored settings stay in the
+database and apply again after rolling forward. The new CLI and typed
+shop-management client need a server of this release for the ShipX settings
+and order shipment views because those responses gained required fields. See
+[InPost ShipX setup](shop.md#inpost-shipx) for the API settings.
 
 In plain mode both create commands print one line on success, based on the
 returned order:

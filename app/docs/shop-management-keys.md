@@ -74,7 +74,7 @@ access.
 | `shop:settings:read` | Read shop settings |
 | `shop:settings:write` | Change the constrained shop settings |
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
-| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials and sender, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
+| `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF) |
 
 Write scopes do not include the matching read scope. A key with
 `shop:integrations:write` carries financial and configuration power: keep it
@@ -990,13 +990,23 @@ a real InPost shipment for a live order when the workspace's `production`
 ShipX connection is saved, so automate it only with explicit operational
 approval; a test-mode order uses the `sandbox` connection. Its body
 may carry `parcelTemplate` (`small`, `medium` or `large`; defaults to the largest
-product size) and `markShipped` (boolean, defaults to `false`). **The default
-changed:** a request with `{}` now buys the label and leaves the order to pack,
-without e-mailing the buyer. Send `{ "markShipped": true }` for the previous
-one-step behaviour: buy, mark as shipped, and e-mail the buyer for a live
-order. The previous release answers `400 validation` to a body containing
-`markShipped`, even if it is `false`. Invalid values or unknown fields answer
-`400 validation` before anything is sent to ShipX. A request that finds another request working on the same shipment answers
+product size), `sendingMethod` and `markShipped` (boolean, defaults to `false`).
+For locker shipments, `sendingMethod` accepts `parcel_locker`, `pop` or
+`dispatch_order`; for courier shipments, it accepts `pop` or `dispatch_order`.
+Omit it to use the workspace setting for that service (`parcel_locker` for
+lockers and `pop` for couriers unless changed). An incompatible method on a
+request to create a new shipment returns `400 validation`. If a shipment
+already exists or an attempt is unconfirmed, a request with `sendingMethod`
+returns `409 conflict` with `details.state: 'sending_method_locked'` before
+checking whether the method fits the service. Neither response claims the
+shipment. A request with `{}` buys the label and leaves the order to pack,
+without e-mailing the buyer. Send `{ "markShipped": true }` to buy, mark as
+shipped, and e-mail the buyer for a live order in one step. The previous
+release rejects a body containing `sendingMethod` with `400 validation` but
+accepts `{ "markShipped": false }`. It buys the label without `sending_method`,
+so the carrier account default applies and may be courier pickup. Invalid
+values or unknown fields answer `400 validation` before anything is sent to
+ShipX. A request that finds another request working on the same shipment answers
 `409 fulfilment_conflict` and should be retried later. Every such call that
 reaches its handler has its key history `request` row, written before the
 handler runs, including a call the handler refuses: a validation error, a
@@ -1069,17 +1079,19 @@ pnpm --silent run cli --tenant acme shop orders ship <order-id> --carrier other 
 pnpm --silent run cli --tenant acme shop orders issue <order-id> <product-id> [--count 2]
 pnpm --silent run cli --tenant acme shop orders shipx show <order-id>
 pnpm --silent run cli --tenant acme shop orders shipx create <order-id>
+pnpm --silent run cli --tenant acme shop orders shipx create <order-id> --sending-method pop
 pnpm --silent run cli --tenant acme shop orders shipx create <order-id> --mark-shipped
 pnpm --silent run cli --tenant acme shop orders shipx refresh <order-id>
 pnpm --silent run cli --tenant acme shop orders shipx label <order-id> --out label.pdf
 pnpm --silent run cli --tenant acme shop orders shipx discard <order-id>
 ```
 
-`shop orders shipx create` now buys the label without dispatching the order
-or e-mailing the buyer. Use `--mark-shipped` for the previous one-step
-behaviour (a test-mode order is marked shipped without an e-mail). The CLI sends `markShipped` as a boolean (`false` without the
-flag); use a matching server release, since the previous release rejects this
-field with `400 validation`.
+`shop orders shipx create` buys the label without dispatching the order
+or e-mailing the buyer. Use `--mark-shipped` to do both in one step (a
+test-mode order is marked shipped without an e-mail). The CLI
+sends `markShipped` as a boolean (`false` without the flag). Use a matching
+server release for `--sending-method`; the previous release accepts
+`markShipped` but rejects `sendingMethod`.
 
 The typed client exposes the twelve calls with the session client's names:
 `listOrders`, `exportOrders`, `ordersPackingList`, `verifyOrder`, `getOrder`,
@@ -1243,11 +1255,14 @@ storing their KSeF credentials.
 - **ShipX** keeps two connections: `production` serves live orders and
   `sandbox` serves test-mode orders. `configure` changes only the parts it is
   given: the shared optional `sender` (or `null` to remove it, so InPost uses
-  the organization data), and per connection `production` or `sandbox` with
+  the organization data), the shared `lockerSendingMethod` and
+  `courierSendingMethod`, and per connection `production` or `sandbox` with
   `organizationId`, `token` or `"clearCredentials": true` (not together with
   new credentials). A connection left out keeps its credentials; the earlier
   top-level `environment`, `organizationId`, `token` and `clearCredentials`
-  answer `400 validation`. The view answers the sender and, per connection, the
+  answer `400 validation`. The previous release also answers `400 validation`
+  to bodies containing `lockerSendingMethod` or `courierSendingMethod`. The
+  view returns the sender, both sending methods and, per connection, the
   masked organization id, the masked token and `configured`. This route is the
   only way a key reaches the four ShipX secret names
   (`shipx.production.organizationId`, `shipx.production.token`,
@@ -1292,11 +1307,14 @@ pnpm --silent run cli --tenant acme shop integrations shipx configure --slot san
   --sender-json-file sender.json --organization-id 12345 --token-env SHIPX_TOKEN
 pnpm --silent run cli --tenant acme shop integrations shipx configure --slot production \
   --organization-id 67890 --token-env SHIPX_PRODUCTION_TOKEN
+pnpm --silent run cli --tenant acme shop integrations shipx configure \
+  --locker-sending-method parcel_locker --courier-sending-method pop
 ```
 
 `--slot` names the connection that `--organization-id`, `--token-env`,
 `--token-stdin` and `--clear-credentials` change, and is required with them;
-`--sender-json-file` and `--clear-sender` need no slot. The typed client exposes `listIntegrationSecrets`,
+`--sender-json-file`, `--clear-sender`, `--locker-sending-method` and
+`--courier-sending-method` need no `--slot`. The typed client exposes `listIntegrationSecrets`,
 `setIntegrationSecret`, `deleteIntegrationSecret`, `configureStripe`,
 `probeStripe`, `configureStorage`, `getShipxSettings` and `configureShipx`.
 
@@ -1320,7 +1338,7 @@ or use `createShopManagementClient`, which does that and returns a
 | 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
 | 404 | `not_found` | The product, price, order, sales link, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
-| 409 | `conflict` | Stale sales-link revision, order line already issued, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
+| 409 | `conflict` | Stale sales-link revision, order line already issued, a ShipX sending-method override on a retry, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
 | 409 | `fulfilment_conflict` | Order already shipped, or another request is creating its InPost shipment | 27 | Re-read the order; shipped means done |
 | 409 | `sold_out` | Public checkout of a product without available stock | 26 | Show the product as sold out |
 | 412 | `integration_not_configured` | A provider the route needs is not set up | 8 | Run provisioning first |

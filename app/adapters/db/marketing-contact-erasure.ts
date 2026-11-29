@@ -7,7 +7,7 @@ import { marketingCampaignAudienceContacts, marketingContacts, marketingContactI
 import { createMarketingDirectoryEventRepository, lockMarketingAddress } from './marketing-contact-repositories.js';
 import { eraseTelemetrySubject } from './telemetry-outbox.js';
 
-export const eraseMarketingMemberContact = async (db: Db, tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string; deletedAt: string }, hmac: EmailHmac): Promise<void> => {
+export const eraseMarketingMemberContact = async (db: Db, tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string; deletedAt: string }, hmac: EmailHmac): Promise<string[]> => {
   const addressHmac = hmac.compute(tenantId, input.email);
   const stagedAddress = and(eq(marketingContactImportRows.tenantId, tenantId), or(eq(marketingContactImportRows.normalizedEmailHmac, addressHmac), sql`lower(btrim(${marketingContactImportRows.stagedPayload}->>'email')) = ${input.email}`));
   const batches = await db.selectDistinct({ importId: marketingContactImportRows.importId }).from(marketingContactImportRows).where(stagedAddress);
@@ -30,4 +30,5 @@ export const eraseMarketingMemberContact = async (db: Db, tenantId: string, inpu
     const cancelled = await db.update(marketingContactImports).set({ status: 'cancelled', finishedAt: input.deletedAt, lockedBy: null, lockedUntil: null }).where(and(eq(marketingContactImports.tenantId, tenantId), inArray(marketingContactImports.id, importIds), inArray(marketingContactImports.status, ['draft', 'preview_queued', 'previewing', 'ready', 'queued', 'processing', 'failed']))).returning();
     for (const batch of cancelled) await createMarketingDirectoryEventRepository(db).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'import', subjectId: batch.id, type: 'import_cancelled', actor: 'member_erasure', importId: batch.id, payload: {}, occurredAt: input.deletedAt, createdAt: input.deletedAt });
   }
+  return [...new Set([addressHmac, ...contacts.map((contact) => contact.emailHmac)])];
 };

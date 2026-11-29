@@ -1,12 +1,19 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, type MarketingImportRowReceipt } from '#core/domain/index.js';
+import { capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, memberTombstone, ok, type MarketingImportRowReceipt, type TenantApiKey } from '#core/domain/index.js';
 import { mapMarketingImportCsv, parseMarketingImportCsv } from '#core/domain/marketing-import-csv.js';
 import { appendMarketingContactImportRows, commitMarketingContactImport, createMarketingContactImport, processMarketingContactImport, processMarketingContactImportPreview, getMarketingContactImport, getMarketingContactImportRows, retryMarketingContactImport, uploadMarketingContactImport, previewMarketingContactImport, validateMarketingContactImport, upsertMarketingContact } from '#core/server/index.js';
 
+import { liftMarketingSuppression } from '#core/server/usecases/marketing-email.js';
+import { sendM2mTransactionalMessage, type M2mTransactionalEmailDeps } from '#core/server/usecases/m2m-transactional-email.js';
+
+import { createEmailEventRepository } from './email-events.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
+import { createAutomationIdempotencyRepository } from './marketing-repositories.js';
+import { createMemberErasureRepository } from './repositories.js';
 import { createDirectoryFixture, directoryCtx, directoryWorkerCtx, directoryValue, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
-import { members, user } from './schema.js';
+import { marketingContacts, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
@@ -45,6 +52,42 @@ const mappedRowsFromCsv = (csv: string, kind: 'contacts' | 'suppressions', defau
   const parsed = directoryValue(parseMarketingImportCsv(csv));
   return directoryValue(mapMarketingImportCsv(parsed, { kind, defaults })).rows;
 };
+
+const tenantId = 'directory-a';
+const seedMember = async (email: string) => {
+  const id = crypto.randomUUID();
+  await fixture.db.insert(user).values({ id, name: 'Test member', email });
+  await fixture.db.insert(members).values({ id, tenantId, userId: id, email, createdAt: DIRECTORY_NOW });
+  return id;
+};
+const eraseMember = (memberId: string) => {
+  const tombstone = memberTombstone(memberId);
+  return createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize(tenantId, {
+    memberId, deletedAt: DIRECTORY_NOW, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+  });
+};
+const sendReceipt = (email: string, overrides: Partial<M2mTransactionalEmailDeps> = {}) => {
+  const key: TenantApiKey = { id: 'receipt-key', tenantId, name: 'receipts', keyHash: 'hash', scopes: ['transactional'], createdAt: DIRECTORY_NOW, expiresAt: null, revokedAt: null };
+  return sendM2mTransactionalMessage({ ...directoryCtx(), capabilities: capabilitiesForApiKey(key) }, key,
+    { to: email, subject: 'Receipt', text: 'Paid', idempotencyKey: crypto.randomUUID() }, {
+      idempotency: createAutomationIdempotencyRepository(fixture.db),
+      rateLimits: { claim: async () => true, release: async () => undefined }, limits: { perMinute: 60, perDay: 5000 },
+      transports: { resolve: async () => ({ send: async () => ok({ messageId: 'receipt' }), healthcheck: async () => ok({ healthy: true }), test: async () => ok({ code: 'email.available', message: 'Email is available.' }) }) },
+      suppressions: fixture.deps.suppressions, hmac: fixture.deps.hmac, outbox: createEmailOutboxRepository(fixture.db),
+      events: createEmailEventRepository(fixture.db), ids: fixture.deps.ids, clock: fixture.deps.clock, hash: { compute: fixture.deps.contentHash.sha256 },
+      ...overrides,
+    });
+};
+const seedSuppression = async (email: string, reason: 'manual' | 'unsubscribe_global' | 'hard_bounce' | 'complaint') => {
+  const id = crypto.randomUUID();
+  await fixture.deps.suppressions.record(tenantId, {
+    id, tenantId, email, emailHmac: fixture.deps.hmac.compute(tenantId, email), reason,
+    sourceRef: null, meta: { email }, createdAt: DIRECTORY_NOW, liftedAt: null, liftedBy: null,
+  });
+  return id;
+};
+const activeSuppression = (email: string) => fixture.deps.suppressions.findActive(tenantId, fixture.deps.hmac.compute(tenantId, email));
+const lift = (suppressionId: string) => liftMarketingSuppression(directoryCtx(), { suppressionId, actorId: 'directory-owner' }, fixture.deps);
 
 describe('durable contact imports', () => {
   it('validates large previews in resumable chunks with stable duplicate counts', async () => {
@@ -359,5 +402,49 @@ describe('durable contact imports', () => {
     const rows = await fixture.deps.imports.rows('directory-a', batch?.id ?? '');
     expect(rows[0]).toMatchObject({ stagedPayload: null, normalizedPayload: null, outcome: 'created' });
     expect(rows[0]?.normalizedEmailHmac).toBeTruthy();
+  });
+});
+
+describe('member erasure and transactional recipient suppression', () => {
+  it.each(['manual', 'unsubscribe_global', 'hard_bounce'] as const)('keeps an erasure suppression in place of %s until staff lift it explicitly', async (reason) => {
+    const email = `erasure-${reason}@example.test`;
+    const memberId = await seedMember(email);
+    const priorId = await seedSuppression(email, reason);
+
+    expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
+    const active = await activeSuppression(email);
+    expect(active).toMatchObject({ reason: 'erasure', sourceRef: memberId, email: null, meta: null, liftedAt: null });
+    if (active === null) throw new Error('Expected active suppression');
+    expect(active.id).not.toBe(priorId);
+    expect(await fixture.deps.suppressions.findById(tenantId, priorId)).toMatchObject({ reason, email: null, meta: null, liftedAt: DIRECTORY_NOW, liftedBy: null });
+    expect(await lift(priorId)).toMatchObject({ ok: false });
+    expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+
+    expect(await lift(active.id)).toMatchObject({ ok: true, value: { liftedBy: 'directory-owner' } });
+    expect(await activeSuppression(email)).toBeNull();
+    expect(await sendReceipt(email)).toMatchObject({ ok: true, value: { replayed: false } });
+  });
+
+  it('keeps an erasure suppression for a linked contact address', async () => {
+    const email = 'erasure-current@example.test';
+    const alias = 'erasure-linked@example.test';
+    const memberId = await seedMember(email);
+    await fixture.db.insert(marketingContacts).values({ id: crypto.randomUUID(), tenantId, email: alias, emailHmac: fixture.deps.hmac.compute(tenantId, alias), memberId, createdAt: DIRECTORY_NOW, updatedAt: DIRECTORY_NOW });
+    await seedSuppression(alias, 'manual');
+
+    expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
+    expect(await activeSuppression(alias)).toMatchObject({ reason: 'erasure', email: null });
+    expect(await sendReceipt(alias)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+  });
+
+  it('keeps a complaint permanent after member erasure', async () => {
+    const email = 'erasure-complaint@example.test';
+    const memberId = await seedMember(email);
+    const complaintId = await seedSuppression(email, 'complaint');
+
+    expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
+    expect(await activeSuppression(email)).toMatchObject({ id: complaintId, reason: 'complaint', email: null, meta: null, liftedAt: null });
+    expect(await lift(complaintId)).toMatchObject({ ok: false });
+    expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'complaint' } } });
   });
 });

@@ -1,5 +1,6 @@
 import { eraseMemberSendSubjects } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
+import { preserveErasureSuppressions } from './email-suppression-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
@@ -228,7 +229,6 @@ import {
   products,
   spaces,
   staffListLayouts,
-  suppressions,
   spaceEventRsvps,
   spaceEvents,
   spaceSeenMarks,
@@ -3003,7 +3003,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email),
       }, emailHmac);
       await eraseMarketingDeliveryPayloads(tx, tenantId, { memberId: input.memberId, email: member.email, deletedAt: input.deletedAt });
-      await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const erasedAddressHmacs = await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
 
       await tx.insert(erasedMemberImports).values({
         memberId: member.id,
@@ -3120,11 +3120,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         })
         .where(and(eq(members.tenantId, tenantId), eq(members.id, input.memberId)));
 
-      await tx.insert(suppressions).values({
-        id: sql`gen_random_uuid()::text`, tenantId, email: null,
-        emailHmac: emailHmac.compute(tenantId, member.email), reason: 'erasure',
-        sourceRef: input.memberId, createdAt: input.deletedAt,
-      }).onConflictDoNothing();
+      await preserveErasureSuppressions(tx, tenantId, { ...input, emailHmacs: erasedAddressHmacs });
       await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
       await tx
         .update(couponRedemptions)

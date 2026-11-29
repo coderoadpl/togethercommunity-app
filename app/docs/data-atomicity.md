@@ -118,6 +118,8 @@ at all.
   Suppression writes and lifts serialize on the tenant erasure lock, then the
   address HMAC lock. Erasure, new-member creation, transactional enqueue and
   send preparation use the same order: tenant lock (814), then address lock (815).
+  Import staging and application take the tenant lock before the import or
+  address locks; validation uses the import lock without the tenant lock.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `DispatchEmailOutboxRepository.prepareSend`,
   `EmailOutboxRepository.markSent`, `EmailOutboxRepository.markFailed`, and
@@ -133,6 +135,10 @@ at all.
   still-owned claim without spending an attempt. Both SES hard-bounce paths
   validate a correlated send against the same cutoff and live owner under the
   recipient lock before recording a redacted suppression for an erased address.
+  The conditional live-owner lookup runs under the tenant erasure lock and
+  holds up other transactions that need it. As workspace member counts grow,
+  a partial index on `members (tenant_id, lower(btrim(email))) WHERE deleted_at IS NULL`
+  can reduce the cost of that lookup.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only

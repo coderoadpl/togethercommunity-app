@@ -227,7 +227,7 @@ the address also lifts an active erasure entry in the member-creation
 transaction. Neither operation lifts a complaint, and member creation does not
 lift a hard bounce. Marketing signup and consent lift neither type of
 suppression. A lift restores neither the erased identity nor withdrawn consent.
-Permanently skipped messages are not requeued.
+In this release, lifting a suppression does not requeue skipped messages.
 
 ### Transactional recipient cutoff
 
@@ -253,6 +253,15 @@ reference or provider metadata. If it replaces an active erasure entry, that
 entry is lifted without changing its recorded cutoff. Feedback from an older
 send does not write a hard bounce against the new owner. Marketing keeps its
 own suppression and eligibility checks.
+
+The dispatch check applies to decisions taken after erasure commits. A row
+whose send decision was taken before that commit may still be handed to the
+provider: the decision and the provider call are not one transaction.
+
+On rollback to 0.50.0 (`def74c6b0`), a skipped row stays excluded unless a
+late write from that release makes it retryable for its dispatcher. Before
+letting the 0.50.0 dispatcher run, pause dispatch and let in-flight claims
+expire. Then resume dispatch.
 
 ### Meta purchase-sharing evidence
 

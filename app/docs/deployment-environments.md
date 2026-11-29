@@ -167,7 +167,13 @@ Migration `0176_suppressions_erasure_lookup` creates one partial index on
 Reads can continue; writes wait. The build took 203.097 ms on local PostgreSQL
 16.15 with 100,000 suppression rows (25,000 indexed), excluding lock waits and
 commit. [Lookup measurements](../tasks/design-erasure-boundary.md#lookup-measurements)
-explain why this index is the only schema change.
+explain why this index is the only schema change for this feature.
+
+When migrations 0174 and 0175 are pending in the same production run, the
+transaction also holds `ACCESS EXCLUSIVE` locks on `orders` and `tenants`
+until commit. An in-flight suppression write can cause the migration job to
+fail with `deadlock detected`. If this happens, none of the migrations in that
+transaction are applied; rerun the migration job.
 
 ### Upgrade from the drizzle schema
 

@@ -28,7 +28,9 @@ previously erased address when the correlated send was queued after the
 cutoff and the address has a live owner. Store the block by HMAC with no
 plaintext address, source reference or provider metadata. Keep feedback
 redacted and preserve the original erasure entry, including its timestamp,
-when lifting it to record the bounce. Complaints remain permanent.
+when lifting it to record the bounce. Complaints remain permanent. A verified
+complaint without a recipient list uses the correlated send's address, not an
+erasure placeholder, to record a redacted block.
 
 ## Decision table
 
@@ -45,10 +47,20 @@ when lifting it to record the bounce. Complaints remain permanent.
 `transactional-erasure-boundary.integration.test.ts` checks both checkpoints,
 including pre-release member evidence, a lifted erasure suppression, multiple
 erasures, re-enqueue and reclaim. `email-event-erasure.integration.test.ts`
-uses signed SES receipts to check both hard-bounce branches and redaction.
-`erasure-suppression-rollback.integration.test.ts` exercises the 0.50.0 (`def74c6b0`) read
-schemas and queue claims for terminal skips. The release uses the same outbox
-and suppression data shapes: rollbacks do not require removing the index.
+uses signed SES receipts to check hard bounces and complaints with redaction.
+`erasure-suppression-rollback.integration.test.ts` exercises the 0.50.0
+(`def74c6b0`) read schemas and queue claims for terminal skips. The release
+uses the same outbox and suppression data shapes: rollbacks do not require
+removing the index.
+
+## Dispatch and rollback limits
+
+A send decision taken before erasure commits may still result in a handoff to
+the provider. The decision and the provider call are not one transaction.
+
+During rollback to 0.50.0 (`def74c6b0`), a late write from that release can
+make a skipped row retryable for its dispatcher. Pause dispatch and let
+in-flight claims expire before the 0.50.0 dispatcher runs, then resume.
 
 ## Lookup measurements
 
@@ -68,15 +80,20 @@ under `EXPLAIN (ANALYZE, BUFFERS)`. Median database execution times in ms,
 With the chosen index, matching suppression evidence took at most 0.008 ms
 across the scenario medians, and the existing member-erasure index took at most
 0.016 ms. The live member lookup runs only for mail queued after a recorded
-erasure. Its scan took 78.950 ms with an owner and 84.388 ms without one in
-this single-workspace fixture. These measurements exclude dispatcher overhead,
+erasure and holds the tenant erasure lock while it runs. This serializes the
+lookup with other operations on the same tenant that need the lock, including
+checked enqueues, send preparation and member creation. Its scan took 78.950 ms
+with an owner and 84.388 ms without one in this single-workspace fixture. These measurements exclude dispatcher overhead,
 provider calls and lock waits and are not production latency estimates.
 
 **Decision:** add only the partial erasure suppression index. Without it, a scan
 of the suppression table affects the ordinary no-erasure path. The member
-index would improve only the conditional path, so it is deferred. The chosen
-index took 203.097 ms to build and held a `SHARE` lock on `suppressions` until
-commit. Revert phrase: “revert the erasure suppression lookup index.”
+index would improve only the conditional path, so it is deferred. For larger
+workspaces, use a partial index on
+`members (tenant_id, lower(btrim(email))) WHERE deleted_at IS NULL` to reduce
+that lookup cost. The chosen index took 203.097 ms to build and held a `SHARE`
+lock on `suppressions` until commit. To revert, drop
+`suppressions_erasure_tenant_email_hmac_idx` in a later migration.
 
 ## Follow-up
 

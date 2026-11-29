@@ -80,7 +80,7 @@ export const emailSendOwnerRedacted = (db: Db, send: typeof emailOutbox | typeof
   const erasedContact = exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
     eq(marketingContacts.tenantId, send.tenantId), eq(marketingContacts.id, send.ownerContactId), eq(marketingContacts.source, 'erasure'),
   )));
-  return sql<boolean>`${send.redactedAt} is not null or (${send.ownerRecordedAt} is not null and (${erasedMember} or ${erasedContact}))`;
+  return sql<boolean>`(${send.redactedAt} is not null or (${send.ownerRecordedAt} is not null and (${erasedMember} or ${erasedContact})))`;
 };
 
 export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: string[]): Promise<Set<string>> => {

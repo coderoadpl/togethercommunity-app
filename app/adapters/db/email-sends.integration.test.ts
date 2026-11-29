@@ -237,6 +237,35 @@ describe('recorded contact ownership', () => {
 });
 
 describe('delivery redaction across workspaces', () => {
+  it('prepares only the requested active send without changing erased-owner sends', async () => {
+    const otherTenant = 'delivery-b';
+    const memberId = 'preparation-erased-member';
+    const email = 'preparation-erased@example.test';
+    await addMember(memberId, email);
+    await fixture.db.update(members).set({ deletedAt: DELIVERY_NOW }).where(and(eq(members.tenantId, tenantId), eq(members.id, memberId)));
+    await fixture.db.insert(members).values({ id: memberId, userId: memberId, tenantId: otherTenant, email, createdAt: DELIVERY_NOW, deletedAt: DELIVERY_NOW });
+    const activeId = 'preparation-active';
+    const ownErasedId = 'preparation-erased-a';
+    const otherErasedId = 'preparation-erased-b';
+    await fixture.db.insert(campaignSends).values([
+      { id: activeId, tenantId, email: 'preparation-active@example.test' },
+      { id: ownErasedId, tenantId, email, ownerMemberId: memberId },
+      { id: otherErasedId, tenantId: otherTenant, email, ownerMemberId: memberId },
+    ].map<typeof campaignSends.$inferInsert>((send) => ({
+      ...send, source: 'api', status: 'pending', subject: 'Original subject', createdAt: DELIVERY_NOW, ownerRecordedAt: DELIVERY_NOW,
+    })));
+    const storedSend = (id: string) => fixture.db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) });
+    const ownErased = await storedSend(ownErasedId);
+    const otherErased = await storedSend(otherErasedId);
+    const preparation = { subject: 'Prepared subject', unsubscribeTokenId: 'preparation-token' };
+
+    await fixture.deps.sends.recordPreparation(tenantId, activeId, preparation);
+    expect(await storedSend(activeId)).toMatchObject(preparation);
+    expect(await storedSend(otherErasedId)).toEqual(otherErased);
+    await fixture.deps.sends.recordPreparation(tenantId, ownErasedId, preparation);
+    expect(await storedSend(ownErasedId)).toEqual(ownErased);
+  });
+
   it('keeps another workspace’s sends and refund subjects independent of erasure', async () => {
     const otherTenant = 'delivery-b';
     const memberId = 'isolated-buyer';

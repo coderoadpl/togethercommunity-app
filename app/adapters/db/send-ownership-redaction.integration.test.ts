@@ -7,13 +7,14 @@ import { exportEmailSends, getEmailSend, listMemberTimeline, sendMarketingMessag
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
+import { markOwnerlessSendsRedacted, markOwnerSendsRedacted } from './email-send-erasure.js';
 import { sendBuyerOrders } from './email-send-ownership.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
 import { createDeliveryFixture, deliveryCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createCourseLessonRepository, createCourseRepository, createMemberErasureRepository, createMemberRepository } from './repositories.js';
-import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, memberEvents, members, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, memberEvents, members, suppressions, user } from './schema.js';
 
 const tenantId = 'delivery-a';
 const at = DELIVERY_NOW;
@@ -229,4 +230,66 @@ it('keeps the current owner’s subject when a separate manual suppression skips
   expect(result).toMatchObject({ status: 'skipped', reason: 'suppressed' });
   const [row] = await fixture.db.select().from(campaignSends).where(eq(campaignSends.id, result.sendId));
   expect(row).toMatchObject({ subject, ownerMemberId: memberId, redactedAt: null });
+});
+
+
+it('refuses to prepare unmarked sends proved erased by consent or a legacy tombstone address', async () => {
+  const email = 'preparation-before@example.test';
+  const memberId = 'preparation-erased';
+  await addMember(memberId, email);
+  await fixture.consent(email, memberId);
+  await fixture.db.update(members).set({ email: 'preparation-after@example.test' }).where(eq(members.id, memberId));
+  await erase(memberId);
+  const [consent] = await fixture.db.select().from(marketingConsents).where(eq(marketingConsents.memberId, memberId));
+  if (consent === undefined) throw new Error('Missing consent fixture');
+  const base = { tenantId, subject: 'Existing subject', source: 'api', status: 'pending', createdAt: at } as const;
+  const cases = [
+    { ...base, id: 'prepare-with-consent', email, ownerRecordedAt: at, consentRowId: consent.id },
+    { ...base, id: 'prepare-with-tombstone', email: memberTombstone(memberId).email },
+  ];
+  await fixture.db.insert(campaignSends).values(cases);
+  for (const { id } of cases) {
+    await fixture.deps.sends.recordPreparation(tenantId, id, { unsubscribeTokenId: 'new-token', subject: 'Private replacement' }, [{
+      id: `rendered-${id}`, tenantId, refId: id, mailKind: 'marketing', type: 'rendered', meta: null, occurredAt: at, createdAt: at,
+    }]);
+    expect(await fixture.db.select().from(campaignSends).where(eq(campaignSends.id, id))).toMatchObject([
+      { subject: base.subject, unsubscribeTokenId: null, redactedAt: null },
+    ]);
+    expect(await fixture.db.select().from(emailEvents).where(eq(emailEvents.refId, id))).toEqual([]);
+  }
+});
+
+it('preserves recorded owners and older markers and confines marker writes to the tenant', async () => {
+  const email = 'marker-scope@example.test';
+  const memberId = 'marker-member';
+  await addMember(memberId, email);
+  const base = { tenantId, email, subject: 'Existing subject', source: 'api', status: 'sent', createdAt: at } as const;
+  await fixture.db.insert(campaignSends).values([
+    { ...base, id: 'marker-owned', ownerRecordedAt: at, ownerMemberId: memberId },
+    { ...base, id: 'marker-address-only', ownerRecordedAt: at },
+    { ...base, id: 'marker-earlier', redactedAt: at },
+    { ...base, id: 'marker-other-tenant', tenantId: 'delivery-b' },
+  ]);
+  await fixture.db.transaction(async (tx) => {
+    await markOwnerSendsRedacted(tx, tenantId, { memberId, contactIds: [], at: deletedAt });
+    await markOwnerlessSendsRedacted(tx, tenantId, { memberId, email: ' MARKER-SCOPE@EXAMPLE.TEST ', at: deletedAt });
+  });
+  const rows = await fixture.db.select().from(campaignSends).where(eq(campaignSends.email, email));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  expect(byId.get('marker-owned')).toMatchObject({ ownerMemberId: memberId, subject: 'marketing-campaign' });
+  expect(Date.parse(byId.get('marker-owned')?.redactedAt ?? '')).toBe(Date.parse(deletedAt));
+  expect(Date.parse(byId.get('marker-address-only')?.redactedAt ?? '')).toBe(Date.parse(deletedAt));
+  expect(Date.parse(byId.get('marker-earlier')?.redactedAt ?? '')).toBe(Date.parse(at));
+  expect(byId.get('marker-other-tenant')).toMatchObject({ redactedAt: null, subject: base.subject });
+});
+
+it('masks a transactional send with only an erasure suppression as proof', async () => {
+  const email = 'transactional-proof@example.test';
+  const id = 'transactional-tombstone-only';
+  const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+  await fixture.db.insert(suppressions).values({ id, tenantId, email: null, emailHmac, reason: 'erasure', createdAt: at });
+  await fixture.db.insert(emailOutbox).values({ id, tenantId, kind: receipt.kind, to: email, payload: receipt, status: 'sent',
+    nextAttemptAt: at, createdAt: at, ownerRecordedAt: at });
+  expect(await sends().listByEmailAcrossKinds(tenantId, email)).toMatchObject([{ id, subjectRedacted: true, subject: receipt.kind }]);
+  expect(await sends().findById(tenantId, 'transactional', id)).toMatchObject({ subjectRedacted: true });
 });

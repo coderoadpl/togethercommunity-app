@@ -9,7 +9,7 @@ import { directoryValue } from '#adapters/db/marketing-contact-test-fixture.js';
 import { deliveryCtx, deliveryWebhookCtx, DELIVERY_NOW } from '#adapters/db/marketing-delivery-test-fixture.js';
 import { appendEmailSentMemberEvents } from '#adapters/db/member-events.js';
 import { createMemberRepository } from '#adapters/db/repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, memberSubscriptions, members, orders, orderStaffRefunds, productPrices, products, tenantAdmins, user } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, marketingCampaignAudienceSnapshots, marketingContacts, marketingOutbox, memberSubscriptions, members, orders, orderStaffRefunds, productPrices, products, tenantAdmins, user } from '#adapters/db/schema.js';
 import { createApiClient } from '#core/client/index.js';
 import { memberTombstone, ok, tenantSettingsSchema, type EmailOutboxPayload } from '#core/domain/index.js';
 import { applyVerifiedSesEvent, dispatchEmailBatch, fulfillStripeWebhook, liftMarketingSuppression, queueEnrollmentWelcome, sendMarketingMessages, sendSupportMessage } from '#core/server/index.js';
@@ -367,7 +367,13 @@ describe('machine email read models', () => {
       emailHmac: fixture.deps.hmac.compute(tenantId, address), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
     await fixture.consent(address, memberId);
     const campaign = directoryValue(await api.createMarketingCampaign({ name: `API: ${address}`, subject: 'Update', bodyHtml: '<p>Update</p>', consentDefinitionId: 'consent' })).campaign;
-    const [marketingSend] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {}, idempotencySource: 'private-request-key' }], fixture.deps));
+    const snapshotId = 'm2m-masked-audience';
+    await fixture.db.insert(marketingCampaignAudienceSnapshots).values({ id: snapshotId, tenantId, campaignId: campaign.id,
+      revision: 1, audienceJson: { version: 2, includeLists: [], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: true },
+      listRevisionSnapshots: [], consentDefinitionId: 'consent', definitionVersion: 1, candidateCount: 1, eligibleCount: 1,
+      skippedCounts: { suppressed: 0, withdrawn: 0, pendingConfirmation: 0, noConsent: 0 }, createdAt: DELIVERY_NOW,
+    });
+    const [marketingSend] = directoryValue(await sendMarketingMessages(deliveryCtx(), [{ to: address, memberId: null, campaignId: campaign.id, source: 'api', consentDefinitionId: 'consent', subject: privateSubject, bodyHtml: '<p>Update</p>', data: {}, idempotencySource: 'private-request-key', audienceSnapshotId: snapshotId }], fixture.deps));
     if (marketingSend?.sendId == null) throw new Error('Missing marketing send');
     const marketingPath = `/api/m2m/marketing/messages/${marketingSend.sendId}`;
     const listPath = `/api/m2m/marketing/messages?campaignKey=${encodeURIComponent(address)}`;
@@ -376,7 +382,7 @@ describe('machine email read models', () => {
     const live = await requestM2m(marketingPath);
     expect(live.status).toBe(200);
     const liveBody = await live.json();
-    expect(liveBody).toMatchObject({ ok: true, data: { subject: privateSubject, email: address, idempotencySource: 'private-request-key' } });
+    expect(liveBody).toMatchObject({ ok: true, data: { subject: privateSubject, email: address, idempotencySource: 'private-request-key', audienceSnapshotId: snapshotId } });
 
     await createMemberRepository(fixture.db).updateEmail(tenantId, memberId, 'm2m-current@example.test');
     directoryValue(await api.removeMember({ memberId }));

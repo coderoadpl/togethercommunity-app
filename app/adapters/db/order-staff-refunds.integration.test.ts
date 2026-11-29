@@ -351,9 +351,11 @@ describe('staff refunds against a real database', () => {
     expect(await buyerEmails()).toStrictEqual([{
       id: 'order-refund-issued:refund-1', to: 'buyer@example.org', payload: { kind: 'm2m-transactional', ...noticeMessage(4099) },
     }]);
-    expect(await database.db.select({ kind: emailOutbox.kind, sourceApp: emailOutbox.sourceApp, tenantTransportRequired: emailOutbox.tenantTransportRequired })
+    expect(await database.db.select({ kind: emailOutbox.kind, sourceApp: emailOutbox.sourceApp, tenantTransportRequired: emailOutbox.tenantTransportRequired,
+      ownerMemberId: emailOutbox.ownerMemberId, ownerRecordedAt: emailOutbox.ownerRecordedAt })
       .from(emailOutbox).where(eq(emailOutbox.id, 'order-refund-issued:refund-1')))
-      .toStrictEqual([{ kind: 'm2m-transactional', sourceApp: 'staff-refunds', tenantTransportRequired: false }]);
+      .toStrictEqual([{ kind: 'm2m-transactional', sourceApp: 'staff-refunds', tenantTransportRequired: false,
+        ownerMemberId: 'member-a', ownerRecordedAt: expect.any(String) }]);
   });
 
   it('keeps the request key after a provider server error, so the refund the error hid is taken over and never made twice', async () => {

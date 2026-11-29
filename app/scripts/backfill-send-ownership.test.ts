@@ -137,3 +137,17 @@ it('refuses to apply for an unknown tenant without writing rows', async () => {
   await expect(run(true, 'unknown-workspace')).rejects.toThrow('Tenant id was not found');
   expect(await db.query.emailOutbox.findMany()).toEqual(before);
 });
+
+
+it.each([
+  { args: [], field: 'tenant' },
+  ...['0', '1001', '1.5'].map((value) => ({ args: ['--tenant', tenantId, '--batch-size', value], field: 'batch-size' })),
+])('refuses invalid --apply arguments $args without writing to either send table', async ({ args, field }) => {
+  const { db } = database;
+  const [transactional, marketing] = await Promise.all([db.query.emailOutbox.findMany(), db.query.campaignSends.findMany()]);
+  await expect(execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-send-ownership.ts', '--apply', ...args], {
+    env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: key },
+  })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(`"${field}"`) });
+  expect(await db.query.emailOutbox.findMany()).toEqual(transactional);
+  expect(await db.query.campaignSends.findMany()).toEqual(marketing);
+});

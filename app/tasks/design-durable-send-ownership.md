@@ -74,16 +74,19 @@ before the legacy campaign recipient changes. They set `redacted_at` only where 
 address or a same-tenant marketing consent linked to that member. Markers preserve attribution and survive consent
 deletion; retention persists eligible missing markers before deleting referenced consent rows.
 
-Marked campaign subjects and marked terminal transactional subjects stored in the payload are replaced with fixed
-kind values. Queued, sending and failed transactional subjects remain dispatchable. Erasure also strips delivery
+Marked campaign subjects and marked sent transactional subjects stored in the payload are replaced with fixed
+kind values. Queued, sending and failed transactional subjects remain dispatchable; completion of a marked send
+neutralises its stored subject as it moves to sent. Erasure also strips delivery
 address fields and personalisation text from applicable purchase payloads, drops pending marketing mail, and
 replaces the stored subject of a sent linked buyer refund notice. The legacy campaign member match alone may change
 the stored recipient: only a send to that member's current address is tombstoned and loses its campaign member link.
 
 `sendRedaction` and `finishSendRedaction` give the workspace log, detail, CSV, person projections and machine reads
 the same erasure decision. Completion hashes pending owner-less addresses in one batch; the M2M filtered marketing
-query uses the filter HMAC in SQL before pagination instead. Late SES feedback is correlated to the same decision:
-masked sends do not retain raw headers or recipients, and blocking suppressions store only the address HMAC.
+query uses the filter HMAC in SQL before pagination instead. Late SES feedback also uses the suppression
+repository's address proof for ownerless sends, including the retained HMAC of an erased contact. A live
+recorded owner takes precedence over address proof. When a send is masked for feedback, blocking suppressions
+store the address HMAC without a plaintext address or raw metadata.
 
 ## 5. Existing rows (no guessing)
 
@@ -118,9 +121,10 @@ masked sends do not retain raw headers or recipients, and blocking suppressions 
   `thread-reply` for `dm-report`, and unchanged for the other supported kinds. Transactional backfill never records
   a contact. Only rows without a recorded timestamp can be linked. An unmarked legacy row can receive a marker
   from a linked erased owner, HMAC proof or erased-member marketing consent, even in the same run that links it.
-  The additional candidates are unmarked, recorded address-only marketing rows with an erased-member consent link;
-  those can only be marked. Recorded address-only transactional rows are not backfill candidates.
-  `--apply` holds the tenant erasure lock for each batch; a dry run does not.
+  Recorded address-only marketing rows with an erased-member consent link can be marked without changing ownership.
+  Backfill neutralises stored subjects when adding a marker and repairs already-marked rows with an original subject
+  without overwriting their marker. The `redacted` count includes both operations. `--apply` holds the tenant erasure
+  lock for each batch; a dry run does not.
 
 ## 6. Migration and rollback
 
@@ -129,6 +133,7 @@ masked sends do not retain raw headers or recipients, and blocking suppressions 
 - A marker-unaware reader can parse the existing column and payload shapes and sees the neutral stored subject
   after erasure on marked campaign and sent transactional rows that store their subject. It does not implement
   person masking, marker attribution or read-time erasure evidence. Schema compatibility is not masking parity.
+  Subject regressions use the 0.50.0 workspace subject projections after backfill and after send completion.
 - Test against literal copies of the 0.49.0 shapes (pattern: adapters/db/staff-refunds-rollback.integration.test.ts):
   the `email_outbox`, `campaign_sends`, `member_events` column lists; the strict `email-sent` payload schema; the
   `emailOutboxPayload` kinds and the `m2m-transactional` strict payload; `campaignSendSchema`. Readers to cover:
@@ -144,8 +149,8 @@ masked sends do not retain raw headers or recipients, and blocking suppressions 
 3. Address-only API marketing sends record A from a consent row only when A is the sole live holder and the
    address contact is linked to A. Erasing A masks its machine list/detail and event metadata.
 4. Owned queued/sending/failed rows get `redacted_at`; each payload differs from before erasure only in the delivery
-   address fields and personalisation text erasure already strips. Subjects stay intact in outbox payloads; the
-   resulting event carries the kind label.
+   address fields and personalisation text erasure already strips. The subject stays intact until completion;
+   the stored subject and resulting event then carry the kind label.
 5. Cross-tenant: same member id in two tenants; erasure marks only its tenant; owner FK rejects a cross-tenant owner.
 6. Ambiguous address (two live members) → no member owner; a qualifying unlinked contact can still be recorded.
    A contact-only owner is redacted via `owner_contact_id`.

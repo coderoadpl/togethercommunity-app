@@ -255,7 +255,10 @@ the same recipient placeholder and null `failureMessage`.
 
 Late provider feedback for a masked send omits personal fields in the receipt
 and events. A complaint or permanent bounce can still block delivery by address
-HMAC; the suppression record omits plaintext email and raw metadata.
+HMAC; the suppression record omits plaintext email and raw metadata. For
+marketing feedback with no recorded owner, the erasure proof can be an erased
+contact's retained address HMAC. This address-level proof does not override a
+live recorded owner.
 
 ### Backfill older send ownership
 
@@ -279,15 +282,18 @@ Only rows with `owner_recorded_at IS NULL` can receive owner IDs; marketing
 links use existing campaign member or contact IDs. An unmarked legacy row can
 receive a marker from a linked erased owner, address HMAC, or (for marketing)
 consent linked to an erased member. A legacy row can be linked and marked in
-the same run. The sole additional candidates are unmarked marketing rows with
-a recorded timestamp, both owner IDs null and erased-member consent. The
-command marks them without changing ownership. Recorded address-only
-transactional rows are not backfill candidates; their read-time proofs still
-apply.
+the same run. With ownership already recorded, the command can add a marker
+only to ownerless marketing rows with erased-member consent. It also repairs
+already-marked rows that still store the original subject. The `redacted` count
+includes new markers and repairs to existing marked subjects.
+
+To keep subjects neutral even for readers that ignore the marker, backfill
+replaces the stored campaign subject and the stored subject of marked sent
+transactional mail. Transactional mail that can still be dispatched retains
+its subject; if it is marked when it completes, the outbox replaces the stored
+subject at that point. Backfill does not change send statuses or member events.
 `--apply` takes the tenant erasure lock before reading each batch; a dry run
-does not. An unknown tenant ID fails without writing or
-printing a result. The command changes only the ownership and redaction
-columns, not payloads, statuses or member events.
+does not. An unknown tenant ID fails without writing or printing a result.
 
 The synthetic end-to-end regression is
 `scripts/marketing-contacts.e2e.test.ts`; it runs the real HTTP app, typed client,

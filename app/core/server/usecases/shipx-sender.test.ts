@@ -447,13 +447,15 @@ describe('a sender proposal in a group', () => {
     expect(h.items(groupId)).toHaveLength(1);
   });
 
-  it('refuses a second sender item inside the dry run when the read before it saw none', async () => {
+  it('ends with the general group-changed conflict, before the insert, when a sender item joins between the read and the dry run', async () => {
     const h = harness();
     const groupId = await h.group();
     const reading = h.deps.changeProposalGroups;
     const findByKey = reading.findByKey.bind(reading);
+    const addItem = reading.addItem.bind(reading);
     let raced = false;
     let seenBefore: string[] = [];
+    let inserts = 0;
     const deps = {
       ...h.deps,
       changeProposalGroups: {
@@ -467,13 +469,21 @@ describe('a sender proposal in a group', () => {
           }
           return seen;
         },
+        addItem: async (...args: Parameters<typeof addItem>) => {
+          inserts += 1;
+          return addItem(...args);
+        },
       },
     };
     const dryRunsBefore = h.transaction.calls.filter((call) => call === 'dryRun').length;
     const result = await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'shipx.set-sender', input: { sender: proposed } }, deps);
     expect(seenBefore).toEqual([]);
-    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'conflict', message: 'Another proposal joined this group meanwhile; nothing was stored, submit again' },
+    });
     expect(h.transaction.calls.filter((call) => call === 'dryRun').length).toBe(dryRunsBefore + 2);
+    expect(inserts).toBe(0);
     expect(h.items(groupId).map((item) => item.input)).toEqual([{ sender: { ...proposed, city: 'Gdansk' } }]);
   });
 

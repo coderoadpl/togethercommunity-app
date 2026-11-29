@@ -280,8 +280,6 @@ export const submitGroupedChangeProposal = async (
     const readAt = deps.clock.nowIso();
     if (!changeProposalGroupOpen(inside.group, inside.items, readAt)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt));
     if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
-    const repeatedInside = changeProposalGroupRepeatedItem(inside.items, operationName);
-    if (repeatedInside !== null) return err(changeProposalGroupItemRepeated(operationName, repeatedInside));
     const references = changeProposalGroupReferences();
     await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input }], scope);
     for (const [index, item] of earlier.entries()) {

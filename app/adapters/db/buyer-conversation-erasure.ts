@@ -1,4 +1,4 @@
-import { and, count, eq, exists, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
+import { and, count, eq, exists, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
@@ -7,27 +7,51 @@ import { buyerConversationAttachments, buyerConversationEntries, buyerConversati
 const c = buyerConversations;
 const e = buyerConversationEntries;
 const a = buyerConversationAttachments;
-const scrubBuyerConversations = async (db: Db, tenantId: string, criteria: SQL | undefined, redactedAt: string) => {
-  const conversations = await db.update(c).set({ redactedAt, redactionReason: 'erasure' }).where(criteria).returning({ id: c.id });
-  const empty = { conversations: conversations.length, entries: 0, attachments: 0, attachmentKeys: [] };
-  if (conversations.length === 0) return empty;
-  const entries = await db.update(e).set({
-    authorUserId: null, authorEmail: null, address: null, subject: null, bodyText: null,
-    failureReason: null, messageIdHeader: null, providerMessageId: null,
-  }).where(and(eq(e.tenantId, tenantId), inArray(e.conversationId, conversations.map(({ id }) => id))))
-    .returning({ id: e.id });
-  if (entries.length === 0) return empty;
-  const attachments = await db.delete(a).where(and(eq(a.tenantId, tenantId), inArray(a.entryId, entries.map(({ id }) => id))))
-    .returning({ key: a.storageKey });
-  return { conversations: conversations.length, entries: entries.length, attachments: attachments.length, attachmentKeys: attachments.map(({ key }) => key) };
+
+const SCRUB_BATCH_SIZE = 500;
+
+const countChanges = async (db: Db, statement: SQL) => {
+  const changed = db.$with('changed_buyer_rows', {}).as(statement);
+  const [result] = await db.with(changed).select({ count: count() }).from(changed);
+  return result?.count ?? 0;
+};
+
+const scrubBuyerConversations = async (db: Db, tenantId: string, criteria: SQL | undefined, redactedAt: string, returnAttachmentKeys: boolean) => {
+  const result = { conversations: 0, entries: 0, attachments: 0, attachmentKeys: [] as string[] };
+  const batch = db.select({ id: c.id }).from(c).where(criteria).orderBy(c.id).limit(SCRUB_BATCH_SIZE);
+  for (;;) {
+    const conversations = await db.update(c).set({ redactedAt, redactionReason: 'erasure' })
+      .where(and(eq(c.tenantId, tenantId), inArray(c.id, batch))).returning({ id: c.id });
+    if (conversations.length === 0) return result;
+    const entryCriteria = and(eq(e.tenantId, tenantId), inArray(e.conversationId, conversations.map(({ id }) => id)));
+    const clearEntries = db.update(e).set({
+      authorUserId: null, authorEmail: null, address: null, subject: null, bodyText: null,
+      failureReason: null, messageIdHeader: null, providerMessageId: null,
+    }).where(entryCriteria).returning({ id: e.id });
+    result.conversations += conversations.length;
+    const entries = await countChanges(db, clearEntries.getSQL());
+    result.entries += entries;
+    if (entries > 0) {
+      const entryIds = db.select({ id: e.id }).from(e).where(entryCriteria);
+      const removeAttachments = db.delete(a).where(and(eq(a.tenantId, tenantId), inArray(a.entryId, entryIds)));
+      if (returnAttachmentKeys) {
+        const attachments = await removeAttachments.returning({ key: a.storageKey });
+        result.attachments += attachments.length;
+        for (const { key } of attachments) result.attachmentKeys.push(key);
+      } else {
+        result.attachments += await countChanges(db, removeAttachments.returning({ id: a.id }).getSQL());
+      }
+    }
+    if (conversations.length < SCRUB_BATCH_SIZE) return result;
+  }
 };
 
 export const eraseBuyerConversations = async (db: Db, tenantId: string, input: { memberId: string; contactIds: string[]; erasedAt: string }): Promise<string[]> => {
   const criteria = and(eq(c.tenantId, tenantId), isNull(c.redactedAt), or(
     eq(c.ownerMemberId, input.memberId),
-    input.contactIds.length === 0 ? undefined : and(inArray(c.ownerContactId, input.contactIds), isNull(c.ownerMemberId)),
+    input.contactIds.length === 0 ? undefined : and(sql`${c.ownerContactId} = any(${sql.param(input.contactIds)}::text[])`, isNull(c.ownerMemberId)),
   ));
-  return (await scrubBuyerConversations(db, tenantId, criteria, input.erasedAt)).attachmentKeys;
+  return (await scrubBuyerConversations(db, tenantId, criteria, input.erasedAt, true)).attachmentKeys;
 };
 
 export const scrubErasedBuyerConversations = (db: Db, tenantId: string, options: { apply: boolean; now: string }) => db.transaction(async (tx) => {
@@ -44,7 +68,7 @@ export const scrubErasedBuyerConversations = (db: Db, tenantId: string, options:
     exists(erasedMember), and(exists(erasedContact), isNull(c.ownerMemberId)),
   ));
   if (options.apply) {
-    const { conversations, entries, attachments } = await scrubBuyerConversations(tx, tenantId, criteria, options.now);
+    const { conversations, entries, attachments } = await scrubBuyerConversations(tx, tenantId, criteria, options.now, false);
     return { conversations, entries, attachments };
   }
   const conversationIds = tx.select({ id: c.id }).from(c).where(criteria);

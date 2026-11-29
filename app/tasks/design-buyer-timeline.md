@@ -169,7 +169,7 @@ tenant erasure lock that `pseudonymize` takes first (`lockEmailEventErasure`) an
 address HMAC); that is its only change. `erasedAt` is `input.deletedAt`, the time every other erasure step records.
 
 - Targets: unredacted conversations in the tenant owned by the erased member, or member-less conversations of
-  contacts erased with that member in the epoch closed by the erasure. Other members and epochs stay intact.
+  contacts erased with that member, across all epochs. Conversations owned by other members stay intact.
 - Sets `redacted_at` and `redaction_reason = 'erasure'`. Clears `author_user_id`, `author_email`, `address`,
   `subject`, `body_text`, `failure_reason`, `message_id_header` and `provider_message_id`. Deletes attachment
   rows and returns the private keys. After commit, `removeMember` attempts only validated

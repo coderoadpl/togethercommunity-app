@@ -124,8 +124,8 @@ which cascades through the `user_id` foreign key in
 `0173_staff_list_layouts.sql`.
 
 The same transaction redacts conversations owned by the erased member and any
-member-less conversation in the ownership epoch closed when an associated
-contact is erased. Other members and earlier contact epochs are not affected.
+member-less conversation from every ownership epoch of an associated contact
+that is erased. Conversations owned by other members are unaffected.
 It clears staff author identifiers, addresses, subjects, bodies (including
 internal notes), failure details and message identifiers, and removes
 attachment rows. Ownership, kind, direction, timestamps and delivery metadata

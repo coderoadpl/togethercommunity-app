@@ -63,13 +63,12 @@ it('reads, writes and erases using the 0.49.0 (883a763a1) tables after both addi
       { id: 'note', author: null, bodyText: null }, { id: 'mail', subject: 'order-shipped' },
     ] } });
     const scrub = (apply: boolean) => scrubErasedBuyerConversations(db, tenantId, { apply, now: deletedAt });
-    expect(await scrub(false)).toEqual({ conversations: 2, entries: 2, attachments: 0 });
+    expect(await scrub(false)).toEqual({ conversations: 3, entries: 3, attachments: 0 });
     expect(await stored('note')).toMatchObject({ bodyText: 'Private note', authorUserId: 'staff', authorEmail: 'private-author@example.test' });
-    expect(await scrub(true)).toEqual({ conversations: 2, entries: 2, attachments: 0 });
-    for (const id of ['note', 'guest-note']) expect(await stored(id)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
-    expect(await stored('prior-note')).toMatchObject({ bodyText: 'Prior note' });
+    expect(await scrub(true)).toEqual({ conversations: 3, entries: 3, attachments: 0 });
+    for (const id of ['note', 'guest-note', 'prior-note']) expect(await stored(id)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
     expect(await db.select({ id: buyerConversations.id }).from(buyerConversations).where(eq(buyerConversations.redactionReason, 'erasure')).orderBy(buyerConversations.id))
-      .toEqual([{ id: 'conversation' }, { id: 'guest' }]);
+      .toEqual([{ id: 'conversation' }, { id: 'guest' }, { id: 'prior' }]);
     expect(await scrub(true)).toEqual({ conversations: 0, entries: 0, attachments: 0 });
   } finally {
     await fixture.close();

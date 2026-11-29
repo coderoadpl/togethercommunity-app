@@ -245,7 +245,7 @@ describe('durable buyer note writes', () => {
     expect(await repo.addNote('foreign-timeline', target, note(linked))).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
-  it('erases only the erased member’s notes, not previous contact epochs', async () => {
+  it('erases the erased member and all guest epochs without erasing the previous member', async () => {
     const tenantId = 'timeline-note-erasure-epochs';
     const id = tenantId + '-contact';
     const db = database.db;
@@ -276,7 +276,7 @@ describe('durable buyer note writes', () => {
       .where(and(eq(buyerConversationEntries.tenantId, tenantId), eq(buyerConversationEntries.id, entryId))))[0];
     await erase('owner-b');
     expect(await stored(ownerA)).toMatchObject({ bodyText: 'Owner A note', authorUserId: 'staff' });
-    expect(await stored(oldGuest)).toMatchObject({ bodyText: 'Previous guest note' });
+    expect(await stored(oldGuest)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
     expect(await stored(ownerB)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
     const erased = await timeline().forContact(tenantId, id, first);
     expect(erased?.entries).toEqual([]);
@@ -289,7 +289,7 @@ describe('durable buyer note writes', () => {
     expect(await db.select({ id: buyerConversationEntries.id }).from(buyerConversationEntries).where(eq(buyerConversationEntries.tenantId, tenantId))).toHaveLength(countBefore);
     await erase('owner-a');
     expect(await stored(ownerA)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
-    expect(await stored(oldGuest)).toMatchObject({ bodyText: 'Previous guest note' });
+    expect(await stored(oldGuest)).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
   });
 
   it('rechecks the owner after waiting for erasure to commit', async () => {
@@ -349,7 +349,7 @@ describe('durable buyer note writes', () => {
   });
 });
 
-it('scrubs the current guest epoch but not earlier epochs or the same member ID in another tenant', async () => {
+it('scrubs all guest epochs without affecting the same member ID in another tenant', async () => {
   const tenantId = 'timeline-guest-erasure';
   const id = tenantId + '-contact';
   const db = database.db;
@@ -382,7 +382,7 @@ it('scrubs the current guest epoch but not earlier epochs or the same member ID 
   const [conversation] = await db.select().from(buyerConversations).where(eq(buyerConversations.id, erasedNote?.conversationId ?? ''));
   expect(conversation?.redactionReason).toBe('erasure');
   expect(new Date(conversation?.redactedAt ?? '').toISOString()).toBe(erasedAt);
-  expect(await stored('former-guest-note')).toMatchObject({ bodyText: 'Earlier guest note' });
+  expect(await stored('former-guest-note')).toMatchObject({ bodyText: null, authorUserId: null, authorEmail: null });
   expect(await stored(foreignNote.value.entry.id)).toMatchObject({ bodyText: 'Internal note', authorUserId: 'staff' });
   expect(await db.select({ key: buyerConversationAttachments.storageKey }).from(buyerConversationAttachments)).toEqual([{ key: foreignKey }]);
 });

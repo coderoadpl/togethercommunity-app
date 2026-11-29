@@ -83,8 +83,8 @@ const recordedReach = (effect: ChangeProposalEffect): CourseReach | null => {
 const sameReach = (left: CourseReach, right: CourseReach): boolean =>
   left.publiclyVisible === right.publiclyVisible && left.archived === right.archived;
 
-// An approval after the recorded reach moved ends stale, so the recorded reach is the one approval meets; the live one
-// only stands in when the effect records none.
+// An approval ends stale when the live reach differs from the recorded one, so the recorded reach is the one approval
+// meets; the live one only stands in when the effect records none.
 const publicPageOf = (recorded: CourseReach | null, live: CourseReach | null, id: unknown): ChangeProposalCoursePublicPage => {
   if (recorded !== null && live !== null && !sameReach(recorded, live)) return 'changed';
   const reach = recorded ?? live;

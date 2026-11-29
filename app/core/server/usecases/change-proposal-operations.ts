@@ -361,7 +361,7 @@ const courseRenameSnapshot = async (
 };
 
 // A rename shows on a public page only while the course is public and not archived, so the effect records both as they
-// were at submission, and an approval after either moved ends stale instead of renaming a page the review did not name.
+// were at submission, and an approval where either differs ends stale instead of renaming a page the review did not name.
 const courseRenameEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
   const effect = changeProposalFieldDiff(before, after);
   if (Object.keys(effect).length === 0) return effect;

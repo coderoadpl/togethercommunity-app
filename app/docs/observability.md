@@ -20,15 +20,15 @@ identically by `prod-health.yml`, `prod-smoke.yml` and `staging-smoke.yml`:
 1. **Observe-only until green.** Every monitor that can page starts silent on an
    environment it has never been green on. It writes its verdict to the job
    summary and to a `::notice::`, fails the run when it should, and sends no SMS.
-   The first green run that records state on that environment arms it.
+   The first green run on that environment arms it.
 2. **Page on a state change only.** A page needs the previous completed run of
    the same workflow to have been green, or the failing set to have changed since
    the last red one.
 3. **Never twice in a row for the same failing set.** A monitor that keeps
    failing the same way stays quiet after the first page; the run still goes red,
    which is what a dashboard is for.
-4. **Recovery is announced.** The first green run that can read an outstanding
-   page in the recorded state sends a `RECOVERED` SMS on the same channel.
+4. **Recovery is announced.** The first green run after a page sends a `RECOVERED`
+   SMS, so an incident always has a closing message on the same channel.
 5. **A new check inherits observe-only.** A check added to an armed monitor is
    silent until it has been green on that environment once. Adding a probe can
    therefore never page the owner about the probe itself.
@@ -54,19 +54,27 @@ for, and the names cleared to page (every check that has been green here at leas
 once). The artifact is kept for the repository's artifact retention period.
 
 If the artifact list confirms there is no unexpired state, the gate starts in
-observe-only. If the state is read, the gate uses it and records the next state.
-If the state cannot be fetched (the artifact list, the download or the unpacking
-fails), the gate holds: it warns in the log and summary, sends neither a failure
-nor a recovery SMS, and does not replace the artifact. While the state cannot be
-fetched, a failing monitor pages nobody. If an armed monitor still has checks
-that are failing and cleared to page, it pages on the first run that can read
-the state again when that set differs from the recorded set. A hold loses
-nothing that was recorded before.
+observe-only. If it reads the recorded state, it uses it and records the next
+state. If it cannot fetch the artifact because the list call or download fails,
+or if reading the extracted file fails for a reason other than a missing file,
+the gate holds. It warns in the log and summary and sends no SMS. If every read
+fails (for example, the token cannot list artifacts), every run stays on hold and
+warns. No SMS is sent in that situation, just as before.
 
-A state that was fetched but is damaged (no `state.json` in the artifact, or
-content that is not a JSON object) cannot be waited out, so the gate warns,
-replaces it and starts again in observe-only until the next green run; a page
-that was outstanding gets no `RECOVERED` message.
+A downloaded archive that cannot be unpacked into a usable `state.json` is
+considered damaged, as is a missing file or one whose contents are not a JSON
+object. The gate warns, replaces the damaged state and starts in observe-only.
+
+A hold records nothing. A green result seen only during a hold does not arm the
+monitor or clear a check to page. If an armed monitor still has pageable failures
+on the first run that can read the state again, it pages if that failing set
+changed from the recorded set, not from the held run.
+
+A hold preserves the recorded state for as long as the artifact is retained. If
+the hold outlasts the repository's artifact retention period, the gate starts
+again in observe-only and any outstanding page gets no `RECOVERED` SMS. An
+expired, deleted or damaged artifact has always had this effect. It is a limit
+of storing the state in an artifact, not a change to the alerting doctrine.
 
 A run that was skipped or died before its checks also leaves the recorded failing
 set untouched — an intervening skipped run cannot turn a still-unchanged failure

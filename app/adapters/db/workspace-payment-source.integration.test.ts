@@ -945,14 +945,14 @@ describe('workspace payment source repository', () => {
     describe('subscription adoption', () => {
       const subscriptionId = 'sub_adoptionrace';
       const providerPriceId = 'price_adoption_race';
-      const adoption = async (h: Harness, beforeClaim: () => Promise<void>): Promise<StripeSubscriptionAdoptionDeps> => {
+      const adoption = async (h: Harness, beforeClaim: () => Promise<void>, id = subscriptionId): Promise<StripeSubscriptionAdoptionDeps> => {
         await h.target.db.insert(members).values({ id: `${h.tenantId}-buyer`, tenantId: h.tenantId, userId: `${h.tenantId}-buyer`, email: 'buyer@example.test', createdAt: at });
         await h.target.db.insert(products).values({ id: `${h.tenantId}-product`, tenantId: h.tenantId, slug: 'course', title: 'Course', type: 'course', published: true,
           description: '', priceCents: 1000, currency: 'EUR', createdAt: at });
         const ownership = createStripeWebhookOwnershipReader(h.target.db);
         let next = 0;
         return {
-          payment: { retrieveStripeSubscription: async () => ok({ id: subscriptionId, status: 'active', currentPeriodEnd: '2026-12-25T12:00:00.000Z', cancelAtPeriodEnd: false,
+          payment: { retrieveStripeSubscription: async () => ok({ id, status: 'active', currentPeriodEnd: '2026-12-25T12:00:00.000Z', cancelAtPeriodEnd: false,
             customerId: `cus_${h.tenantId}`, customerEmail: 'buyer@example.test', metadataTenantId: null,
             price: { id: providerPriceId, amountCents: 1000, currency: 'EUR', interval: 'month', intervalCount: 1 } }) },
           paymentSource: createPaymentSourceReader(h.target.db, crypto),
@@ -976,9 +976,10 @@ describe('workspace payment source repository', () => {
         await h.configureOrganization('test');
         await h.configureWorkspace('live');
         await h.inherit('test');
-        const deps = await adoption(h, async () => undefined);
+        const liveSubscriptionId = `sub_liveadoption${h.n}`;
+        const deps = await adoption(h, async () => undefined, liveSubscriptionId);
         const customerId = `cus_${h.tenantId}`;
-        const entry = { id: subscriptionId, status: 'active', providerPriceId };
+        const entry = { id: liveSubscriptionId, status: 'active', providerPriceId };
         const list = await m2mListStripeSubscriptions(h.tenantId, {}, {
           ...deps,
           payment: { ...deps.payment, listStripeSubscriptions: async () => ok({
@@ -989,10 +990,10 @@ describe('workspace payment source repository', () => {
         expect(list).toEqual(ok({ subscriptions: [{ ...entry, adopted: false }], nextCursor: null }));
         const memberId = `${h.tenantId}-buyer`;
         const productId = `${h.tenantId}-product`;
-        expect(await m2mAdoptStripeSubscription(h.tenantId, { subscriptionId, memberId, productId }, deps))
+        expect(await m2mAdoptStripeSubscription(h.tenantId, { subscriptionId: liveSubscriptionId, memberId, productId }, deps))
           .toMatchObject({ ok: true, value: { subscriptionCreated: true, grantCreated: true } });
         const saved = await claimed(h);
-        expect(saved.subscriptions).toMatchObject([{ providerSubscriptionId: subscriptionId, mode: 'live', memberId, productId }]);
+        expect(saved.subscriptions).toMatchObject([{ providerSubscriptionId: liveSubscriptionId, mode: 'live', memberId, productId }]);
         expect(saved.customers).toMatchObject([{ customerId, memberId }]);
         expect((await h.state()).sources).toEqual(['payments_test:organization']);
       });

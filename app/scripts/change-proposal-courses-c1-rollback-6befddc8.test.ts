@@ -1,17 +1,19 @@
 // Literal copies of the key schema, capability mapping and creation schema of release 6befddc8, the release this one
-// follows. They prove what that release does with a key this release issues, so they must stay as that release shipped
-// them and never follow the live schema.
+// follows; they must stay as that release shipped them and never follow the live schema. The key list, revocation and
+// own-proposal use-cases called below are this branch's, which carries them unchanged from 6befddc8.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { tenantAdmins, tenants, user } from '#adapters/db/schema.js';
+import { changeProposalEvents, changeProposals, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { capabilitiesForPrincipal, type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
+import { capabilitiesForPrincipal, changeProposalExpiresAt, type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
 import {
   createShopManagementKey,
+  getOwnChangeProposal,
   listOwnChangeProposals,
   listShopManagementKeys,
   revokeShopManagementKey,
+  withdrawOwnChangeProposal,
   type Ctx,
 } from '#core/server/index.js';
 
@@ -181,12 +183,26 @@ beforeAll(async () => {
     if (!created.ok) throw new Error(created.error.message);
     keyIds[name] = created.value.apiKey.id;
   }
+  for (const [id, keyName] of [['proposal-own', 'courses-propose'], ['proposal-other', 'mixed-propose']] as const) {
+    await database.db.insert(changeProposals).values({
+      id, tenantId: 'acme', groupId: null, groupPosition: null, operation: 'product.update',
+      input: { id: 'mug', title: `Proposed by ${keyName}` }, effect: { title: { before: 'Mug', after: `Proposed by ${keyName}` } },
+      targetKind: 'product', targetId: 'mug', status: 'pending', proposedByKeyId: keyIds[keyName] ?? keyName,
+      proposedByKeyName: keyName, proposedByIssuerUserId: OWNER, createdAt: T0, expiresAt: changeProposalExpiresAt(T0),
+      decidedByUserId: null, decidedAt: null,
+    });
+    await database.db.insert(changeProposalEvents).values({
+      id: `${id}-proposed`, tenantId: 'acme', proposalId: id, sequence: 1, kind: 'proposed', actorUserId: null, apiKeyId: keyIds[keyName] ?? keyName, at: T0,
+    });
+  }
 }, 120_000);
 
 afterAll(async () => { await database?.close(); });
 
 describe('release 6befddc8 beside a key holding shop:courses:read', () => {
-  it('reads every such key row with its key schema and lists it with its public schema, the scope kept as stored', async () => {
+  const expectedKeys = () => Object.entries(KEYS).map(([name, key]) => ({ id: keyIds[name], scopes: key.scopes })).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+
+  it('reads every such key row with the copied 6befddc8 key schema, the scopes exactly as stored', async () => {
     const rows = await storedRows();
     expect(rows).toHaveLength(4);
     for (const row of rows) {
@@ -194,19 +210,23 @@ describe('release 6befddc8 beside a key holding shop:courses:read', () => {
       expect(parsed.scopes).toContain('shop:courses:read');
       expect(parsed.scopes).toEqual(KEYS[row.name]?.scopes);
     }
-    const listed = await listShopManagementKeys(owner, deps);
-    if (!listed.ok) throw new Error(listed.error.message);
-    expect(z.array(shopManagementKeyPublicSchema).parse(listed.value)).toHaveLength(4);
   });
 
-  it('grants nothing for the scope in either mode, and every scoped route of that release refuses a key holding only it', () => {
+  it('parses the key list of this branch, unchanged since 6befddc8, with the copied public schema, every key with its id and exact scopes', async () => {
+    const listed = await listShopManagementKeys(owner, deps);
+    if (!listed.ok) throw new Error(listed.error.message);
+    const parsed = z.array(shopManagementKeyPublicSchema).parse(listed.value);
+    expect(parsed.map((key) => ({ id: key.id, scopes: key.scopes })).sort((a, b) => a.id.localeCompare(b.id))).toEqual(expectedKeys());
+  });
+
+  it('grants nothing for the scope in either mode under the copied 6befddc8 mapping, and every scope check of that release refuses a key holding only it', () => {
     expect(isKnownShopManagementScope('shop:courses:read')).toBe(false);
     expect(shopManagementCapabilities(['shop:courses:read'], 'direct')).toEqual([]);
     expect(shopManagementCapabilities(['shop:courses:read'], 'propose')).toEqual(['proposal:own:manage']);
     for (const scope of shopManagementScopeSchema.options) expect(scopeRefused(['shop:courses:read'], scope), scope).toBe(true);
   });
 
-  it('keeps exactly the grants of the known scopes beside it', () => {
+  it('keeps exactly the grants of the known scopes beside it under the copied 6befddc8 mapping', () => {
     for (const name of ['mixed-direct', 'mixed-propose'] as const) {
       const key = KEYS[name];
       if (key === undefined) throw new Error(name);
@@ -216,7 +236,7 @@ describe('release 6befddc8 beside a key holding shop:courses:read', () => {
     }
   });
 
-  it('lets a propose-mode key holding only the scope manage its own proposals', async () => {
+  it('lets a propose-mode key holding only the scope, with the copied 6befddc8 grants, list, show and withdraw its own proposal and no other key\'s, through this branch\'s use-cases', async () => {
     const granted = shopManagementCapabilities(['shop:courses:read'], 'propose');
     const keyId = keyIds['courses-propose'];
     if (keyId === undefined) throw new Error('missing key');
@@ -225,18 +245,29 @@ describe('release 6befddc8 beside a key holding shop:courses:read', () => {
       capabilities: capabilitiesForPrincipal('owner').filter((held) => granted.includes(held)),
       machineActor: { kind: 'shop_management_key', apiKeyId: keyId, mode: 'propose' },
     };
-    expect(await listOwnChangeProposals(key, {}, deps)).toEqual({ ok: true, value: { proposals: [], nextCursor: null } });
+    const listed = await listOwnChangeProposals(key, {}, deps);
+    expect(listed.ok && listed.value.proposals.map((proposal) => proposal.id)).toEqual(['proposal-own']);
+    expect(await getOwnChangeProposal(key, { id: 'proposal-own' }, deps)).toMatchObject({ ok: true, value: { id: 'proposal-own', status: 'pending' } });
+    expect(await getOwnChangeProposal(key, { id: 'proposal-other' }, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await withdrawOwnChangeProposal(key, { id: 'proposal-other' }, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await withdrawOwnChangeProposal(key, { id: 'proposal-own' }, deps)).toMatchObject({ ok: true, value: { id: 'proposal-own', status: 'withdrawn' } });
+    const statuses = await database.db.select({ id: changeProposals.id, status: changeProposals.status }).from(changeProposals);
+    expect(statuses.sort((a, b) => a.id.localeCompare(b.id))).toEqual([{ id: 'proposal-other', status: 'pending' }, { id: 'proposal-own', status: 'withdrawn' }]);
   });
 
-  it('revokes such a key and answers the revocation in the shape of its public schema', async () => {
+  it('revokes such a key with this branch\'s use-case, unchanged since 6befddc8, answering in the copied public schema and keeping the stored scopes', async () => {
     const keyId = keyIds['mixed-direct'];
     if (keyId === undefined) throw new Error('missing key');
     const revoked = await revokeShopManagementKey(owner, { id: keyId }, deps);
     if (!revoked.ok) throw new Error(revoked.error.message);
-    expect(shopManagementKeyPublicSchema.parse(revoked.value)).toMatchObject({ id: keyId, revokedAt: T0, scopes: KEYS['mixed-direct']?.scopes });
+    const answered = shopManagementKeyPublicSchema.parse(revoked.value);
+    expect({ id: answered.id, revokedAt: answered.revokedAt, scopes: answered.scopes }).toEqual({ id: keyId, revokedAt: T0, scopes: KEYS['mixed-direct']?.scopes });
+    const row = (await storedRows()).find((stored) => stored.id === keyId);
+    const reloaded = shopManagementKeySchema.parse(row);
+    expect({ id: reloaded.id, revokedAt: reloaded.revokedAt, scopes: reloaded.scopes }).toEqual({ id: keyId, revokedAt: T0, scopes: KEYS['mixed-direct']?.scopes });
   });
 
-  it('refuses to issue a key with the scope in either mode', () => {
+  it('refuses to issue a key with the scope in either mode under the copied 6befddc8 creation schema', () => {
     for (const mode of ['direct', 'propose'] as const) {
       for (const scopes of [['shop:courses:read'], ['shop:catalog:read', 'shop:courses:read']]) {
         expect(createShopManagementKeyInputSchema.safeParse({ name: 'Courses', scopes, expiresAt: EXPIRES_AT, mode }).success).toBe(false);

@@ -50,9 +50,9 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 A message accepted with `202` can later be skipped because of a binding suppression. The outbox
 also skips messages queued at or before the latest recorded erasure of that address in the
 workspace, even if a suppression was lifted or the address now belongs to a live member. That
-cutoff uses the latest member erasure or the creation of the latest erasure suppression, whichever
-is later. A skipped message has status `failed`, with `failureCode: suppressed` and a `skipped`
-event. It is not retried.
+cutoff uses the latest of the member erasure, the erased marketing contact timestamp, and the
+creation of the latest erasure suppression. A skipped message has status `failed`, with
+`failureCode: suppressed` and a `skipped` event. It is not retried.
 
 ## Message language
 

@@ -86,9 +86,10 @@ suppression, SES readiness and shared tenant quota before submitting to SES. Sup
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
 The transactional API checks suppression atomically with enqueue. Before submitting each claimed
 row, the transactional outbox checks erasure history and active suppression. The latest recorded
-erasure is the later of the last member erasure and the creation of the last erasure suppression,
-including lifted entries. Mail queued at or before that time is permanently skipped with
-`suppressed:erasure`. A binding active suppression also permanently skips the row.
+erasure is the latest of the last member erasure, the erased marketing contact timestamp, and the
+creation of the last erasure suppression, including lifted entries. Mail queued at or before that
+time is permanently skipped with `suppressed:erasure`. A binding active suppression also
+permanently skips the row.
 The database records `status = failed`, `attempts = 2147483647`, `last_error = suppressed`,
 `last_error_code = suppressed` and a `skipped` event with reason `suppressed:<reason>`. Workspace
 send views classify these rows as skipped, not as transport failures.

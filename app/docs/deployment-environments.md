@@ -159,6 +159,18 @@ its stack trace.
 | `drizzle.__drizzle_migrations holds <n> row(s) that public.__drizzle_migrations lacks` | An earlier release's migrator wrote the old journal while it had no fence. | [Diverged journals](#diverged-journals). |
 | `The database has <n> application table(s) but no migration journal` | The database was restored or copied without its journal. | See the last paragraph of [upgrade from the drizzle schema](#upgrade-from-the-drizzle-schema). |
 
+### Suppression erasure boundary index
+
+Migration `0176_suppressions_erasure_boundary_index` builds
+`suppressions_tenant_email_hmac_idx` on `suppressions (tenant_id, email_hmac)`.
+On local PostgreSQL 16.15, a seeded test table with 100,000 suppressions across
+10 workspaces, of which 50,000 were lifted, took **228.6 ms** to build the index.
+The index occupied **10,559,488 bytes (10.07 MiB)**. This measures only the
+migration's `CREATE INDEX` statement inside a transaction, not seeding or commit.
+The non-concurrent build can block writes to `suppressions` until the migration
+transaction commits. The measured time does not include waiting for other
+transactions and is not a production estimate.
+
 ### Upgrade from the drizzle schema
 
 Earlier releases kept the journal in `drizzle.__drizzle_migrations`. On such a

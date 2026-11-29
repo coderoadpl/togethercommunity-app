@@ -213,16 +213,35 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
+The server of the release before this one checks the rows it reads more
+strictly than its clients do: a read fails when it parses a row that holds one
+of these values, whatever the status of that row:
+
+- a key with a scope it does not know;
+- a proposal with a target kind it does not know, or with an operation it knows
+  stored with a target kind other than the one that operation changes, even a
+  kind it knows: its proposal row parser applies the same check as its writer;
+- a quarantined image of a kind it does not know: it fails the quarantine
+  release of its workspace (the sweep, and the release after a decision or on
+  key revocation, that selects it);
+- a publication record of a kind it does not know: its publication sweep reads
+  publication records and fails only on a due record of such a kind.
+
+Before retreating from this release to the one before it, check that no key,
+proposal, quarantined image or publication record holds any of these values.
+
 A CLI or a typed client built from a release before this one parses key scopes
-and target kinds with closed lists. A key with a scope it does not know makes
+and target kinds with closed lists, but has no check that ties an operation to
+its target kind. A key with a scope it does not know makes
 it fail to parse the key list that holds that key and the answer that revokes
 it; a proposal with a target kind it does not know makes it fail to parse
 every proposal list page, proposal, group and key receipt that holds that
 proposal, and a panel tab loaded from such a release fails the same way on the
 proposal answers it reads. An image kind it does not know is no such cause:
 in these answers an image appears only as an address string. Nor is an
-operation it does not know, on a target kind it knows: that release already
-reads one by its shape. Update the CLI and the typed client, and reload open
+operation it does not know, on a target kind it knows, nor an operation it
+knows stored with another target kind it knows: that release already reads
+both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
 this release does not know.
 
@@ -632,7 +651,17 @@ status "Not applied: image no longer available" instead of "the shop changed",
 and its timeline entry "Not applied: the proposed image was no longer
 available" without repeating the line or showing the note code; the other
 items of its group keep the generic label; a proposal that attaches a file is
-labelled the same way for `file_unavailable` ([Download files](#download-files)); an empty
+labelled the same way for `file_unavailable` ([Download files](#download-files)). A
+`stale` proposal the page cannot apply reads its events as well: when its
+`stale` event carries the note this release records for that proposal, its
+status reads "Not applied: not supported by this version", its explanation
+"This version of the app cannot apply this kind of change, so nothing was
+applied." and its timeline entry "Not applied: this version of the app cannot
+apply it"; until its events are read, when they cannot be, or when the note is
+another one, and for every other `stale` item of a group that holds such a
+proposal on the same page, the status and the timeline entry read "Not
+applied" and the explanation "Nothing was applied.", so none of these rows
+says that the shop changed. An empty
 page shows the empty state, and "Show details" sits on the title row. Nothing
 on the page updates live data optimistically: every change on screen comes
 from a server answer. Headings inside cards follow the page outline without
@@ -787,7 +816,9 @@ the same conditions. Its approval marks it `stale` with the note "This release
 does not know the operation …" when the operation is one this release does not
 know, whatever its target kind, and otherwise with the note "This release
 applies the operation … only to a … target, not to a "…" target, so the
-proposal cannot be applied; nothing was changed". Such an approval, like the
+proposal cannot be applied; nothing was changed", which quotes a stored kind
+longer than 64 Unicode code points as its first 64 followed by `...`, so the
+note always fits its 500 characters; the proposal keeps the whole kind. Such an approval, like the
 approval of an unknown operation, takes no image and no staged file and locks
 no course and no target. A group that holds such an item takes no new item
 ([Group dry run](#group-dry-run)), and its approval, unless the group has
@@ -995,14 +1026,19 @@ it and creates the sales link in one transaction, and each item's
 ### Group dry run
 
 A group that holds an item this release cannot apply (see
-[Approval](#approval)) takes no new item: the submit answers the `409` with
-`changeProposalGroupItem` below before its file checks and before the dry run.
+[Approval](#approval)) takes no new item. The submit still validates the
+request, the key's capability, the prepared input and that the group belongs
+to the key and is open; then it answers the `409` with
+`changeProposalGroupItem` below, before the checks of an incoming file, before
+any course or target lock and before any item runs.
 Adding an item runs one transaction that always rolls back. It first reads the
-group again: when the group was decided, withdrawn or expired, or another item
-joined, while the submit waited for its locks, the answer is `409` with
-`changeProposalGroupStatus` and nothing runs, and when the group it reads holds
-an item this release cannot apply, the answer is that same `409` with
-`changeProposalGroupItem`, before any course lock and before any item runs.
+group again: when the group was decided, withdrawn or expired while the submit
+waited for its locks, the answer is `409` with `changeProposalGroupStatus` and
+nothing runs; when the group it reads holds an item this release cannot apply,
+also one that joined meanwhile, the answer is the `409` with
+`changeProposalGroupItem`; and when another item joined, the answer is `409`
+with `changeProposalGroupStatus`. Each of these answers comes before any
+course lock and before any item runs.
 Then the earlier items
 of the group are applied in order, exactly as an approval would apply them
 (strict re-validation, references resolved to the ids created in this same
@@ -1069,22 +1105,32 @@ exact command `together proposals group approve <id> --items-digest <digest>`
 (with `--json`, the fields `itemsDigest` and `approveCommand` beside `group`).
 For a group that holds an item this release cannot apply it prints, instead of
 that command, that this version cannot approve the group because of that item,
-and the command `together proposals group reject <id>` (with `--json`,
-`notApplicableItem` and `rejectCommand` in place of `approveCommand`).
+and, while the group is open, the command `together proposals group reject <id>`
+(with `--json`, `notApplicableItem` and, for an open group, `rejectCommand` in
+place of `approveCommand`); for a group no longer open it prints the group's
+status and no command.
 `proposals group approve <id> --items-digest <digest>` requires the digest and
-reads the group. For a group that holds such an item it prints the group and
-exits `6`, the conflict exit code, without sending anything; when the current
+reads the group. For a group that holds such an item it sends nothing and
+exits `6`, the conflict exit code: in text output it prints the group as
+`proposals group show` does, and with `--json` it answers a `conflict` error
+whose details name the item (`changeProposalGroupItem`) and, for an open group,
+the reject command (`rejectCommand`), or otherwise the group's status
+(`changeProposalGroupStatus`). When the current
 items give another digest it prints them with their new digest and exits `6`
 without sending anything; when it matches, it sends exactly those item ids, so
 the server's check above protects the owner as well.
 Otherwise one transaction locks the group row and its items and reads the
 clock. An item no longer pending, or a list that differs, answers `409` as
 above. A group that expired while the approval waited for that lock has its
-expiry recorded on every item and answers `409` with status `expired`, before
-any course lock and before any item runs. A group that holds an item this
+expiry recorded on every item, at the time read after the lock, and answers
+`409` with status `expired`, before any course lock and before any item runs.
+A group that holds an item this
 release cannot apply then ends `stale` without locking a course or running an
 item ([Approval](#approval)). Otherwise the approval locks the courses its
-items need ([Product access](#product-access)) and applies each item in order
+items need ([Product access](#product-access)) and reads the clock again: a
+group that expired while the approval waited for those locks has its expiry
+recorded the same way, at that time, before any image or file is prepared and
+before any item runs. Otherwise it applies each item in order
 as the approving owner, with every step of a single approval: strict
 re-validation, references resolved from the ids created earlier in the
 transaction, target lock, stale pre-check, the live use-case, the effect

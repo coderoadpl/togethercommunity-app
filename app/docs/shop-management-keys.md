@@ -2020,10 +2020,20 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). A retreat from this release to the
 one before it keeps the same schema and the same keys, which that release uses
 as this one does; it needs no data step while no such value is stored. That
-release parses key scopes, proposal target kinds and proposal image kinds with
-closed lists, so once a later release has stored one it does not know, it
-fails on the row that holds it: before retreating past this release, check
-that no key, proposal or proposal image row holds such a value.
+release's server parses key scopes, proposal target kinds and proposal image
+kinds with closed lists, and its proposal row parser also refuses an operation
+it knows stored with a target kind other than the one that operation changes,
+in any status. Once a later release has stored such a value, that server fails
+on the reads that meet the row: a key or proposal row fails every read that
+parses it; a
+quarantined image row fails the quarantine release of its workspace that
+selects it; and its publication sweep fails only on a due publication record of
+a kind it does not know. Before retreating past this release, check that no
+key holds a scope, no proposal holds a target kind or a known operation with
+another target kind, and no quarantined image or publication record holds an
+image kind that release does not know. Its CLI and typed client check only the
+scope and target kind lists ([Values this release does not
+know](change-proposals.md#rolling-back)).
 
 Keep the schema and the migration when rolling back the binary. After a
 retreat to a release that predates migration `0159`, the shop management keys,

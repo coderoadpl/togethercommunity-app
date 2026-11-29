@@ -186,6 +186,7 @@ describe('contact send history', () => {
     ]);
     expect((await list({ contactId: 'order-contact', recipient: 'separate@example.test' })).sends).toEqual([]);
     expect(directoryValue(await detail('transactional', 'order-refund-issued:refund', 'order-contact')).send.subject).toBe('Refund update');
+    await fixture.db.update(members).set({ email: address }).where(and(eq(members.tenantId, tenantId), eq(members.id, 'order-current')));
     await fixture.db.update(marketingContacts).set({ memberId: 'order-current' }).where(eq(marketingContacts.id, 'order-contact'));
     expect((await list({ contactId: 'order-contact', recipient: address })).sends.map(({ id, subjectRedacted }) => [id, subjectRedacted])).toEqual([
       ['sold-out-send', true], ['shipment-send', true], ['purchase-send', true], ['order-refund-issued:refund', true], ['automatic-send', true],
@@ -194,7 +195,7 @@ describe('contact send history', () => {
     expect(directoryValue(await detail('transactional', 'order-refund-issued:refund')).send.subject).toBe('Refund update');
     const global = await list({ recipient: address });
     expect(global.sends).toHaveLength(7);
-    const currentBuyerSends = await createEmailSendRepository(fixture.db, fixture.deps.hmac).listForMember(tenantId, { memberId: 'order-current', email: address });
+    const currentBuyerSends = await createEmailSendRepository(fixture.db, fixture.deps.hmac).listForMember(tenantId, { memberId: 'order-current', email: 'order-current@example.test' });
     expect(currentBuyerSends.map(({ id }) => id)).toEqual(['automatic-send']);
     expect(global.sends.find(({ id }) => id === 'automatic-send')).toMatchObject({ id: 'automatic-send', subject: 'Automatic update', failureMessage: 'Recipient-specific diagnostic' });
   });

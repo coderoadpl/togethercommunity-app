@@ -293,6 +293,9 @@ export const createEmailSendRepository = (db: Db, hmac: EmailHmac): EmailSendRep
       }, personSnapshot);
     },
     listByEmailAcrossKinds: (tenantId, email) => listRows(db, tenantId, { recipient: normalizeEmail(email) }),
-    listForMember: (tenantId, { memberId, email }) => listRows(db, tenantId, {}, { person: { kind: 'member', memberId, email: normalizeEmail(email) } }),
+    listForMember: (tenantId, { memberId }) => db.transaction(async (tx) => {
+      const person = await resolveMember(tx, tenantId, memberId);
+      return person === null ? [] : listRows(tx, tenantId, {}, { person });
+    }, personSnapshot),
   };
 };

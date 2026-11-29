@@ -1,7 +1,7 @@
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { contactForConsentingMember, contactForMember, emailSendOwnerRedacted, legacyMarketingSendErasure, legacySendRedactionFor } from './email-send-ownership.js';
+import { contactForConsentingMember, contactForMember, emailSendOwnerRedacted, erasedAddressHmacProofs, legacyMarketingSendErasure, sendAddressRedactionFor } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql } from 'drizzle-orm';
 
 import {
   automationIdempotencyKeySchema,
@@ -452,19 +452,26 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
   },
 });
 
+const marketingMessageRedacted = (db: Db) => sql<boolean>`(${emailSendOwnerRedacted(db, campaignSends)} or
+  (${campaignSends.ownerRecordedAt} is null and (${legacyMarketingSendErasure})))`;
+
+const marketingAddressProofApplies = sql<boolean>`(${campaignSends.ownerRecordedAt} is null or
+  (${campaignSends.ownerMemberId} is null and ${campaignSends.ownerContactId} is null))`;
+
 const marketingMessageRows = (db: Db, tenantId: string) => db.select({
   send: campaignSends,
   campaignName: campaigns.name,
-  subjectRedacted: sql<boolean>`${emailSendOwnerRedacted(db, campaignSends)} or
-    (${campaignSends.ownerRecordedAt} is null and (${legacyMarketingSendErasure}))`,
+  subjectRedacted: marketingMessageRedacted(db),
+  checkAddressProof: marketingAddressProofApplies,
 }).from(campaignSends)
   .leftJoin(campaigns, and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignSends.campaignId)))
   .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
   .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)));
 
 const projectMarketingMessages = async (db: Db, tenantId: string, hmac: EmailHmac, rows: Awaited<ReturnType<typeof marketingMessageRows>>): Promise<MarketingMessageDto[]> => {
-  const legacyErased = await legacySendRedactionFor(db, hmac, tenantId, rows, (send) => send.email);
-  return rows.map(({ send, subjectRedacted, campaignName }) => marketingMessageDto(parseSend(send), subjectRedacted || legacyErased(send), campaignName));
+  const candidates = rows.filter(({ subjectRedacted, checkAddressProof }) => !subjectRedacted && checkAddressProof).map(({ send }) => send);
+  const addressErased = await sendAddressRedactionFor(db, hmac, tenantId, candidates, (send) => send.email);
+  return rows.map(({ send, subjectRedacted, campaignName }) => marketingMessageDto(parseSend(send), subjectRedacted || addressErased(send), campaignName));
 };
 
 const sendDeliverySchema = campaignSendSchema.pick({ status: true, skipReason: true, sesMessageId: true,
@@ -614,11 +621,17 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
   listPage: async (tenantId, query, hmac) => {
     const filters = [eq(campaignSends.tenantId, tenantId)];
     if (query.campaignId !== undefined) filters.push(eq(campaignSends.campaignId, query.campaignId));
-    if (query.email !== undefined) filters.push(eq(campaignSends.email, normalizeEmail(query.email)));
+    if (query.email !== undefined) {
+      const email = normalizeEmail(query.email);
+      const erasedAddress = exists(erasedAddressHmacProofs(db, tenantId, [hmac.compute(tenantId, email)]));
+      filters.push(eq(campaignSends.email, email), not(marketingMessageRedacted(db)), sql`not (${marketingAddressProofApplies} and ${erasedAddress})`);
+    }
     if (query.status !== undefined) filters.push(eq(campaignSends.status, query.status));
     if (query.cursor !== undefined) filters.push(gt(campaignSends.id, query.cursor));
     const rows = await marketingMessageRows(db, tenantId).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
-    const sends = await projectMarketingMessages(db, tenantId, hmac, rows.slice(0, query.limit));
+    const page = rows.slice(0, query.limit);
+    const sends = query.email === undefined ? await projectMarketingMessages(db, tenantId, hmac, page)
+      : page.map(({ send }) => marketingMessageDto(parseSend(send)));
     return { sends, nextCursor: rows.length > query.limit ? sends.at(-1)?.id ?? null : null };
   },
   hasPendingByCampaign: async (tenantId, campaignId) => (await db.select({ id: campaignSends.id }).from(campaignSends).where(and(

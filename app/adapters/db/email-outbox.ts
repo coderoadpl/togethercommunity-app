@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
-import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
@@ -160,8 +160,9 @@ export const createEmailOutboxRepository = (
         const addressHmac = 'addressHmac' in input.owner ? input.owner.addressHmac : null;
         if (tenantId !== null && addressHmac !== null) {
           await lockEmailEventErasure(tx, tenantId);
-          if (await createSuppressionRepository(tx).isErased(tenantId, { email: to, emailHmac: addressHmac })) {
-            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: 'erasure' }));
+          const suppression = await createSuppressionRepository(tx).findActive(tenantId, addressHmac);
+          if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: suppression.reason }));
           }
         }
         const owner = tenantId === null ? null : 'addressHmac' in input.owner

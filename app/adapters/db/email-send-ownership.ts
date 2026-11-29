@@ -83,16 +83,15 @@ export const emailSendOwnerRedacted = (db: Db, send: typeof emailOutbox | typeof
   return sql<boolean>`(${send.redactedAt} is not null or (${send.ownerRecordedAt} is not null and (${erasedMember} or ${erasedContact})))`;
 };
 
-export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: string[]): Promise<Set<string>> => {
-  if (hashes.length === 0) return new Set();
-  const imports = await db.select({ hmac: erasedMemberImports.emailHmac }).from(erasedMemberImports).where(and(
+export const erasedAddressHmacProofs = (db: Db, tenantId: string, hashes: string[]) =>
+  db.select({ hmac: erasedMemberImports.emailHmac }).from(erasedMemberImports).where(and(
     eq(erasedMemberImports.tenantId, tenantId), inArray(erasedMemberImports.emailHmac, hashes),
-  ));
-  const suppressionsForErasure = await db.select({ hmac: suppressions.emailHmac }).from(suppressions).where(and(
+  )).union(db.select({ hmac: suppressions.emailHmac }).from(suppressions).where(and(
     eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), inArray(suppressions.emailHmac, hashes),
-  ));
-  return new Set([...imports, ...suppressionsForErasure].map(({ hmac }) => hmac));
-};
+  )));
+
+export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: string[]): Promise<Set<string>> =>
+  new Set(hashes.length === 0 ? [] : (await erasedAddressHmacProofs(db, tenantId, hashes)).map(({ hmac }) => hmac));
 
 export const erasurePlaceholder = (recipient: SQLWrapper) =>
   sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
@@ -104,14 +103,16 @@ export const legacyMarketingSendErasure = sql<boolean>`
   or ${erasurePlaceholder(campaignSends.email)}
 `;
 
-export const legacySendRedactionFor = async <T>(
-  db: Db, hmac: EmailHmac, tenantId: string,
-  rows: { send: T & { ownerRecordedAt: string | null }; subjectRedacted: boolean }[], recipient: (send: T) => string,
+export const sendAddressRedactionFor = async <T>(
+  db: Db, hmac: EmailHmac, tenantId: string, sends: T[], recipient: (send: T) => string,
 ) => {
-  const hashes = new Map<T, string>();
-  for (const { send, subjectRedacted } of rows) {
-    if (send.ownerRecordedAt === null && !subjectRedacted) hashes.set(send, hmac.compute(tenantId, recipient(send)));
-  }
+  const hashes = new Map(sends.map((send) => [send, hmac.compute(tenantId, recipient(send))]));
   const erased = await findErasedAddressHmacs(db, tenantId, [...new Set(hashes.values())]);
   return (send: T) => erased.has(hashes.get(send) ?? '');
 };
+
+export const legacySendRedactionFor = <T>(
+  db: Db, hmac: EmailHmac, tenantId: string,
+  rows: { send: T & { ownerRecordedAt: string | null }; subjectRedacted: boolean }[], recipient: (send: T) => string,
+) => sendAddressRedactionFor(db, hmac, tenantId,
+  rows.filter(({ send, subjectRedacted }) => send.ownerRecordedAt === null && !subjectRedacted).map(({ send }) => send), recipient);

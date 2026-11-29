@@ -3,10 +3,12 @@ import {
   emailEventSchema,
   err,
   integrationNotConfigured,
+  isTransactionalSuppressionReason,
   m2mTransactionalMessageInputSchema,
   normalizeEmail,
   notFound,
   ok,
+  REDACTED_EMAIL_RECIPIENT,
   scrubErasedEmailEvent,
   validation,
   type AppError,
@@ -163,7 +165,7 @@ export const sendM2mTransactionalMessage = async (
     }));
   };
   const suppression = await deps.suppressions.findActive(tenantId.value, addressHmac);
-  if (suppression !== null && ['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)) {
+  if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
     return rejectSuppressed(suppression.reason);
   }
   const queued = await deps.outbox.enqueue({
@@ -183,7 +185,11 @@ export const sendM2mTransactionalMessage = async (
     tenantTransportRequired: true,
   });
   if (!queued.ok) {
-    if (queued.error.code === 'suppressed') return rejectSuppressed('erasure');
+    if (queued.error.code === 'suppressed') {
+      const details = queued.error.details;
+      const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : null;
+      if (isTransactionalSuppressionReason(reason)) return rejectSuppressed(reason);
+    }
     await release();
     return queued;
   }
@@ -202,5 +208,9 @@ export const getM2mTransactionalMessage = async (
   const send = await deps.sends.findById(tenantId.value, 'transactional', input.id);
   if (send === null || send.sourceApp !== apiKey.name) return err(notFound('Transactional message was not found'));
   const events = await deps.events.listByRef(tenantId.value, 'transactional', input.id);
-  return ok({ send, events: send.subjectRedacted ? events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })) : events });
+  if (!send.subjectRedacted) return ok({ send, events });
+  return ok({
+    send: { ...send, recipient: REDACTED_EMAIL_RECIPIENT },
+    events: events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })),
+  });
 };

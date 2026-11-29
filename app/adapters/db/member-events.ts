@@ -110,7 +110,7 @@ const memberTimeline = async (db: Db, tenantId: string, memberId: string): Promi
     const event = parsed.data;
     if (event.type !== 'email-sent') return [event];
     const send = event.payload.mailKind === 'transactional' ? transactional : marketing;
-    if (send !== null && send.ownerRecordedAt !== null && send.ownerMemberId !== null) {
+    if (send !== null && send.ownerRecordedAt !== null) {
       if (send.ownerMemberId !== memberId) return [];
       if (!send.redacted) return [event];
     }

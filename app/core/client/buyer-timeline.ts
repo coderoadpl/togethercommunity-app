@@ -1,10 +1,11 @@
-import type { QueryFunctionContext } from '@tanstack/query-core';
+import type { InfiniteData, QueryFunctionContext } from '@tanstack/query-core';
 
-import { appError, buyerTimelineOwnerRevisionSchema, type BuyerNoteInput } from '#core/domain/index.js';
+import { appError, buyerTimelineOwnerRevisionSchema, type BuyerNoteInput, type BuyerTimelinePage } from '#core/domain/index.js';
 
 import { ApiError, unwrap, type ApiClient } from './http.js';
 
 export type BuyerTimelineScope = 'order' | 'contact';
+export type BuyerTimelineConfirmation = { revision: string; contactOwnerKey: string | null };
 
 const readTimeline = (api: ApiClient, scope: BuyerTimelineScope, scopeId: string, cursor: string | undefined, signal: AbortSignal) => {
   const query = cursor === undefined ? {} : { cursor };
@@ -22,15 +23,20 @@ export const timelineReplacementRevision = (error: unknown) => {
   return parsed.success ? parsed.data : null;
 };
 
+export const timelineAccessRefused = (error: unknown) => error instanceof ApiError
+  && (error.appError.code === 'unauthorized' || error.appError.code === 'forbidden' || error.appError.code === 'not_found');
+
+const requireRevision = (page: BuyerTimelinePage, revision: string) => {
+  if (revision !== page.ownerRevision) {
+    throw new ApiError(appError('owner_revision_stale', 'Buyer timeline owner changed', { ownerRevision: page.ownerRevision }));
+  }
+  return page;
+};
+
 export const buyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineScope, tenantId: string, scopeId: string, ownerRevision: string) => ({
   queryKey: timelineKey(scope, tenantId, scopeId, ownerRevision),
-  queryFn: async ({ pageParam, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>, string | undefined>) => {
-    const page = unwrap(await readTimeline(api, scope, scopeId, pageParam, signal));
-    if (ownerRevision !== page.ownerRevision) {
-      throw new ApiError(appError('owner_revision_stale', 'Buyer timeline owner changed', { ownerRevision: page.ownerRevision }));
-    }
-    return page;
-  },
+  queryFn: async ({ pageParam, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>, string | undefined>) =>
+    requireRevision(unwrap(await readTimeline(api, scope, scopeId, pageParam, signal)), ownerRevision),
   refetchOnMount: false,
   refetchOnWindowFocus: false,
   initialPageParam: undefined,
@@ -42,17 +48,39 @@ export const buyerTimelineRevisionFilter = (scope: BuyerTimelineScope, tenantId:
   queryKey: timelineKey(scope, tenantId, scopeId, ownerRevision), exact: true,
 });
 
-export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineScope, tenantId: string, scopeId: string) => ({
+export const buyerTimelinePagesFilter = (scope: BuyerTimelineScope, tenantId: string, scopeId: string) => ({
+  queryKey: ['buyer-timeline', scope, tenantId, scopeId] as const,
+  predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => typeof queryKey[4] === 'string',
+});
+
+export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineScope, tenantId: string, scopeId: string, contactOwnerKey: string | null) => ({
   queryKey: timelineKey(scope, tenantId, scopeId, null),
   staleTime: 0,
   refetchOnMount: 'always' as const,
-  queryFn: async ({ client, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>>) => {
-    const page = unwrap(await readTimeline(api, scope, scopeId, undefined, signal));
-    const queryKey = timelineKey(scope, tenantId, scopeId, page.ownerRevision);
-    if (!signal.aborted && client.getQueryData(queryKey) === undefined) {
-      await client.fetchQuery({ queryKey, queryFn: () => ({ pages: [page], pageParams: [undefined] }), gcTime: 60_000 });
+  structuralSharing: false,
+  queryFn: async ({ client, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>>): Promise<BuyerTimelineConfirmation> => {
+    const first = unwrap(await readTimeline(api, scope, scopeId, undefined, signal));
+    signal.throwIfAborted();
+    const filter = buyerTimelineRevisionFilter(scope, tenantId, scopeId, first.ownerRevision);
+    const existing = client.getQueryData<InfiniteData<BuyerTimelinePage, string | undefined>>(filter.queryKey);
+    const pages = [first];
+    const pageParams: (string | undefined)[] = [undefined];
+    let cursor = first.nextCursor;
+    while (cursor !== null && pages.length < (existing?.pages.length ?? 1)) {
+      const next = requireRevision(unwrap(await readTimeline(api, scope, scopeId, cursor, signal)), first.ownerRevision);
+      pages.push(next);
+      pageParams.push(cursor);
+      cursor = next.nextCursor;
     }
-    return page.ownerRevision;
+    signal.throwIfAborted();
+    if (existing === undefined) {
+      await client.fetchQuery({ queryKey: filter.queryKey, queryFn: () => ({ pages, pageParams }), gcTime: 60_000 });
+    } else {
+      await client.cancelQueries(filter);
+      signal.throwIfAborted();
+      client.setQueryData(filter.queryKey, { pages, pageParams });
+    }
+    return { revision: first.ownerRevision, contactOwnerKey };
   },
   retry: false,
 });

@@ -424,8 +424,11 @@ import {
 } from '#core/contract/index.js';
 import {
   err,
+  forbidden,
   internal,
+  notFound,
   ok,
+  unauthorized,
   type AppError,
   type DevGrantInput,
   type MemberExportFormat,
@@ -519,7 +522,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -554,6 +557,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   if (refuseRedirects && (response.redirected || (response.status >= 300 && response.status < 400))) {
     return err(internal(redirectRefused));
+  }
+
+  if (raw?.protectedRead === true) {
+    if (response.status === 401) return err(failedAt('server', unauthorized()));
+    if (response.status === 403) return err(failedAt('server', forbidden()));
+    if (response.status === 404) return err(failedAt('server', notFound()));
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {
@@ -661,13 +670,13 @@ export const createApiClient = (options: ApiClientOptions) => ({
     const route = API_ROUTES.orderTimeline;
     const path = route.path.replace(':orderId', encodeURIComponent(orderId));
     const search = directoryQuery(query, []);
-    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal);
+    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal, { headers: {}, protectedRead: true });
   },
   getContactTimeline: (contactId: string, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) => {
     const route = API_ROUTES.contactTimeline;
     const path = route.path.replace(':contactId', encodeURIComponent(contactId));
     const search = directoryQuery(query, []);
-    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal);
+    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal, { headers: {}, protectedRead: true });
   },
   addOrderBuyerNote: (orderId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
     request(options, API_ROUTES.orderNoteAdd.method, API_ROUTES.orderNoteAdd.path.replace(':orderId', encodeURIComponent(orderId)), buyerNoteOutputSchema, input, signal),

@@ -43,6 +43,37 @@ describe('contact detail', () => {
     expect(await screen.findByLabelText(en.buyerTimeline.noteBody)).toHaveValue('');
   });
 
+  it.each(['memberId', 'email'] as const)('hides the old timeline as soon as the directory changes %s', async (field) => {
+    installDirectoryFixture(fixture);
+    let changed = false;
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const ownership = { memberId: 'new-member', email: 'new-owner@example.test' };
+    server.use(http.get('/api/marketing/contacts/:id', () => HttpResponse.json({ ok: true, data: {
+      ...detail, contact: { ...detail.contact, ...(changed ? { [field]: ownership[field], displayName: 'New contact owner' } : {}) },
+    } })), http.get('/api/marketing/contacts/:id/timeline', async () => {
+      if (changed) await hold;
+      return HttpResponse.json({ ok: true, data: { entries: [{
+        id: changed ? 'new' : 'old', channel: 'note', direction: 'internal', author: 'staff', authorEmail: null,
+        createdAt: '2026-11-25T10:00:00.000Z', subject: null, bodyText: changed ? 'New owner note' : 'Old owner note',
+        status: null, deliveryStatus: null,
+      }], ownerRevision: (changed ? 'b' : 'a').repeat(64), nextCursor: null } });
+    }));
+    const { queryClient } = await renderDirectory(ContactDetailPanel, '/panel/marketing/contacts/$contactId', fixture.route);
+    expect(await screen.findByText('Old owner note')).toBeInTheDocument();
+    changed = true;
+    try {
+      await act(async () => queryClient.invalidateQueries(actions.directory.invalidates('tenant-studio')));
+      expect(await screen.findByText('New contact owner')).toBeInTheDocument();
+      expect(screen.queryByText('Old owner note')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(en.buyerTimeline.noteBody)).not.toBeInTheDocument();
+    } finally {
+      release();
+    }
+    expect(await screen.findByText('New owner note')).toBeInTheDocument();
+    expect(screen.getByText(en.buyerTimeline.ownerChanged)).toBeInTheDocument();
+  });
+
   it('edits names and tags without changing address identity and links import history', async () => {
     installDirectoryFixture(fixture);
     let updated: unknown;

@@ -85,13 +85,18 @@ it('saves internal notes under the current revision, but never retries a draft a
 it('preserves loaded pages and the draft on a same-owner refresh, but replaces both when the owner changes', async () => {
   let revision = firstRevision;
   let firstPageReads = 0;
+  let refreshed = false;
+  const cursors: string[] = [];
   server.use(http.get('*/api/marketing/contacts/contact/timeline', ({ request }) => {
     const cursor = new URL(request.url).searchParams.get('cursor');
     if (cursor === null) firstPageReads += 1;
+    else cursors.push(cursor);
     const page = revision === secondRevision
       ? { entries: [entry('new', 'Current owner')], nextCursor: null }
       : cursor === 'next' ? { entries: [entry('old-2', 'Earlier entry')], nextCursor: null }
-        : { entries: [entry('old-1', 'Latest entry')], nextCursor: 'next' };
+        : cursor === 'shifted' ? { entries: [entry('old-1', 'Latest entry'), entry('old-2', 'Earlier entry')], nextCursor: null }
+          : refreshed ? { entries: [entry('added', 'Another staff note')], nextCursor: 'shifted' }
+            : { entries: [entry('old-1', 'Latest entry')], nextCursor: 'next' };
     return HttpResponse.json({ ok: true, data: { ...page, ownerRevision: revision } });
   }));
   const { queryClient } = renderWithProviders(<LanguageProvider><BuyerTimeline scope="contact" tenantId="tenant" scopeId="contact" canWrite /></LanguageProvider>);
@@ -108,7 +113,11 @@ it('preserves loaded pages and the draft on a same-owner refresh, but replaces b
     await waitFor(() => expect(queryClient.isFetching({ queryKey: key, exact: true })).toBe(0));
   };
   try {
+    refreshed = true;
     await refresh();
+    expect(await screen.findByText('Another staff note')).toBeInTheDocument();
+    expect(cursors).toEqual(['next', 'shifted']);
+    expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toBe(draft);
     expect(screen.getByText('Latest entry')).toBeInTheDocument();
     expect(screen.getByText('Earlier entry')).toBeInTheDocument();
     expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toHaveValue('Unsent draft');
@@ -122,4 +131,66 @@ it('preserves loaded pages and the draft on a same-owner refresh, but replaces b
   } finally {
     act(() => focusManager.setFocused(undefined));
   }
+});
+
+it.each([403, 404])('hides and clears protected pages after a refresh returns %s', async (status) => {
+  let deny = false;
+  let release = () => {};
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let started = false;
+  server.use(http.get('*/api/orders/order/timeline', async () => {
+    if (deny) {
+      started = true;
+      await hold;
+      return status === 404 ? HttpResponse.text('Not found', { status })
+        : HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Timeline unavailable' } }, { status });
+    }
+    return HttpResponse.json({ ok: true, data: { entries: [entry('private', 'Previously loaded note')], ownerRevision: firstRevision, nextCursor: null } });
+  }));
+  const { queryClient } = renderWithProviders(<LanguageProvider><BuyerTimeline scope="order" tenantId="tenant" scopeId="order" canWrite /></LanguageProvider>);
+  const draft = await screen.findByLabelText(en.buyerTimeline.noteBody);
+  await userEvent.type(draft, 'Unsent draft');
+  expect(screen.getByText('Previously loaded note')).toBeInTheDocument();
+  deny = true;
+  act(() => { void queryClient.invalidateQueries({ queryKey: ['buyer-timeline', 'order', 'tenant', 'order', null], exact: true }); });
+  try {
+    await waitFor(() => expect(started).toBe(true));
+    expect(draft).toHaveValue('Unsent draft');
+  } finally {
+    release();
+  }
+  expect(await screen.findByText(en.buyerTimeline.error)).toBeInTheDocument();
+  expect(screen.queryByText('Previously loaded note')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText(en.buyerTimeline.noteBody)).not.toBeInTheDocument();
+  await waitFor(() => expect(queryClient.getQueryData(['buyer-timeline', 'order', 'tenant', 'order', firstRevision])).toBeUndefined());
+  deny = false;
+  await userEvent.click(screen.getByRole('button', { name: en.buyerTimeline.retry }));
+  expect(await screen.findByText('Previously loaded note')).toBeInTheDocument();
+  expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toHaveValue('');
+});
+
+it('keeps the draft and loaded entries on a pagination failure and retries the same cursor', async () => {
+  let fail = true;
+  const cursors: string[] = [];
+  server.use(http.get('*/api/orders/order/timeline', ({ request }) => {
+    const cursor = new URL(request.url).searchParams.get('cursor');
+    if (cursor !== null) cursors.push(cursor);
+    if (cursor !== null && fail) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 });
+    const page = cursor === null ? { entries: [entry('latest', 'Latest note')], nextCursor: 'earlier' }
+      : { entries: [entry('earlier', 'Earlier note')], nextCursor: null };
+    return HttpResponse.json({ ok: true, data: { ...page, ownerRevision: firstRevision } });
+  }));
+  renderWithProviders(<LanguageProvider><BuyerTimeline scope="order" tenantId="tenant" scopeId="order" canWrite /></LanguageProvider>);
+  const draft = await screen.findByLabelText(en.buyerTimeline.noteBody);
+  await userEvent.type(draft, 'Unsent draft');
+  await userEvent.click(screen.getByRole('button', { name: en.buyerTimeline.loadMore }));
+  expect(await screen.findByText(en.buyerTimeline.error)).toBeInTheDocument();
+  expect(screen.getByText('Latest note')).toBeInTheDocument();
+  expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toBe(draft);
+  expect(draft).toHaveValue('Unsent draft');
+  fail = false;
+  await userEvent.click(screen.getByRole('button', { name: en.buyerTimeline.retry }));
+  expect(await screen.findByText('Earlier note')).toBeInTheDocument();
+  expect(screen.queryByText(en.buyerTimeline.error)).not.toBeInTheDocument();
+  expect(cursors).toEqual(['earlier', 'earlier']);
 });

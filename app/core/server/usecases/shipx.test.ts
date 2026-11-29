@@ -1481,6 +1481,15 @@ describe('label creation without dispatch', () => {
     else expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('reports a missing local shipment after label purchase with markShipped %s', async (markShipped) => {
+    const h = harness();
+    const findShipment = vi.spyOn(h.deps.shipxShipments, 'findByOrder').mockResolvedValueOnce(null);
+    expect(await createInpostShipment(write, { orderId: 'order-1', markShipped }, h.deps)).toEqual(err(notFound('The InPost shipment was not found')));
+    expect(findShipment).toHaveBeenCalledExactlyOnceWith('workspace', 'order-1');
+    expect(h.row()).toMatchObject({ status: 'confirmed', trackingNumber: TRACKING, operationToken: null });
+    expect(h.ship).toHaveBeenCalledTimes(markShipped ? 1 : 0);
+  });
+
   it.each([false, true])('reuses a bought label with markShipped %s and finishes its claim', async (markShipped) => {
     const h = harness();
     h.seed({ shipxShipmentId: '1001', status: 'confirmed', trackingNumber: TRACKING, boughtAt: NOW });
@@ -1619,6 +1628,28 @@ describe.each([false, true])('label purchase races with markShipped %s', (markSh
   });
 });
 
+it('reports an order that disappears after an InPost label is bought without dispatch', async () => {
+  const h = harness();
+  h.deps.shipx.real = createScriptedShipxClient({ polls: [(id) => {
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValue(null);
+    return ok(remoteShipment(id, { status: 'confirmed', trackingNumber: TRACKING }));
+  }] }).client;
+  expect(await createInpostShipment(write, { orderId: 'order-1', markShipped: false }, h.deps)).toEqual(err(notFound('Order was not found')));
+  expect(h.row()).toMatchObject({ status: 'confirmed', trackingNumber: TRACKING });
+  expect(h.ship).not.toHaveBeenCalled();
+});
+
+it('preserves the dispatch error when the order disappears after an InPost label is bought', async () => {
+  const failure = appError('validation', 'Dispatch failed');
+  const h = harness({ ship: async () => {
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValue(null);
+    return err(failure);
+  } });
+  expect(await createInpostShipment(write, { orderId: 'order-1', markShipped: true }, h.deps)).toEqual(err(failure));
+  expect(h.ship).toHaveBeenCalledTimes(1);
+  expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
+});
+
 it('preserves a failed dispatch error while the bought label order remains to pack', async () => {
   const failure = appError('validation', 'Dispatch failed', { field: 'trackingNumber' });
   const h = harness({ ship: async () => err(failure) });
@@ -1636,6 +1667,16 @@ describe('corrected delivery shipment handling', () => {
     vi.mocked(h.deps.orderDetails.findById).mockResolvedValueOnce({ ...baseOrder, shipping: { ...lockerShipping, phone: '+44 7700 900000' } }).mockResolvedValue(corrected());
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
     expect(h.real.calls.create[0]?.receiver.phone).toBe('500000000');
+  });
+  it('does not call ShipX when delivery details disappear after the lease is taken', async () => {
+    const h = harness();
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValueOnce(baseOrder).mockResolvedValueOnce({ ...baseOrder, shipping: null });
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toEqual(err(appError('validation', 'Order has no delivery details')));
+    expect(h.real.calls).toEqual(noCalls);
+    expect(h.fake.calls).toEqual(noCalls);
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.row()?.operationToken).toBeNull();
+    expect(await h.eventTypes()).toContain('operation_finished');
   });
   it('retries a draft created with corrected details even when its local claim is older', async () => {
     const h = harness({ order: corrected() });

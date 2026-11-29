@@ -17,7 +17,11 @@ export const claimableOutboxRows = (attemptsCap: number) => and(
   belowTerminalOutboxAttempts,
 );
 
-export const transactionalSuppressionDecision = (
+export const erasureSuppressionMatches = (tenantId: string, emailHmac: string) => and(
+  eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), sql`${suppressions.reason} = 'erasure'`,
+);
+
+const transactionalSuppressionDecision = (
   db: Db,
   tenantId: string,
   input: { emailHmac: string; to: string; queuedAt: string; requirePostErasureOwner?: boolean },
@@ -29,9 +33,7 @@ export const transactionalSuppressionDecision = (
   const memberErasure = db.select({ erasedAt: sql`max(${erasedMemberImports.erasedAt}::timestamptz)` })
     .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)));
   const suppressionErasure = db.select({ erasedAt: max(suppressions.createdAt) })
-    .from(suppressions).where(and(
-      eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), eq(suppressions.reason, 'erasure'),
-    ));
+    .from(suppressions).where(erasureSuppressionMatches(tenantId, input.emailHmac));
   const liveOwner = db.select({ id: members.id }).from(members).where(and(
     eq(members.tenantId, tenantId), isNull(members.deletedAt),
     eq(sql<string>`lower(btrim(${members.email}))`, normalizeEmail(input.to)),
@@ -42,7 +44,7 @@ export const transactionalSuppressionDecision = (
       when ${input.queuedAt}::timestamptz <= erased_at then 'erasure'
       when not exists (${liveOwner}) then 'erasure'
     end)`,
-  }).from(sql`(select greatest((${memberErasure}), (${suppressionErasure})) as erased_at) as boundary`);
+  }).from(sql`(select greatest((${memberErasure}), (${suppressionErasure})) as erased_at offset 0) as boundary`);
 };
 
 export const findTransactionalSuppression = async (

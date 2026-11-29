@@ -57,6 +57,7 @@ import type {
   SesMarketingSender,
   SnsVerifier,
   SnsWebhookDeliveryRepository,
+  ErasedBounceSend,
   SuppressionRepository,
   SesMaintenanceBackoffRepository,
   TenantSesSettingsRepository,
@@ -804,8 +805,8 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
     this.rows.push(structuredClone({ ...suppression, reason: 'erasure' }));
   }
 
-  async record(tenantId: string, suppression: Suppression, event?: EmailEvent, options?: { erasedTransactionalBounceOutboxId: string }): Promise<boolean> {
-    if (!sameTenant(tenantId, suppression) || suppression.reason === 'erasure' || options !== undefined) return false;
+  async record(tenantId: string, suppression: Suppression, event?: EmailEvent, erasedBounce?: ErasedBounceSend): Promise<boolean> {
+    if (!sameTenant(tenantId, suppression) || suppression.reason === 'erasure' || erasedBounce !== undefined) return false;
     const activeIndex = this.rows.findIndex((row) => row.tenantId === tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
     if (activeIndex >= 0) {
       const active = this.rows[activeIndex];

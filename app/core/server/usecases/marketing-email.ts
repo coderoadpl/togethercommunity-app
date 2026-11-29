@@ -1649,7 +1649,7 @@ export const applyVerifiedSesEvent = async (
             { reason },
             event.occurredAt,
           ),
-          erased && reason === 'hard_bounce' ? { erasedTransactionalBounceOutboxId: outbox.id } : undefined,
+          erased && reason === 'hard_bounce' ? { mailKind: 'transactional', id: outbox.id, email: outbox.to } : undefined,
         );
       }
       return ok({ kind: 'applied' });
@@ -1710,10 +1710,11 @@ export const applyVerifiedSesEvent = async (
         event.occurredAt,
       )],
     );
-    const recipientHmac = erased
-      ? event.recipientHmac ?? (event.recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, event.recipient))
-      : deps.hmac.compute(tenantId.value, send.email);
-    if (recipientHmac !== undefined && (!erased || classification === 'complaint') && bounceAction(classification).suppress) {
+    const erasedHardBounce = erased && classification === 'hard' && recipientMatches(send.email);
+    const recipientHmac = !erased || erasedHardBounce
+      ? deps.hmac.compute(tenantId.value, send.email)
+      : event.recipientHmac ?? (event.recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, event.recipient));
+    if (recipientHmac !== undefined && (!erased || classification === 'complaint' || erasedHardBounce) && bounceAction(classification).suppress) {
       await deps.suppressions.record(
         tenantId.value,
         {
@@ -1737,6 +1738,7 @@ export const applyVerifiedSesEvent = async (
           { reason: classification === 'complaint' ? 'complaint' : 'hard_bounce' },
           event.occurredAt,
         ),
+        erasedHardBounce ? { mailKind: 'marketing', id: send.id, email: send.email } : undefined,
       );
     }
     return ok({ kind: 'applied' });

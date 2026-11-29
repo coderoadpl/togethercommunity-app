@@ -17,16 +17,15 @@ export const preserveErasureSuppressions = async (
   const existing = await tx.update(suppressions).set({
     email: null,
     meta: null,
-    liftedAt: sql`case when ${suppressions.liftedAt} is null and ${suppressions.reason} not in ('complaint', 'erasure')
+    liftedAt: sql`case when ${suppressions.liftedAt} is null and ${suppressions.reason} <> 'complaint'
       then ${input.deletedAt}::timestamptz else ${suppressions.liftedAt} end`,
   }).where(and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, emailHmacs)))
     .returning({ emailHmac: suppressions.emailHmac, liftedAt: suppressions.liftedAt });
-  const stillActive = new Set(existing.filter((row) => row.liftedAt === null).map((row) => row.emailHmac));
-  const replacements = emailHmacs.filter((emailHmac) => !stillActive.has(emailHmac));
-  if (replacements.length === 0) return;
-  await tx.insert(suppressions).values(replacements.map((emailHmac) => ({
+  const activeComplaints = new Set(existing.filter((row) => row.liftedAt === null).map((row) => row.emailHmac));
+  await tx.insert(suppressions).values(emailHmacs.map((emailHmac) => ({
     id: sql`gen_random_uuid()::text`, tenantId, email: null, emailHmac, reason: 'erasure' as const,
     sourceRef: input.memberId, createdAt: input.deletedAt,
+    liftedAt: activeComplaints.has(emailHmac) ? input.deletedAt : null,
   })));
 };
 

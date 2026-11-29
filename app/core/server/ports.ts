@@ -2477,9 +2477,11 @@ export interface CampaignSendRepository {
   ageOutRenderedBodies(tenantId: string, olderThan: string, purgedAt: string): Promise<number>;
 }
 
+export type ErasedBounceSend = { mailKind: 'transactional' | 'marketing'; id: string; email: string };
+
 export interface SuppressionRepository {
   isErased(tenantId: string, input: { email: string; emailHmac: string; memberId?: string | null; contactId?: string | null }): Promise<boolean>;
-  record(tenantId: string, suppression: Suppression, event?: EmailEvent, options?: { erasedTransactionalBounceOutboxId: string }): Promise<boolean>;
+  record(tenantId: string, suppression: Suppression, event?: EmailEvent, erasedBounce?: ErasedBounceSend): Promise<boolean>;
   findActive(tenantId: string, emailHmac: string): Promise<Suppression | null>;
   isSuppressed(tenantId: string, emailHmac: string): Promise<boolean>;
   lift(tenantId: string, suppression: Suppression): Promise<Suppression | null>;

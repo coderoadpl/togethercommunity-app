@@ -487,6 +487,8 @@ describe('member erasure and transactional recipient suppression', () => {
 
     expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
     expect(await activeSuppression(email)).toMatchObject({ id: complaintId, reason: 'complaint', email: null, meta: null, liftedAt: null });
+    expect((await fixture.deps.suppressions.list(tenantId, { emailHmac: fixture.deps.hmac.compute(tenantId, email), limit: 10 })).suppressions)
+      .toContainEqual(expect.objectContaining({ reason: 'erasure', createdAt: DIRECTORY_NOW, liftedAt: DIRECTORY_NOW, email: null, meta: null }));
     expect(await lift(complaintId)).toMatchObject({ ok: false });
     expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'complaint' } } });
   });

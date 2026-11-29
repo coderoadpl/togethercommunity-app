@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberSchema, memberTombstone, ok } from '#core/domain/index.js';
@@ -46,7 +46,7 @@ const boundary = () => {
   const memberRepo = createMemberRepository(db, hmac);
   const suppressionRepo = createSuppressionRepository(db);
   const recipientKey = (tenant = tenantId) => hmac.compute(tenant, to);
-  const enqueue = async (id: string, now: string, expected: 'accepted' | Reason, tenant = tenantId) => {
+  const enqueue = async (id: string, now: string, expected: 'accepted' | Reason, tenant = tenantId, originalTime?: string) => {
     const result = await outbox.enqueue({ id, now, tenantId: tenant, to, payload, recipientSuppressionHmac: recipientKey(tenant) });
     if (expected === 'accepted') {
       expect(result).toEqual(ok({ id }));
@@ -55,7 +55,9 @@ const boundary = () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: expected } } });
     expect(await db.select().from(emailEvents).where(eq(emailEvents.id, `${id}:skipped`)))
       .toEqual([expect.objectContaining({ tenantId: tenant, refId: id, type: 'skipped', meta: { reason: `suppressed:${expected}` } })]);
-    expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, id))).toEqual([]);
+    const rows = await db.select().from(emailOutbox).where(eq(emailOutbox.id, id));
+    if (originalTime === undefined) expect(rows).toEqual([]);
+    else expect(rows.map((row) => new Date(row.createdAt).toISOString())).toEqual([originalTime]);
   };
   const queued = (id: string, createdAt: string, tenant = tenantId) => db.insert(emailOutbox).values({
     id, tenantId: tenant, to, payload, kind: payload.kind, nextAttemptAt: createdAt, createdAt,
@@ -177,10 +179,9 @@ const cases: Scenario[] = [
       await b.enqueue('old', before, 'accepted');
       await b.priorErasure();
       await b.enqueue('blocked', between, 'erasure');
-      expect(await createEmailOutboxRepository(b.db).enqueue({ id: 'old', now: between, tenantId, to, payload, recipientSuppressionHmac: b.recipientKey() }))
-        .toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+      await b.enqueue('old', between, 'erasure', tenantId, before);
       await b.owner('next');
-      await b.enqueue('old', after, 'accepted');
+      await b.enqueue('old', after, 'erasure', tenantId, before);
       await b.enqueue('fresh', after, 'accepted');
     },
     dispatch: oldAndNew,
@@ -196,6 +197,39 @@ const cases: Scenario[] = [
     },
     dispatch: [{ id: 'old', outcome: 'erasure' }, { id: 'unowned', outcome: 'erasure' }],
   })),
+  {
+    name: 'newer lifted erasure suppression supersedes an older member marker',
+    setup: async (b) => {
+      await b.priorErasure();
+      await b.db.insert(suppressions).values({ id: 'later-erasure', tenantId, emailHmac: b.recipientKey(),
+        reason: 'erasure', createdAt: latest, liftedAt: after });
+      await b.owner('next');
+      await b.enqueue('between-erasures', between, 'erasure');
+      await b.enqueue('latest-tie', latest, 'erasure');
+      await b.queued('old', latest);
+      await b.enqueue('fresh', after, 'accepted');
+    },
+    dispatch: oldAndNew,
+  },
+  {
+    name: 'repeated member erasure preserves the original suppression and adds the new cutoff',
+    setup: async (b) => {
+      await b.owner('original', { createdAt: before });
+      await b.db.insert(suppressions).values({ id: 'first-erasure', tenantId, emailHmac: b.recipientKey(),
+        reason: 'erasure', createdAt: erasedAt });
+      await b.erase('original', latest);
+      const evidence = await b.db.select().from(suppressions).where(eq(suppressions.tenantId, tenantId)).orderBy(asc(suppressions.createdAt));
+      expect(evidence).toMatchObject([
+        { id: 'first-erasure', reason: 'erasure', createdAt: expect.stringContaining('11:00:00.000001'), liftedAt: expect.any(String) },
+        { sourceRef: 'original', reason: 'erasure', createdAt: expect.stringContaining('12:00:00'), liftedAt: null },
+      ]);
+      await b.owner('next');
+      await b.enqueue('between-erasures', between, 'erasure');
+      await b.queued('old', between);
+      await b.enqueue('fresh', after, 'accepted');
+    },
+    dispatch: oldAndNew,
+  },
   {
     name: 'most recent erasure wins even with a live owner',
     setup: async (b) => {

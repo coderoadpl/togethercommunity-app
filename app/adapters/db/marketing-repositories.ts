@@ -46,7 +46,7 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { findTransactionalSuppression } from './email-outbox-suppression.js';
+import { erasureSuppressionMatches, findTransactionalSuppression } from './email-outbox-suppression.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
@@ -593,27 +593,31 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
       exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)))),
       exists(db.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt), or(sql`lower(btrim(${members.email})) = ${normalizeEmail(input.email)}`, input.memberId == null ? undefined : eq(members.id, input.memberId))))),
       exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.source, 'erasure'), or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId))))),
-      exists(db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), eq(suppressions.emailHmac, input.emailHmac)))),
+      exists(db.select({ id: suppressions.id }).from(suppressions).where(erasureSuppressionMatches(tenantId, input.emailHmac))),
     )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
     return row?.erased === true;
   },
-  record: async (tenantId, suppression, event, options) => {
+  record: async (tenantId, suppression, event, erasedBounce) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId,
-      ...(options === undefined ? {} : { email: null, meta: null, sourceRef: null }),
+      ...(erasedBounce === undefined ? {} : { email: null, meta: null, sourceRef: null }),
     });
     if (parsed.reason === 'erasure') return false;
     return db.transaction(async (tx) => {
       await lockEmailSuppression(tx, tenantId, parsed.emailHmac);
-      if (options !== undefined) {
+      if (erasedBounce !== undefined) {
         if (parsed.reason !== 'hard_bounce') return false;
-        const [sent] = await tx.select({ to: emailOutbox.to, queuedAt: emailOutbox.createdAt }).from(emailOutbox).where(and(
-          eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, options.erasedTransactionalBounceOutboxId), eq(emailOutbox.status, 'sent'),
-        ));
-        if (sent === undefined || await findTransactionalSuppression(tx, tenantId, {
+        const [sent] = erasedBounce.mailKind === 'transactional'
+          ? await tx.select({ to: emailOutbox.to, queuedAt: emailOutbox.createdAt }).from(emailOutbox).where(and(
+            eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, erasedBounce.id), eq(emailOutbox.status, 'sent'),
+          ))
+          : await tx.select({ to: campaignSends.email, queuedAt: campaignSends.createdAt }).from(campaignSends).where(and(
+            eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, erasedBounce.id), eq(campaignSends.status, 'sent'),
+          ));
+        if (sent === undefined || normalizeEmail(sent.to) !== normalizeEmail(erasedBounce.email) || await findTransactionalSuppression(tx, tenantId, {
           ...sent, emailHmac: parsed.emailHmac, requirePostErasureOwner: true,
         }) !== null) return false;
       }
-      if (parsed.reason === 'complaint' || options !== undefined) {
+      if (parsed.reason === 'complaint' || erasedBounce !== undefined) {
         const [superseded] = await tx.update(suppressions).set({ liftedAt: sql`clock_timestamp()`, email: null, meta: null }).where(and(
           eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt),
           eq(suppressions.reason, 'erasure'),

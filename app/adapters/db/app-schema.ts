@@ -2289,6 +2289,7 @@ export const suppressions = pgTable(
     liftedBy: text('lifted_by'),
   },
   (table) => [
+    index('suppressions_erasure_tenant_email_hmac_idx').on(table.tenantId, table.emailHmac).where(sql`${table.reason} = 'erasure'`),
     uniqueIndex('suppressions_tenant_email_hmac_active_uidx')
       .on(table.tenantId, table.emailHmac)
       .where(sql`${table.liftedAt} is null`),

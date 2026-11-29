@@ -165,7 +165,12 @@ export const createEmailOutboxRepository = (
         if (recipientSuppressionHmac !== undefined) {
           if (tenantId === null) return err(internal('Recipient suppression requires a tenant'));
           await lockEmailSuppression(tx, tenantId, recipientSuppressionHmac);
-          const reason = await findTransactionalSuppression(tx, tenantId, { emailHmac: recipientSuppressionHmac, to: input.to, queuedAt: now });
+          const [existing] = await tx.select({ createdAt: emailOutbox.createdAt }).from(emailOutbox).where(and(
+            eq(emailOutbox.id, id), eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.to, input.to),
+          ));
+          const reason = await findTransactionalSuppression(tx, tenantId, {
+            emailHmac: recipientSuppressionHmac, to: input.to, queuedAt: existing?.createdAt ?? now,
+          });
           if (reason !== null) {
             await tx.insert(emailEvents).values(emailEventSchema.parse({
               id: `${id}:skipped`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',

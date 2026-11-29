@@ -234,8 +234,10 @@ const assertInboxScrubbed = async (tenantId: string) => {
 };
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
 
-it.each(['registration', 'address-change'] as const)('blocks future sends after a redacted hard bounce following %s', async (rejoin) => {
-  const tenantId = `bounce-${rejoin}`;
+it.each((['transactional', 'marketing'] as const).flatMap((mailKind) =>
+  (['registration', 'address-change'] as const).map((rejoin) => ({ mailKind, rejoin }))),
+)('blocks future sends after a redacted $mailKind hard bounce following $rejoin', async ({ mailKind, rejoin }) => {
+  const tenantId = `bounce-${mailKind}-${rejoin}`;
   const { db } = database;
   const registeredAt = '2026-11-01T12:00:01.000Z';
   const sentAt = '2026-11-01T12:00:02.000Z';
@@ -266,7 +268,7 @@ it.each(['registration', 'address-change'] as const)('blocks future sends after 
     expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), { envelope: verified.value }, deps)).ok).toBe(true);
     expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
   };
-  await submitBounce(`${tenantId}-transactional`);
+  await submitBounce(`${tenantId}-${mailKind}`);
   expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(activeAfterRejoin);
 
   const outbox = createEmailOutboxRepository(db);
@@ -279,19 +281,28 @@ it.each(['registration', 'address-change'] as const)('blocks future sends after 
     logger: { error: () => undefined }, batchSize: 20, attemptsCap: 5, backoffBaseMs: 1000, backoffCapMs: 10_000,
     ids: deps.ids, runs: createSchedulerRunRepository(db), trigger: 'manual',
   });
-  expect(await enqueue(`${tenantId}-current-owner-sent`, sentAt)).toEqual(ok({ id: `${tenantId}-current-owner-sent` }));
-  expect(await dispatch(sentAt)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+  const sentId = `${tenantId}-current-owner-sent`;
+  if (mailKind === 'transactional') {
+    expect(await enqueue(sentId, sentAt)).toEqual(ok({ id: sentId }));
+    expect(await dispatch(sentAt)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+  } else {
+    await db.insert(campaignSends).values({ id: sentId, tenantId, memberId: ownerId, source: 'broadcast', email: address,
+      subject: 'News', status: 'sent', sesMessageId: providerMessageId, sentAt, createdAt: sentAt });
+  }
   expect(await enqueue(`${tenantId}-current-owner-queued`, sentAt)).toEqual(ok({ id: `${tenantId}-current-owner-queued` }));
   await submitBounce(providerMessageId);
 
   expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ reason: 'hard_bounce', email: null, meta: null, sourceRef: null, liftedAt: null });
   expect(await deps.suppressions.findById(tenantId, original.id)).toMatchObject({ reason: 'erasure', createdAt: original.createdAt });
-  expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, `${tenantId}-current-owner-sent`) })).toMatchObject({ deliveryStatus: 'bounced' });
+  const bounced = mailKind === 'transactional'
+    ? await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, sentId) })
+    : await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, sentId) });
+  expect(bounced).toMatchObject({ deliveryStatus: 'bounced' });
   await assertInboxScrubbed(tenantId);
-  assertScrubbed((await rows(tenantId)).filter((row) => row.refId === `${tenantId}-current-owner-sent`));
+  assertScrubbed((await rows(tenantId)).filter((row) => row.refId === sentId));
   expect(await enqueue(`${tenantId}-current-owner-refused`, feedbackAt)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'hard_bounce' } } });
   expect(await dispatch(feedbackAt)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(mailKind === 'transactional' ? 1 : 0);
   expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, `${tenantId}-current-owner-queued:skipped:outbox`) }))
     .toMatchObject({ type: 'skipped', meta: { reason: 'suppressed:hard_bounce' } });
 });

@@ -17,6 +17,12 @@ export const shopManagementScopeSchema = z.enum([
 
 export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
 
+export const isKnownShopManagementScope = (scope: string): scope is ShopManagementScope =>
+  shopManagementScopeSchema.safeParse(scope).success;
+
+// A later release may store a scope this one does not know; the key must still read, list and revoke.
+const storedShopManagementScopeSchema = z.string().min(1);
+
 export const shopManagementKeyModeSchema = z.enum(['direct', 'propose']);
 
 export type ShopManagementKeyMode = z.output<typeof shopManagementKeyModeSchema>;
@@ -40,12 +46,12 @@ export const shopManagementKeysSwitchSchema = z.enum(['enabled', 'disabled']);
 
 export type ShopManagementKeysSwitch = z.output<typeof shopManagementKeysSwitchSchema>;
 
-export const shopManagementKeySchema = z.object({
+const shopManagementKeyObjectSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
   name: z.string(),
   keyHash: z.string().min(1),
-  scopes: z.array(shopManagementScopeSchema),
+  scopes: z.array(storedShopManagementScopeSchema),
   purpose: z.literal('purchase-smoke').optional(),
   mode: shopManagementKeyModeSchema,
   issuedByUserId: z.string().min(1),
@@ -54,9 +60,20 @@ export const shopManagementKeySchema = z.object({
   revokedAt: z.string().datetime().nullable(),
 });
 
+const purchaseSmokeScopeRule = (key: { purpose?: 'purchase-smoke' | undefined; scopes: readonly string[] }): boolean =>
+  key.purpose === 'purchase-smoke' ? key.scopes.length === 0 : key.scopes.length > 0;
+
+const purchaseSmokeScopeIssue = { path: ['scopes'], message: 'A purchase smoke key has no scopes; every other key has at least one' };
+
+export const shopManagementKeySchema = shopManagementKeyObjectSchema.refine(purchaseSmokeScopeRule, purchaseSmokeScopeIssue);
+
 export type ShopManagementKey = z.infer<typeof shopManagementKeySchema>;
 
-export const shopManagementKeyPublicSchema = shopManagementKeySchema.omit({ keyHash: true });
+export const issuableShopManagementKeySchema = shopManagementKeyObjectSchema.extend({
+  scopes: z.array(shopManagementScopeSchema),
+}).refine(purchaseSmokeScopeRule, purchaseSmokeScopeIssue);
+
+export const shopManagementKeyPublicSchema = shopManagementKeyObjectSchema.omit({ keyHash: true });
 
 export type ShopManagementKeyPublic = z.infer<typeof shopManagementKeyPublicSchema>;
 
@@ -142,11 +159,11 @@ const scopeIndependentCapabilitiesByMode: Record<ShopManagementKeyMode, readonly
 };
 
 export const shopManagementCapabilities = (
-  scopes: readonly ShopManagementScope[],
+  scopes: readonly string[],
   mode: ShopManagementKeyMode,
 ): readonly Capability[] =>
   [...new Set([
-    ...scopes.flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
+    ...scopes.filter(isKnownShopManagementScope).flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
     ...scopeIndependentCapabilitiesByMode[mode],
   ])];
 

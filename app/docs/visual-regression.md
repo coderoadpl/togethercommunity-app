@@ -76,7 +76,8 @@ It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
 animation freezing. Each story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle before screenshots. Panel stories load their shell
+image decoding also settle, and data grids finish sizing their content to their
+measured rows before screenshots. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public
 sidebar icons and editor upload control before the screenshot: repeated runs of

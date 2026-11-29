@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { correctedOrderShipping, deliveryCorrectionAllowed, err, notFound, ok, orderListItemSchema, type Capability, type Identity, type OrderListItem, type PickupPointLookup } from '#core/domain/index.js';
+import { appError, correctedOrderShipping, deliveryCorrectionAllowed, err, notFound, ok, orderListItemSchema, type Capability, type Identity, type OrderListItem, type PickupPointLookup } from '#core/domain/index.js';
 import type { OrderDeliveryRepository } from '../order-fulfilment-ports.js';
 import { correctOrderDelivery } from './order-delivery.js';
 
@@ -73,6 +73,32 @@ describe('correct order delivery', () => {
     const h = harness();
     h.lookup.mockResolvedValue({ kind });
     expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { pickupPoint: 'ABC01M' }, pickupPoint: { code: 'ABC02M' } }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.correctDelivery).not.toHaveBeenCalled();
+  });
+  it.each([
+    { reason: 'closed', status: 'NonOperating', functions: ['parcel_collect'] },
+    { reason: 'send-only', status: 'Operating', functions: ['parcel_send'] },
+  ])('rejects a $reason locker returned by the directory without writing', async ({ status, functions }) => {
+    const h = harness();
+    h.lookup.mockResolvedValue({ kind: 'found', point: { name: 'ABC02M', status, types: ['parcel_locker'], functions, locationDescription: null, address: null } });
+    expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { pickupPoint: 'ABC01M' }, pickupPoint: { code: 'ABC02M' } }, h.deps))
+      .toEqual(err(appError('validation', 'Delivery details cannot be corrected', { deliveryCorrection: 'locker_invalid' })));
+    expect(h.lookup).toHaveBeenCalledExactlyOnceWith('ABC02M');
+    expect(h.correctDelivery).not.toHaveBeenCalled();
+  });
+  it('rejects a locker correction for a courier order without looking it up or writing', async () => {
+    if (baseOrder.shipping == null) throw new Error('Missing shipping fixture');
+    const h = harness({ shipping: { ...baseOrder.shipping, label: 'Courier', pickupPoint: null } });
+    expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { pickupPoint: null }, pickupPoint: { code: 'ABC02M' } }, h.deps))
+      .toEqual(err(appError('validation', 'Delivery details cannot be corrected', { deliveryCorrection: 'locker_not_allowed' })));
+    expect(h.lookup).not.toHaveBeenCalled();
+    expect(h.correctDelivery).not.toHaveBeenCalled();
+  });
+  it('rejects a correction for a paid order to pack with no delivery details', async () => {
+    const h = harness({ shipping: null });
+    expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { phone: null }, phone: '500000000' }, h.deps))
+      .toEqual(err(appError('validation', 'Order has no delivery details')));
+    expect(h.lookup).not.toHaveBeenCalled();
     expect(h.correctDelivery).not.toHaveBeenCalled();
   });
   it('refuses a correction once a shipment exists', async () => {

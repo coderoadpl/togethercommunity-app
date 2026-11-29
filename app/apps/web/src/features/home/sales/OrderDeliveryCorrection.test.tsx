@@ -16,7 +16,7 @@ const shipping: OrderShipping = {
   pickupPoint: { provider: 'inpost', code: 'ABC01M', name: null, address: null }, phone: '+48500000000',
   address: { name: 'Example Buyer', line1: 'Street 1', line2: null, postalCode: '00-001', city: 'Example City', country: 'PL' },
 };
-const ready: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'small', shipment: null };
+const ready: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'small', shipment: null };
 const shipment = (data: Partial<ShipxShipment> = {}): ShipxShipment => ({
   shipxShipmentId: null, status: 'creating', trackingNumber: null, environment: 'production', createAttemptedAt: null, boughtAt: null, labelFetchedAt: null, createdAt: '2026-11-25T09:00:00.000Z', updatedAt: '2026-11-25T09:00:00.000Z', ...data,
 });

@@ -1,7 +1,9 @@
 import {
   appError,
+  changeProposalApplicable,
   changeProposalCreatedKind,
   changeProposalExpired,
+  changeProposalNotApplicableNote,
   changeProposalReference,
   checkChangeProposalReferences,
   describesTheRequest,
@@ -10,7 +12,6 @@ import {
   ok,
   registeredChangeProposalOperation,
   resolveChangeProposalReferences,
-  unknownChangeProposalOperationNote,
   validation,
   type AppError,
   type ChangeProposal,
@@ -70,9 +71,9 @@ const lockTarget = async (operation: PreparedChangeProposalOperation, tenantId: 
   await scope.repositories.targets.lock(tenantId, operation.target, operation.lockPurpose);
 };
 
-const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input'>): readonly string[] => {
+const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'target'>): readonly string[] => {
   const known = registeredChangeProposalOperation(item.operation);
-  if (known === null) return [];
+  if (known === null || !changeProposalApplicable(item)) return [];
   const prepared = CHANGE_PROPOSAL_OPERATIONS[known].prepare(item.input);
   return prepared.ok ? prepared.value.lockedCourseIds : [];
 };
@@ -81,7 +82,7 @@ const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input'>): rea
 // item before any item locks a product keeps that order, so a group never waits on it in a cycle.
 export const lockGroupCourses = async (
   tenantId: string,
-  items: ReadonlyArray<Pick<ChangeProposal, 'operation' | 'input'>>,
+  items: ReadonlyArray<Pick<ChangeProposal, 'operation' | 'input' | 'target'>>,
   scope: ChangeProposalTransactionScope,
 ): Promise<void> => {
   const courseIds = [...new Set(items.flatMap(coursesLockedBy))].sort();
@@ -140,8 +141,9 @@ export const applyLockedProposal = async (
 ): Promise<ApprovalOutcome> => {
   const afterProposalLock = deps.clock.nowIso();
   if (changeProposalExpired(proposal, afterProposalLock)) return { status: 'expired', at: afterProposalLock };
+  const notApplicable = changeProposalNotApplicableNote(proposal);
   const known = registeredChangeProposalOperation(proposal.operation);
-  if (known === null) return { status: 'stale', note: unknownChangeProposalOperationNote(proposal.operation), at: afterProposalLock };
+  if (notApplicable !== null || known === null) return { status: 'stale', note: notApplicable, at: afterProposalLock };
   const operation = runnableOperation(proposal, known, group);
   if (operation === null) return { status: 'stale', note: null, at: afterProposalLock };
   const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references };

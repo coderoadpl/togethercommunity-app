@@ -5,7 +5,9 @@ import {
   COUPON_CODE_MAX_LENGTH,
   err,
   integrationUnavailable,
+  notFound,
   ok,
+  validation,
   type Coupon,
   type Order,
   type Product,
@@ -588,23 +590,93 @@ it('creates one checkout with ordered product lines and freezes their VAT amount
   ]);
 });
 
-it.each(['inactive', 'expired', 'unpublished', 'subscription', 'mixed-currency', 'wrong-first-product'])(
-  'rejects an unavailable bundle: %s', async (reason) => {
-    const h = bundleCheckout();
-    if (reason === 'inactive') h.link.active = false;
-    if (reason === 'expired' && h.deps.salesLinks !== undefined) h.deps.salesLinks = { ...h.deps.salesLinks, findById: async () => ({ ...h.link, validTo: '2026-10-01T00:00:00.000Z' }) };
-    if (reason === 'unpublished' && h.products[1]) h.products[1].published = false;
-    if (reason === 'subscription' && h.products[1]) h.products[1].type = 'membership';
-    if (reason === 'mixed-currency' && h.products[1]) h.products[1].currency = 'EUR';
-    const { createCheckoutSession } = await import('./checkout.js');
-    const result = await createCheckoutSession(tenant, 'https://workspace.example.com', {
-      productId: reason === 'wrong-first-product' ? 'physical-1' : product.id, salesLinkId: h.link.id,
-    }, h.deps);
-    expect(result.ok).toBe(false);
-    expect(h.calls).toHaveLength(0);
-  },
-);
+it.each([
+  { reason: 'inactive', change: { active: false } },
+  { reason: 'not yet valid', change: { validFrom: '2026-10-09T00:00:00.000Z' } },
+  { reason: 'expired', change: { validTo: '2026-10-01T00:00:00.000Z' } },
+  { reason: 'missing', change: null },
+])('rejects a $reason sales link', async ({ change }) => {
+  const h = bundleCheckout();
+  if (h.deps.salesLinks === undefined) throw new Error('Missing sales-link fixture');
+  h.deps.salesLinks.findById = async () => change === null ? null : { ...h.link, ...change };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(notFound('Sales link not found')));
+  expect(h.calls).toHaveLength(0);
+});
 
+it('rejects a sales link when the clock is unavailable', async () => {
+  const h = bundleCheckout();
+  const { createCheckoutSession } = await import('./checkout.js');
+  delete h.deps.clock;
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(notFound('Sales link not found')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it.each([
+  { reason: 'unpublished', change: { published: false }, error: notFound('Sales link not found') },
+  { reason: 'missing', change: null, error: notFound('Sales link not found') },
+  { reason: 'a membership', change: { type: 'membership' as const }, error: validation('Subscriptions cannot be included in a sales link') },
+])('rejects a sales link when a linked product is $reason', async ({ change, error }) => {
+  const h = bundleCheckout();
+  const findProduct = h.deps.products.findById;
+  h.deps.products.findById = async (tenantId, id) => {
+    const found = await findProduct(tenantId, id);
+    return id !== 'physical-1' || found === null ? found : change === null ? null : { ...found, ...change };
+  };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps)).toEqual(err(error));
+  expect(h.calls).toHaveLength(0);
+});
+
+it('rejects a sales link whose first product does not match the request', async () => {
+  const h = bundleCheckout();
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: 'physical-1', salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(validation('Invalid sales link selection')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it.each(['no active one-time price', 'two active one-time prices'])('rejects a linked product with %s', async (reason) => {
+  const h = bundleCheckout();
+  const listPrices = h.deps.prices.listActiveByProducts;
+  h.deps.prices.listActiveByProducts = async (tenantId, ids) => {
+    const prices = await listPrices(tenantId, ids);
+    const primary = prices.find((price) => price.productId === product.id);
+    if (primary === undefined) throw new Error('Missing price fixture');
+    return reason === 'no active one-time price'
+      ? prices.filter((price) => price.productId !== product.id)
+      : [...prices, { ...primary, id: 'second-active-price' }];
+  };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(validation('Every sales-link product requires exactly one active one-time price')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it('rejects a sales link with one-time prices in different currencies', async () => {
+  const h = bundleCheckout();
+  const listPrices = h.deps.prices.listActiveByProducts;
+  h.deps.prices.listActiveByProducts = async (tenantId, ids) => (await listPrices(tenantId, ids))
+    .map((price) => price.productId === 'physical-1' ? { ...price, currency: 'EUR' } : price);
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(validation('Sales-link products must use the same currency')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it.each([
+  { reason: 'a coupon', product: { ...product }, coupon: { couponCode: 'EXAMPLE' } },
+  { reason: 'a zero total', product: { ...product, priceCents: 0 }, coupon: {} },
+])('rejects a staff test checkout with $reason', async ({ product: selected, coupon }) => {
+  const h = checkoutDeps();
+  const startPayment = vi.spyOn(h.payment, 'createCheckoutSession');
+  const { startCheckoutSession } = await import('./checkout.js');
+  expect(await startCheckoutSession(tenant, 'https://workspace.example.com', { productId: selected.id, ...coupon }, { product: selected, price: null }, h, undefined, { mode: 'test', memberId: 'staff-member' }))
+    .toEqual(err(validation('Test checkout requires a paid price without a coupon')));
+  expect(startPayment).not.toHaveBeenCalled();
+});
 
 it('rejects a recurring price for a physical product before creating a checkout session', async () => {
   const base = checkoutDeps();
@@ -685,6 +757,23 @@ const directCheckout = async (cancelReturnUrl?: string | null) => {
   }, deps);
   return { ...h, deps, settings, start };
 };
+
+it.each([false, true])('rejects a direct sales link without a first product (link exists: %s)', async (exists) => {
+  const h = await directCheckout();
+  if (h.deps.salesLinks === undefined) throw new Error('Missing sales-link fixture');
+  h.deps.salesLinks.findBySlug = async () => exists ? { ...h.link, productIds: [] } : null;
+  expect(await h.start()).toEqual(err(notFound('Sales link not found')));
+  expect(h.snapshots).toHaveLength(0);
+  expect(h.calls).toHaveLength(0);
+});
+
+it('rejects a direct sales link without a configured Stripe account', async () => {
+  const h = await directCheckout();
+  h.deps.tenantSecrets.findByKey = async () => null;
+  expect(await h.start()).toEqual(err(validation('Stripe is not configured for this tenant')));
+  expect(h.snapshots).toHaveLength(0);
+  expect(h.calls).toHaveLength(0);
+});
 
 it('creates an anonymous direct session using tenant language, legal URLs and branding', async () => {
   const h = await directCheckout();

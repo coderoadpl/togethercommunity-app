@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 
 import { SHUTDOWN_WORST_CASE_MS } from '../apps/server/src/node-server-limits.js';
-import { pullImages } from '../scripts/docker-pull.js';
+import { pinnedImageOrPull } from '../scripts/docker-pull.js';
 
 const appRoot = join(import.meta.dirname, '..');
 const read = (path: string): string => readFileSync(join(appRoot, path), 'utf8');
@@ -181,11 +181,11 @@ describe('production self-host stack', () => {
 
   it.skipIf(!dockerAvailable)('adapts the Caddyfile with the image the stack ships', async () => {
     const compose = composeSchema.parse(parse(read('docker-compose.yml')));
-    await pullImages([compose.services.caddy.image]);
+    const image = await pinnedImageOrPull(compose.services.caddy.image);
     const output = docker([
       'run', '--rm', '--network', 'none',
       '--volume', `${join(appRoot, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`,
-      compose.services.caddy.image,
+      image,
       'caddy', 'validate', '--adapter', 'caddyfile', '--config', '/etc/caddy/Caddyfile',
     ]);
 

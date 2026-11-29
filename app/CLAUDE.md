@@ -218,6 +218,25 @@ never by another key. Risk accepted by the owner: whoever holds such a key can
 change that workspace's shop and, with the integration scope, its payment
 configuration, until the key expires or is revoked.
 
+Purchase smoke key (owner decision 2026-11-29, approved for PR #500 and #493;
+the owner's wording is kept in the private notes): a program may buy and refund
+in payment test mode on production to prove that payments work. A shop
+management key with the purpose `purchase-smoke` therefore exists for the
+synthetic `tenant-acme` workspace only. It carries no scope, grants no
+capability and is admitted on exactly two routes: starting one of four fixed
+test-mode checkouts for the seeded synthetic member, and reading the result of
+a checkout the same key started. The caller chooses no buyer, product, amount,
+mode, workspace or URL. It is issued, revoked and expires like any shop
+management key (a verified owner in their own session, 30 days at most), and
+the fixture reseed keeps it without minting, extending or restoring it. The
+workspace's payment slot uses a provider sandbox that serves only this
+fixture; the runner holds a separate restricted key of that sandbox that can
+read checkouts, events and webhook endpoints and create refunds, and nothing
+else. Risk accepted by the owner: whoever holds the key can start up to 40
+test-mode checkouts per day in the fixture workspace and read their results,
+and whoever holds the runner's provider key can refund test payments in that
+sandbox, until the keys expire or are revoked; neither reaches live money.
+
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in
 `.tenant-neutral-allow` with a written justification.

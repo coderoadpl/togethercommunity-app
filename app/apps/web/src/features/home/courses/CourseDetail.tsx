@@ -728,13 +728,16 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const nextName = name.trim();
+    const nextImageUrl = imageUrl.trim() === '' ? null : imageUrl.trim();
+    const nextSalesUrl = salesUrl.trim() || null;
     save.mutate({
       id: course.id,
-      name: name.trim(),
-      description,
-      imageUrl: imageUrl.trim() === '' ? null : imageUrl.trim(),
-      publiclyVisible,
-      salesUrl: salesUrl.trim() || null,
+      ...(nextName === course.name ? {} : { name: nextName }),
+      ...(description === course.description ? {} : { description }),
+      ...(nextImageUrl === course.imageUrl ? {} : { imageUrl: nextImageUrl }),
+      ...(publiclyVisible === course.publiclyVisible ? {} : { publiclyVisible }),
+      ...(nextSalesUrl === (course.salesUrl ?? null) ? {} : { salesUrl: nextSalesUrl }),
     });
   };
 

@@ -275,7 +275,7 @@ describe('CoursesPanel courses tab', () => {
     await userEvent.click(toggle);
     await userEvent.click(screen.getByRole('button', { name: en.courses.saveDetails }));
 
-    await waitFor(() => expect(updatedInput).toMatchObject({ id: 'course-1', publiclyVisible: true }));
+    await waitFor(() => expect(updatedInput).toEqual({ id: 'course-1', publiclyVisible: true }));
   });
 
   it('adds a chapter and a content entry through the module editor', async () => {

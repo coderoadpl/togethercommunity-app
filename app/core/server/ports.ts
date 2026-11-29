@@ -194,6 +194,7 @@ import type {
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
+import type { ShipxSenderStore } from './shipx-sender-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -3223,7 +3224,8 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'not_found' }
   | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
   | { kind: 'group_full' }
-  | { kind: 'group_changed' };
+  | { kind: 'group_changed' }
+  | { kind: 'repeated_item'; existingId: string };
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3522,6 +3524,7 @@ export interface ChangeProposalRepositories {
   quarantinedImages: QuarantinedImageLocks;
   keyDownloadAttach: KeyDownloadAttachRepository;
   productFiles: ChangeProposalProductFiles;
+  shipxSender: ShipxSenderStore;
 }
 
 export interface ChangeProposalPostCommitEffects {

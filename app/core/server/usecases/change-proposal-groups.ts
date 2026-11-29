@@ -11,7 +11,9 @@ import {
   changeProposalGroupCapExceeded,
   changeProposalGroupConflict,
   changeProposalGroupItemNote,
+  changeProposalGroupItemRepeated,
   changeProposalGroupOpen,
+  changeProposalGroupRepeatedItem,
   changeProposalGroupStatus,
   changeProposalIdInputSchema,
   changeProposalKeyState,
@@ -46,7 +48,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import {
-  bothAuthorized,
+  authorizeProposalFamily,
   invalid,
   keyNamed,
   outcomeFields,
@@ -243,9 +245,7 @@ export const submitGroupedChangeProposal = async (
   if (!parsedRequest.success) return invalid('Invalid change proposal', parsedRequest.error);
   const operationName = parsedRequest.data.operation;
   const operation = CHANGE_PROPOSAL_OPERATIONS[operationName];
-  const key = proposingKey(ctx, operation.capability === 'proposal:submit:catalog'
-    ? bothAuthorized(authorizeTenant(ctx, 'proposal:submit:catalog'), authorizeTenant(ctx, 'product:read'))
-    : bothAuthorized(authorizeTenant(ctx, 'proposal:submit:settings'), authorizeTenant(ctx, 'tenant:settings:read')));
+  const key = authorizeProposalFamily(ctx, operationName);
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
   const { groupId } = parsedRequest.data;
@@ -260,6 +260,8 @@ export const submitGroupedChangeProposal = async (
   const startedAt = deps.clock.nowIso();
   if (!changeProposalGroupOpen(current.group, earlier, startedAt)) return err(changeProposalGroupConflict(current.group, earlier, startedAt));
   if (earlier.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return err(changeProposalGroupCapExceeded('group_items'));
+  const repeatedBefore = changeProposalGroupRepeatedItem(earlier, operationName);
+  if (repeatedBefore !== null) return err(changeProposalGroupItemRepeated(operationName, repeatedBefore));
   const referencesChecked = checkChangeProposalReferences(operationName, parsedRequest.data.input, earlier);
   if (!referencesChecked.ok) return referencesChecked;
   const storedReferencesChecked = checkChangeProposalReferences(operationName, prepared.value.input, earlier);
@@ -278,6 +280,8 @@ export const submitGroupedChangeProposal = async (
     const readAt = deps.clock.nowIso();
     if (!changeProposalGroupOpen(inside.group, inside.items, readAt)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt));
     if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
+    const repeatedInside = changeProposalGroupRepeatedItem(inside.items, operationName);
+    if (repeatedInside !== null) return err(changeProposalGroupItemRepeated(operationName, repeatedInside));
     const references = changeProposalGroupReferences();
     await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input }], scope);
     for (const [index, item] of earlier.entries()) {
@@ -348,6 +352,8 @@ export const submitGroupedChangeProposal = async (
       return err(changeProposalGroupCapExceeded('group_items'));
     case 'group_changed':
       return err(groupChanged());
+    case 'repeated_item':
+      return err(changeProposalGroupItemRepeated(operationName, added.existingId));
   }
 };
 

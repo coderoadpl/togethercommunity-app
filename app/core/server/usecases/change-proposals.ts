@@ -37,7 +37,7 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import {
   type ApprovalOutcome,
-  bothAuthorized,
+  authorizeProposalFamily,
   invalid,
   keyNamed,
   outcomeFields,
@@ -166,9 +166,7 @@ export const submitChangeProposal = async (
   const parsedRequest = submitChangeProposalInputSchema.safeParse(request);
   if (!parsedRequest.success) return invalid('Invalid change proposal', parsedRequest.error);
   const operation = CHANGE_PROPOSAL_OPERATIONS[parsedRequest.data.operation];
-  const key = proposingKey(ctx, operation.capability === 'proposal:submit:catalog'
-    ? bothAuthorized(authorizeTenant(ctx, 'proposal:submit:catalog'), authorizeTenant(ctx, 'product:read'))
-    : bothAuthorized(authorizeTenant(ctx, 'proposal:submit:settings'), authorizeTenant(ctx, 'tenant:settings:read')));
+  const key = authorizeProposalFamily(ctx, parsedRequest.data.operation);
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
 

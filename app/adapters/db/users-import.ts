@@ -7,12 +7,14 @@ import {
   productGrantSchema,
 } from '#core/domain/index.js';
 import type {
+  EmailHmac,
   ImportMemberResource,
   ImportUsersMutation,
   ImportUsersRepository,
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { withMemberRejoin } from './email-suppression-erasure.js';
 import { parseOwnedImportAuditEvent } from './import-audit.js';
 import { appendMemberEvent } from './member-events.js';
 import { uniqueViolationIn } from './pg-errors.js';
@@ -93,20 +95,24 @@ const commitMember = async (
   executor: Db,
   tenantId: string,
   mutation: Extract<ImportUsersMutation, { kind: 'member' }>,
+  emailHmac: EmailHmac | undefined,
 ): Promise<boolean> => {
-  if (!await ensureAuthUser(executor, mutation)) return false;
   if (mutation.action === 'created') {
-    await executor.insert(members).values({
-      id: mutation.resource.id,
-      tenantId,
-      userId: mutation.resource.userId,
-      email: mutation.resource.email,
-      displayName: mutation.resource.displayName,
-      legacyId: mutation.resource.legacyId,
-      createdAt: mutation.resource.createdAt,
+    return withMemberRejoin(executor, tenantId, mutation.resource.email, emailHmac, async () => {
+      if (!await ensureAuthUser(executor, mutation)) return false;
+      await executor.insert(members).values({
+        id: mutation.resource.id,
+        tenantId,
+        userId: mutation.resource.userId,
+        email: mutation.resource.email,
+        displayName: mutation.resource.displayName,
+        legacyId: mutation.resource.legacyId,
+        createdAt: mutation.resource.createdAt,
+      });
+      return true;
     });
-    return true;
   }
+  if (!await ensureAuthUser(executor, mutation)) return false;
   const [current] = await executor
     .select({ id: members.id, userId: members.userId, email: members.email })
     .from(members)
@@ -246,7 +252,7 @@ const intraTenantConflictConstraints = [
   'user_email_unique',
 ];
 
-export const createImportUsersRepository = (db: Db): ImportUsersRepository => ({
+export const createImportUsersRepository = (db: Db, emailHmac?: EmailHmac): ImportUsersRepository => ({
   findAuthUserByEmail: async (tenantId, email) => {
     const normalizedEmail = normalizeEmail(email);
     const [row] = await db
@@ -350,7 +356,7 @@ export const createImportUsersRepository = (db: Db): ImportUsersRepository => ({
     try {
       return await db.transaction(async (tx) => {
         const saved = mutation.kind === 'member'
-          ? await commitMember(tx, tenantId, mutation)
+          ? await commitMember(tx, tenantId, mutation, emailHmac)
           : mutation.kind === 'grant'
             ? await commitGrant(tx, tenantId, mutation)
             : await commitProgress(tx, tenantId, mutation);

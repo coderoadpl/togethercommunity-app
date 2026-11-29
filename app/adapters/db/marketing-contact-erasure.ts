@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
-import { normalizeEmail } from '#core/domain/index.js';
+import { memberTombstone, normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -8,7 +8,7 @@ import { marketingCampaignAudienceContacts, marketingContacts, marketingContactI
 import { createMarketingDirectoryEventRepository, lockMarketingAddress } from './marketing-contact-repositories.js';
 import { eraseTelemetrySubject } from './telemetry-outbox.js';
 
-export const eraseMarketingMemberContact = async (db: Db, tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string; deletedAt: string }, hmac: EmailHmac): Promise<{ emails: string[]; emailHmacs: string[] }> => {
+export const eraseMarketingMemberContact = async (db: Db, tenantId: string, input: { memberId: string; email: string; deletedAt: string }, hmac: EmailHmac): Promise<{ emails: string[]; emailHmacs: string[] }> => {
   const addressHmac = hmac.compute(tenantId, input.email);
   const stagedAddress = and(eq(marketingContactImportRows.tenantId, tenantId), or(eq(marketingContactImportRows.normalizedEmailHmac, addressHmac), sql`lower(btrim(${marketingContactImportRows.stagedPayload}->>'email')) = ${input.email}`));
   const batches = await db.selectDistinct({ importId: marketingContactImportRows.importId }).from(marketingContactImportRows).where(stagedAddress);
@@ -18,12 +18,11 @@ export const eraseMarketingMemberContact = async (db: Db, tenantId: string, inpu
     .from(marketingContacts)
     .where(and(eq(marketingContacts.tenantId, tenantId), or(eq(marketingContacts.memberId, input.memberId), eq(marketingContacts.emailHmac, addressHmac))))
     .for('update');
-  if (contacts.length > 0) {
-    await db.update(marketingContacts).set({ email: input.tombstoneEmail, displayName: null, firstName: null, lastName: null, source: 'erasure', tags: [], memberId: null, archivedAt: input.deletedAt, updatedAt: input.deletedAt })
-      .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contacts.map(({ id }) => id))));
-  }
   for (const contact of contacts) {
-    await db.update(marketingCampaignAudienceContacts).set({ email: input.tombstoneEmail, memberIdSnapshot: null, displayNameSnapshot: null, firstNameSnapshot: null }).where(and(eq(marketingCampaignAudienceContacts.tenantId, tenantId), eq(marketingCampaignAudienceContacts.contactId, contact.id)));
+    const tombstoneEmail = memberTombstone(`contact-${crypto.randomUUID()}`).email;
+    await db.update(marketingContacts).set({ email: tombstoneEmail, displayName: null, firstName: null, lastName: null, source: 'erasure', tags: [], memberId: null, archivedAt: input.deletedAt, updatedAt: input.deletedAt })
+      .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, contact.id)));
+    await db.update(marketingCampaignAudienceContacts).set({ email: tombstoneEmail, memberIdSnapshot: null, displayNameSnapshot: null, firstNameSnapshot: null }).where(and(eq(marketingCampaignAudienceContacts.tenantId, tenantId), eq(marketingCampaignAudienceContacts.contactId, contact.id)));
     const removed = await db.update(marketingListMemberships).set({ removedAt: input.deletedAt }).where(and(eq(marketingListMemberships.tenantId, tenantId), eq(marketingListMemberships.contactId, contact.id), isNull(marketingListMemberships.removedAt))).returning();
     for (const membership of removed) await createMarketingDirectoryEventRepository(db).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'membership', subjectId: `${membership.listId}:${contact.id}`, type: 'membership_removed', actor: 'member_erasure', importId: null, payload: {}, occurredAt: input.deletedAt, createdAt: input.deletedAt });
     await createMarketingDirectoryEventRepository(db).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'contact', subjectId: contact.id, type: 'contact_erased', actor: 'member_erasure', importId: null, payload: {}, occurredAt: input.deletedAt, createdAt: input.deletedAt });

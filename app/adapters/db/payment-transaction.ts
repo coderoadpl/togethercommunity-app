@@ -1,6 +1,6 @@
 import { internal, type AppError, type Result } from '#core/domain/index.js';
 import { serializeErrorChain } from '#core/server/log-safety.js';
-import type { EnrollmentTransactionPort, PaymentTransactionPort } from '#core/server/index.js';
+import type { EmailHmac, EnrollmentTransactionPort, PaymentTransactionPort } from '#core/server/index.js';
 
 import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createCheckoutConsentJobRepository } from './checkout-consent-jobs.js';
@@ -22,12 +22,12 @@ import {
 import { createMarketingConsentRepository, createConsentConfirmationTokenRepository } from './marketing-repositories.js';
 import type { Db } from './client.js';
 
-export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => ({
+export const createPaymentTransactionPort = (db: Db, emailHmac?: EmailHmac): PaymentTransactionPort => ({
   run: async (operation) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
-        const members = createMemberRepository(tx);
+        const members = createMemberRepository(tx, emailHmac);
         const grants = createProductGrantRepository(tx);
         const emailOutbox = createEmailOutboxRepository(tx);
         const enrollmentTransaction: EnrollmentTransactionPort = {
@@ -36,7 +36,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
             try {
               return await tx.transaction(async (nestedTx) => {
                 const result = await nestedOperation({
-                  members: createMemberRepository(nestedTx),
+                  members: createMemberRepository(nestedTx, emailHmac),
                   grants: createProductGrantRepository(nestedTx),
                   emailOutbox: createEmailOutboxRepository(nestedTx),
                 });
@@ -67,7 +67,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           orderRefundJobs: createOrderRefundJobRepository(tx),
           orderStaffRefunds: createOrderStaffRefundRepository(tx),
           checkoutConsentJobs: createCheckoutConsentJobRepository(tx),
-          consentTransaction: createPaymentTransactionPort(tx),
+          consentTransaction: createPaymentTransactionPort(tx, emailHmac),
           consents: createTermsConsentRepository(tx),
           checkoutConsentCaptures: createCheckoutConsentCaptureRepository(tx),
           marketingConsents: createMarketingConsentRepository(tx),

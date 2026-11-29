@@ -14,7 +14,7 @@ import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents, createMemberEventRepository } from './member-events.js';
-import { createMemberErasureRepository } from './repositories.js';
+import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import { emailEvents, emailOutbox, marketingContacts, memberEvents, members, productGrants, products, schedulerRuns, tenantTransactionalEmailPools, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -48,6 +48,7 @@ beforeEach(async () => {
   await db.delete(schedulerRuns);
   await db.delete(productGrants);
   await db.delete(memberEvents);
+  await db.delete(marketingContacts);
   await db.delete(members);
 });
 
@@ -110,8 +111,10 @@ describe('email outbox database adapter', () => {
     const unrelated = 'unrelated@example.test';
     await db.insert(user).values({ id: memberId, name: 'Erased member', email });
     await db.insert(members).values({ id: memberId, tenantId, userId: memberId, email, createdAt: NOW });
-    await db.insert(marketingContacts).values({ id: 'linked-contact', tenantId, email: alias,
-      emailHmac: hmac.compute(tenantId, alias), memberId, createdAt: NOW, updatedAt: NOW });
+    await db.insert(marketingContacts).values([
+      { id: 'linked-contact', tenantId, email: alias, emailHmac: hmac.compute(tenantId, alias), memberId, createdAt: NOW, updatedAt: NOW },
+      { id: 'unlinked-contact', tenantId, email, emailHmac: hmac.compute(tenantId, email), createdAt: NOW, updatedAt: NOW },
+    ]);
     await db.insert(emailOutbox).values([
       transactionalRow('erase-queued', email.toUpperCase()),
       { ...transactionalRow('erase-sending', alias), status: 'sending', attempts: 1 },
@@ -130,6 +133,15 @@ describe('email outbox database adapter', () => {
       severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
     })).toMatchObject({ alreadyDeleted: false });
 
+    const erasedContacts = await db.select().from(marketingContacts).where(eq(marketingContacts.tenantId, tenantId));
+    expect(erasedContacts).toEqual(expect.arrayContaining([email, alias].map((address) => expect.objectContaining({
+      email: expect.stringMatching(/^deleted-.+@anonymized\.invalid$/u), emailHmac: hmac.compute(tenantId, address), memberId: null, source: 'erasure',
+    }))));
+    expect(new Set(erasedContacts.map((row) => row.email)).size).toBe(2);
+    for (const address of [email, alias]) {
+      expect(await createSuppressionRepository(db).findActive(tenantId, hmac.compute(tenantId, address)))
+        .toMatchObject({ reason: 'erasure', email: null, meta: null });
+    }
     const outbox = createEmailOutboxRepository(db);
     for (const id of ['erase-queued', 'erase-retry']) await expectSkipped(id, 'erasure');
     expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, 'erase-sending') }))
@@ -171,6 +183,42 @@ describe('email outbox database adapter', () => {
     expect(await dispatch(send, 3)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
     await expectSkipped('erase-queued', 'erasure');
+  });
+
+  it('lifts only an active erasure suppression when a new member returns', async () => {
+    const tenantId = 'tenant-outbox';
+    const email = 'returning@example.test';
+    const createMember = (id: string, address: string) => createMemberRepository(db, hmac).create(tenantId, {
+      id, tenantId, userId: id, email: address, displayName: null, tags: [], marketingConsents: {},
+      externalCustomerIds: {}, createdAt: NOW, deletedAt: null,
+    });
+    await db.insert(user).values({ id: 'previous-member', name: 'Previous member', email });
+    await createMember('previous-member', email);
+    const tombstone = memberTombstone('previous-member');
+    expect(await createMemberErasureRepository(db, hmac).pseudonymize(tenantId, {
+      memberId: 'previous-member', deletedAt: NOW, tombstoneEmail: tombstone.email,
+      severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).toMatchObject({ alreadyDeleted: false });
+    const repo = createSuppressionRepository(db);
+    const addressKey = hmac.compute(tenantId, email);
+    const active = await repo.findActive(tenantId, addressKey);
+    expect(active).toMatchObject({ reason: 'erasure' });
+    await createMember('new-member', email);
+    expect(await repo.findActive(tenantId, addressKey)).toBeNull();
+    expect(await repo.findById(tenantId, active?.id ?? '')).toMatchObject({ liftedAt: expect.any(String), liftedBy: 'rejoin', email: null, meta: null });
+
+    for (const reason of ['hard_bounce', 'complaint'] as const) {
+      const blocked = `return-${reason}@example.test`;
+      await recordSuppression(blocked, reason);
+      await createMember(`return-${reason}`, blocked);
+      expect(await repo.findActive(tenantId, hmac.compute(tenantId, blocked))).toMatchObject({ reason, liftedAt: null });
+    }
+    const id = 'return-welcome';
+    const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Together', actionUrl: 'https://example.test/welcome', productType: 'course' };
+    expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: email, payload: welcome, now: NOW })).toEqual(ok({ id }));
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
   });
 
   it('defers an unchanged attempt when a tenant lock is held and sends for another tenant', async () => {

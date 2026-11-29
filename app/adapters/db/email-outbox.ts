@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
 import { appError, emailEventSchema, emailOutboxPayloadSchema, err, internal, ok, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
-import type { DispatchEmailOutboxRepository, EmailOutboxItem, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
+import type { DispatchEmailOutboxRepository, EmailHmac, EmailOutboxItem, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
@@ -470,13 +470,13 @@ export const createEmailOutboxRepository = (
   },
 });
 
-export const createEnrollmentTransactionPort = (db: Db): EnrollmentTransactionPort => ({
+export const createEnrollmentTransactionPort = (db: Db, emailHmac?: EmailHmac): EnrollmentTransactionPort => ({
   run: async (operation) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
         const result = await operation({
-          members: createMemberRepository(tx),
+          members: createMemberRepository(tx, emailHmac),
           grants: createProductGrantRepository(tx),
           emailOutbox: createEmailOutboxRepository(tx),
         });

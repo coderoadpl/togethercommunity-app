@@ -805,6 +805,12 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
     const activeIndex = this.rows.findIndex((row) => row.tenantId === tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
     if (activeIndex >= 0) {
       const active = this.rows[activeIndex];
+      if (active?.reason === 'erasure' && suppression.reason === 'complaint') {
+        active.liftedAt = suppression.createdAt;
+        this.rows.push({ ...suppression, email: null, meta: null, sourceRef: null });
+        if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, { ...event, meta: { reason: 'complaint' } });
+        return true;
+      }
       if (
         active === undefined
         || !['manual', 'unsubscribe_global'].includes(active.reason)

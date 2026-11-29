@@ -1,4 +1,6 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+
+import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
@@ -26,4 +28,19 @@ export const preserveErasureSuppressions = async (
     id: sql`gen_random_uuid()::text`, tenantId, email: null, emailHmac, reason: 'erasure' as const,
     sourceRef: input.memberId, createdAt: input.deletedAt,
   })));
+};
+
+export const withMemberRejoin = async (
+  tx: Db, tenantId: string, email: string, hmac: EmailHmac | undefined, insert: () => Promise<boolean>,
+): Promise<boolean> => {
+  const key = hmac?.compute(tenantId, email);
+  if (key !== undefined) await lockEmailSuppression(tx, tenantId, key);
+  const inserted = await insert();
+  if (inserted && key !== undefined) {
+    await tx.update(suppressions).set({ liftedAt: sql`clock_timestamp()`, liftedBy: 'rejoin' }).where(and(
+      eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, key),
+      eq(suppressions.reason, 'erasure'), isNull(suppressions.liftedAt),
+    ));
+  }
+  return inserted;
 };

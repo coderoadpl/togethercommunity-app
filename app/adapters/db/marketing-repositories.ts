@@ -599,6 +599,20 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
       await lockEmailSuppression(tx, tenantId, parsed.emailHmac);
+      if (parsed.reason === 'complaint') {
+        const [superseded] = await tx.update(suppressions).set({ liftedAt: sql`clock_timestamp()`, email: null, meta: null }).where(and(
+          eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt),
+          eq(suppressions.reason, 'erasure'),
+        )).returning({ id: suppressions.id });
+        if (superseded !== undefined) {
+          const id = parsed.id === superseded.id ? crypto.randomUUID() : parsed.id;
+          await tx.insert(suppressions).values({ ...parsed, id, email: null, meta: null, sourceRef: null });
+          if (event !== undefined) await appendEmailEvents(tx, [emailEventSchema.parse({
+            ...event, tenantId, refId: event.refId === superseded.id ? id : event.refId, meta: { reason: 'complaint' },
+          })]);
+          return true;
+        }
+      }
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && isTransactionalSuppressionReason(parsed.reason)
         ? await tx.update(suppressions).set({

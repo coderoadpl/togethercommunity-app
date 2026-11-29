@@ -1069,7 +1069,7 @@ export const createDeps = (
   const fiscalArtifacts = createFiscalArtifactRepository(db);
   const ksefJobs = createKsefSubmissionJobRepository(db);
   const contentHash = createContentHash();
-  const importUsers = createImportUsersRepository(db);
+  const importUsers = createImportUsersRepository(db, emailHmac);
   const importUsersReader: ImportUsersReader = {
     findAuthUserByEmail: importUsers.findAuthUserByEmail,
     findMemberById: importUsers.findMemberById,
@@ -1288,7 +1288,7 @@ export const createDeps = (
   const runOrderRefundDispatch = (dispatchOptions: DispatchOrderRefundJobsOptions = {}) => dispatchOrderRefundJobs({
     refundJobs: createRefundJobQueue(db),
     orderDetails: orderRepository,
-    members: createMemberRepository(db),
+    members: createMemberRepository(db, emailHmac),
     payment,
     tenants,
     tenantAccess,
@@ -1501,7 +1501,7 @@ export const createDeps = (
   const accountAvatarTenants = createAccountAvatarTenantReader(db);
   const avatarImages = createAvatarImageProcessor(storage);
 
-  const members = createMemberRepository(db);
+  const members = createMemberRepository(db, emailHmac);
   const memberEvents = createMemberEventRepository(db);
   const team = createTenantTeamRepository(db);
   const auth = createAuth(db, {
@@ -1700,7 +1700,7 @@ export const createDeps = (
     processedPaymentEvents: createProcessedPaymentEventRepository(db),
     paymentEventRejections: createPaymentEventRejectionRepository(db),
     listLayouts: createStaffListLayoutRepository(db),
-    purchases: createPurchaseRepository(db),
+    purchases: createPurchaseRepository(db, emailHmac),
     tenantApiKeys: createTenantApiKeyRepository(db),
     impersonations,
     auditEvents,
@@ -1778,9 +1778,9 @@ export const createDeps = (
     emailSender: transactionalEmail,
     emailTransports,
     emailOutbox,
-    enrollmentTransaction: createEnrollmentTransactionPort(db),
+    enrollmentTransaction: createEnrollmentTransactionPort(db, emailHmac),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
-    paymentTransaction: createPaymentTransactionPort(db),
+    paymentTransaction: createPaymentTransactionPort(db, emailHmac),
     consentTokens: { nextToken: () => randomUUID().replaceAll('-', '') },
     dispatchEmails,
     drainNotificationFanout: async () => drainNotificationFanoutJobs(deps),

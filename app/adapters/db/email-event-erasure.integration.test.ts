@@ -87,7 +87,7 @@ it('scrubs linked provider payloads without a literal address and preserves anot
   expect(bounce?.meta).toMatchObject({ classification: 'hard', rawProviderPayload: { bounce: { bounceType: 'Permanent', bounceSubType: 'General' } } });
 });
 
-it('keeps late feedback scrubbed for both transports and never writes new personal suppressions', async () => {
+it('keeps late feedback scrubbed and promotes erasure to a permanent redacted complaint', async () => {
   await seed('late');
   await erase('late');
   const count = (await rows('late')).length;
@@ -98,10 +98,13 @@ it('keeps late feedback scrubbed for both transports and never writes new person
     }
   }
   const events = await rows('late');
-  expect(events).toHaveLength(count + 8);
+  expect(events).toHaveLength(count + 9);
   assertScrubbed(events);
   expect(await database.db.select().from(suppressions).where(eq(suppressions.tenantId, 'late')))
-    .toMatchObject([{ reason: 'erasure', email: null }]);
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ reason: 'erasure', email: null, meta: null, liftedAt: expect.any(String), liftedBy: null }),
+      expect.objectContaining({ reason: 'complaint', email: null, meta: null, liftedAt: null }),
+    ]));
 });
 
 it('scrubs feedback for an address tombstone even without a deleted-member marker', async () => {
@@ -240,6 +243,8 @@ it('scrubs late signed receipts at ingestion and through processed, retry and de
   await assertInboxScrubbed(tenantId);
   expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 8, retried: 2 }));
   await assertInboxScrubbed(tenantId);
+  expect(await database.db.query.suppressions.findFirst({ where: (row, { and, isNull }) => and(eq(row.tenantId, tenantId), isNull(row.liftedAt)) }))
+    .toMatchObject({ reason: 'complaint', emailHmac: hmac.compute(tenantId, address), email: null, meta: null });
   assertScrubbed(await rows(tenantId));
   const nextDay = '2026-11-02T12:00:00.000Z';
   expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), { ...worker, deadlineAt: '2026-11-02T12:01:00.000Z' },

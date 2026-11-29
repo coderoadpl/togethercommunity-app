@@ -65,6 +65,7 @@ export const scrubErasedEmailEvent = (
   if (event.type === 'clicked') meta['linkUrl'] = redactLink ? '[erased]' : scrubLink(event.meta.linkUrl);
   if (event.type === 'accepted') meta['sesMessageId'] ??= '[erased]';
   if (event.type === 'failed' || event.type === 'uncertain') meta['error'] = '[erased]';
+  if (event.type === 'suppressed_written' && event.meta?.['reason'] === 'complaint') meta['reason'] = 'complaint';
   if (event.type === 'skipped') meta['reason'] = '[erased]';
   return emailEventSchema.parse({ ...event, meta });
 };

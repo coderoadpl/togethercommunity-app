@@ -168,7 +168,7 @@ const checkNormalizedRows = async (tenantId: string, batch: MarketingContactImpo
     const payload = row.normalizedPayload;
     if (payload === null) { row.status = 'invalid'; row.errors.push('Normalized row is unavailable'); continue; }
     const existing = await repos.contacts.findByEmail(tenantId, payload.email);
-    if (existing !== null && existing.email !== payload.email) row.errors.push('Address was erased');
+    if (existing !== null && existing.email !== payload.email && !(batch.kind === 'suppressions' && payload.reason === 'complaint')) row.errors.push('Address was erased');
     const tags = batch.kind === 'contacts' ? payload.tags ?? [] : [];
     const listKeys = batch.kind === 'contacts' ? payload.lists ?? [] : [];
     if (new Set([...(existing?.tags ?? []), ...tags]).size > 50 || listKeys.length > 50) row.errors.push('Merged row exceeds tag or list limits');
@@ -328,11 +328,19 @@ const applyRow = async (tenantId: string, batch: MarketingContactImport, receipt
   if (batch.kind === 'suppressions') {
     if (row.reason === undefined || row.at === undefined) return err(validation('Suppression evidence is incomplete'));
     const reason = { unsubscribe: 'unsubscribe_global', bounce: 'hard_bounce', complaint: 'complaint', manual: 'manual' } as const;
-    const id = (await repos.suppressions.findActive(tenantId, hmac))?.id ?? deps.ids.nextId();
+    const active = await repos.suppressions.findActive(tenantId, hmac);
+    const erasedComplaint = row.reason === 'complaint' && await repos.suppressions.isErased(tenantId, { email: row.email, emailHmac: hmac });
+    const id = active === null || (row.reason === 'complaint' && active.reason === 'erasure') ? deps.ids.nextId() : active.id;
     const changed = await repos.suppressions.record(tenantId, {
-      id, tenantId, email: row.email, emailHmac: hmac, reason: reason[row.reason], sourceRef: `marketing-import:${batch.id}:row:${receipt.rowNumber}`,
-      meta: { importId: batch.id, rowNumber: receipt.rowNumber, defaults: batch.defaults, receivedAt: deps.clock.nowIso() }, createdAt: row.at, liftedAt: null, liftedBy: null,
-    }, { id: deps.ids.nextId(), tenantId, mailKind: 'marketing', refId: id, type: 'suppressed_written', meta: { importId: batch.id, reason: reason[row.reason] }, occurredAt: row.at, createdAt: deps.clock.nowIso() });
+      id, tenantId, email: erasedComplaint ? null : row.email, emailHmac: hmac, reason: reason[row.reason],
+      sourceRef: erasedComplaint ? null : `marketing-import:${batch.id}:row:${receipt.rowNumber}`,
+      meta: erasedComplaint ? null : { importId: batch.id, rowNumber: receipt.rowNumber, defaults: batch.defaults, receivedAt: deps.clock.nowIso() }, createdAt: row.at, liftedAt: null, liftedBy: null,
+    }, { id: deps.ids.nextId(), tenantId, mailKind: 'marketing', refId: id, type: 'suppressed_written', meta: erasedComplaint ? { reason: 'complaint' } : { importId: batch.id, reason: reason[row.reason] }, occurredAt: row.at, createdAt: deps.clock.nowIso() });
+    if (erasedComplaint) {
+      receipt.stagedPayload = null;
+      receipt.normalizedPayload = null;
+      await repos.imports.saveCsv(tenantId, batch.id, null);
+    }
     receipt.suppressionId = (await repos.suppressions.findActive(tenantId, hmac))?.id ?? null;
     receipt.outcome = changed ? 'suppression_created' : 'suppression_existing';
     counts.suppressionsCreated = changed ? 1 : 0; counts.suppressionsExisting = changed ? 0 : 1;

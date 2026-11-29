@@ -40,7 +40,7 @@ const infrastructure = { clock, ids, hmac, contentHash: createContentHash() };
 const dispatchEmail = () => undefined;
 const suppressedAddress = 'suppressed@example.test';
 const originalAddress = 'before-erasure@example.test';
-const erasedAddress = 'erased+deleted@example.invalid';
+let erasedAddress: string;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let form: MarketingSignupForm;
 
@@ -76,8 +76,11 @@ beforeAll(async () => {
   });
   await createMarketingContactRepository(db, infrastructure).upsertByEmail(tenantId, { email: originalAddress });
   await db.transaction((tx) => eraseMarketingMemberContact(tx, tenantId, {
-    memberId: 'erased-member', email: originalAddress, tombstoneEmail: erasedAddress, deletedAt: legacyNow,
+    memberId: 'erased-member', email: originalAddress, deletedAt: legacyNow,
   }, hmac));
+  const erased = await createMarketingContactRepository(db, infrastructure).findByEmail(tenantId, originalAddress);
+  if (erased === null) throw new Error('Expected erased contact');
+  erasedAddress = erased.email;
 }, 60_000);
 
 afterAll(async () => { await database?.close(); });

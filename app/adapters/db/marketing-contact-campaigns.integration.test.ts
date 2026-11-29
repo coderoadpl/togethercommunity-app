@@ -128,8 +128,8 @@ describe('contact campaign materialization and delivery', () => {
   });
   it('pseudonymizes snapshot identity on erasure and prevents subsequent delivery', async () => {
     const { campaign, contact } = await setup();
-    await fixture.db.transaction((tx) => eraseMarketingMemberContact(tx, 'delivery-a', { memberId: 'erased-member', email: contact.email, tombstoneEmail: 'erased@example.invalid', deletedAt: DELIVERY_NOW }, fixture.deps.hmac));
-    expect((await fixture.db.select().from(marketingCampaignAudienceContacts))[0]).toMatchObject({ email: 'erased@example.invalid', displayNameSnapshot: null, firstNameSnapshot: null, memberIdSnapshot: null });
+    await fixture.db.transaction((tx) => eraseMarketingMemberContact(tx, 'delivery-a', { memberId: 'erased-member', email: contact.email, deletedAt: DELIVERY_NOW }, fixture.deps.hmac));
+    expect((await fixture.db.select().from(marketingCampaignAudienceContacts))[0]).toMatchObject({ email: expect.stringMatching(/^deleted-contact-.+@anonymized\.invalid$/u), displayNameSnapshot: null, firstNameSnapshot: null, memberIdSnapshot: null });
     directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'sender', tickSeconds: 50 }, fixture.deps));
     expect(fixture.sent).toHaveLength(0);
     expect((await fixture.deps.sends.listByCampaign('delivery-a', campaign.id))[0]?.status).toBe('skipped');

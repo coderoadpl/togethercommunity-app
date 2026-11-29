@@ -41,7 +41,7 @@ export interface MarketingContactImportRepository {
   saveRow(tenantId: string, row: MarketingImportRowReceipt): Promise<void>;
   stageRows(tenantId: string, rows: MarketingImportRowReceipt[]): Promise<void>;
   lock(tenantId: string, key: string): Promise<void>;
-  saveCsv(tenantId: string, importId: string, csv: string): Promise<void>;
+  saveCsv(tenantId: string, importId: string, csv: string | null): Promise<void>;
   readCsv(tenantId: string, importId: string): Promise<string | null>;
   clearStagedRows(tenantId: string, importId: string): Promise<void>;
   purgeStaging(tenantId: string, now: string): Promise<number>;

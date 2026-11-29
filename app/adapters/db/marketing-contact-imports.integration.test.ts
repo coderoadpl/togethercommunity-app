@@ -31,9 +31,9 @@ const stage = async (key: string, rows: Record<string, unknown>[], consentDefini
 };
 const commit = async (importId: string, hash: string) => directoryValue(await commitMarketingContactImport(directoryCtx(), attest(importId, hash), { ...fixture.deps, actor: { kind: 'api_key', apiKeyId: 'actual-marketing-key' } }));
 const processBatch = async (importId: string, maxRows = 200) => directoryValue(await processMarketingContactImport(directoryWorkerCtx(), { importId, workerId: crypto.randomUUID(), maxRows, deadlineAt: '2026-09-08T10:01:00.000Z' }, fixture.deps));
-const eraseAddress = async (email: string, tombstoneEmail: string) => {
+const eraseAddress = async (email: string) => {
   directoryValue(await upsertMarketingContact(directoryCtx(), { email }, fixture.deps));
-  await fixture.db.transaction((tx) => eraseMarketingMemberContact(tx, 'directory-a', { memberId: crypto.randomUUID(), email, tombstoneEmail, deletedAt: DIRECTORY_NOW }, fixture.deps.hmac));
+  await fixture.db.transaction((tx) => eraseMarketingMemberContact(tx, 'directory-a', { memberId: crypto.randomUUID(), email, deletedAt: DIRECTORY_NOW }, fixture.deps.hmac));
 };
 const finishQueuedPreview = async (importId: string) => {
   let run = directoryValue(await processMarketingContactImportPreview(directoryWorkerCtx(), { importId, workerId: 'preview-worker', maxRows: 600 }, fixture.deps));
@@ -154,7 +154,7 @@ describe('durable contact imports', () => {
   });
 
   it('rejects erased addresses in large suppression previews', async () => {
-    await eraseAddress('large-erased-suppression@example.test', 'large-erased-suppression@example.invalid');
+    await eraseAddress('large-erased-suppression@example.test');
     const small = directoryValue(await uploadMarketingContactImport(directoryCtx(), {
       csv: 'email\nlarge-erased-suppression@example.test\n',
       metadata: { datasetVersion: 'together-marketing-contacts/v1', kind: 'suppressions', fileName: 'small-erased-suppression.csv', defaults: { reason: 'manual', at: '2025-02-03T10:00:00Z' }, idempotencyKey: 'small-erased-suppression' },
@@ -175,7 +175,7 @@ describe('durable contact imports', () => {
 
   it.each(['contacts', 'suppressions'] as const)('keeps sync and async preview row verdicts identical for %s CSVs', async (kind) => {
     const erasedEmail = `parity-erased-${kind}@example.test`;
-    await eraseAddress(erasedEmail, `parity-erased-${kind}@example.invalid`);
+    await eraseAddress(erasedEmail);
     const defaults = kind === 'suppressions' ? { reason: 'manual' as const, at: '2025-02-03T10:00:00Z' } : undefined;
     const csv = kind === 'contacts'
       ? ['email,name', 'parity-duplicate@example.test,First', 'parity-duplicate@example.test,Second', 'bad-address,Bad', `${erasedEmail},Erased`, ...Array.from({ length: 497 }, (_, index) => `parity-contact-${index}@example.test,Contact ${index}`)].join('\n')
@@ -438,6 +438,32 @@ describe('member erasure and transactional recipient suppression', () => {
     expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
     expect(await activeSuppression(alias)).toMatchObject({ reason: 'erasure', email: null });
     expect(await sendReceipt(alias)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
+  });
+
+  it('replaces an erasure suppression with a redacted permanent complaint from an import', async () => {
+    fixture.setNow(DIRECTORY_NOW);
+    const email = 'complaint-after-erasure@example.test';
+    const memberId = await seedMember(email);
+    directoryValue(await upsertMarketingContact(directoryCtx(), { email }, fixture.deps));
+    expect(await eraseMember(memberId)).toMatchObject({ alreadyDeleted: false });
+    const prior = await activeSuppression(email);
+    expect(prior).toMatchObject({ reason: 'erasure' });
+    const preview = directoryValue(await uploadMarketingContactImport(directoryCtx(), {
+      csv: `email,reason,at\n${email},complaint,${DIRECTORY_NOW}\n`,
+      metadata: { datasetVersion: 'together-marketing-contacts/v1', kind: 'suppressions', fileName: 'complaint.csv', idempotencyKey: 'erasure-complaint-order' },
+    }, fixture.deps));
+    if ('progress' in preview) throw new Error('Expected synchronous preview');
+    expect(preview).toMatchObject({ canCommit: true });
+    await commit(preview.import.id, preview.validationHash);
+    expect(await processBatch(preview.import.id)).toMatchObject({ import: { status: 'completed' } });
+    const active = await activeSuppression(email);
+    expect(active).toMatchObject({ reason: 'complaint', email: null, meta: null, liftedAt: null });
+    expect(active?.id).not.toBe(prior?.id);
+    expect(await fixture.deps.suppressions.findById(tenantId, prior?.id ?? '')).toMatchObject({ reason: 'erasure', liftedAt: expect.any(String), liftedBy: null });
+    expect(await fixture.deps.imports.readCsv(tenantId, preview.import.id)).toBeNull();
+    expect(await fixture.deps.imports.rows(tenantId, preview.import.id)).toMatchObject([{ stagedPayload: null, normalizedPayload: null }]);
+    expect(await lift(active?.id ?? '')).toMatchObject({ ok: false });
+    expect(await sendReceipt(email)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'complaint' } } });
   });
 
   it('keeps a complaint permanent after member erasure', async () => {

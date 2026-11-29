@@ -1623,7 +1623,7 @@ export const applyVerifiedSesEvent = async (
         ),
       });
       if (!marked.ok) return marked;
-      if (!erased && classification !== null && bounceAction(classification).suppress) {
+      if (classification !== null && (!erased || classification === 'complaint') && bounceAction(classification).suppress) {
         const reason =
           classification === 'complaint' ? 'complaint' : 'hard_bounce';
         await deps.suppressions.record(
@@ -1631,11 +1631,11 @@ export const applyVerifiedSesEvent = async (
           {
             id: deps.ids.nextId(),
             tenantId: tenantId.value,
-            email: outbox.to,
+            email: erased ? null : outbox.to,
             emailHmac: deps.hmac.compute(tenantId.value, outbox.to),
             reason,
-            sourceRef: outbox.id,
-            meta: event.raw,
+            sourceRef: erased ? null : outbox.id,
+            meta: erased ? null : event.raw,
             createdAt: deps.clock.nowIso(),
             liftedAt: null,
             liftedBy: null,
@@ -1709,17 +1709,20 @@ export const applyVerifiedSesEvent = async (
         event.occurredAt,
       )],
     );
-    if (!erased && bounceAction(classification).suppress) {
+    const recipientHmac = erased
+      ? event.recipientHmac ?? (event.recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, event.recipient))
+      : deps.hmac.compute(tenantId.value, send.email);
+    if (recipientHmac !== undefined && (!erased || classification === 'complaint') && bounceAction(classification).suppress) {
       await deps.suppressions.record(
         tenantId.value,
         {
           id: deps.ids.nextId(),
           tenantId: tenantId.value,
-          email: send.email,
-          emailHmac: deps.hmac.compute(tenantId.value, send.email),
+          email: erased ? null : send.email,
+          emailHmac: recipientHmac,
           reason: classification === 'complaint' ? 'complaint' : 'hard_bounce',
-          sourceRef: send.id,
-          meta: event.raw,
+          sourceRef: erased ? null : send.id,
+          meta: erased ? null : event.raw,
           createdAt: deps.clock.nowIso(),
           liftedAt: null,
           liftedBy: null,

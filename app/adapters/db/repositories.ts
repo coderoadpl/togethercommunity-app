@@ -1,7 +1,7 @@
 import { eraseMemberSendSubjects } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { DEFAULT_OUTBOX_ATTEMPTS_CAP, skipErasedOutboxRows } from './email-outbox-suppression.js';
-import { preserveErasureSuppressions } from './email-suppression-erasure.js';
+import { preserveErasureSuppressions, withMemberRejoin } from './email-suppression-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
@@ -2699,7 +2699,7 @@ export const createNotificationRepository = (db: Db): NotificationRepository => 
   },
 });
 
-export const createMemberRepository = (db: Db): MemberRepository => ({
+export const createMemberRepository = (db: Db, emailHmac?: EmailHmac): MemberRepository => ({
   findById: async (tenantId, memberId) => {
     const rows = await db
       .select()
@@ -2755,10 +2755,9 @@ export const createMemberRepository = (db: Db): MemberRepository => ({
         members.bannedReason,
       )
       .orderBy(asc(members.createdAt)),
-  create: async (tenantId, member) => {
-    await db
-      .insert(members)
-      .values({
+  create: async (tenantId, member) => db.transaction(async (tx) => {
+    await withMemberRejoin(tx, tenantId, member.email, member.deletedAt === null ? emailHmac : undefined, async () => {
+      const inserted = await tx.insert(members).values({
         id: member.id,
         tenantId,
         userId: member.userId,
@@ -2770,12 +2769,13 @@ export const createMemberRepository = (db: Db): MemberRepository => ({
         externalCustomerIds: member.externalCustomerIds,
         createdAt: member.createdAt,
         deletedAt: member.deletedAt,
-    bannedAt: null,
-    bannedReason: null,
-    bannedByUserId: null,
-      })
-      .onConflictDoNothing({ target: [members.tenantId, members.userId] });
-  },
+        bannedAt: null,
+        bannedReason: null,
+        bannedByUserId: null,
+      }).onConflictDoNothing({ target: [members.tenantId, members.userId] }).returning({ id: members.id });
+      return inserted.length > 0;
+    });
+  }),
   updateEmail: async (tenantId, memberId, email) => {
     const rows = await db
       .update(members)
@@ -4399,12 +4399,11 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
   };
 };
 
-export const createPurchaseRepository = (db: Db): PurchaseRepository => ({
+export const createPurchaseRepository = (db: Db, emailHmac?: EmailHmac): PurchaseRepository => ({
   createMemberGrant: async (input) =>
     db.transaction(async (tx) => {
-      await tx
-        .insert(members)
-        .values({
+      await withMemberRejoin(tx, input.tenantId, input.email, emailHmac, async () => {
+        const inserted = await tx.insert(members).values({
           id: input.memberId,
           tenantId: input.tenantId,
           userId: input.userId,
@@ -4414,8 +4413,9 @@ export const createPurchaseRepository = (db: Db): PurchaseRepository => ({
           marketingConsents: {},
           externalCustomerIds: {},
           createdAt: input.createdAt,
-        })
-        .onConflictDoNothing({ target: [members.tenantId, members.userId] });
+        }).onConflictDoNothing({ target: [members.tenantId, members.userId] }).returning({ id: members.id });
+        return inserted.length > 0;
+      });
 
       const memberRows = await tx
         .select()

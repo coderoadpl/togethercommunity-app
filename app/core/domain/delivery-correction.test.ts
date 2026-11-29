@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { correctedOrderShipping, deliveryCorrectionAllowed, deliveryCorrectionInputSchema, type DeliveryCorrectionInput } from './delivery-correction.js';
+import { validation } from './errors.js';
+import { err } from './result.js';
 import { orderShippingSchema, type OrderShipping } from './shipping.js';
 import { SHIPX_STATUS_CANCELED } from './shipx.js';
 
@@ -66,6 +68,16 @@ describe('delivery correction', () => {
     expect(correct({ orderId: 'order', address: { line1: 'Street 2', line2: null, postalCode: '12345', city: 'City' } })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'postal_code' } } });
     expect(correct({ orderId: 'order', phone: '500000000' }, { ...shipping, address: { ...shipping.address, country: 'GB' } })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'country' } } });
     expect(correct({ orderId: 'order', pickupPoint: { code: 'ABC02M' } }, { ...shipping, pickupPoint: null })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'locker_not_allowed' } } });
+  });
+  it.each([
+    { reason: 'missing', point: null },
+    { reason: 'unverified', point: { provider: 'inpost' as const, code: 'ABC02M', name: null, address: null, verified: false as const } },
+    { reason: 'different from the request', point: { provider: 'inpost' as const, code: 'ABC03M', name: null, address: null } },
+  ])('refuses a locker correction when the resolved point is $reason', ({ point }) => {
+    expect(correctedOrderShipping(shipping, {
+      input: deliveryCorrectionInputSchema.parse({ orderId: 'order', expected: { pickupPoint: 'ABC01M' }, pickupPoint: { code: 'ABC02M' } }),
+      pickupPoint: point, at: '2026-11-25T10:00:00.000Z', byUserId: 'staff', byEmail: 'staff@example.org',
+    })).toEqual(err(validation('Delivery details cannot be corrected', { deliveryCorrection: 'locker_invalid' })));
   });
   it('rejects no-op corrections and preserves the complete audit at its limit', () => {
     expect(correct({ orderId: 'order', recipientName: 'Example Buyer' })).toMatchObject({ ok: false, error: { details: { deliveryCorrection: 'unchanged' } } });

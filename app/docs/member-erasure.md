@@ -215,10 +215,12 @@ the stale-pending cleanup does the same when removing never-confirmed evidence.
 Erasure keeps one active suppression per original member or linked contact
 address, keyed by a tenant-scoped HMAC without plaintext address or provider
 metadata. Each erased contact receives its own `deleted-…@anonymized.invalid`
-placeholder, and its original HMAC is retained separately as erasure evidence. An active complaint remains
-permanent; otherwise the active reason at erasure is `erasure`. A complaint
-from an attested import or verified SES feedback supersedes an active `erasure`
-entry without restoring the address or provider metadata.
+placeholder, and its original HMAC is retained separately as erasure evidence.
+An active complaint remains permanent; otherwise the active reason at erasure
+is `erasure`. An attested complaint import for an erased address, including a
+traced alias, records only the HMAC and clears the staged CSV and row payloads.
+A complaint from an import or verified SES feedback supersedes an active
+`erasure` entry without restoring the address or provider metadata.
 
 Staff can lift an `erasure` suppression explicitly. Creating a new live member
 for the same address also closes an active `erasure` entry with `lifted_by = rejoin`
@@ -233,8 +235,10 @@ cutoff is the greatest timestamp in `erased_member_imports.erased_at`,
 `erased_contact_addresses.erased_at`, and `suppressions.created_at` for
 `reason = 'erasure'`, including lifted entries. Erasure writes the contact
 address HMAC and timestamp to `erased_contact_addresses` in the same transaction
-as the `contact_erased` event. Later contact edits and non-erasure suppression
-writes do not affect the cutoff.
+as the `contact_erased` event. From migration 0176 onward, an event trigger also
+captures that evidence for erasures done by the previous release during deploy
+or application rollback. Later contact edits and non-erasure suppression writes
+do not affect the cutoff.
 
 An active complaint or hard bounce blocks mail regardless of ownership. With
 recorded erasure, mail queued at or before the cutoff is permanently skipped;
@@ -243,7 +247,11 @@ if a live member currently owns the normalized address in the same workspace.
 A live member has `deleted_at IS NULL` and `lower(btrim(email))` equal to the
 normalized recipient; `members.created_at` does not affect the rule. Lifting an
 erasure suppression does not reopen transactional mail without a live owner.
-Marketing continues to use its own suppression and eligibility checks.
+A verified hard bounce from a transactional send queued after the cutoff for
+a current live owner blocks subsequent sends. The feedback and suppression
+stay redacted; replacing an active `erasure` entry leaves its original cutoff
+in the historical row. A bounce from an older send does not suppress the new
+owner. Marketing continues to use its own suppression and eligibility checks.
 
 ### Meta purchase-sharing evidence
 

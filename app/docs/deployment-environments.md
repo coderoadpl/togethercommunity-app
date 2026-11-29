@@ -163,24 +163,45 @@ its stack trace.
 
 Migration `0176_transactional_erasure_boundary` extends the immutable erasure
 records and adds the address lookup indexes. All statements run in one deploy
-migration transaction. Plain `CREATE INDEX` takes a `SHARE` lock on the table
-being indexed: ordinary reads can continue but writes wait until commit.
+migration transaction. The application-table locks below are held until commit;
+ordinary reads can continue, but writes to locked existing tables wait.
 
-| Statement | Table locks held until commit | Local elapsed time |
+| Statement, in order | Locks | Local elapsed time |
 |---|---|---:|
-| Build `suppressions_tenant_email_hmac_idx` on all suppressions | `SHARE` on `suppressions` | 167.38 ms |
-| Build `members_tenant_live_email_idx` on tenant and `lower(btrim(email))` for live members | `SHARE` on `members` | 138.10 ms |
-| Create `erased_contact_addresses` with its primary key and tenant foreign key | `ACCESS EXCLUSIVE` on the new table; `SHARE ROW EXCLUSIVE` on `tenants` for the foreign key | 2.11 ms |
-| Build `erased_contact_addresses_tenant_email_hmac_idx` on the initially empty table | `SHARE` on `erased_contact_addresses`, already exclusively locked | 0.44 ms |
-| Backfill from matching `contact_erased` events | `ACCESS SHARE` on `marketing_contacts` and `marketing_directory_events`; `ROW EXCLUSIVE` on `erased_contact_addresses`; foreign-key checks also take `ROW SHARE` on `tenants` and key-share row locks | 211.48 ms |
+| Create `erased_contact_addresses` with its primary key and tenant foreign key | `ACCESS EXCLUSIVE` on the new table; `SHARE ROW EXCLUSIVE` on `tenants` for the foreign key | 3.433 ms |
+| Build `erased_contact_addresses_tenant_email_hmac_idx` | `SHARE` on the new table, already exclusively locked | 0.802 ms |
+| Lock `marketing_directory_events` before building the other indexes | `SHARE ROW EXCLUSIVE` on `marketing_directory_events` | 0.273 ms |
+| Build `members_tenant_live_email_idx` for live members | `SHARE` on `members` | 203.378 ms |
+| Build `suppressions_tenant_email_hmac_idx` on all suppressions | `SHARE` on `suppressions` | 332.400 ms |
+| Create `public.record_erased_contact_address()` | Catalog writes; no application-table lock | 1.494 ms |
+| Create `marketing_directory_events_record_erased_contact_address` | `SHARE ROW EXCLUSIVE` on `marketing_directory_events`, already held | 0.675 ms |
+| Backfill from matching `contact_erased` events | `ACCESS SHARE` on `marketing_contacts` and `marketing_directory_events`; `ROW EXCLUSIVE` on `erased_contact_addresses`; foreign-key checks take `ROW SHARE` on `tenants` and key-share row locks | 215.961 ms |
+
+Taking the event lock before the member and suppression indexes follows the
+0.49.0 erasure write order: that release inserts the contact event before it
+updates the member and inserts the suppression. The lock drains existing event
+writers before the backfill and keeps new writers from missing the trigger.
+After commit, the trigger records the original HMAC even when 0.49.0 still
+serves traffic or is restored. Leave the migration in place on application
+rollback; 0.49.0 writes the trace through the trigger but does not read it.
+The function runs with invoker privileges, as other trigger functions do; if
+the runtime role differs from the migration role, ensure it has `SELECT` on
+`marketing_contacts` and `SELECT` and `INSERT` on `erased_contact_addresses`
+before it processes erasures. `ON CONFLICT` reads the trace key.
 
 The backfill copies the contact HMAC only where the contact's `updated_at`
 matches the erasure event's `occurred_at` in the same workspace. Local
-PostgreSQL 16.15 was seeded through migration 0175 with 10 workspaces,
+PostgreSQL 16.15 was migrated through 0175 and seeded with 10 workspaces,
 100,000 suppressions (50,000 lifted), 100,000 members (80,000 live), and
-10,000 `contact_erased` events for 10,000 contacts (8,000 matched). Times
-exclude seeding, commit and waiting for concurrent transactions; they are not
-production estimates.
+10,000 historical erasure events (8,000 matched). Statement times exclude
+seeding, commit and lock waits; they are not production estimates.
+
+On that database, 100 committed runs per condition of the 0.49.0 contact
+pseudonymization path (one linked contact per run, batches alternated after
+warm-up) took a median of 5.192 ms with the trigger disabled and 5.413 ms with
+it enabled, a difference of 0.221 ms per erasure. The observed p95s were 8.784
+and 7.195 ms, respectively; run-to-run variation makes this a local comparison,
+not a production latency bound.
 
 ### Upgrade from the drizzle schema
 

@@ -18,7 +18,7 @@ once by migration 0176) and no later write changes it.
 | Source | Columns | Why a later write cannot move it |
 | --- | --- | --- |
 | `erased_member_imports` | `tenant_id`, `email_hmac`, `erased_at` | Inserted only by member erasure (`repositories.ts`, `onConflictDoNothing` on `(tenant_id, member_id)`). No code path updates or deletes it; only tenant deletion and the demo reseed wipe remove rows. One row per erased member, so repeated erasures add rows. |
-| `erased_contact_addresses` (new) | `tenant_id`, `contact_id`, `email_hmac`, `erased_at` | Insert-only, written by `eraseMarketingMemberContact` next to the `contact_erased` event; no update or delete path. |
+| `erased_contact_addresses` (new) | `tenant_id`, `contact_id`, `email_hmac`, `erased_at` | Insert-only. Both `eraseMarketingMemberContact` and the database trigger following `contact_erased` write under the same key; no subsequent update path. |
 | `suppressions` | `tenant_id`, `email_hmac`, `reason = 'erasure'`, `created_at` | See below. |
 
 **Contact addresses.** The `contact_erased` event (`marketing_directory_events`, `subject_kind =
@@ -31,7 +31,11 @@ new insert-only table:
   `(tenant_id, contact_id, erased_at)`, index `(tenant_id, email_hmac)`;
 - erasure inserts one row per erased contact with the `email_hmac` read under `FOR UPDATE` before
   the tombstone and `erased_at = deletedAt`;
-- migration 0176 backfills one row per `contact_erased` event written before this release, taking
+- migration 0176 installs an `AFTER INSERT` trigger on contact erasure events. Release 0.49.0
+  updates the contact before appending the event but does not change `email_hmac`; the trigger
+  reads that original HMAC and takes the timestamp from `occurred_at`. Both writers use the
+  same conflict key, so the current release still writes exactly one row;
+- migration 0176 backfills one row per `contact_erased` event written before trigger installation, taking
   the contact row's `email_hmac` only where `marketing_contacts.updated_at =
   marketing_directory_events.occurred_at` for that contact. Every contact writer (`upsertByEmail`,
   `update`, `archive`, erasure) sets `updated_at`, so equality proves the row was not written after
@@ -40,9 +44,9 @@ new insert-only table:
 **Erasure suppressions.** `reason = 'erasure'` is inserted only by `preserveErasureSuppressions`
 during member erasure, with `source_ref = <member id>` and `created_at = <erasure time>`. Writes that
 touch existing rows never set `created_at` on an erasure row: lifts (staff, `rejoin`) set
-`lifted_at`/`lifted_by`; erasure and complaint supersession set `email`, `meta`, `lifted_at`; the
-upgrade in `record` matches only `manual`, `unsubscribe_global` and `hard_bounce`. Lifted rows still
-count. To keep the writer set closed, `SuppressionRepository.record` rejects `reason = 'erasure'`;
+`lifted_at`/`lifted_by`; erasure and supersession by a complaint or a verified hard bounce set
+`email`, `meta`, `lifted_at`; the upgrade in `record` matches only `manual`, `unsubscribe_global`
+and `hard_bounce`. Lifted rows still count. To keep the writer set closed, `SuppressionRepository.record` rejects `reason = 'erasure'`;
 no caller passes it today (imports map to `manual`, `unsubscribe_global`, `hard_bounce`,
 `complaint`).
 
@@ -72,6 +76,12 @@ erasure evidence, under lock 814. Migration 0176 therefore holds:
 - `members_tenant_live_email_idx` on `members (tenant_id, lower(btrim(email))) WHERE deleted_at IS NULL`;
 - `erased_contact_addresses` with its `(tenant_id, email_hmac)` index and the backfill (section 2);
   `erased_member_imports_tenant_email_hmac_idx` already exists.
+
+A verified transactional hard bounce for an erased address can write an active suppression by
+HMAC only if the correlated sent row has `C > E` and a live owner still exists. It uses the same
+cutoff and suppression lock; the receipt, feedback event and suppression remain redacted. A
+superseded active `erasure` row keeps its original `created_at`. For complaint imports, the contact
+trace is evidence for redaction even if the contact's HMAC has changed.
 
 ## 5. Decision table
 
@@ -116,10 +126,10 @@ historical suppressions" section and owner steps in `docs/member-erasure.md`, an
 `SECRETS_MASTER_KEY` requirement for those steps. `queuedAtOrBeforeErasure` stops reading
 `marketing_contacts`.
 
-Kept: migration 0176, extended with the members index, `erased_contact_addresses` and its backfill;
-the erasure-time suppression writes (`preserveErasureSuppressions`, `withMemberRejoin`); the erasure
-outbox sweep; the live-member rule. The new table joins the demo reseed wipe list. `docs/deployment-environments.md` gains build measurements for the new index and
-the backfill.
+Kept: migration 0176, extended with the members index, `erased_contact_addresses`, the capture
+trigger and the backfill; the erasure-time suppression writes (`preserveErasureSuppressions`,
+`withMemberRejoin`); the erasure outbox sweep; the live-member rule. The new table joins the demo
+reseed wipe list. `docs/deployment-environments.md` records migration locks and trigger timings.
 
 ## 8. Test plan
 
@@ -129,15 +139,26 @@ the backfill.
   and restore) leave `E` unchanged.
 - Migration backfill: an event whose contact was not written after erasure yields an
   `erased_contact_addresses` row; one whose contact was written does not.
-- Re-run the 0.49.0 rollback proof (`erasure-suppression-rollback.integration.test.ts`) against
-  the new migration.
+- Run the frozen 0.49.0 contact erasure path against migration 0176: an original alias trace
+  survives contact rewrites and the current release refuses enqueue and skips old queued mail.
+  The current writer and trigger produce exactly one row, and replaying the backfill does not
+  duplicate a row the trigger already wrote.
+- Import a complaint for a traced alias after its contact HMAC changes; verify the suppression,
+  staged row and CSV contain no address or import metadata linking the suppression to the file.
+- Drive signed SES hard-bounce feedback after the address gains a new owner; verify the HMAC-only
+  suppression and that subsequent enqueue and dispatch are blocked. Late feedback for old mail
+  does not create a hard-bounce suppression.
 - Plan test: `EXPLAIN` of the owner lookup and of the three evidence lookups uses
   `members_tenant_live_email_idx`, the `erased_contact_addresses` index,
   `erased_member_imports_tenant_email_hmac_idx` and `suppressions_tenant_email_hmac_idx`.
 
 ## 9. Gaps immutable evidence cannot close
 
-- An alias address erased before this release whose contact row was written after erasure has no
+From migration 0176 onward, erasures by 0.49.0 during deployment or an application rollback leave the
+same trace for later use. The 0.49.0 dispatcher itself does not read the trace; the current release
+applies the boundary once it resumes.
+
+- An alias address erased before trigger installation whose contact row was written after erasure has no
   `erased_contact_addresses` row. Unless an erasure suppression or `erased_member_imports` row
   exists for that HMAC, no `E` is known and pre-erasure mail to it is not blocked by this rule.
 - A member erased before `erased_member_imports` existed, whose erasure suppression was not inserted

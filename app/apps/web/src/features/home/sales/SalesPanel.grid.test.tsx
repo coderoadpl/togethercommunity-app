@@ -495,8 +495,12 @@ describe('orders grid', () => {
   it('finishes a reset after a delayed save and unmount, discarding a superseded queued save', async () => {
     const user = userEvent.setup();
     serve(null);
-    let finishPut: () => void = () => undefined;
+    let startPut = (): void => undefined;
+    let finishPut = (): void => undefined;
+    let finishReset = (): void => undefined;
+    const putStarted = new Promise<void>((resolve) => { startPut = resolve; });
     const delayedPut = new Promise<void>((resolve) => { finishPut = resolve; });
+    const resetFinished = new Promise<void>((resolve) => { finishReset = resolve; });
     const operations: string[] = [];
     let stored: ListLayout | null = null;
     server.use(
@@ -504,6 +508,7 @@ describe('orders grid', () => {
       http.put('/api/panel/list-layouts/orders', async ({ request }) => {
         const { layout } = z.object({ layout: listLayoutSchema }).parse(await request.json());
         operations.push('put');
+        startPut();
         await delayedPut;
         stored = layout;
         return HttpResponse.json({ ok: true, data: { layout } });
@@ -511,6 +516,7 @@ describe('orders grid', () => {
       http.delete('/api/panel/list-layouts/orders', () => {
         operations.push('delete');
         stored = null;
+        finishReset();
         return HttpResponse.json({ ok: true, data: { reset: true } });
       }),
     );
@@ -518,19 +524,31 @@ describe('orders grid', () => {
     await screen.findByTestId('sales-grid');
     await user.click(screen.getByRole('button', { name: en.dataGrid.columns }));
     const dialog = await screen.findByRole('dialog', { name: en.dataGrid.columnsDialogTitle });
+    const queueColumnSave = (name: string) => {
+      const checkbox = within(dialog).getByRole('checkbox', { name });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        fireEvent.click(checkbox);
+        act(() => { vi.runOnlyPendingTimers(); });
+      } finally {
+        vi.useRealTimers();
+      }
+    };
     try {
-      await user.click(within(dialog).getByRole('checkbox', { name: en.sales.invoiceData }));
-      await waitFor(() => expect(operations).toEqual(['put']), { timeout: 2000 });
-      await user.click(within(dialog).getByRole('checkbox', { name: en.sales.coupon }));
-      await new Promise((resolve) => setTimeout(resolve, 850));
+      queueColumnSave(en.sales.invoiceData);
+      await putStarted;
+      expect(operations).toEqual(['put']);
+      expect(headers()).not.toContain(en.sales.invoiceData);
+      queueColumnSave(en.sales.coupon);
       await user.click(within(dialog).getByRole('button', { name: en.dataGrid.resetLayout }));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(headers()).toContain(en.sales.invoiceData);
       expect(operations).toEqual(['put']);
       unmount();
     } finally {
       finishPut();
     }
-    await waitFor(() => expect(operations).toEqual(['put', 'delete']));
+    await resetFinished;
+    expect(operations).toEqual(['put', 'delete']);
     expect(stored).toBeNull();
     await render();
     await waitFor(() => expect(headers()).toContain(en.sales.invoiceData));

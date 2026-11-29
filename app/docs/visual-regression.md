@@ -76,15 +76,17 @@ It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
 animation freezing. The request policy answers an external image with a fixed
-placeholder and an external document loaded into a child frame with a blank black
-stand-in document,
-so an embedded player never shows the browser's own error page, whose layout
-depends on when the frame was sized; other external requests are aborted. Each
+placeholder and a navigation of a child frame to an external document with a
+blank black stand-in document, so an embedded player does not show the browser's
+own error page, whose layout depends on when the frame was sized; a request whose
+frame cannot be identified, and every other external request, is aborted. Each
 story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle, every child frame that has navigated to a page by
-then finishes loading within 20 seconds or fails the capture (only a frame that
-detaches is skipped, and nothing is retried) and then paints (a hidden
-cross-origin frame is given at most two seconds to paint), and
+image decoding also settle, every attached child frame showing an `http` or
+`https` document finishes loading within 20 seconds or fails the capture (a
+frame that detaches during the wait is skipped, and nothing is retried), then a
+paint is requested in it and awaited for at most two seconds without failing
+the capture (Chrome does not run animation frames in a hidden cross-origin
+frame, so a paint cannot always be confirmed), and
 data grids finish sizing their content to their measured rows before screenshots. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public

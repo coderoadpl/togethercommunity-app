@@ -175,7 +175,9 @@ describe('the approval confirmation', () => {
     expect(summaryOf(recorded(true, false))).toBe(`${renamed} ${t.courseRenamePublic} ${t.approveNothingElse}`);
     expect(summaryOf(recorded(true, true))).toBe(`${renamed} ${t.approveNothingElse}`);
     expect(summaryOf(recorded(false, false))).toBe(`${renamed} ${t.approveNothingElse}`);
-    expect(summaryOf({ ...recorded(false, false), targetCourse: { publiclyVisible: true, archived: false } })).toBe(`${renamed} ${t.approveNothingElse}`);
+    expect(summaryOf({ ...recorded(true, false), targetCourse: { publiclyVisible: true, archived: false } })).toBe(`${renamed} ${t.courseRenamePublic} ${t.approveNothingElse}`);
+    expect(summaryOf({ ...recorded(false, false), targetCourse: { publiclyVisible: true, archived: false } }))
+      .toBe(`${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameReachChanged} ${t.approveNothingElse}`);
     expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: true, archived: true } })).toBe(`${renamed} ${t.approveNothingElse}`);
   });
 

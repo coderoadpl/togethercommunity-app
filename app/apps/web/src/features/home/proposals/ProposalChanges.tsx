@@ -283,6 +283,7 @@ export const ProposalFieldRows = ({
   stockNow,
   labelComponent = 'h3',
   pendingProposalId = null,
+  audience = true,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
@@ -290,6 +291,7 @@ export const ProposalFieldRows = ({
   stockNow?: StockNow | undefined;
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
+  audience?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -330,7 +332,7 @@ export const ProposalFieldRows = ({
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
       {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
-      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} /> : null}
+      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} audience={audience} /> : null}
       {access === null ? null : (
         <AccessChangeRow
           change={access}

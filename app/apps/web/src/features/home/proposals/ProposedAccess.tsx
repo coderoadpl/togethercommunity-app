@@ -6,7 +6,7 @@ import { sameAccessItems, type AccessItem, type ChangeProposalAccessChange, type
 import { useTranslations } from '../../../i18n/index.js';
 import { WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffEmpty, FieldDiffList, FieldDiffRow } from '../FieldDiff.js';
-import { referencedItem, type GroupItemReference, type GroupReferences } from './proposal-display.js';
+import { referencedItem, renamedLiveCourse, type GroupItemReference, type GroupReferences } from './proposal-display.js';
 import { Isolated, Sentence } from './proposal-text.js';
 
 type Labels = ChangeProposalAccessLabels | undefined;
@@ -51,10 +51,18 @@ const CreatedCourseName = ({ course }: { course: GroupItemReference }) => {
 };
 
 const CourseName = ({ id, labels, references }: { id: string; labels: Labels; references: References }) => {
+  const t = useTranslations().changeProposals;
   const created = createdCourse(references, id);
-  return created === null
-    ? <AccessName kind="courses" id={id} labels={labels} />
-    : <span data-testid="access-created-course"><CreatedCourseName course={created} /></span>;
+  if (created !== null) return <span data-testid="access-created-course"><CreatedCourseName course={created} /></span>;
+  const renamed = references === undefined ? null : renamedLiveCourse(id, references);
+  if (renamed === null || isGone(labels, 'courses', id) || labels?.archivedCourses?.includes(id) === true) {
+    return <AccessName kind="courses" id={id} labels={labels} />;
+  }
+  return (
+    <span data-testid="access-renamed-course">
+      <Isolated sentence={(name) => t.accessRenamedCourse({ name, position: renamed.position })} value={renamed.name} />
+    </span>
+  );
 };
 
 const AccessName = ({ kind, id, labels }: { kind: NamedKind; id: string; labels: Labels }) => {

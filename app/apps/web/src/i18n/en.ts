@@ -893,6 +893,7 @@ export const en: Messages = {
     accessArchivedWithId: ({ name, id }) => format('“{name}” ({id}) (archived)', { name, id }),
     accessCreatedCourse: ({ name, position }) => format('“{name}” (new, from step {position})', { name, position }),
     accessCreatedCourseUnnamed: ({ position }) => format('(new, from step {position})', { position }),
+    accessRenamedCourse: ({ name, position }) => format('“{name}” (new name from step {position})', { name, position }),
     accessListRefused:
       'As the shop is now, the list after approval does not pass the shop’s check: something on it no longer exists or a course on it is archived. Approving would change nothing unless that changes before you approve.',
     approveProductSetAccess: ({ target, access }) => format(
@@ -959,6 +960,7 @@ export const en: Messages = {
     courseRenameSeen: 'Everyone who can open this course sees the new name.',
     courseRenamePublic: 'This course is public, so its public page shows the new name.',
     courseRenameMaybePublic: 'If this course is public and not archived when you approve, its public page shows the new name.',
+    courseRenameReachChanged: 'This course was made public or private, or archived or restored, after this change was proposed, so approving it changes nothing.',
     approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),
     approveConfirm: 'Approve',

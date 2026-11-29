@@ -441,7 +441,7 @@ const grantedLaterInGroup = (items: readonly ApprovalFacts[], created: ApprovalF
   items.some((later) => later.operation === 'product.set-access' && later.target.id === changeProposalReference(created.id));
 
 const deletedLater = (items: readonly ApprovalFacts[], last: ApprovalFacts): boolean =>
-  last.target.id !== null && items.slice(items.indexOf(last) + 1).some(
+  last.target.id !== null && items.slice(items.findIndex((item) => item.id === last.id) + 1).some(
     (later) => later.operation === 'product.delete-draft' && later.target.id === last.target.id,
   );
 

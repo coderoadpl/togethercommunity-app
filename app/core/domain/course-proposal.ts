@@ -57,7 +57,7 @@ const privateEmptyCourseEffectShape = {
 
 const privateEmptyCourseEffectSchema = z.object(privateEmptyCourseEffectShape);
 
-type ChangeProposalCoursePublicPage = 'shown' | 'unknown' | 'none';
+type ChangeProposalCoursePublicPage = 'shown' | 'unknown' | 'none' | 'changed';
 
 export type ChangeProposalCourseSummary =
   | { operation: 'course.create'; name: string; privateAndEmpty: boolean; reviewedFields: string[] }
@@ -80,9 +80,14 @@ const recordedReach = (effect: ChangeProposalEffect): CourseReach | null => {
     : null;
 };
 
+const sameReach = (left: CourseReach, right: CourseReach): boolean =>
+  left.publiclyVisible === right.publiclyVisible && left.archived === right.archived;
+
 // An approval after the recorded reach moved ends stale, so the recorded reach is the one approval meets; the live one
 // only stands in when the effect records none.
-const publicPageOf = (reach: CourseReach | null, id: unknown): ChangeProposalCoursePublicPage => {
+const publicPageOf = (recorded: CourseReach | null, live: CourseReach | null, id: unknown): ChangeProposalCoursePublicPage => {
+  if (recorded !== null && live !== null && !sameReach(recorded, live)) return 'changed';
+  const reach = recorded ?? live;
   if (reach !== null) return reach.publiclyVisible && !reach.archived ? 'shown' : 'none';
   return typeof id === 'string' && isChangeProposalReference(id) ? 'none' : 'unknown';
 };
@@ -102,7 +107,7 @@ export const changeProposalCourseSummary = (
       operation: review.operation,
       nameBefore: review.nameBefore,
       nameAfter: review.nameAfter,
-      publicPage: publicPageOf(recorded ?? proposal.targetCourse ?? null, proposal.input['id']),
+      publicPage: publicPageOf(recorded, proposal.targetCourse ?? null, proposal.input['id']),
       reviewedFields: recorded === null ? ['name'] : ['name', ...REACH_FIELDS],
     };
   }

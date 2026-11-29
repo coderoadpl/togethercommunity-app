@@ -28,6 +28,7 @@ const publicPageSentence = (t: Messages['changeProposals'], rename: CourseRename
     case 'unknown':
       return t.courseRenameMaybePublic;
     case 'none':
+    case 'changed':
       return null;
   }
 };
@@ -37,14 +38,27 @@ const PublicPageNote = ({ rename }: { rename: CourseRename }) => {
   return sentence === null ? null : <Alert severity="info" data-testid="proposal-course-public">{sentence}</Alert>;
 };
 
+const RenameNotes = ({ rename, audience }: { rename: CourseRename; audience: boolean }) => {
+  const t = useTranslations().changeProposals;
+  if (rename.publicPage === 'changed') return <Alert severity="warning" data-testid="proposal-course-changed">{t.courseRenameReachChanged}</Alert>;
+  return audience ? (
+    <>
+      <FinePrint component="p" data-testid="proposal-course-seen">{t.courseRenameSeen}</FinePrint>
+      <PublicPageNote rename={rename} />
+    </>
+  ) : null;
+};
+
 export const CourseRenameRows = ({
   rename,
   labelComponent,
   pending,
+  audience = true,
 }: {
   rename: CourseRename;
   labelComponent: 'h3' | 'h4';
   pending: boolean;
+  audience?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
   return (
@@ -59,12 +73,7 @@ export const CourseRenameRows = ({
           { label: t.columnAfter, value: <CourseName name={rename.nameAfter} /> },
         ]}
       />
-      {pending ? (
-        <>
-          <FinePrint component="p" data-testid="proposal-course-seen">{t.courseRenameSeen}</FinePrint>
-          <PublicPageNote rename={rename} />
-        </>
-      ) : null}
+      {pending ? <RenameNotes rename={rename} audience={audience} /> : null}
     </Stack>
   );
 };
@@ -79,6 +88,7 @@ export const CourseApprovalText = ({ summary, audience = true }: { summary: Chan
       </>
     );
   }
+  const changed = summary.publicPage === 'changed';
   const publicPage = audience ? publicPageSentence(t, summary) : null;
   return (
     <>
@@ -86,7 +96,8 @@ export const CourseApprovalText = ({ summary, audience = true }: { summary: Chan
         text={(before, after) => t.approveCourseRename({ before, after })}
         parts={[<bdi key="before">{summary.nameBefore}</bdi>, <bdi key="after">{summary.nameAfter}</bdi>]}
       />
-      {audience ? ` ${t.courseRenameSeen}` : null}
+      {changed ? ` ${t.courseRenameReachChanged}` : null}
+      {audience && !changed ? ` ${t.courseRenameSeen}` : null}
       {publicPage === null ? null : ` ${publicPage}`}
     </>
   );
@@ -94,7 +105,7 @@ export const CourseApprovalText = ({ summary, audience = true }: { summary: Chan
 
 type GroupCourseItem = CourseFacts & Pick<ChangeProposalOwnerView, 'id' | 'target'>;
 
-const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: number): boolean => {
+export const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: number): boolean => {
   const item = items[index];
   return item !== undefined && item.operation === 'course.update' && items.slice(index + 1).some(
     (later) => later.operation === 'course.update' && later.target.id === item.target.id,

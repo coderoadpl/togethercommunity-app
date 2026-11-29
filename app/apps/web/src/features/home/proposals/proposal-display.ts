@@ -61,9 +61,17 @@ export interface GroupItemReference {
   finalLabel: string | null;
 }
 
-export type GroupReferences = ReadonlyMap<string, GroupItemReference>;
+export interface RenamedCourse {
+  name: string;
+  position: number;
+}
 
-const NO_REFERENCES: GroupReferences = new Map();
+export interface GroupReferences {
+  items: ReadonlyMap<string, GroupItemReference>;
+  renamedCourses: ReadonlyMap<string, RenamedCourse>;
+}
+
+const NO_REFERENCES: GroupReferences = { items: new Map(), renamedCourses: new Map() };
 
 const LONG_TEXT_LENGTH = 280;
 
@@ -152,7 +160,10 @@ const fileOf = (record: { [key: string]: JsonValue }): DisplayValue | null => {
 };
 
 export const referencedItem = (value: string, references: GroupReferences): GroupItemReference | null =>
-  isChangeProposalReference(value) ? references.get(value.slice(REFERENCE_PREFIX_LENGTH)) ?? null : null;
+  isChangeProposalReference(value) ? references.items.get(value.slice(REFERENCE_PREFIX_LENGTH)) ?? null : null;
+
+export const renamedLiveCourse = (id: string, references: GroupReferences): RenamedCourse | null =>
+  isChangeProposalReference(id) ? null : references.renamedCourses.get(id) ?? null;
 
 const referenceOf = (value: string, references: GroupReferences): DisplayValue | null => {
   const item = referencedItem(value, references);
@@ -277,18 +288,27 @@ const lastCourseName = (items: readonly Pick<ChangeProposalOwnerView, 'operation
   return last === undefined ? null : stringField(last.input, 'name');
 };
 
-export const groupReferences = (
-  items: readonly Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'targetLabel' | 'groupPosition'>[],
-): GroupReferences => new Map(items.map((item, index) => {
-  const label = itemLabel(item);
-  const renamed = item.operation === 'course.create' ? lastCourseName(items, item.id) : null;
-  return [item.id, {
-    thing: changeProposalCreatedKind(item.operation) ?? 'item',
-    position: item.groupPosition ?? index + 1,
-    label,
-    finalLabel: renamed ?? label,
-  }];
-}));
+type GroupItemFacts = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'targetLabel' | 'groupPosition'>;
+
+const liveCourseRenames = (items: readonly GroupItemFacts[]): [string, RenamedCourse][] => items.flatMap((item, index): [string, RenamedCourse][] => {
+  const id = item.operation === 'course.update' ? stringField(item.input, 'id') : null;
+  const name = stringField(item.input, 'name');
+  return id === null || name === null || isChangeProposalReference(id) ? [] : [[id, { name, position: item.groupPosition ?? index + 1 }]];
+}).toSorted(([, left], [, right]) => left.position - right.position);
+
+export const groupReferences = (items: readonly GroupItemFacts[]): GroupReferences => ({
+  items: new Map(items.map((item, index) => {
+    const label = itemLabel(item);
+    const renamed = item.operation === 'course.create' ? lastCourseName(items, item.id) : null;
+    return [item.id, {
+      thing: changeProposalCreatedKind(item.operation) ?? 'item',
+      position: item.groupPosition ?? index + 1,
+      label,
+      finalLabel: renamed ?? label,
+    }];
+  })),
+  renamedCourses: new Map(liveCourseRenames(items)),
+});
 
 export type TargetDisplay =
   | { kind: 'reference'; reference: GroupItemReference }
@@ -302,7 +322,7 @@ export const proposalTarget = (proposal: TargetFacts, references: GroupReference
   const { id } = proposal.target;
   const reference = id !== null && isChangeProposalReference(id);
   if (reference) {
-    const item = references.get(id.slice(REFERENCE_PREFIX_LENGTH));
+    const item = references.items.get(id.slice(REFERENCE_PREFIX_LENGTH));
     if (item !== undefined) return { kind: 'reference', reference: item };
   }
   if (proposal.targetLabel !== null) return { kind: 'label', label: proposal.targetLabel };

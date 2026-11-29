@@ -3165,8 +3165,70 @@ describe('owner change proposal commands', () => {
     ]) }));
     await run('proposals', 'group', 'show', 'group-1');
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    expect(group).toContain('    course $proposal:proposal-1: created by an earlier item of this group');
+    expect(group).toContain('    course $proposal:proposal-1: "Field course" (created by an earlier item of this group)');
     expect(group.join('\n')).not.toContain('no longer exists');
+  });
+  it('names a granted course by its final name in the group, for a new product and for set-access, escaped in text and as stored in JSON', async () => {
+    const live = 'course-live';
+    const created = '$proposal:proposal-1';
+    const grants = [{ level: 'course', courseId: created }, { level: 'course', courseId: live }];
+    const accessLabels = { courses: [{ id: created, title: null }, { id: live, title: 'Live \u202ecourse' }], modules: [], lessons: [] };
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, effect: { name: { before: null, after: 'Field course' } } }),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: live }, input: { id: live, name: 'Live, renamed' },
+        effect: { name: { before: 'Live \u202ecourse', after: 'Live, renamed' } } }),
+      groupItem(3, { operation: 'course.update', target: { kind: 'course', id: created }, input: { id: created, name: 'Field "course"\u202e' },
+        effect: { name: { before: 'Field course', after: 'Field "course"\u202e' } } }),
+      groupItem(4, { operation: 'product.set-access', input: { id: 'product-1', accessItems: grants },
+        effect: { accessItems: { before: [], after: grants } }, accessLabels }),
+      groupItem(5, { operation: 'product.create', target: { kind: 'product', id: null }, input: { title: 'Pack', accessItems: [...grants, { level: 'course', courseId: 'course-other' }] },
+        effect: { exists: { before: false, after: true }, accessItems: { before: null, after: [...grants, { level: 'course', courseId: 'course-other' }] } } }),
+      groupItem(6, { operation: 'course.update', target: { kind: 'course', id: live }, input: { id: live, name: 'Live \u001b[2J final' },
+        effect: { name: { before: 'Live, renamed', after: 'Live \u001b[2J final' } } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const createdLine = String.raw`    course $proposal:proposal-1: "Field \"course\"\u202e" (created by an earlier item of this group)`;
+    const liveLine = String.raw`    course course-live: "Live \u001b[2J final" (renamed in this group)`;
+    expect(group.filter((line) => line === createdLine)).toHaveLength(2);
+    expect(group.filter((line) => line === liveLine)).toHaveLength(2);
+    expect(['\u001b', '\u202e'].filter((character) => group.join('\n').includes(character))).toEqual([]);
+    expect(group.join('\n')).not.toContain('course course-other:');
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{}, {}, {}, { effect: { accessItems: { after: grants } }, accessLabels }, { input: { accessItems: [{ courseId: created }, { courseId: live }, {}] } }, {}] } } });
+  });
+  it('prints a live course title under names: with control and direction characters as visible escapes', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'product.set-access', events: [],
+      effect: { accessItems: { before: [], after: [{ level: 'course', courseId: 'course-1' }] } },
+      accessLabels: { courses: [{ id: 'course-1', title: 'Intro \u202ecourse' }], modules: [], lessons: [] } } }));
+    await run('proposals', 'show', 'proposal-1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain(String.raw`  course course-1: Intro \u202ecourse`);
+  });
+  it('claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: {
+      ...ownerProposal, operation: 'course.update', target: { kind: 'course', id: 'course-1' }, events: [], input: { id: 'course-1', name: 'Basics' },
+      effect: { name: { before: 'Intro', after: 'Basics' }, publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } },
+      targetCourse: { publiclyVisible: true, archived: true },
+    } }));
+    await run('proposals', 'show', 'proposal-1');
+    const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const start = shown.indexOf('course name (now -> after approval): "Intro" -> "Basics"');
+    expect(shown[start + 1]).toBe('  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing');
+    expect(shown.join('\n')).not.toContain('public page');
+  });
+  it('keeps the stored names of a single course proposal unescaped in JSON', async () => {
+    const effect = { name: { before: 'Intro \u202e"course"', after: 'Basics \u001b[2J' }, publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
+    const rename = { ...ownerProposal, operation: 'course.update', target: { kind: 'course', id: 'course-1' }, events: [], input: { id: 'course-1', name: 'Basics \u001b[2J' }, effect };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: rename }));
+    await run('--json', 'proposals', 'show', 'proposal-1');
+    expect(soleJson()).toEqual({ ok: true, data: { proposal: rename } });
+    const created = { ...ownerProposal, operation: 'course.create', target: { kind: 'course', id: null }, events: [], input: { name: 'Field \u202ecourse' },
+      effect: { exists: { before: false, after: true }, name: { before: null, after: 'Field \u202ecourse' } } };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: created }));
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-1');
+    expect(soleJson()).toEqual({ ok: true, data: { proposal: created } });
   });
   it('says created by an earlier item only for a creation earlier in the shown group, and names any other reference for what it is', async () => {
     const grant = (position: number, courseId: string) => groupItem(position, {

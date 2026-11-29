@@ -1,5 +1,8 @@
 import {
   changeProposalCourseSummary,
+  changeProposalCreatedProductAccess,
+  changeProposalReference,
+  isChangeProposalReference,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
   registeredChangeProposalOperation,
@@ -44,7 +47,8 @@ export const changeProposalAppliedLine = (operation: string, appliedResourceId: 
   if (known !== null && APPLIED_RESOURCE_LABEL[known] === null) return 'applied: settings';
   if (appliedResourceId === null) return 'applied';
   const label = known === null ? null : APPLIED_RESOURCE_LABEL[known];
-  return label === null ? `applied: ${appliedResourceId}` : `applied: ${label} ${appliedResourceId}`;
+  const resource = terminalSafeText(appliedResourceId);
+  return label === null ? `applied: ${resource}` : `applied: ${label} ${resource}`;
 };
 
 const NOTE_CODE_SEPARATOR = ': ';
@@ -101,6 +105,7 @@ const PUBLIC_PAGE_LINE = {
   shown: '  the course is public, so its public page shows the new name',
   unknown: '  if the course is public and not archived when this is approved, its public page shows the new name',
   none: null,
+  changed: '  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing',
 } as const;
 
 export interface ChangeProposalReview {
@@ -127,7 +132,7 @@ export const changeProposalCourseReviewLines = (
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
   }
-  const publicPage = pending && audience ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
+  const publicPage = pending && (audience || summary.publicPage === 'changed') ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
   return {
     lines: [
       `course name (now -> after approval): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,
@@ -135,4 +140,55 @@ export const changeProposalCourseReviewLines = (
     ],
     rest,
   };
+};
+
+type GroupCourseItem = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input'>;
+
+const inputText = (input: ChangeProposalInput, field: string): string | null => {
+  const value = input[field];
+  return typeof value === 'string' ? value : null;
+};
+
+export const changeProposalGroupCourseNames = (items: readonly GroupCourseItem[]): ReadonlyMap<string, string> => {
+  const names = new Map<string, string>();
+  for (const item of items) {
+    const name = inputText(item.input, 'name');
+    const id = item.operation === 'course.create' ? changeProposalReference(item.id) : item.operation === 'course.update' ? inputText(item.input, 'id') : null;
+    if (id !== null && name !== null) names.set(id, name);
+  }
+  return names;
+};
+
+const CREATED_IN_GROUP = 'created by an earlier item of this group';
+
+const renamedLiveCourse = (id: string, finalNames: ReadonlyMap<string, string>): string | null =>
+  isChangeProposalReference(id) ? null : finalNames.get(id) ?? null;
+
+export const changeProposalAccessCourseTitle = (
+  entry: { id: string; title: string | null },
+  grouped: boolean,
+  createdBefore: ReadonlySet<string>,
+  finalNames: ReadonlyMap<string, string>,
+): string => {
+  const finalName = finalNames.get(entry.id);
+  if (createdBefore.has(entry.id)) return finalName === undefined ? CREATED_IN_GROUP : `${quoted(finalName)} (${CREATED_IN_GROUP})`;
+  if (entry.title === null) return grouped && isChangeProposalReference(entry.id) ? 'a reference to an item of its group' : 'no longer exists';
+  const renamed = renamedLiveCourse(entry.id, finalNames);
+  return renamed === null ? terminalSafeText(entry.title) : `${quoted(renamed)} (renamed in this group)`;
+};
+
+export const changeProposalCreatedProductCourseLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'accessLabels'>,
+  createdBefore: ReadonlySet<string>,
+  finalNames: ReadonlyMap<string, string>,
+): string[] => {
+  const grants = proposal.accessLabels === undefined ? changeProposalCreatedProductAccess(proposal) : null;
+  if (grants === null) return [];
+  const lines = [...new Set(grants.map((item) => item.courseId))].flatMap((id) => {
+    const renamed = renamedLiveCourse(id, finalNames);
+    const title = createdBefore.has(id) ? changeProposalAccessCourseTitle({ id, title: null }, true, createdBefore, finalNames)
+      : renamed === null ? null : `${quoted(renamed)} (renamed in this group)`;
+    return title === null ? [] : [`  course ${terminalSafeText(id)}: ${title}`];
+  });
+  return lines.length === 0 ? [] : ['names:', ...lines];
 };

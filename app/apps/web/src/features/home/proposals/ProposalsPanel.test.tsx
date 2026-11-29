@@ -60,7 +60,11 @@ import {
   courseCreateProposal,
   courseGroupProposals,
   coursePublicRenameProposal,
+  courseRenameMovedProposal,
   courseRenameProposal,
+  LIVE_RENAME_GROUP_ID,
+  liveRenameChangeProposalGroup,
+  liveRenameGroupProposals,
   RENAMED_COURSE_GROUP_ID,
   renamedCourseChangeProposalGroup,
   renamedCourseGroupProposals,
@@ -1665,6 +1669,60 @@ describe('ProposalsPanel course proposals', () => {
       await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
 
       await waitFor(() => expect(body).toEqual({ itemIds: renamedCourseGroupProposals.map((item) => item.id) }));
+    },
+  );
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'gives the audience and public page notes of a live course renamed twice in a group only to the last card, and grants it by its final name (%s)',
+    async (language, words) => {
+      usePending(liveRenameGroupProposals, liveRenameChangeProposalGroup);
+      languagePreference.save(language);
+
+      renderPanel('owner', {}, true);
+
+      const group = await screen.findByTestId(`proposal-group-card-${LIVE_RENAME_GROUP_ID}`);
+      const draft = await within(group).findByTestId('proposal-group-item-proposal-live-sketching-draft');
+      const final = within(group).getByTestId('proposal-group-item-proposal-live-sketching-final');
+      expect(normalized(within(draft).getByTestId('proposal-course-name').textContent ?? '')).toMatch(/Sketching from life.*Sketching, draft/u);
+      expect(normalized(within(final).getByTestId('proposal-course-name').textContent ?? '')).toMatch(/Sketching, draft.*Sketching, final/u);
+      expect(within(draft).queryByTestId('proposal-course-seen')).toBeNull();
+      expect(within(draft).queryByTestId('proposal-course-public')).toBeNull();
+      expect(within(final).getByTestId('proposal-course-seen')).toHaveTextContent(words.courseRenameSeen);
+      expect(within(final).getByTestId('proposal-course-public')).toHaveTextContent(words.courseRenamePublic);
+      const named = words.accessWholeCourse({ course: words.accessRenamedCourse({ name: 'Sketching, final', position: 2 }) });
+      const access = within(group).getByTestId('proposal-group-item-proposal-live-sketching-access');
+      expect(normalized(within(access).getByTestId('proposal-access-changes').textContent ?? '')).toContain(named);
+      const pack = within(group).getByTestId('proposal-group-item-proposal-live-sketching-pack');
+      expect(normalized(within(pack).getByTestId('proposal-field-accessItems').textContent ?? '')).toBe(`${words.fields.accessItems}${named}`);
+
+      await userEvent.click(within(group).getByRole('button', { name: words.approveGroup({ count: 4 }) }));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      const sentence = (id: string) => normalized(within(dialog).getByTestId(id).textContent ?? '');
+      expect(sentence('proposal-approve-access-proposal-live-sketching-access')).toBe(words.approveProductSetAccess({ target: 'Sketchbook', access: named }));
+      expect(sentence('proposal-approve-access-proposal-live-sketching-pack')).toBe(words.approveProductSetAccessNewProduct({ target: 'Sketching pack', access: named }));
+    },
+  );
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing (%s)',
+    async (language, words) => {
+      usePending([courseRenameMovedProposal]);
+      languagePreference.save(language);
+
+      renderPanel('owner', {}, true);
+
+      const card = await screen.findByTestId(`proposal-card-${courseRenameMovedProposal.id}`);
+      expect(within(card).getByTestId('proposal-course-changed')).toHaveTextContent(words.courseRenameReachChanged);
+      expect(within(card).queryByTestId('proposal-course-public')).toBeNull();
+      expect(within(card).queryByTestId('proposal-course-seen')).toBeNull();
+
+      await userEvent.click(within(card).getByTestId('proposal-approve'));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      const summary = normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? '');
+      expect(summary).toBe([
+        words.approveCourseRename({ before: 'Sketching from life', after: 'Sketching from life, archived' }), words.courseRenameReachChanged, words.approveNothingElse,
+      ].join(' '));
+      expect(summary).not.toContain(words.courseRenamePublic);
     },
   );
 

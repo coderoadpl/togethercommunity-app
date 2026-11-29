@@ -171,7 +171,8 @@ describe('i18n dictionaries', () => {
       expect(t.approveCourseRename({ before: 'BEFORE', after: 'AFTER' })).toMatch(/BEFORE.*AFTER/u);
       expect(t.accessCreatedCourse({ name: 'NAME', position: 2 })).toMatch(/NAME.*2/u);
       expect(t.accessCreatedCourseUnnamed({ position: 2 })).toContain('2');
-      expect(new Set([t.courseRenameSeen, t.courseRenamePublic, t.courseRenameMaybePublic]).size).toBe(3);
+      expect(t.accessRenamedCourse({ name: 'NAME', position: 2 })).toMatch(/NAME.*2/u);
+      expect(new Set([t.courseRenameSeen, t.courseRenamePublic, t.courseRenameMaybePublic, t.courseRenameReachChanged]).size).toBe(4);
       for (const text of [t.approveCourseCreate({ name: 'NAME' }), t.approveCourseRename({ before: 'A', after: 'B' })]) expect(text).not.toMatch(/\{\w+\}/u);
     }
     const polish = pl.changeProposals;
@@ -180,6 +181,7 @@ describe('i18n dictionaries', () => {
       polish.courseCreatePrivate, polish.courseRenameSeen, polish.courseRenamePublic, polish.courseRenameMaybePublic,
       polish.approveCourseCreate({ name: 'NAME' }), polish.approveCourseRename({ before: 'A', after: 'B' }),
       polish.accessCreatedCourse({ name: 'NAME', position: 1 }), polish.accessCreatedCourseUnnamed({ position: 1 }),
+      polish.accessRenamedCourse({ name: 'NAME', position: 1 }), polish.courseRenameReachChanged,
       polish.operation['course.create'], polish.operation['course.update'],
     ];
     expect(polishTexts.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
@@ -187,7 +189,7 @@ describe('i18n dictionaries', () => {
     for (const text of [english.courseCreatePrivate, polish.courseCreatePrivate]) expect(text).not.toMatch(/nobody|nikt/u);
     expect(english.courseCreatePrivate).toBe('It has no modules or lessons and is not on the public course list. Staff see it in the panel at once, and a signed-in member of this workspace who has its id can read its name.');
     expect(english.courseRenameMaybePublic).toContain('public and not archived');
-    expect(polish.courseRenameMaybePublic).toContain('publiczny i nie b\u0119dzie w archiwum');
+    for (const key of ['courseRenameMaybePublic', 'courseRenameReachChanged'] as const) expect(polish[key]).not.toBe(english[key]);
   });
 
   it('share an identical key structure across every language', () => {

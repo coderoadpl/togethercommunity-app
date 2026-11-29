@@ -17,6 +17,12 @@ describe('changeProposalAppliedLine', () => {
   ] as const)('labels the resource %s applied as it is', (operation, appliedResourceId, line) => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });
+
+  it('prints control, direction and backslash characters of an applied id as visible escapes', () => {
+    expect(changeProposalAppliedLine('course.create', 'course\u001b[2J\u202e\\1')).toBe(String.raw`applied: course course\u001b[2J\u202e\\1`);
+    expect(changeProposalAppliedLine('course.update', 'course-\\u202e')).toBe(String.raw`applied: course course-\\u202e`);
+    expect(changeProposalAppliedLine('image.attach', 'image\u2028-1')).toBe(String.raw`applied: image\u2028-1`);
+  });
 });
 
 const sender = {
@@ -158,9 +164,26 @@ describe('changeProposalCourseReviewLines', () => {
       rest: {},
     });
     expect(changeProposalCourseReviewLines(recorded(true, true))?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
-    expect(changeProposalCourseReviewLines({ ...recorded(true, false), targetCourse: { publiclyVisible: false, archived: false } })?.lines).toHaveLength(2);
+    expect(changeProposalCourseReviewLines({ ...recorded(true, false), targetCourse: { publiclyVisible: true, archived: false } })?.lines).toEqual([
+      'course name (now -> after approval): "A" -> "B"', '  the course is public, so its public page shows the new name',
+    ]);
     expect(changeProposalCourseReviewLines(recorded(true, false), false)?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
     expect(changeProposalCourseReviewLines({ ...recorded(false, false), effect: { name: { before: 'A', after: 'B' } } })?.lines[1])
       .toBe('  if the course is public and not archived when this is approved, its public page shows the new name');
+  });
+
+  it('claims no public page once the live course left the recorded reach, says approving changes nothing, also for an earlier rename of a group', () => {
+    const changed = {
+      operation: 'course.update', status: 'pending' as const, input: { id: 'course-1', name: 'B' },
+      effect: { name: { before: 'A', after: 'B' }, publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } },
+      targetCourse: { publiclyVisible: true, archived: true },
+    };
+    const lines = [
+      'course name (now -> after approval): "A" -> "B"',
+      '  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing',
+    ];
+    expect(changeProposalCourseReviewLines(changed)).toEqual({ lines, rest: {} });
+    expect(changeProposalCourseReviewLines(changed, false)?.lines).toEqual(lines);
+    expect(changeProposalCourseReviewLines({ ...changed, status: 'stale' })?.lines).toEqual([lines[0]]);
   });
 });

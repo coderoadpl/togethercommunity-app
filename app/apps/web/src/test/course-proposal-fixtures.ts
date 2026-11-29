@@ -205,3 +205,84 @@ export const pendingCourseChangeProposals = [
   courseRenameProposal,
   coursePublicRenameProposal,
 ];
+
+export const LIVE_RENAME_GROUP_ID = 'proposal-group-live-sketching';
+
+const liveCourse = 'course-studio-sketching';
+
+const liveReach = { publiclyVisible: true, archived: false };
+
+const liveRenameItem = <F extends object>(position: number, id: string, fields: F) => ({
+  ...groupItem(position, id, `2026-11-28T11:00:0${String(position)}.000Z`, fields),
+  groupId: LIVE_RENAME_GROUP_ID,
+  groupTitle: 'Rename the sketching course',
+});
+
+const liveGrant = [{ level: 'course', courseId: liveCourse }];
+
+const liveAccessLabels = { courses: [{ id: liveCourse, title: 'Sketching from life' }], modules: [], lessons: [] };
+
+export const liveRenameGroupProposals = [
+  liveRenameItem(1, 'proposal-live-sketching-draft', {
+    operation: 'course.update',
+    target: { kind: 'course' as const, id: liveCourse },
+    targetLabel: 'Sketching from life',
+    input: { id: liveCourse, name: 'Sketching, draft' },
+    effect: renameEffect('Sketching from life', 'Sketching, draft', true),
+    targetCourse: liveReach,
+  }),
+  liveRenameItem(2, 'proposal-live-sketching-final', {
+    operation: 'course.update',
+    target: { kind: 'course' as const, id: liveCourse },
+    targetLabel: 'Sketching from life',
+    input: { id: liveCourse, name: 'Sketching, final' },
+    effect: renameEffect('Sketching, draft', 'Sketching, final', true),
+    targetCourse: liveReach,
+  }),
+  liveRenameItem(3, 'proposal-live-sketching-access', {
+    operation: 'product.set-access',
+    target: { kind: 'product' as const, id: 'product-studio-sketchbook' },
+    targetLabel: 'Sketchbook',
+    input: { id: 'product-studio-sketchbook', accessItems: liveGrant },
+    effect: { accessItems: { before: [], after: liveGrant } },
+    accessLabels: liveAccessLabels,
+  }),
+  liveRenameItem(4, 'proposal-live-sketching-pack', {
+    operation: 'product.create',
+    target: { kind: 'product' as const, id: null },
+    targetLabel: null,
+    input: { title: 'Sketching pack', slug: 'sketching-pack', type: 'digital_download', priceCents: 3900, currency: 'PLN', accessItems: liveGrant },
+    effect: {
+      exists: { before: false, after: true },
+      title: { before: null, after: 'Sketching pack' },
+      slug: { before: null, after: 'sketching-pack' },
+      type: { before: null, after: 'digital_download' },
+      priceCents: { before: null, after: 3900 },
+      currency: { before: null, after: 'PLN' },
+      published: { before: null, after: false },
+      accessItems: { before: null, after: liveGrant },
+    },
+  }),
+];
+
+export const liveRenameChangeProposalGroup = {
+  id: LIVE_RENAME_GROUP_ID,
+  title: 'Rename the sketching course',
+  status: 'open' as const,
+  proposedBy: proposer,
+  createdAt: '2026-11-28T10:59:00.000Z',
+  expiresAt: '2026-12-27T10:00:00.000Z',
+  items: liveRenameGroupProposals.map((item) => ({
+    ...item,
+    events: [{ sequence: 1, kind: 'proposed' as const, actorUserId: null, apiKeyId: proposer.keyId, note: null, at: item.createdAt }],
+  })),
+};
+
+export const courseRenameMovedProposal = single('proposal-course-rename-moved', '2026-11-26T09:15:00.000Z', {
+  operation: 'course.update',
+  target: { kind: 'course' as const, id: 'course-studio-sketching' },
+  targetLabel: 'Sketching from life',
+  input: { id: 'course-studio-sketching', name: 'Sketching from life, archived' },
+  effect: renameEffect('Sketching from life', 'Sketching from life, archived', true),
+  targetCourse: { publiclyVisible: true, archived: true },
+});

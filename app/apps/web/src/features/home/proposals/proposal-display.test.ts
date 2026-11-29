@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { changeProposalGroupItems } from '../../../test/change-proposal-fixtures.js';
-import { courseCreateProposal, courseGroupProposals, renamedCourseGroupProposals } from '../../../test/course-proposal-fixtures.js';
+import { courseCreateProposal, courseGroupProposals, liveRenameGroupProposals, renamedCourseGroupProposals } from '../../../test/course-proposal-fixtures.js';
 import {
   groupReferences,
   imageFingerprint,
@@ -11,6 +11,7 @@ import {
   proposalTarget,
   proposedImagePaths,
   referencedItem,
+  renamedLiveCourse,
   shortProposedImagePath,
   stockAdjustmentProductId,
 } from './proposal-display.js';
@@ -187,5 +188,13 @@ describe('proposal display', () => {
       .toEqual({ thing: 'course', position: 1, label: 'Ink and wash', finalLabel: 'Ink and wash, final' });
     expect(referencedItem('$proposal:proposal-renamed-course-pack', references))
       .toEqual({ thing: 'product', position: 4, label: 'Ink and wash pack', finalLabel: 'Ink and wash pack' });
+    expect(renamedLiveCourse('$proposal:proposal-renamed-course', references)).toBeNull();
+  });
+
+  it('gives a live course the group renames the name and step of its last rename, in step order whatever the list order', () => {
+    const final = { name: 'Sketching, final', position: 2 };
+    expect(renamedLiveCourse('course-studio-sketching', groupReferences(liveRenameGroupProposals))).toEqual(final);
+    expect(renamedLiveCourse('course-studio-sketching', groupReferences(liveRenameGroupProposals.toReversed()))).toEqual(final);
+    expect(renamedLiveCourse('course-studio-drafts', groupReferences(liveRenameGroupProposals))).toBeNull();
   });
 });

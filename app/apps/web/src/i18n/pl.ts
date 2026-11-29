@@ -936,6 +936,7 @@ export const pl: Messages = {
     accessArchivedWithId: ({ name, id }) => format('„{name}” ({id}) (zarchiwizowany)', { name, id }),
     accessCreatedCourse: ({ name, position }) => format('„{name}” (nowy, z kroku {position})', { name, position }),
     accessCreatedCourseUnnamed: ({ position }) => format('(nowy, z kroku {position})', { position }),
+    accessRenamedCourse: ({ name, position }) => format('„{name}” (nowa nazwa z kroku {position})', { name, position }),
     accessListRefused:
       'Przy obecnym stanie sklepu lista po zatwierdzeniu nie przechodzi kontroli sklepu: czegoś z niej już nie ma albo któryś z jej kursów jest zarchiwizowany. Zatwierdzenie niczego by nie zmieniło, chyba że zmieni się to przed zatwierdzeniem.',
     approveProductSetAccess: ({ target, access }) => format(
@@ -1005,6 +1006,7 @@ export const pl: Messages = {
     courseRenameSeen: 'Każdy, kto może otworzyć ten kurs, zobaczy nową nazwę.',
     courseRenamePublic: 'Ten kurs jest publiczny, więc jego strona publiczna pokaże nową nazwę.',
     courseRenameMaybePublic: 'Jeśli w chwili zatwierdzenia ten kurs będzie publiczny i nie będzie w archiwum, jego strona publiczna pokaże nową nazwę.',
+    courseRenameReachChanged: 'Ten kurs ma teraz inną widoczność albo inny stan archiwum niż w chwili zgłoszenia tej zmiany, więc zatwierdzenie niczego nie zmieni.',
     approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),
     approveConfirm: 'Zatwierdź',

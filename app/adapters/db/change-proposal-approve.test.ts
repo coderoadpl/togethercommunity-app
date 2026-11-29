@@ -82,7 +82,7 @@ const identity = (userId: string): Identity => ({
 
 const key: ShopManagementKey = {
   id: KEY_ID, tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-approve',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write'],
+  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'],
   mode: 'propose', issuedByUserId: ISSUER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -1033,4 +1033,64 @@ describe('the owner view and summary over the database', () => {
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { pending: 2, pendingGroups: 1, hasProposals: true } });
     expect(await getChangeProposalSummary(keyCtx, deps())).toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
+});
+
+describe('a sender proposal over the database', () => {
+  const current = {
+    name: 'Acme Studio', company: null, email: 'parcels@acme.example.test', phone: '600000000',
+    street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001',
+  };
+  const proposed = { ...current, phone: '600000001', city: 'Gdansk' };
+  const senderOf = async (): Promise<unknown> =>
+    (await database.db.select({ sender: tenants.shipxSender }).from(tenants).where(eq(tenants.id, TENANT)))[0]?.sender ?? null;
+  const storeRaw = async (value: unknown) => {
+    const client = await connectedClient();
+    try {
+      await client.query('update tenants set shipx_sender = $1::jsonb where id = $2', [JSON.stringify(value), TENANT]);
+    } finally {
+      await client.end();
+    }
+  };
+  const proposeSender = () => submit('shipx.set-sender', { sender: proposed });
+
+  beforeEach(async () => { await storeRaw(current); });
+
+  it('leaves the stored sender alone on submission and applies exactly the stored sender on approval', async () => {
+    const id = await proposeSender();
+    expect(await senderOf()).toEqual(current);
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: null } });
+    expect(await senderOf()).toEqual(proposed);
+    expect(await eventsOf(id)).toEqual(['1:proposed', '2:applied']);
+  });
+
+  it('ends stale when the stored sender moved, also from one unreadable value to another', async () => {
+    const moved = await proposeSender();
+    await storeRaw({ ...current, street: 'Owner Street' });
+    expect(await approve(moved)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await senderOf()).toEqual({ ...current, street: 'Owner Street' });
+
+    await storeRaw({ legacy: 'first' });
+    const unreadable = await proposeSender();
+    await storeRaw({ legacy: 'second' });
+    expect(await approve(unreadable)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await senderOf()).toEqual({ legacy: 'second' });
+  });
+
+  it('waits for a live save holding the workspace row, then ends stale without writing', async () => {
+    const id = await proposeSender();
+    const blocker = await connectedClient();
+    const observer = await connectedClient();
+    try {
+      await blocker.query('begin');
+      await blocker.query('update tenants set shipx_sender = $1::jsonb where id = $2', [JSON.stringify({ ...current, city: 'Poznan' }), TENANT]);
+      const approval = approve(id);
+      await untilLockWaiters(observer, 1);
+      await blocker.query('commit');
+      expect(await approval).toMatchObject({ ok: true, value: { status: 'stale' } });
+    } finally {
+      await blocker.end();
+      await observer.end();
+    }
+    expect(await senderOf()).toEqual({ ...current, city: 'Poznan' });
+  }, 30_000);
 });

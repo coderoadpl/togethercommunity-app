@@ -396,7 +396,11 @@ it('clears suppression details for the erased member and linked addresses in bot
   const complaint = await fixture.deps.suppressions.findActive(tenantId, emailHmac);
   if (complaint === null) throw new Error('Expected a complaint suppression');
   expect(complaint).toMatchObject({ email: address, meta: raw });
+  const unrelatedAddress = 'unrelated-live@example.test';
+  const unrelated = { id: 'unrelated-live', tenantId, email: unrelatedAddress, emailHmac: fixture.deps.hmac.compute(tenantId, unrelatedAddress),
+    reason: 'hard_bounce' as const, meta: { recipient: unrelatedAddress }, createdAt: DELIVERY_NOW };
   await fixture.db.insert(suppressions).values([
+    unrelated,
     { id: 'lifted-bounce', tenantId, email: address, emailHmac, reason: 'hard_bounce', sourceRef: 'earlier-send', meta: raw,
       createdAt: DELIVERY_NOW, liftedAt: DELIVERY_NOW, liftedBy: owner.userId },
     { id: 'linked-manual', tenantId, email: linkedAddress, emailHmac: linkedHmac, reason: 'manual', sourceRef: '123456789',
@@ -412,6 +416,7 @@ it('clears suppression details for the erased member and linked addresses in bot
     expect.objectContaining({ id: 'lifted-bounce', email: null, meta: null, emailHmac, reason: 'hard_bounce', sourceRef: 'earlier-send',
       createdAt: DELIVERY_NOW, liftedAt: DELIVERY_NOW, liftedBy: owner.userId }),
     expect.objectContaining({ id: 'linked-manual', email: null, meta: null, emailHmac: linkedHmac, reason: 'manual', sourceRef: null }),
+    expect.objectContaining(unrelated),
   ];
   const m2m = await app.request('/api/m2m/marketing/suppressions', { headers: { host, 'x-api-key': secret } });
   expect(m2m.status).toBe(200);

@@ -624,9 +624,12 @@ list of rows that answer loaded.
 
 **Organization source**: the payment provider would use the organization's key
 for that mode, but no organization webhook endpoint exists yet, so no checkout
-can be started for the mode. Checkout, the public payment configuration, the
-onboarding step and the setup checklist report the mode as not configured, also
-when the workspace still holds its own key and signing secret. Operator
+can be started for the mode. Checkout and the public payment configuration
+report that mode as not configured, also when the workspace still holds its own
+key and signing secret. The onboarding step and the setup checklist read the
+live group only: they report not configured when the live group is inherited,
+and they keep answering from the workspace's own live rows when only the test
+group is inherited. Operator
 readiness does not count the inherited slot; when only one group is inherited
 it can still be ready through the other slot. The masked list answers a key
 mode, not a configured flag: while the live group is inherited, its Stripe mode
@@ -634,17 +637,22 @@ is the mode of the organization's key. Local simulated payments mark the
 onboarding step done only for the workspace source. A suspended organization
 changes nothing in these answers.
 
-The public checkout route looks the source up once the request's selection and
-the buyer's identity are resolved, because the mode depends on a verified staff
-test session. An inherited mode that is not ready is then refused with
+The public checkout route looks the source up once the request's selection is
+resolved and the mode is known, because the mode depends on a verified staff
+test session. A checkout without a sales link resolves the signed-in buyer
+first; a sales-link checkout checks only for a staff test session before the
+lookup. An inherited mode that is not ready is then refused with
 `Stripe is not configured for this tenant`, free orders and coupon checkouts
 included. The refusal comes before every checkout record (the consent capture,
 the staff test member that the route ensures, the checkout snapshot, a stock
 hold and a coupon checkout session) and before any call to the payment
 provider. What comes before it is unchanged and the same for every workspace:
-request accounting (rate limits), for a parcel-locker selection the pickup-point
-lookup, and the identity resolution of a signed-in buyer, which can ensure that
-user's member row or refresh a member's e-mail address. An invalid selection or
+request accounting (rate limits) and, for a parcel-locker selection, the
+pickup-point lookup. For a checkout without a sales link the identity resolution
+of a signed-in buyer, which can ensure that user's member row or refresh a
+member's e-mail address, also comes before it; on a sales-link checkout that
+resolution runs only after the source check has passed, and only when the
+buyer's e-mail is needed for the provider's terms collection. An invalid selection or
 a product out of stock is answered first, with its own error. A direct sales
 link checks its link, products and legal settings first and refuses at its
 readiness check, before any checkout record or provider call.

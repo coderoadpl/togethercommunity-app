@@ -9,6 +9,7 @@ import {
   type ChangeProposalAccessLabels,
   type ChangeProposalOwnerFacts,
   type ChangeProposalProposedFile,
+  type ChangeProposalTargetCourse,
   type ChangeProposalTargetPrice,
 } from '#core/domain/index.js';
 
@@ -155,9 +156,9 @@ export const changeProposalOwnerFacts = async (
     const request = labelRequest(proposal);
     if (request !== null) requests.set(labelKey(request), request);
   }
-  const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null }>(
+  const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null; course: ChangeProposalTargetCourse | null }>(
     (requests.size === 0 ? [] : await deps.changeProposalTargetLabels.labels(tenantId, [...requests.values()]))
-      .map((entry) => [labelKey(entry), { label: entry.label, price: entry.price }]),
+      .map((entry) => [labelKey(entry), { label: entry.label, price: entry.price, course: entry.course }]),
   );
   const proposedFilesOf = await readProposedFiles(tenantId, proposals, deps);
   const accessLabelsOf = await readAccessLabels(tenantId, proposals, deps);
@@ -180,6 +181,7 @@ export const changeProposalOwnerFacts = async (
       targetPrice: label?.price ?? null,
       proposedFiles: proposedFilesOf(proposal),
       accessLabels: accessLabelsOf(proposal),
+      targetCourse: label?.course ?? null,
     };
   };
   return { factsOf, person };

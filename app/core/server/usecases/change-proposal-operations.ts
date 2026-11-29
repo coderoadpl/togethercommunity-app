@@ -1,9 +1,11 @@
 import {
   CHANGE_PROPOSAL_INPUT_SCHEMAS,
+  CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS,
   changeProposalInputSchema,
   changeProposalSubmitCapability,
   comparableAccessList,
   err,
+  notFound,
   ok,
   shipxSenderSnapshot,
   shopSettingsSchema,
@@ -13,6 +15,7 @@ import {
   type Capability,
   type ChangeProposalEffect,
   type ChangeProposalInput,
+  type ChangeProposalReferencePath,
   type ChangeProposalTarget,
   type Product,
   type ProductDownloadAsset,
@@ -33,7 +36,7 @@ import type {
   IdGenerator,
   StorageProvider,
 } from '../ports.js';
-import { updateProductAccessItems } from './course-management.js';
+import { createCourse, updateCourse, updateProductAccessItems } from './course-management.js';
 import { attachStagedProductDownload, removeProductDownloadFile } from './product-download-files.js';
 import { createProductPrice, deactivateProductPrice } from './product-prices.js';
 import { deleteProductDraft } from './product-drafts.js';
@@ -68,6 +71,8 @@ export interface PreparedChangeProposalOperation {
   lockPurpose: ChangeProposalTargetLockPurpose;
   lockedCourseIds: readonly string[];
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  /** Where the snapshot holds an id an earlier item of a group may have created, so it is compared in its reference form. */
+  snapshotReferences: readonly ChangeProposalReferencePath[];
   /** Orders the snapshot's unordered collections by the id each entry finally carries, so it must run after any id replacement. */
   canonical(snapshot: ChangeProposalSnapshot): ChangeProposalSnapshot;
   effect(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
@@ -94,6 +99,7 @@ interface ChangeProposalOperationDefinition<I> {
   lockPurpose?: ChangeProposalTargetLockPurpose;
   lockedCourseIds?(input: I): string[];
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  snapshotReferences?: readonly ChangeProposalReferencePath[];
   unorderedById?: readonly string[];
   refusesEmptyEffect?: true;
   effect?(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
@@ -326,6 +332,37 @@ const productFilesSnapshot = async (
   return toSnapshot({ exists: true, type: product.type, files: await repositories.productFiles.listReady(tenantId, productId) });
 };
 
+const courseSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  courseId: string | null,
+): Promise<ChangeProposalSnapshot> => {
+  const course = courseId === null ? null : await repositories.courses.findById(tenantId, courseId);
+  if (course === null) return { exists: false };
+  return toSnapshot({
+    exists: true,
+    name: course.name,
+    description: course.description,
+    imageUrl: course.imageUrl,
+    salesUrl: course.salesUrl ?? null,
+    publiclyVisible: course.publiclyVisible,
+    archived: Boolean(course.archivedAt),
+    moduleOrder: course.moduleOrder,
+  });
+};
+
+// The key reads every course of its workspace, so a missing one answers the same refusal the course read does.
+const courseMissingForKey = <T>(result: Result<T, AppError>): Result<T, AppError> =>
+  !result.ok && result.error.code === 'not_found' ? err(notFound('Course not found')) : result;
+
+const courseDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps) => ({
+  courses: scope.repositories.courses,
+  modules: scope.repositories.modules,
+  products: scope.repositories.products,
+  ids: deps.ids,
+  clock: deps.clock,
+});
+
 // The removal's owed deletion was written in the uncommitted transaction, which no other connection may see or wait
 // for: its storage delete waits for the commit, and the sweep removes the owed row once a delete succeeds.
 const owedDeletionsLeftToTheSweep: Pick<KeyDownloadFileRepository, 'finishDeletion'> = {
@@ -361,6 +398,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     lockPurpose: definition.lockPurpose ?? 'change',
     lockedCourseIds: definition.lockedCourseIds?.(input) ?? [],
     snapshot: (repositories, tenantId, resourceId) => definition.snapshot(repositories, tenantId, input, resourceId),
+    snapshotReferences: definition.snapshotReferences ?? [],
     canonical: (snapshot) => sortedById(snapshot, definition.unorderedById ?? []),
     effect: definition.effect ?? fieldDiff(definition.comparable ?? asStored),
     comparable: definition.comparable ?? asStored,
@@ -422,6 +460,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: () => ({ kind: 'product', id: null }),
     lockedCourseIds: (input) => input.accessItems.map((item) => item.courseId),
     snapshot: (repositories, tenantId, _input, resourceId) => productSnapshot(repositories, tenantId, resourceId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps, proposer) => resourceIdOf(await createProduct(ctx, input, catalogDeps(scope, deps, accessCheckOf(proposer)))),
   }),
   'product.update': entry('product.update', {
@@ -429,6 +468,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid product update payload',
     target: (input) => ({ kind: 'product', id: input.id }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await updateProduct(ctx, input, catalogDeps(scope, deps))),
   }),
   'product.publish': entry('product.publish', {
@@ -436,6 +476,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid publish payload',
     target: (input) => ({ kind: 'product', id: input.id }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await publishProduct(ctx, input, catalogDeps(scope, deps))),
   }),
   'product.unpublish': entry('product.unpublish', {
@@ -443,6 +484,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid unpublish payload',
     target: (input) => ({ kind: 'product', id: input.id }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await unpublishProduct(ctx, input, catalogDeps(scope, deps))),
   }),
   'product.delete-draft': entry('product.delete-draft', {
@@ -451,6 +493,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: (input) => ({ kind: 'product', id: input.productId }),
     lockPurpose: 'delete',
     snapshot: (repositories, tenantId, input) => productDeletionSnapshot(repositories, tenantId, input.productId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.productDeletion,
     unorderedById: ['prices', 'downloads'],
     run: async (ctx, input, scope, deps) => idOnSuccess(input.productId, await deleteProductDraft(ctx, input, {
       productDrafts: scope.repositories.productDrafts,
@@ -464,6 +507,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid price payload',
     target: (input) => ({ kind: 'product', id: input.productId }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.productId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await createProductPrice(ctx, input, catalogDeps(scope, deps))),
   }),
   'price.deactivate': entry('price.deactivate', {
@@ -471,6 +515,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid price payload',
     target: (input) => ({ kind: 'price', id: input.id }),
     snapshot: (repositories, tenantId, input) => priceSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.price,
     run: async (ctx, input, scope, deps) => resourceIdOf(await deactivateProductPrice(ctx, input, catalogDeps(scope, deps))),
   }),
   'stock.enable': entry('stock.enable', {
@@ -500,6 +545,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid sales link',
     target: () => ({ kind: 'sales-link', id: null }),
     snapshot: (repositories, tenantId, _input, resourceId) => salesLinkSnapshot(repositories, tenantId, resourceId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => salesLinkIdOf(await createSalesLink(ctx, input, salesLinkDeps(scope, deps))),
   }),
   'sales-link.update': entry('sales-link.update', {
@@ -507,6 +553,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid sales link',
     target: (input) => ({ kind: 'sales-link', id: input.id }),
     snapshot: (repositories, tenantId, input) => salesLinkSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => salesLinkIdOf(await updateSalesLink(ctx, input, salesLinkDeps(scope, deps))),
   }),
   'sales-link.delete': entry('sales-link.delete', {
@@ -514,6 +561,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid sales link deletion payload',
     target: (input) => ({ kind: 'sales-link', id: input.id }),
     snapshot: (repositories, tenantId, input) => salesLinkSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => idOnSuccess(input.id, await deleteSalesLink(ctx, input, salesLinkDeps(scope, deps))),
   }),
   'settings.update': entry('settings.update', {
@@ -529,6 +577,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: (input) => ({ kind: 'product', id: input.id }),
     lockedCourseIds: (input) => input.accessItems.map((item) => item.courseId),
     snapshot: (repositories, tenantId, input) => productAccessSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.productAccess,
     comparable: (field, value) => field === 'accessItems' ? comparableAccessList(value) : value,
     refusesEmptyEffect: true,
     run: async (ctx, input, scope, deps, proposer) => idOnSuccess(input.id, await updateProductAccessItems(ctx, { id: input.id, accessItems: input.accessItems }, {
@@ -586,5 +635,22 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
       logger: deps.logger,
       readyOnly: true,
     })),
+  }),
+  'course.create': entry('course.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.create'],
+    invalidInputMessage: 'Invalid course',
+    target: () => ({ kind: 'course', id: null }),
+    snapshot: (repositories, tenantId, _input, resourceId) => courseSnapshot(repositories, tenantId, resourceId),
+    run: async (ctx, input, scope, deps) => resourceIdOf(await createCourse(ctx, { name: input.name }, courseDeps(scope, deps))),
+  }),
+  'course.update': entry('course.update', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.update'],
+    invalidInputMessage: 'Invalid course rename',
+    target: (input) => ({ kind: 'course', id: input.id }),
+    lockedCourseIds: (input) => [input.id],
+    snapshot: (repositories, tenantId, input) => courseSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    run: async (ctx, input, scope, deps) =>
+      courseMissingForKey(resourceIdOf(await updateCourse(ctx, { id: input.id, name: input.name }, courseDeps(scope, deps)))),
   }),
 };

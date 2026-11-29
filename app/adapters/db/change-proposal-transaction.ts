@@ -66,7 +66,12 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       list: (tenantId, options) => spaces.list(tenantId, options),
       findById: (tenantId, id) => spaces.findById(tenantId, id),
     },
-    courses: { findByIds: (tenantId, ids) => courses.findByIds(tenantId, ids) },
+    courses: {
+      findByIds: (tenantId, ids) => courses.findByIds(tenantId, ids),
+      findById: (tenantId, id) => courses.findById(tenantId, id),
+      create: (tenantId, course) => courses.create(tenantId, course),
+      update: (tenantId, course, version) => courses.update(tenantId, course, version),
+    },
     modules: {
       findByIds: (tenantId, ids) => modules.findByIds(tenantId, ids),
       list: (tenantId) => modules.list(tenantId),

@@ -457,6 +457,7 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
     const productIds = idsOfKind(targets, 'product');
     const priceIds = idsOfKind(targets, 'price');
     const salesLinkIds = idsOfKind(targets, 'sales-link');
+    const courseIds = idsOfKind(targets, 'course');
     const productRows = productIds.length === 0 ? [] : await db
       .select({ id: products.id, label: products.title })
       .from(products)
@@ -478,10 +479,21 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
       .select({ id: salesLinks.id, label: salesLinks.title })
       .from(salesLinks)
       .where(and(eq(salesLinks.tenantId, tenantId), inArray(salesLinks.id, salesLinkIds), isNull(salesLinks.deletedAt)));
+    const courseRows = courseIds.length === 0 ? [] : await db
+      .select({ id: courses.id, label: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt })
+      .from(courses)
+      .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, courseIds)));
     return [
-      ...productRows.map((row) => ({ kind: 'product' as const, ...row, price: null })),
-      ...priceRows.map(({ id, label, ...price }) => ({ kind: 'price' as const, id, label, price: changeProposalTargetPriceSchema.parse(price) })),
-      ...salesLinkRows.map((row) => ({ kind: 'sales-link' as const, ...row, price: null })),
+      ...productRows.map((row) => ({ kind: 'product' as const, ...row, price: null, course: null })),
+      ...priceRows.map(({ id, label, ...price }) => ({ kind: 'price' as const, id, label, price: changeProposalTargetPriceSchema.parse(price), course: null })),
+      ...salesLinkRows.map((row) => ({ kind: 'sales-link' as const, ...row, price: null, course: null })),
+      ...courseRows.map((row) => ({
+        kind: 'course' as const,
+        id: row.id,
+        label: row.label,
+        price: null,
+        course: { publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null },
+      })),
     ];
   },
   accessTitles: async (tenantId, ids) => ({
@@ -539,6 +551,10 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
         if (target.id === null) return false;
         return lockedRowExists(db.select({ id: productPrices.id }).from(productPrices)
           .where(and(eq(productPrices.tenantId, tenantId), eq(productPrices.id, target.id))).for('no key update'));
+      case 'course':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: courses.id }).from(courses)
+          .where(and(eq(courses.tenantId, tenantId), eq(courses.id, target.id))).for('update'));
       case 'sales-link':
         // Sales-link writes take this workspace lock before their row lock; taking it first here keeps that order.
         await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);

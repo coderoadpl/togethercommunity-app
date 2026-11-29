@@ -17,7 +17,10 @@ import {
 } from '#core/domain/index.js';
 import {
   approveChangeProposal,
+  approveChangeProposalGroup,
+  createChangeProposalGroup,
   getChangeProposal,
+  getChangeProposalGroup,
   getChangeProposalSummary,
   getOwnChangeProposal,
   listChangeProposals,
@@ -25,6 +28,7 @@ import {
   rejectChangeProposal,
   shopManagementKeyCapabilities,
   submitChangeProposal,
+  submitGroupedChangeProposal,
   withdrawOwnChangeProposal,
   type ChangeProposalTransaction,
   type ChangeProposalTransactionScope,
@@ -82,7 +86,7 @@ const identity = (userId: string): Identity => ({
 
 const key: ShopManagementKey = {
   id: KEY_ID, tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-approve',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'],
+  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write'],
   mode: 'propose', issuedByUserId: ISSUER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -117,6 +121,7 @@ const deps = (db: Db = database.db, lockWait: { lockWaitMs?: number } = {}) => {
       createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), lockWait),
     changeProposals: createChangeProposalRepository(db, lockWait),
     changeProposalGroups: createChangeProposalGroupRepository(db, lockWait),
+    changeProposalEvents: createChangeProposalEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
     changeProposalTargetLabels: createChangeProposalTargetLabelReader(db),
     changeProposalPeople: createChangeProposalPeopleReader(db),
@@ -493,6 +498,87 @@ describe('approving what a product grants over the database', () => {
     }
     expect(await accessOf('draft')).toEqual([]);
   });
+});
+
+describe('approving course proposals over the database', () => {
+  beforeAll(async () => {
+    await database.db.insert(courses).values([
+      { id: 'course-renamed', tenantId: TENANT, name: 'Renamed course', description: 'Kept', createdAt: NOW },
+      { id: 'course-shown', tenantId: TENANT, name: 'Shown course', description: '', publiclyVisible: true, createdAt: NOW },
+    ]);
+  });
+
+  const courseRow = async (id: string) => (await database.db.select().from(courses).where(and(eq(courses.tenantId, TENANT), eq(courses.id, id))))[0];
+
+  const contentVersion = async () => (await database.db.select({ contentVersion: tenants.contentVersion }).from(tenants).where(eq(tenants.id, TENANT)))[0]?.contentVersion;
+
+  const courseVersionAuthors = async (courseId: string) =>
+    (await database.db.select({ createdBy: entityVersions.createdBy, entityKind: entityVersions.entityKind }).from(entityVersions)
+      .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, courseId))));
+
+  it('creates exactly the stored private, empty course and moves no content version', async () => {
+    const id = await submit('course.create', { name: 'Database course' });
+    const versionBefore = await contentVersion();
+
+    const approved = await approve(id);
+
+    if (!approved.ok) throw new Error(approved.error.message);
+    expect(approved.value).toMatchObject({ status: 'applied', operation: 'course.create' });
+    expect(await courseRow(approved.value.appliedResourceId ?? '')).toMatchObject({
+      name: 'Database course', description: '', imageUrl: null, salesUrl: null, moduleOrder: [], publiclyVisible: false, archivedAt: null, legacyId: null,
+    });
+    expect(await contentVersion()).toBe(versionBefore);
+  });
+
+  it('renames as the approving owner with the version the live rename writes, and bumps the content version only for a public course', async () => {
+    const hidden = await submit('course.update', { id: 'course-renamed', name: 'Renamed again' });
+    const shown = await submit('course.update', { id: 'course-shown', name: 'Shown tea course' });
+    const versionBefore = await contentVersion();
+
+    expect(await approve(hidden)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'course-renamed' } });
+    expect(await courseRow('course-renamed')).toMatchObject({ name: 'Renamed again', description: 'Kept', publiclyVisible: false });
+    expect(await courseVersionAuthors('course-renamed')).toEqual([{ createdBy: OWNER, entityKind: 'course' }]);
+    expect(await contentVersion()).toBe(versionBefore);
+
+    expect(await approve(shown)).toMatchObject({ ok: true, value: { status: 'applied', targetCourse: { publiclyVisible: true, archived: false } } });
+    expect(await contentVersion()).toBe((versionBefore ?? 0) + 1);
+  });
+
+  it('takes every live course of a group, the renamed one included, before any product, so a live access write holding that course never waits on the group in a cycle', async () => {
+    await database.db.insert(courses).values({ id: 'course-held', tenantId: TENANT, name: 'Held course', description: '', createdAt: NOW });
+    const proposer = deps();
+    const group = await createChangeProposalGroup(keyCtx, { title: 'Courses and access' }, proposer);
+    if (!group.ok) throw new Error(group.error.message);
+    for (const [operation, input] of [
+      ['product.set-access', { id: 'draft', accessItems: [{ level: 'course', courseId: 'course-intro' }] }],
+      ['course.create', { name: 'Grouped course' }],
+      ['course.update', { id: 'course-held', name: 'Held course, renamed' }],
+    ] as const) {
+      const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation, input }, proposer);
+      if (!joined.ok) throw new Error(`${operation}: ${joined.error.message}`);
+    }
+    const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
+    if (!shown.ok) throw new Error(shown.error.message);
+    const liveWriter = await connectedClient();
+    const observer = await connectedClient();
+    try {
+      await liveWriter.query('begin');
+      await liveWriter.query('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'course-held']);
+      const approving = approveChangeProposalGroup(ownerSession, { id: group.value.id, itemIds: shown.value.items.map((item) => item.id) }, deps());
+      await untilLockWaiters(observer, 1);
+      const productLock = await liveWriter.query('select id from products where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'draft'])
+        .then(() => 'acquired', () => 'held by the group');
+      await liveWriter.query('rollback');
+      const approved = await approving;
+      expect(productLock).toBe('acquired');
+      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+    } finally {
+      await liveWriter.end();
+      await observer.end();
+    }
+    expect(await courseRow('course-held')).toMatchObject({ name: 'Held course, renamed' });
+    expect((await productRow('draft'))?.accessItems).toEqual([{ level: 'course', courseId: 'course-intro' }]);
+  }, 30_000);
 });
 
 describe('approval races with the other terminal transitions', () => {

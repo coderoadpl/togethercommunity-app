@@ -9,6 +9,7 @@ import {
   changeProposalIdInputSchema,
   changeProposalListInputSchema,
   changeProposalsBusy,
+  checkUngroupedChangeProposalReferences,
   err,
   forbidden,
   groupedChangeProposalDecisionRefused,
@@ -174,6 +175,8 @@ export const submitChangeProposal = async (
   const prepared = operation.prepare(parsedRequest.data.input);
   if (!prepared.ok) return prepared;
   const { input, target } = prepared.value;
+  const ungrouped = checkUngroupedChangeProposalReferences(input);
+  if (!ungrouped.ok) return ungrouped;
   const proposingKeyRow = keyNamed(await deps.shopManagementKeys.listByTenant(tenantId), keyId);
   if (proposingKeyRow === null) return err(forbidden('This shop management key can no longer propose changes'));
   const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, deps.clock.nowIso());

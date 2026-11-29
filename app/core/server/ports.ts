@@ -156,6 +156,7 @@ import type {
   ChangeProposalEvent,
   ChangeProposalGroup,
   ChangeProposalStoredTarget,
+  ChangeProposalTargetCourse,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -3297,19 +3298,20 @@ export interface ChangeProposalGroupRepository {
 }
 
 export interface ChangeProposalTargetLabelRequest {
-  kind: 'product' | 'price' | 'sales-link';
+  kind: 'product' | 'price' | 'sales-link' | 'course';
   id: string;
 }
 
 interface ChangeProposalTargetLabel extends ChangeProposalTargetLabelRequest {
   label: string;
   price: ChangeProposalTargetPrice | null;
+  course: ChangeProposalTargetCourse | null;
 }
 
 export interface ChangeProposalTargetLabelReader {
   /**
-   * The live title of each existing target; a price answers its product's title and its own terms. A missing or deleted
-   * target has no entry.
+   * The live title of each existing target; a price answers its product's title and its own terms, a course its name and
+   * whether it is publicly visible and archived. A missing or deleted target has no entry.
    */
   labels(tenantId: string, targets: readonly ChangeProposalTargetLabelRequest[]): Promise<ChangeProposalTargetLabel[]>;
   /** The live title of each course, module and lesson of the workspace among the ids; an id that names none has no entry. */
@@ -3362,7 +3364,10 @@ export interface ChangeProposalTargetLocks {
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
   lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
-  /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
+  /**
+   * Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any
+   * product row; a `course` target takes its row the same way.
+   */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
 }
 
@@ -3516,7 +3521,7 @@ export interface ChangeProposalRepositories {
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
   spaces: Pick<SpaceRepository, 'list' | 'findById'>;
-  courses: Pick<CourseRepository, 'findByIds'>;
+  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create' | 'update'>;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
   lessons: CourseLessonIdLookup;
   stock: StockRepository;

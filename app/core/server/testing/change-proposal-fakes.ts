@@ -328,7 +328,26 @@ const catalogRepositoriesOver = (
         state.downloadAssets.filter((asset) => asset.tenantId === tenantId && asset.productId === productId && asset.status === 'ready'),
     },
     spaces: { list: async () => [], findById: async () => null },
-    courses: { findByIds: async (tenantId, ids) => state.courses.filter((course) => course.tenantId === tenantId && ids.includes(course.id)) },
+    courses: {
+      findByIds: async (tenantId, ids) => state.courses.filter((course) => course.tenantId === tenantId && ids.includes(course.id)).map((course) => ({ ...course })),
+      findById: async (tenantId, id) => {
+        const found = state.courses.find((course) => course.tenantId === tenantId && course.id === id);
+        return found === undefined ? null : { ...found };
+      },
+      create: async (tenantId, created) => {
+        state.courses.push({ ...created, tenantId });
+      },
+      update: async (tenantId, updated, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === updated.id);
+        if (index < 0) return null;
+        state.courses[index] = { ...updated, tenantId };
+        if (version !== undefined) {
+          state.entityVersions += 1;
+          state.entityVersionAuthors.push(version.createdBy);
+        }
+        return { ...updated, tenantId };
+      },
+    },
     modules: {
       findByIds: async (tenantId, ids) => state.modules.filter((module) => module.tenantId === tenantId && ids.includes(module.id)),
       list: async (tenantId) => state.modules.filter((module) => module.tenantId === tenantId),
@@ -368,6 +387,8 @@ const catalogRepositoriesOver = (
             return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
           case 'product':
             return id === null || product(tenantId, id) !== null;
+          case 'course':
+            return id === null || state.courses.some((course) => course.tenantId === tenantId && course.id === id);
         }
       },
       lockCourses: async (_tenantId, courseIds) => {
@@ -877,12 +898,18 @@ export const changeProposalOwnerViewFakes = (
       if (target.kind === 'price') {
         const price = state.prices.find((candidate) => candidate.tenantId === tenantId && candidate.id === target.id);
         const label = price === undefined ? undefined : titleOf(price.productId);
-        return price === undefined || label === undefined ? [] : [{ ...target, label, price: priceTermsOf(price) }];
+        return price === undefined || label === undefined ? [] : [{ ...target, label, price: priceTermsOf(price), course: null }];
+      }
+      if (target.kind === 'course') {
+        const course = state.courses.find((candidate) => candidate.tenantId === tenantId && candidate.id === target.id);
+        return course === undefined ? [] : [{
+          ...target, label: course.name, price: null, course: { publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) },
+        }];
       }
       const label = target.kind === 'product'
         ? titleOf(target.id)
         : state.salesLinks.find((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted)?.title;
-      return label === undefined ? [] : [{ ...target, label, price: null }];
+      return label === undefined ? [] : [{ ...target, label, price: null, course: null }];
     }),
     accessTitles: async (tenantId, ids) => ({
       courses: state.courses.filter((row) => row.tenantId === tenantId && ids.courseIds.includes(row.id))

@@ -233,10 +233,16 @@ export const listLessons = async (
   return ok(await deps.lessons.list(tenant.value));
 };
 
+interface CourseWriteDeps {
+  products: Pick<ProductRepository, 'bumpContentVersion'>;
+  ids: IdGenerator;
+  clock: Clock;
+}
+
 export const createCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps & { courses: Pick<CourseRepository, 'create'> },
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
@@ -264,7 +270,7 @@ export const createCourse = async (
 export const updateCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps & { courses: Pick<CourseRepository, 'findById' | 'update'>; modules: Pick<CourseModuleRepository, 'list'> },
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;

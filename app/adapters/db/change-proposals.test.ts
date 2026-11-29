@@ -19,6 +19,7 @@ import {
 import {
   changeProposalEvents,
   changeProposals,
+  courses,
   productPrices,
   products,
   shopManagementKeyEvents,
@@ -126,6 +127,7 @@ beforeAll(async () => {
   await database.db.insert(productPrices).values({
     id: 'price-1', tenantId: TENANT, productId: 'product-1', kind: 'one_time', amountCents: 1000, currency: 'EUR', createdAt: CREATED,
   });
+  await database.db.insert(courses).values({ id: 'course-1', tenantId: TENANT, name: 'Intro course', description: '', createdAt: CREATED });
 });
 
 afterAll(async () => { await database?.close(); });
@@ -486,6 +488,20 @@ describe('change proposal storage checks', () => {
     await expect(insertRaw({ operation: 'image.attach-cover' })).resolves.toMatchObject({ command: 'INSERT' });
   });
 
+  it('stores a proposal on a course target', async () => {
+    await expect(insertRaw({ operation: 'course.update', targetKind: 'course' })).resolves.toMatchObject({ command: 'INSERT' });
+    await expect(insertRaw({ operation: 'course.update', targetKind: 'lesson' }))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/change_proposals_target_kind_check/u) } });
+  });
+
+  it('refuses the course write scope on a direct-mode key and without its read scope on a propose-mode key at the database', async () => {
+    await expect(database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-courses-direct', mode: 'direct', scopes: ['shop:courses:read', 'shop:courses:write'] }) }))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_direct_courses_write_check/u) } });
+    await expect(database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-courses-blind', scopes: ['shop:catalog:read', 'shop:courses:write'] }) }))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_propose_read_scopes_check/u) } });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-courses', scopes: ['shop:courses:read', 'shop:courses:write'] }) });
+  });
+
   it('keeps one event per sequence number', async () => {
     await repo().create(TENANT, proposal({ id: 'p-1' }), keyEvent(), NOW);
     await expect(database.db.insert(changeProposalEvents).values({
@@ -537,13 +553,34 @@ describe('change proposal target locks', () => {
     expect(await locks.lock(NEIGHBOUR, { kind: 'price', id: 'price-1' })).toBe(false);
     expect(await locks.lock(TENANT, { kind: 'price', id: null })).toBe(false);
     expect(await locks.lock(TENANT, { kind: 'settings', id: null })).toBe(true);
+    expect(await locks.lock(TENANT, { kind: 'course', id: 'course-1' })).toBe(true);
+    expect(await locks.lock(NEIGHBOUR, { kind: 'course', id: 'course-1' })).toBe(false);
+    expect(await locks.lock(TENANT, { kind: 'course', id: null })).toBe(true);
+  });
+
+  it('holds the course row exclusively, as the live course writers do, until the surrounding transaction ends', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked: () => void = () => undefined;
+    const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = database.db.transaction(async (tx) => {
+      expect(await createChangeProposalTargetLocks(tx).lock(TENANT, { kind: 'course', id: 'course-1' })).toBe(true);
+      locked();
+      await held;
+    });
+    await lockTaken;
+    const probe = await database.db.transaction(async (tx) =>
+      tx.select({ id: courses.id }).from(courses).where(eq(courses.id, 'course-1')).for('key share', { noWait: true }).then(() => 'acquired', () => 'blocked'));
+    release();
+    await holder;
+    expect(probe).toBe('blocked');
   });
 
   it('refuses a target kind this release does not know, even for the id of an existing product, and locks nothing', async () => {
     const refused = await database.db.transaction(async (tx) => {
       const locks = createChangeProposalTargetLocks(tx);
       const answers = [];
-      for (const kind of ['course', 'Product', 'products']) {
+      for (const kind of ['space', 'Product', 'products']) {
         for (const purpose of ['change', 'delete', 'files'] as const) answers.push(await locks.lock(TENANT, { kind, id: 'product-1' }, purpose));
         answers.push(await locks.lock(TENANT, { kind, id: null }));
       }

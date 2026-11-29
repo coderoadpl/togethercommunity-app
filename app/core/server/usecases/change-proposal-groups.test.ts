@@ -551,11 +551,16 @@ describe('proposal references inside a group', () => {
       .toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
-  it('leaves single proposals as they were: a reference is just an unknown id there', async () => {
+  it('refuses a reference-looking value in a single proposal before any dry run, and leaves other single proposals as they were', async () => {
     const h = harness();
 
-    expect(await submitChangeProposal(keyCtx(), { operation: 'product.publish', input: { id: changeProposalReference('generated-1') } }, h.deps))
-      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    for (const [operation, input] of [
+      ['product.publish', { id: changeProposalReference('generated-1') }],
+      ['product.update', { id: 'product-mug', title: '$proposal' }],
+    ] as const) {
+      expect(await submitChangeProposal(keyCtx(), { operation, input }, h.deps), operation).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    expect(h.transaction.calls).toEqual([]);
     const single = unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
     expect(single.groupId).toBeNull();
     expect(await approveChangeProposal(ownerSession, { id: single.id }, h.deps)).toMatchObject({ ok: true, value: { status: 'applied', groupId: null, groupTitle: null } });
@@ -716,7 +721,7 @@ describe('a group holding an item this release cannot apply', () => {
     const groupId = await h.group();
     const known = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
     h.store.seed({
-      id: 'item-later', tenantId: TENANT, groupId, groupPosition: 2, operation, input: { id: 'course-1', title: 'Intro' },
+      id: 'item-later', tenantId: TENANT, groupId, groupPosition: 2, operation, input: { id: 'space-1', title: 'Intro' },
       effect: { title: { before: 'Old', after: 'Intro' } }, target, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
       proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
       decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
@@ -725,10 +730,10 @@ describe('a group holding an item this release cannot apply', () => {
   };
 
   it.each<[string, string, ChangeProposal['target'], string]>([
-    ['an unknown operation on an unknown target kind', 'course.update', { kind: 'course', id: 'course-1' },
-      'This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed'],
-    ['a known operation stored with an unknown target kind', 'product.update', { kind: 'course', id: 'course-1' },
-      'This release applies the operation "product.update" only to a product target, not to a "course" target, so the proposal cannot be applied; nothing was changed'],
+    ['an unknown operation on an unknown target kind', 'space.update', { kind: 'space', id: 'space-1' },
+      'This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed'],
+    ['a known operation stored with an unknown target kind', 'product.update', { kind: 'space', id: 'space-1' },
+      'This release applies the operation "product.update" only to a product target, not to a "space" target, so the proposal cannot be applied; nothing was changed'],
   ])('shows %s, ends its approval stale before any lock and applies no item', async (_label, operation, target, note) => {
     const h = harness();
     const { groupId, known } = await groupWithItemOf(h, operation, target);
@@ -766,8 +771,8 @@ describe('a group holding an item this release cannot apply', () => {
   });
 
   const laterItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
-    id, operation: 'course.update', input: { id: 'course-1', title: 'Intro' }, effect: { title: { before: 'Old', after: 'Intro' } },
-    target: { kind: 'course', id: 'course-1' },
+    id, operation: 'space.update', input: { id: 'space-1', title: 'Intro' }, effect: { title: { before: 'Old', after: 'Intro' } },
+    target: { kind: 'space', id: 'space-1' },
   });
 
   const misfiledItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
@@ -1030,12 +1035,12 @@ describe('a group holding an item this release cannot apply', () => {
 
   it('is rejected by the owner and withdrawn by its key like any other group', async () => {
     const h = harness();
-    const { groupId } = await groupWithItemOf(h, 'course.update', { kind: 'course', id: 'course-1' });
+    const { groupId } = await groupWithItemOf(h, 'space.update', { kind: 'space', id: 'space-1' });
     expect(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Not in this version' }, h.deps)).items.map((item) => item.status))
       .toEqual(['rejected', 'rejected']);
 
     const withdrawing = harness();
-    const { groupId: withdrawnGroup } = await groupWithItemOf(withdrawing, 'course.update', { kind: 'course', id: 'course-1' });
+    const { groupId: withdrawnGroup } = await groupWithItemOf(withdrawing, 'space.update', { kind: 'space', id: 'space-1' });
     expect(unwrap(await withdrawOwnChangeProposalGroup(keyCtx(), { id: withdrawnGroup }, withdrawing.deps)).items.map((item) => item.status))
       .toEqual(['withdrawn', 'withdrawn']);
   });

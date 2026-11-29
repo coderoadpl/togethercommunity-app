@@ -8,7 +8,8 @@ import {
   checkChangeProposalReferences,
   describesTheRequest,
   err,
-  mapChangeProposalSnapshotStrings,
+  isChangeProposalReference,
+  mapChangeProposalReferencePaths,
   ok,
   registeredChangeProposalOperation,
   resolveChangeProposalReferences,
@@ -17,6 +18,8 @@ import {
   type ChangeProposal,
   type ChangeProposalEffect,
   type ChangeProposalInput,
+  type ChangeProposalReferenceKind,
+  type ChangeProposalReferencePath,
   type RegisteredChangeProposalOperation,
   type Result,
 } from '#core/domain/index.js';
@@ -35,15 +38,18 @@ import {
 
 export const changeProposalGroupReferences = () => {
   const createdBy = new Map<string, string>();
-  const referenceOf = new Map<string, string>();
+  const referenceOf = new Map<string, { reference: string; kind: ChangeProposalReferenceKind }>();
   return {
     idOf: (proposalId: string): string | null => createdBy.get(proposalId) ?? null,
-    record: (proposalId: string, resourceId: string): void => {
+    record: (proposalId: string, resourceId: string, kind: ChangeProposalReferenceKind): void => {
       createdBy.set(proposalId, resourceId);
-      referenceOf.set(resourceId, changeProposalReference(proposalId));
+      referenceOf.set(resourceId, { reference: changeProposalReference(proposalId), kind });
     },
-    referenceForm: (snapshot: ChangeProposalInput): ChangeProposalInput =>
-      mapChangeProposalSnapshotStrings(snapshot, (text) => referenceOf.get(text) ?? text),
+    referenceForm: (snapshot: ChangeProposalInput, paths: readonly ChangeProposalReferencePath[]): ChangeProposalInput =>
+      mapChangeProposalReferencePaths(snapshot, paths, (text, kind) => {
+        const created = referenceOf.get(text);
+        return created?.kind === kind ? created.reference : text;
+      }),
   };
 };
 
@@ -59,11 +65,12 @@ const storedForm = (
   operation: PreparedChangeProposalOperation,
   group: GroupItemContext | null,
   snapshot: ChangeProposalInput,
-): ChangeProposalInput => operation.canonical(group === null ? snapshot : group.references.referenceForm(snapshot));
+): ChangeProposalInput => operation.canonical(group === null ? snapshot : group.references.referenceForm(snapshot, operation.snapshotReferences));
 
 const recordCreated = (group: GroupItemContext | null, resourceId: string | null): void => {
-  if (group === null || resourceId === null || changeProposalCreatedKind(group.operation) === null) return;
-  group.references.record(group.proposalId, resourceId);
+  const kind = group === null ? null : changeProposalCreatedKind(group.operation);
+  if (group === null || resourceId === null || kind === null) return;
+  group.references.record(group.proposalId, resourceId, kind);
 };
 
 const lockTarget = async (operation: PreparedChangeProposalOperation, tenantId: string, scope: ChangeProposalTransactionScope): Promise<void> => {
@@ -75,11 +82,12 @@ const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'tar
   const known = registeredChangeProposalOperation(item.operation);
   if (known === null || !changeProposalApplicable(item)) return [];
   const prepared = CHANGE_PROPOSAL_OPERATIONS[known].prepare(item.input);
-  return prepared.ok ? prepared.value.lockedCourseIds : [];
+  return prepared.ok ? prepared.value.lockedCourseIds.filter((id) => !isChangeProposalReference(id)) : [];
 };
 
 // The live write of a product's access items locks its courses before the product row; taking the courses of every
-// item before any item locks a product keeps that order, so a group never waits on it in a cycle.
+// item, renamed ones included, before any item locks a product keeps that order, so a group never waits on it in a cycle.
+// A course the group itself creates exists only inside the transaction, so no other writer can hold it.
 export const lockGroupCourses = async (
   tenantId: string,
   items: ReadonlyArray<Pick<ChangeProposal, 'operation' | 'input' | 'target'>>,

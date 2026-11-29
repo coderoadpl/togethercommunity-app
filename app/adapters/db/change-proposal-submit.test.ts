@@ -65,7 +65,7 @@ const owner: Identity = {
 
 const key: ShopManagementKey = {
   id: 'key-propose', tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-propose',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'],
+  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write'],
   mode: 'propose', issuedByUserId: OWNER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -119,6 +119,7 @@ const liveTables = async () => ({
   tenant: await database.db.select().from(tenants).where(eq(tenants.id, TENANT)),
   salesLinks: await database.db.select().from(salesLinks).where(eq(salesLinks.tenantId, TENANT)).orderBy(asc(salesLinks.id)),
   salesLinkEvents: await database.db.select().from(salesLinkEvents).where(eq(salesLinkEvents.tenantId, TENANT)),
+  courses: await database.db.select().from(courses).where(eq(courses.tenantId, TENANT)).orderBy(asc(courses.id)),
 });
 
 const insertProduct = async (id: string, values: { type: 'physical' | 'digital_download'; published?: boolean }) => {
@@ -143,7 +144,10 @@ beforeAll(async () => {
   await insertProduct('mug', { type: 'physical' });
   await insertProduct('live', { type: 'physical', published: true });
   await insertProduct('draft', { type: 'digital_download' });
-  await database.db.insert(courses).values({ id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', createdAt: NOW });
+  await database.db.insert(courses).values([
+    { id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', createdAt: NOW },
+    { id: 'course-public', tenantId: TENANT, name: 'Public course', description: '', publiclyVisible: true, createdAt: NOW },
+  ]);
   await database.db.insert(productPrices).values([
     { id: 'price-mug', tenantId: TENANT, productId: 'mug', kind: 'one_time', amountCents: 900, currency: 'EUR', active: true, createdAt: NOW },
     { id: 'price-live', tenantId: TENANT, productId: 'live', kind: 'one_time', amountCents: 1500, currency: 'EUR', active: true, createdAt: NOW },
@@ -181,6 +185,8 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'shipx.set-sender': {
     sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
   },
+  'course.create': { name: 'Field course' },
+  'course.update': { id: 'course-public', name: 'Public tea course' },
 };
 
 describe('submitChangeProposal over the database', () => {

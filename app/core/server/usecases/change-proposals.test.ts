@@ -83,7 +83,9 @@ const shopKey = (overrides: Partial<ShopManagementKey> = {}): ShopManagementKey 
 });
 
 const CATALOG_PROPOSER: ShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write'];
-const FULL_PROPOSER: ShopManagementScope[] = [...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'];
+const FULL_PROPOSER: ShopManagementScope[] = [
+  ...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write',
+];
 
 const keyCtx = (
   scopes: ShopManagementScope[] = CATALOG_PROPOSER,
@@ -289,6 +291,8 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'shipx.set-sender': {
     sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
   },
+  'course.create': { name: 'Field course' },
+  'course.update': { id: 'course-intro', name: 'Intro to tea' },
 };
 
 describe('submitChangeProposal dry run', () => {

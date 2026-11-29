@@ -59,6 +59,7 @@ let legacyShapeBefore: unknown;
 let otherKeyChecksBefore: unknown;
 let otherKeyChecksAfterCourseReads: unknown;
 let checksBeforeCourseWrites: Array<{ table: string; conname: string; definition: string }> = [];
+let proposalsBeforeCourseWrites: unknown[] = [];
 
 const tenantApiKeysShape = async () => ({
   columns: (await pool.query<{ column_name: string; data_type: string; is_nullable: string; column_default: string | null }>(
@@ -110,6 +111,30 @@ const insertScopes = (id: string, scopes: readonly string[], mode: 'direct' | 'p
    values ($1, $2, $1, $3, $4::jsonb, $5, 'user-owner', $6, $7)`,
   [id, TENANT, `hash-${id}`, JSON.stringify(scopes), mode, NOW, EXPIRY],
 );
+
+const PROPOSALS_BEFORE_COURSE_WRITES = [
+  { id: 'before-writes-product', operation: 'product.update', targetKind: 'product', targetId: 'product-1', status: 'pending',
+    input: { id: 'product-1', title: 'Renamed' }, effect: { title: { before: 'Mug', after: 'Renamed' } } },
+  { id: 'before-writes-price', operation: 'price.deactivate', targetKind: 'price', targetId: 'price-1', status: 'rejected',
+    input: { id: 'price-1' }, effect: { active: { before: true, after: false } } },
+  { id: 'before-writes-sales-link', operation: 'sales-link.create', targetKind: 'sales-link', targetId: null, status: 'applied',
+    input: { slug: 'spring', title: 'Spring' }, effect: { exists: { before: false, after: true } } },
+  { id: 'before-writes-settings', operation: 'settings.update', targetKind: 'settings', targetId: null, status: 'stale',
+    input: { name: 'Acme shop' }, effect: { name: { before: 'Acme', after: 'Acme shop' } } },
+] as const;
+
+const insertProposal = (proposal: (typeof PROPOSALS_BEFORE_COURSE_WRITES)[number]) => pool.query(
+  `insert into change_proposals (id, tenant_id, operation, input, effect, target_kind, target_id, status, proposed_by_key_id, proposed_by_key_name,
+     proposed_by_issuer_user_id, created_at, expires_at, decided_by_user_id, decided_at, applied_resource_id)
+   values ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, 'before-writes-propose', 'Before writes', 'user-owner', $9, $10, $11, $12, $13)`,
+  [
+    proposal.id, TENANT, proposal.operation, JSON.stringify(proposal.input), JSON.stringify(proposal.effect), proposal.targetKind, proposal.targetId,
+    proposal.status, NOW, EXPIRY, proposal.status === 'pending' ? null : 'user-owner', proposal.status === 'pending' ? null : NOW,
+    proposal.status === 'applied' ? 'link-1' : null,
+  ],
+);
+
+const storedProposals = async () => (await pool.query('select * from change_proposals order by id collate "C"')).rows;
 
 const KEYS_BEFORE_COURSE_WRITES: ReadonlyArray<readonly [string, readonly string[], 'direct' | 'propose']> = [
   ['before-writes-direct', [...SCOPES_BEFORE_COURSE_READS, 'shop:courses:read'], 'direct'],
@@ -179,6 +204,8 @@ beforeAll(async () => {
   otherKeyChecksAfterCourseReads = await otherKeyChecks();
   checksBeforeCourseWrites = await checksOfBothTables();
   for (const [id, scopes, mode] of KEYS_BEFORE_COURSE_WRITES) await insertScopes(id, scopes, mode);
+  for (const proposal of PROPOSALS_BEFORE_COURSE_WRITES) await insertProposal(proposal);
+  proposalsBeforeCourseWrites = await storedProposals();
   await runMigrations({ connectionString: testUrl, migrationsFolder: 'drizzle' });
 }, 120_000);
 
@@ -326,6 +353,13 @@ describe('course write scope migration', () => {
     expect(kinds(checksBeforeCourseWrites)).toEqual(['product', 'price', 'sales-link', 'settings']);
     expect(kinds(after)).toEqual([...kinds(checksBeforeCourseWrites), 'course']);
     expect(checksBeforeCourseWrites.map((row) => row.conname)).not.toContain('shop_management_keys_direct_courses_write_check');
+  });
+
+  it('keeps a stored proposal of each earlier target kind exactly as it was', async () => {
+    expect(proposalsBeforeCourseWrites).toHaveLength(PROPOSALS_BEFORE_COURSE_WRITES.length);
+    expect(await storedProposals()).toEqual(proposalsBeforeCourseWrites);
+    const kinds = (await pool.query<{ target_kind: string }>('select target_kind from change_proposals')).rows.map((row) => row.target_kind).sort();
+    expect(kinds).toEqual(['price', 'product', 'sales-link', 'settings']);
   });
 
   it('keeps every key stored before it valid and readable with its scopes', async () => {

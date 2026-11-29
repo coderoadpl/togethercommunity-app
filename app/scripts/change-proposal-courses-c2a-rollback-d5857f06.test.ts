@@ -1,9 +1,11 @@
 // Build d5857f06, the rollback target this test checks. Literal copies of it, leaving out only `export` and comments, so they
-// must never follow the live code: every declaration from shopManagementScopeSchema to checkChangeProposalReferences, and
-// firstInapplicable. Not copies: ApprovalOutcome, with a `runs` outcome the build does not have;
-// applyLockedProposalUntilTheTargetLock, a model of that build's approval step up to its target lock, in which a callback
-// stands in for the target lock; groupApprovalUntilReplay, a model of that build's choice between ending a group stale and
-// replaying its items; and parseProposal.
+// must never follow the live code: every declaration from shopManagementScopeSchema to checkChangeProposalReferences,
+// firstInapplicable, and every declaration from priceKindSchema to changeProposalRejectOutputSchema. Not copies:
+// ApprovalOutcome, with a `runs` outcome the build does not have; applyLockedProposalUntilTheTargetLock, a model of that
+// build's approval step up to its target lock, in which a callback stands in for the target lock;
+// groupApprovalUntilReplay, a model of that build's choice between ending a group stale and replaying its items;
+// parseProposal; and inBuildFormat, a model of the build's owner view of a course proposal: this branch's view without
+// targetCourse and with no target label.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -14,6 +16,7 @@ import {
   createChangeProposalGroup,
   createShopManagementKey,
   getChangeProposalGroup,
+  listChangeProposals,
   listShopManagementKeys,
   rejectChangeProposal,
   revokeShopManagementKey,
@@ -498,6 +501,89 @@ const checkChangeProposalReferences = (
 const firstInapplicable = (items: readonly ChangeProposal[]): ChangeProposal | undefined =>
   items.find((item) => !changeProposalApplicable(item));
 
+const priceKindSchema = z.enum(['one_time', 'recurring']);
+
+const priceIntervalSchema = z.enum(['day', 'week', 'month', 'year']);
+
+const changeProposalDisplayStatusSchema = z.enum([...changeProposalStatusSchema.options, 'expired']);
+
+const changeProposalKeyStateSchema = z.enum(['active', 'expired', 'revoked', 'purged']);
+
+const changeProposalIssuerSchema = z.object({
+  issuerUserId: z.string(),
+  issuerEmail: z.string().nullable(),
+  issuerIsVerifiedOwner: z.boolean(),
+  issuerIsFormerTeamMember: z.boolean(),
+}).strict();
+
+const changeProposalTargetPriceSchema = z.object({
+  kind: priceKindSchema,
+  interval: priceIntervalSchema.nullable(),
+  intervalCount: z.number().int().min(1),
+  amountCents: z.number().int().min(0),
+  currency: z.string(),
+}).strict();
+
+const changeProposalProposedFileSchema = z.object({
+  id: z.string(),
+  available: z.boolean(),
+  copiedFrom: z.object({
+    productId: z.string(),
+    productTitle: z.string().nullable(),
+    versionNumber: z.number().int(),
+  }).strict().nullable(),
+}).strict();
+
+const changeProposalAccessLabelSchema = z.object({ id: z.string(), title: z.string().nullable() }).strict();
+
+const changeProposalAccessLabelsSchema = z.object({
+  courses: z.array(changeProposalAccessLabelSchema),
+  modules: z.array(changeProposalAccessLabelSchema),
+  lessons: z.array(changeProposalAccessLabelSchema),
+  archivedCourses: z.array(z.string()).optional(),
+}).strict();
+
+const changeProposalOwnerViewSchema = z.object({
+  id: z.string(),
+  groupId: z.string().nullable(),
+  groupTitle: z.string().nullable(),
+  groupPosition: z.number().int().nullable(),
+  operation: changeProposalStoredOperationSchema,
+  target: changeProposalStoredTargetSchema,
+  targetLabel: z.string().nullable(),
+  targetPrice: changeProposalTargetPriceSchema.nullable(),
+  input: changeProposalInputSchema,
+  effect: changeProposalEffectSchema,
+  status: changeProposalDisplayStatusSchema,
+  proposedBy: z.object({
+    keyId: z.string(),
+    keyName: z.string(),
+    keyState: changeProposalKeyStateSchema,
+  }).merge(changeProposalIssuerSchema).strict(),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+  decidedByUserId: z.string().nullable(),
+  decidedByEmail: z.string().nullable(),
+  decidedByIsFormerTeamMember: z.boolean(),
+  decidedAt: z.string().nullable(),
+  decisionNote: z.string().nullable(),
+  appliedResourceId: z.string().nullable(),
+  failureCode: z.string().nullable(),
+  failureMessage: z.string().nullable(),
+  proposedFiles: z.array(changeProposalProposedFileSchema).optional(),
+  accessLabels: changeProposalAccessLabelsSchema.optional(),
+}).strict();
+
+const changeProposalOwnerPageSchema = z.object({
+  proposals: z.array(changeProposalOwnerViewSchema),
+  nextCursor: z.string().nullable(),
+  hasMore: z.boolean(),
+}).strict();
+
+const changeProposalsListOutputSchema = changeProposalOwnerPageSchema;
+
+const changeProposalRejectOutputSchema = z.object({ proposal: changeProposalOwnerViewSchema });
+
 type ApprovalOutcome = { status: 'expired'; at: string } | { status: 'stale'; note: string | null; at: string } | { status: 'runs' };
 
 const applyLockedProposalUntilTheTargetLock = (
@@ -717,6 +803,39 @@ describe('release d5857f06 beside course proposals', () => {
       expect(checkChangeProposalReferences(known, item.input, earlier)).toMatchObject({ ok: false, error: { code: 'validation' } });
       expect(applyLockedProposalUntilTheTargetLock(item, T0, earlier, neverLocks)).toEqual({ status: 'stale', note: null, at: T0 });
     }
+  });
+
+  const singleViews = async () => {
+    const page = unwrap(await listChangeProposals(owner, { status: 'pending' }, deps));
+    return singles.map((id) => {
+      const view = page.proposals.find((candidate) => candidate.id === id);
+      if (view === undefined) throw new Error(`No listed proposal ${id}`);
+      return view;
+    });
+  };
+
+  const inBuildFormat = (view: object) => ({
+    ...Object.fromEntries(Object.entries(view).filter(([field]) => field !== 'targetCourse')),
+    targetLabel: null,
+  });
+
+  it('reads both single course operations, in the answer shape of build d5857f06, with the copied owner list and rejection schemas', async () => {
+    const views = (await singleViews()).map(inBuildFormat);
+    const listed = changeProposalsListOutputSchema.parse({ proposals: views, nextCursor: null, hasMore: false });
+    expect(listed.proposals.map((view) => [view.operation, view.target.kind, view.targetLabel])).toEqual([
+      ['course.create', 'course', null], ['course.update', 'course', null],
+    ]);
+    for (const view of views) {
+      expect(changeProposalRejectOutputSchema.parse({ proposal: { ...view, status: 'rejected', decidedByUserId: OWNER, decidedAt: T0 } }).proposal.status).toBe('rejected');
+    }
+  });
+
+  it('refuses an owner answer of this branch that carries targetCourse under the strict owner view schema of build d5857f06, so clients update first', async () => {
+    const rename = (await singleViews())[1];
+    expect(rename).toMatchObject({ operation: 'course.update', targetCourse: { publiclyVisible: false, archived: false } });
+    expect(changeProposalOwnerViewSchema.safeParse(rename).success).toBe(false);
+    expect(changeProposalOwnerViewSchema.safeParse(inBuildFormat(rename ?? {})).success).toBe(true);
+    expect(changeProposalsListOutputSchema.safeParse({ proposals: [rename], nextCursor: null, hasMore: false }).success).toBe(false);
   });
 
   it('leaves pending course proposals listed in the group and both singles rejectable through this branch\'s use-cases, their rows still read by the copied stored schema', async () => {

@@ -468,8 +468,13 @@ describe('course write routes for a shop management key', () => {
     expect(await liveCourses()).toEqual(before);
   });
 
+  const keyEventIds = async () => new Set((await database.db.select({ id: shopManagementKeyEvents.id }).from(shopManagementKeyEvents)).map((row) => row.id));
+
+  const keyEventsAfter = async (earlier: ReadonlySet<string>) =>
+    (await database.db.select().from(shopManagementKeyEvents)).filter((row) => !earlier.has(row.id));
+
   it('take the course of a rename from the path, an archived course included, and record it in the key history', async () => {
-    const history = (await database.db.select().from(shopManagementKeyEvents)).length;
+    const history = await keyEventIds();
     const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameCourse), { name: 'Renamed private course' });
     expect(response.status).toBe(202);
     const { proposal } = proposedSchema.parse(await response.json()).data;
@@ -480,17 +485,16 @@ describe('course write routes for a shop management key', () => {
       publiclyVisible: { before: false, after: false },
       archived: { before: true, after: true },
     });
-    const recorded = (await database.db.select().from(shopManagementKeyEvents)).slice(history);
+    const recorded = await keyEventsAfter(history);
     expect(recorded.map(({ kind, method, route, resourceId }) => ({ kind, method, route, resourceId })))
       .toEqual([{ kind: 'request', method: 'POST', route: SHOP_COURSE_ROUTES.renameCourse.path, resourceId: 'course-private' }]);
   });
 
   it('record no resource id for a new course, also when a refused body names an id', async () => {
-    const events = async () => (await database.db.select().from(shopManagementKeyEvents)).filter((row) => row.route === SHOP_COURSE_ROUTES.createCourse.path);
-    const before = (await events()).length;
+    const before = await keyEventIds();
     const response = await posted('course-writer', SHOP_COURSE_ROUTES.createCourse.path, { id: 'course-paid', name: 'Proposed' });
     expect(response.status).toBe(400);
-    const recorded = (await events()).slice(before);
+    const recorded = (await keyEventsAfter(before)).filter((row) => row.route === SHOP_COURSE_ROUTES.createCourse.path);
     expect(recorded.map(({ method, resourceId }) => ({ method, resourceId }))).toEqual([{ method: 'POST', resourceId: null }]);
   });
 

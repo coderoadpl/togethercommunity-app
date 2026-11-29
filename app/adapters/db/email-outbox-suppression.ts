@@ -20,7 +20,7 @@ export const claimableOutboxRows = (attemptsCap: number) => and(
 export const transactionalSuppressionDecision = (
   db: Db,
   tenantId: string,
-  input: { emailHmac: string; to: string; queuedAt: string },
+  input: { emailHmac: string; to: string; queuedAt: string; requirePostErasureOwner?: boolean },
 ) => {
   const active = db.select({ reason: suppressions.reason }).from(suppressions).where(and(
     eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac), isNull(suppressions.liftedAt),
@@ -40,7 +40,7 @@ export const transactionalSuppressionDecision = (
   ));
   return db.select({
     reason: sql<'complaint' | 'hard_bounce' | 'erasure' | null>`coalesce((${active}), case
-      when erased_at is null then null
+      when erased_at is null then case when ${input.requirePostErasureOwner ?? false} then 'erasure' end
       when ${input.queuedAt}::timestamptz <= erased_at then 'erasure'
       when not exists (${liveOwner}) then 'erasure'
     end)`,

@@ -46,6 +46,7 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { findTransactionalSuppression } from './email-outbox-suppression.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
@@ -59,6 +60,7 @@ import {
   erasedMemberImports,
   marketingContacts,
   emailEvents,
+  emailOutbox,
   marketingConsents,
   marketingOutbox,
   marketingIdempotencyKeys,
@@ -597,12 +599,23 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
     )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
     return row?.erased === true;
   },
-  record: async (tenantId, suppression, event) => {
-    const parsed = suppressionSchema.parse({ ...suppression, tenantId });
+  record: async (tenantId, suppression, event, options) => {
+    const parsed = suppressionSchema.parse({ ...suppression, tenantId,
+      ...(options === undefined ? {} : { email: null, meta: null, sourceRef: null }),
+    });
     if (parsed.reason === 'erasure') return false;
     return db.transaction(async (tx) => {
       await lockEmailSuppression(tx, tenantId, parsed.emailHmac);
-      if (parsed.reason === 'complaint') {
+      if (options !== undefined) {
+        if (parsed.reason !== 'hard_bounce') return false;
+        const [sent] = await tx.select({ to: emailOutbox.to, queuedAt: emailOutbox.createdAt }).from(emailOutbox).where(and(
+          eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, options.erasedTransactionalBounceOutboxId), eq(emailOutbox.status, 'sent'),
+        ));
+        if (sent === undefined || await findTransactionalSuppression(tx, tenantId, {
+          ...sent, emailHmac: parsed.emailHmac, requirePostErasureOwner: true,
+        }) !== null) return false;
+      }
+      if (parsed.reason === 'complaint' || options !== undefined) {
         const [superseded] = await tx.update(suppressions).set({ liftedAt: sql`clock_timestamp()`, email: null, meta: null }).where(and(
           eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt),
           eq(suppressions.reason, 'erasure'),
@@ -611,7 +624,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
           const id = parsed.id === superseded.id ? crypto.randomUUID() : parsed.id;
           await tx.insert(suppressions).values({ ...parsed, id, email: null, meta: null, sourceRef: null });
           if (event !== undefined) await appendEmailEvents(tx, [emailEventSchema.parse({
-            ...event, tenantId, refId: event.refId === superseded.id ? id : event.refId, meta: { reason: 'complaint' },
+            ...event, tenantId, refId: event.refId === superseded.id ? id : event.refId, meta: { reason: parsed.reason },
           })]);
           return true;
         }

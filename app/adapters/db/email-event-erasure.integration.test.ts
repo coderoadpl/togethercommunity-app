@@ -1,12 +1,14 @@
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, emailEventSchema, memberTombstone, ok } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, emailEventSchema, memberSchema, memberTombstone, ok } from '#core/domain/index.js';
 import { marketingSnsJsonValue, storedSnsEnvelopeSchema, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
+import type { TransactionalEmailSender } from '#core/server/ports.js';
+import { dispatchEmailBatch } from '#core/server/usecases/dispatch-email-batch.js';
 import { applyVerifiedSesEvent } from '#core/server/usecases/marketing-email.js';
 
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
@@ -14,7 +16,9 @@ import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { repairErasedEmailEvents, lockEmailEventErasure } from './email-event-erasure.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
-import { createMemberErasureRepository } from './repositories.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
+import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
+import { createSchedulerRunRepository } from './scheduler-runs.js';
 import { deliveryCtx, deliveryWebhookCtx } from './marketing-delivery-test-fixture.js';
 import * as dbSchema from './schema.js';
 import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
@@ -229,6 +233,68 @@ const assertInboxScrubbed = async (tenantId: string) => {
   for (const value of ['private', 'PRIVATE', 'Private', '192.0.2.1', 'userAgent', 'commonHeaders', 'emailAddress', '?', '#']) expect(serialized).not.toContain(value);
 };
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
+
+it.each(['registration', 'address-change'] as const)('blocks future sends after a redacted hard bounce following %s', async (rejoin) => {
+  const tenantId = `bounce-${rejoin}`;
+  const { db } = database;
+  const registeredAt = '2026-11-01T12:00:01.000Z';
+  const sentAt = '2026-11-01T12:00:02.000Z';
+  const feedbackAt = '2026-11-01T12:00:03.000Z';
+  await seed(tenantId);
+  await erase(tenantId);
+  const emailHmac = hmac.compute(tenantId, address);
+  const deps = { ...inboxDeps(), clock: { nowIso: () => feedbackAt } };
+  const original = await deps.suppressions.findActive(tenantId, emailHmac);
+  if (original?.reason !== 'erasure') throw new Error('Missing erasure suppression');
+  const ownerId = `${tenantId}-new-owner`;
+  await db.insert(user).values({ id: ownerId, email: `${ownerId}@example.test`, name: 'New owner' });
+  const memberRepo = createMemberRepository(db, hmac);
+  await memberRepo.create(tenantId, memberSchema.parse({
+    id: ownerId, tenantId, userId: ownerId, email: rejoin === 'registration' ? address : `${ownerId}@example.test`, createdAt: registeredAt,
+    displayName: null, tags: [], marketingConsents: {}, externalCustomerIds: {}, deletedAt: null,
+  }));
+  if (rejoin === 'address-change') await memberRepo.updateEmail(tenantId, ownerId, address);
+  const activeAfterRejoin = rejoin === 'registration' ? null : original;
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(activeAfterRejoin);
+  const submitBounce = async (messageId: string) => {
+    const message = JSON.stringify({ eventType: 'Bounce', mail: { messageId, destination: [address] },
+      bounce: { timestamp: feedbackAt, bounceType: 'Permanent', bounceSubType: 'General',
+        bouncedRecipients: [{ emailAddress: address, status: '5.1.1', diagnosticCode: 'Private Person' }] } });
+    const signed = createSignedSnsNotification({ message, messageId: `sns-${messageId}`, timestamp: feedbackAt, topicArn: 'topic' });
+    const verified = await signed.verifier.verify({ rawBody: JSON.stringify(signed.envelope), headers: {}, region: 'eu-central-1' });
+    if (!verified.ok) throw new Error('Expected a valid signature');
+    expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), { envelope: verified.value }, deps)).ok).toBe(true);
+    expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  };
+  await submitBounce(`${tenantId}-transactional`);
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(activeAfterRejoin);
+
+  const outbox = createEmailOutboxRepository(db);
+  const payload = { kind: 'm2m-transactional', subject: 'Receipt', text: 'Paid' } as const;
+  const enqueue = (id: string, at: string) => outbox.enqueue({ id, tenantId, to: address, payload, now: at, recipientSuppressionHmac: emailHmac });
+  const providerMessageId = `${tenantId}-current-owner-message`;
+  const send = vi.fn<TransactionalEmailSender['send']>(async () => ok({ messageId: providerMessageId, transport: 'tenant-ses' }));
+  const dispatch = (at: string) => dispatchEmailBatch({
+    emailOutbox: outbox, events: deps.events, hmac, email: { send }, clock: { nowIso: () => at },
+    logger: { error: () => undefined }, batchSize: 20, attemptsCap: 5, backoffBaseMs: 1000, backoffCapMs: 10_000,
+    ids: deps.ids, runs: createSchedulerRunRepository(db), trigger: 'manual',
+  });
+  expect(await enqueue(`${tenantId}-current-owner-sent`, sentAt)).toEqual(ok({ id: `${tenantId}-current-owner-sent` }));
+  expect(await dispatch(sentAt)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+  expect(await enqueue(`${tenantId}-current-owner-queued`, sentAt)).toEqual(ok({ id: `${tenantId}-current-owner-queued` }));
+  await submitBounce(providerMessageId);
+
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ reason: 'hard_bounce', email: null, meta: null, sourceRef: null, liftedAt: null });
+  expect(await deps.suppressions.findById(tenantId, original.id)).toMatchObject({ reason: 'erasure', createdAt: original.createdAt });
+  expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, `${tenantId}-current-owner-sent`) })).toMatchObject({ deliveryStatus: 'bounced' });
+  await assertInboxScrubbed(tenantId);
+  assertScrubbed((await rows(tenantId)).filter((row) => row.refId === `${tenantId}-current-owner-sent`));
+  expect(await enqueue(`${tenantId}-current-owner-refused`, feedbackAt)).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'hard_bounce' } } });
+  expect(await dispatch(feedbackAt)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, `${tenantId}-current-owner-queued:skipped:outbox`) }))
+    .toMatchObject({ type: 'skipped', meta: { reason: 'suppressed:hard_bounce' } });
+});
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {
   const tenantId = 'inbox-late';

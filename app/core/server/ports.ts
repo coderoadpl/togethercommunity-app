@@ -2479,7 +2479,7 @@ export interface CampaignSendRepository {
 
 export interface SuppressionRepository {
   isErased(tenantId: string, input: { email: string; emailHmac: string; memberId?: string | null; contactId?: string | null }): Promise<boolean>;
-  record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean>;
+  record(tenantId: string, suppression: Suppression, event?: EmailEvent, options?: { erasedTransactionalBounceOutboxId: string }): Promise<boolean>;
   findActive(tenantId: string, emailHmac: string): Promise<Suppression | null>;
   isSuppressed(tenantId: string, emailHmac: string): Promise<boolean>;
   lift(tenantId: string, suppression: Suppression): Promise<Suppression | null>;

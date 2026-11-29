@@ -1623,7 +1623,7 @@ export const applyVerifiedSesEvent = async (
         ),
       });
       if (!marked.ok) return marked;
-      if (classification !== null && (!erased || classification === 'complaint') && bounceAction(classification).suppress) {
+      if (classification !== null && bounceAction(classification).suppress) {
         const reason =
           classification === 'complaint' ? 'complaint' : 'hard_bounce';
         await deps.suppressions.record(
@@ -1649,6 +1649,7 @@ export const applyVerifiedSesEvent = async (
             { reason },
             event.occurredAt,
           ),
+          erased && reason === 'hard_bounce' ? { erasedTransactionalBounceOutboxId: outbox.id } : undefined,
         );
       }
       return ok({ kind: 'applied' });

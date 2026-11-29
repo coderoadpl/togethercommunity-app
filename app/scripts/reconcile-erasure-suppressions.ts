@@ -9,12 +9,12 @@ const run = async () => {
   const { values } = parseArgs({ options: { tenant: { type: 'string' }, apply: { type: 'boolean', default: false } } });
   const { tenant, apply } = z.object({ tenant: z.string().min(1).optional(), apply: z.boolean() }).parse(values);
   const { DATABASE_URL: url, SECRETS_MASTER_KEY } = z.object({
-    DATABASE_URL: z.string().url(), SECRETS_MASTER_KEY: z.string().min(1),
+    DATABASE_URL: z.string().url(), SECRETS_MASTER_KEY: z.string().min(1).optional(),
   }).parse(process.env);
-  const hmac = createEmailHmac(SECRETS_MASTER_KEY);
+  const key = SECRETS_MASTER_KEY === undefined ? {} : { hmac: createEmailHmac(SECRETS_MASTER_KEY) };
   const db = createDb('node-postgres', url);
   try {
-    const counts = await reconcileErasureSuppressions(db, { ...(tenant === undefined ? {} : { tenantId: tenant }), apply, hmac });
+    const counts = await reconcileErasureSuppressions(db, { ...(tenant === undefined ? {} : { tenantId: tenant }), apply, ...key });
     console.log(JSON.stringify(counts));
   } finally {
     await closeDb(db);

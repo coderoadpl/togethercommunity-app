@@ -193,7 +193,27 @@ describe('email outbox database adapter', () => {
     await expectSkipped('erase-queued', 'erasure');
   });
 
-  it('uses tenant and address indexes for both sides of the erasure boundary', async () => {
+  it('blocks pre-erasure transactional mail when only an erased marketing contact records the boundary', async () => {
+    const tenantId = 'tenant-outbox';
+    const email = 'contact-only@example.test';
+    await db.insert(marketingContacts).values({
+      id: 'contact-only', tenantId, email: 'deleted-contact-only@anonymized.invalid', emailHmac: hmac.compute(tenantId, email),
+      source: 'erasure', createdAt: NOW, updatedAt: NOW, archivedAt: NOW,
+    });
+    await db.insert(emailOutbox).values([
+      transactionalRow('contact-before-erasure', email),
+      { ...transactionalRow('contact-after-erasure', email), createdAt: AFTER, nextAttemptAt: AFTER },
+      transactionalRow('contact-other-tenant', email, 'other-outbox'),
+    ]);
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send, 5, AFTER)).toEqual(ok({ attemptsMade: 2, sentCount: 2, failedCount: 0 }));
+    await expectSkipped('contact-before-erasure', 'erasure');
+    for (const id of ['contact-after-erasure', 'contact-other-tenant']) {
+      expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) })).toMatchObject({ status: 'sent' });
+    }
+  });
+
+  it('uses tenant and address indexes for the erasure boundary', async () => {
     const tenantId = 'tenant-outbox';
     const candidate = transactionalRow('boundary-plan', 'boundary-plan@example.test');
     const emailHmac = hmac.compute(tenantId, candidate.to);

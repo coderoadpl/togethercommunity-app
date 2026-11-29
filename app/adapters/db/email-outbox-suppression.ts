@@ -3,7 +3,7 @@ import { and, eq, isNull, lt, max, notInArray, or, sql, type SQL } from 'drizzle
 import { emailEventSchema, isTransactionalSuppressionReason, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, type Suppression } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { emailEvents, emailOutbox, erasedMemberImports, members, suppressions } from './schema.js';
+import { emailEvents, emailOutbox, erasedMemberImports, marketingContacts, members, suppressions } from './schema.js';
 
 // Max int4 keeps the row terminal for dispatchers that only compare attempts to the configured cap.
 export const TERMINAL_OUTBOX_ATTEMPTS = 2_147_483_647;
@@ -20,11 +20,15 @@ export const claimableOutboxRows = (attemptsCap: number) => and(
 export const queuedAtOrBeforeErasure = (db: Db, tenantId: string, emailHmac: string) => {
   const latestImport = db.select({ erasedAt: sql`max(${erasedMemberImports.erasedAt}::timestamptz)` })
     .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, emailHmac)));
+  const contactErasure = db.select({ erasedAt: sql`coalesce(${marketingContacts.archivedAt}, ${marketingContacts.updatedAt})::timestamptz` })
+    .from(marketingContacts).where(and(
+      eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.emailHmac, emailHmac), eq(marketingContacts.source, 'erasure'),
+    ));
   const latestSuppression = db.select({ createdAt: max(suppressions.createdAt) })
     .from(suppressions).where(and(
       eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), eq(suppressions.reason, 'erasure'),
     ));
-  return sql<boolean>`coalesce(${emailOutbox.createdAt} <= greatest((${latestImport}), (${latestSuppression})), false)`;
+  return sql<boolean>`coalesce(${emailOutbox.createdAt} <= greatest((${latestImport}), (${contactErasure}), (${latestSuppression})), false)`;
 };
 
 export const findTransactionalSuppression = async (

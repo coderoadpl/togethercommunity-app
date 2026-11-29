@@ -29,7 +29,14 @@ const verifyHmacKeyForTenant = async (db: Db, tenantId: string, hmac: EmailHmac)
   }
 };
 
-const selectErasedAddresses = (db: Db, tenantId: string, after: string) => {
+const selectLiveMemberHmacs = async (db: Db, tenantId: string, hmac: EmailHmac) => {
+  const rows = await db.select({ email: members.email }).from(members).where(and(
+    eq(members.tenantId, tenantId), isNull(members.deletedAt),
+  ));
+  return new Set(rows.map(({ email }) => hmac.compute(tenantId, email)));
+};
+
+const selectErasedAddresses = (db: Db, tenantId: string, after: string, mode: 'full' | 'reduced') => {
   const erased = db.$with('erased_addresses').as(
     db.select({ emailHmac: erasedMemberImports.emailHmac, erasedAt: erasedMemberImports.erasedAt })
       .from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), gt(erasedMemberImports.emailHmac, after)))
@@ -45,37 +52,43 @@ const selectErasedAddresses = (db: Db, tenantId: string, after: string) => {
     eq(past.tenantId, tenantId), eq(past.emailHmac, latest.emailHmac), eq(past.reason, 'erasure'),
     isNotNull(past.liftedBy), gte(past.liftedAt, latest.erasedAt),
   )));
-  return db.with(erased).select({ emailHmac: latest.emailHmac, activeReason: suppressions.reason, lifted: sql<boolean>`${lifted}` })
+  const linkedLiveMember = mode === 'reduced' ? exists(db.select({ id: marketingContacts.id }).from(marketingContacts)
+    .innerJoin(members, and(eq(members.tenantId, marketingContacts.tenantId), eq(members.id, marketingContacts.memberId)))
+    .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.emailHmac, latest.emailHmac), isNull(members.deletedAt)))) : sql`false`;
+  return db.with(erased).select({
+    emailHmac: latest.emailHmac, activeReason: suppressions.reason, lifted: sql<boolean>`${lifted}`, linkedLiveMember: sql<boolean>`${linkedLiveMember}`,
+  })
     .from(latest).leftJoin(suppressions, and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, latest.emailHmac), isNull(suppressions.liftedAt)))
     .orderBy(latest.emailHmac).limit(PAGE_SIZE);
 };
 
-export const reconcileErasureSuppressions = async (db: Db, options: { tenantId?: string; apply: boolean; hmac: EmailHmac }) => {
+export const reconcileErasureSuppressions = async (db: Db, options: { tenantId?: string; apply: boolean; hmac?: EmailHmac }) => {
   const scope = await db.select({ id: tenants.id }).from(tenants)
     .where(options.tenantId === undefined ? undefined : eq(tenants.id, options.tenantId)).orderBy(tenants.id);
   if (options.tenantId !== undefined && scope.length === 0) throw new Error('Tenant id was not found');
-  if (options.apply) {
-    for (const { id: tenantId } of scope) await verifyHmacKeyForTenant(db, tenantId, options.hmac);
+  const { hmac } = options;
+  const mode = hmac === undefined ? 'reduced' : 'full';
+  if (options.apply && hmac !== undefined) {
+    for (const { id: tenantId } of scope) await verifyHmacKeyForTenant(db, tenantId, hmac);
   }
-  const counts = { tenants: scope.length, candidates: 0, liveMember: 0, protected: 0, liftsHonored: 0, toCreate: 0, toReplace: 0, written: 0 };
+  const counts = { mode, tenants: scope.length, candidates: 0, liveMember: 0, protected: 0, liftsHonored: 0, toCreate: 0, toReplace: 0, needsKey: 0, written: 0 };
   for (const { id: tenantId } of scope) {
-    const liveRows = await db.select({ email: members.email }).from(members).where(and(
-      eq(members.tenantId, tenantId), isNull(members.deletedAt),
-    ));
-    const liveHmacs = new Set(liveRows.map(({ email }) => options.hmac.compute(tenantId, email)));
+    const liveHmacs = hmac === undefined ? undefined : await selectLiveMemberHmacs(db, tenantId, hmac);
     let after = '';
     for (;;) {
       const cursor = after;
       const next = await db.transaction(async (tx) => {
         if (options.apply) await lockEmailEventErasure(tx, tenantId);
-        const candidates = await selectErasedAddresses(tx, tenantId, cursor);
+        const candidates = await selectErasedAddresses(tx, tenantId, cursor, mode);
         if (candidates.length === 0) return undefined;
         const changes: string[] = [];
-        for (const { emailHmac, activeReason, lifted } of candidates) {
+        for (const { emailHmac, activeReason, lifted, linkedLiveMember } of candidates) {
           counts.candidates += 1;
-          if (liveHmacs.has(emailHmac)) counts.liveMember += 1;
-          else if (activeReason !== null && isTransactionalSuppressionReason(activeReason)) counts.protected += 1;
+          const replaceable = activeReason === 'manual' || activeReason === 'unsubscribe_global';
+          if (liveHmacs?.has(emailHmac) ?? linkedLiveMember) counts.liveMember += 1;
+          else if (activeReason !== null && (mode === 'reduced' ? !replaceable : isTransactionalSuppressionReason(activeReason))) counts.protected += 1;
           else if (lifted) counts.liftsHonored += 1;
+          else if (activeReason === null && mode === 'reduced') counts.needsKey += 1;
           else {
             if (activeReason === null) counts.toCreate += 1;
             else counts.toReplace += 1;

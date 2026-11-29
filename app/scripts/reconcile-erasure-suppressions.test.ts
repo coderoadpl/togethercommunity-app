@@ -60,10 +60,17 @@ const runWithKey = (secret: string, ...args: string[]) => execute(process.execPa
   env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: secret },
 });
 
+const countsSchema = z.object({
+  mode: z.enum(['full', 'reduced']), tenants: z.number(), candidates: z.number(), protected: z.number(), liveMember: z.number(),
+  liftsHonored: z.number(), toCreate: z.number(), toReplace: z.number(), needsKey: z.number(), written: z.number(),
+}).strict();
+
 const run = async (...args: string[]) => {
   const result = await runWithKey(masterKey, ...args);
   expect(result.stderr).toBe('');
-  return z.object({ tenants: z.number(), candidates: z.number(), protected: z.number(), liveMember: z.number(), liftsHonored: z.number(), toCreate: z.number(), toReplace: z.number(), written: z.number() }).strict().parse(JSON.parse(result.stdout));
+  expect(result.stdout).not.toContain('@');
+  expect(result.stdout).not.toContain(masterKey);
+  return countsSchema.parse(JSON.parse(result.stdout));
 };
 
 it('refuses to apply with a mismatched key before writing any tenant and still allows dry runs', async () => {
@@ -72,7 +79,7 @@ it('refuses to apply with a mismatched key before writing any tenant and still a
   const before = await snapshot();
   const dryRun = await runWithKey(wrongKey);
   expect(dryRun.stderr).toBe('');
-  expect(JSON.parse(dryRun.stdout)).toMatchObject({ tenants: 2, liveMember: 0, written: 0 });
+  expect(JSON.parse(dryRun.stdout)).toMatchObject({ mode: 'full', tenants: 2, liveMember: 0, needsKey: 0, written: 0 });
   await expect(runWithKey(wrongKey, '--apply')).rejects.toMatchObject({
     code: 1,
     stdout: '',
@@ -83,7 +90,7 @@ it('refuses to apply with a mismatched key before writing any tenant and still a
 
 it('defaults to dry run, honors explicit later lifts, and applies missing protections idempotently', async () => {
   const selected = ['--tenant', tenantId];
-  const counts = { tenants: 1, candidates: 14, protected: 3, liveMember: 4, liftsHonored: 2, toCreate: 3, toReplace: 2 };
+  const counts = { mode: 'full', needsKey: 0, tenants: 1, candidates: 14, protected: 3, liveMember: 4, liftsHonored: 2, toCreate: 3, toReplace: 2 };
   expect(await run(...selected)).toEqual({ ...counts, written: 0 });
   const snapshot = () => database.db.select().from(suppressions);
   expect(await snapshot()).toHaveLength(11);
@@ -119,6 +126,64 @@ it('hashes live addresses once even when the tenant has more than one page of er
     expect(await reconcileErasureSuppressions(db, { tenantId, apply: false, hmac: { compute } }))
       .toMatchObject({ tenants: 1, candidates: 502, liveMember: 1, toCreate: 501, written: 0 });
     expect(compute).toHaveBeenCalledExactlyOnceWith(tenantId, 'live@example.test');
+  } finally {
+    await close();
+  }
+}, 60_000);
+
+it('replaces only active manual or unsubscribe suppressions without a same-workspace live link in reduced mode', async () => {
+  const { db, url, close } = await createTestDatabase('together_reconcile_reduced', baseDatabaseUrl);
+  try {
+    await db.insert(tenants).values([tenantId, otherTenant].map((id) => ({ id, slug: id, name: 'Example', createdAt: before })));
+    const fixtures = ['unlinked', 'linked-live', 'linked-deleted', 'linked-elsewhere', 'no-suppression', 'inactive-only'];
+    await db.insert(erasedMemberImports).values(fixtures.map((id) => ({ memberId: id, tenantId, emailHmac: key(id), erasedAt })));
+    const links = [
+      { id: 'linked-live', tenantId, deletedAt: null },
+      { id: 'linked-deleted', tenantId, deletedAt: erasedAt },
+      { id: 'linked-elsewhere', tenantId: otherTenant, deletedAt: null },
+    ];
+    await db.insert(members).values(links.map(({ id, tenantId, deletedAt }) => ({
+      id, tenantId, userId: id, email: `member-${id}@example.test`, createdAt: before, deletedAt,
+    })));
+    await db.insert(members).values({ id: 'unlinked', tenantId, userId: 'unlinked', email: 'unlinked@example.test', createdAt: after });
+    await db.insert(marketingContacts).values(links.map(({ id, tenantId }) => ({
+      id, tenantId, memberId: id, email: `contact-${id}@example.test`, emailHmac: key(id),
+      source: 'import', createdAt: before, updatedAt: erasedAt, archivedAt: erasedAt,
+    })));
+    await db.insert(suppressions).values(([
+      { id: 'unlinked', reason: 'manual', liftedAt: null },
+      { id: 'linked-live', reason: 'unsubscribe_global', liftedAt: null },
+      { id: 'linked-deleted', reason: 'unsubscribe_global', liftedAt: null },
+      { id: 'linked-elsewhere', reason: 'manual', liftedAt: null },
+      { id: 'inactive-only', reason: 'manual', liftedAt: before },
+    ] as const).map(({ id, reason, liftedAt }) => ({ id, tenantId, emailHmac: key(id), email: `${id}@example.test`, reason, createdAt: before, liftedAt })));
+    const snapshot = () => db.select().from(suppressions).orderBy(suppressions.id);
+    const initial = await snapshot();
+    const runReduced = async (...args: string[]) => {
+      const { stdout, stderr } = await execute(process.execPath, ['--import', 'tsx', 'scripts/reconcile-erasure-suppressions.ts', '--tenant', tenantId, ...args], {
+        env: { ...process.env, DATABASE_URL: url, SECRETS_MASTER_KEY: undefined },
+      });
+      expect(stderr).toBe('');
+      expect(stdout.trim().split('\n')).toHaveLength(1);
+      expect(stdout).not.toContain('@');
+      expect(stdout).not.toContain(masterKey);
+      return countsSchema.parse(JSON.parse(stdout));
+    };
+    const counts = { mode: 'reduced', tenants: 1, candidates: 6, liveMember: 1, protected: 0, liftsHonored: 0, toCreate: 0, toReplace: 3, needsKey: 2 };
+    expect(await runReduced()).toEqual({ ...counts, written: 0 });
+    expect(await snapshot()).toEqual(initial);
+    expect(await runReduced('--apply')).toEqual({ ...counts, written: 3 });
+    const applied = await snapshot();
+    for (const id of ['unlinked', 'linked-deleted', 'linked-elsewhere']) {
+      expect(applied.filter((row) => row.tenantId === tenantId && row.emailHmac === key(id) && row.liftedAt === null))
+        .toMatchObject([{ reason: 'erasure', email: null }]);
+      expect(applied.find((row) => row.id === id)).toMatchObject({ email: null, liftedAt: expect.any(String) });
+    }
+    for (const id of ['linked-live', 'no-suppression', 'inactive-only']) {
+      expect(applied.filter((row) => row.emailHmac === key(id))).toEqual(initial.filter((row) => row.emailHmac === key(id)));
+    }
+    expect(await runReduced('--apply')).toEqual({ ...counts, protected: 3, toReplace: 0, written: 0 });
+    expect(await snapshot()).toEqual(applied);
   } finally {
     await close();
   }

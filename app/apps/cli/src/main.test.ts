@@ -1621,6 +1621,20 @@ describe('activity report CLI parsing', () => {
     await run('--json', 'api-key', 'shop-management', 'revoke', 'shop-key');
     expect(h.revokeShopManagementKey).toHaveBeenCalledWith({ id: 'shop-key' });
   });
+  it('prints a stored scope with control and direction characters as visible escapes, and keeps it in JSON', async () => {
+    const scope = 'shop:x\u001b]0;\u009b\u202e\u2028\\';
+    h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
+      id: 'later-key', tenantId: 'acme', name: 'Later', scopes: [scope], mode: 'direct', issuedByUserId: 'owner-1',
+      createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-08T00:00:00.000Z', revokedAt: null,
+    }] }));
+    await run('api-key', 'shop-management', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      `Later\tactive\texpires 1998-08-08T00:00:00.000Z\t${String.raw`shop:x\u001b]0;\u009b\u202e\u2028\\`} (unknown to this version, grants nothing)\t(later-key)\tdirect`,
+    );
+    logSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'list');
+    expect(soleJson()).toMatchObject({ ok: true, data: { apiKeys: [{ scopes: [scope] }] } });
+  });
   it('lists a scope this version does not know as stored, saying it grants nothing', async () => {
     h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
       id: 'later-key', tenantId: 'acme', name: 'Later', scopes: ['shop:catalog:read', 'shop:courses:write'], mode: 'propose', issuedByUserId: 'owner-1',
@@ -2919,7 +2933,7 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'list');
     expect(logSpy).toHaveBeenCalledWith([
       '1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse:course-1\tCatalogue agent\t-\t(proposal-later)',
-      '1998-08-01T00:00:00.000Z\tpending\tproduct.update (unknown to this version, cannot be applied)\tcourse:course-2\tCatalogue agent\t-\t(proposal-misfiled)',
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update (cannot be applied by this version)\tcourse:course-2\tCatalogue agent\t-\t(proposal-misfiled)',
       '1998-08-01T00:00:00.000Z\tpending\tproduct.update\tproduct:product-1\tCatalogue agent\t-\t(proposal-1)',
     ].join('\n'));
     logSpy.mockClear();
@@ -2928,6 +2942,41 @@ describe('owner change proposal commands', () => {
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(printed[0]).toBe('proposal proposal-later: course.update [pending] (unknown to this version, cannot be applied)');
     expect(printed).toContain('target: course course-1');
+  });
+  const SPOOFING = 'x\u001b[2J\u009b\u202e\u2028\\y';
+  const SPOOFING_SHOWN = 'x\\u001b[2J\\u009b\\u202e\\u2028\\\\y';
+  it('prints a stored operation, target kind and event note with control and direction characters as visible escapes, and keeps them in JSON', async () => {
+    expect(SPOOFING_SHOWN).toBe(String.raw`x\u001b[2J\u009b\u202e\u2028\\y`);
+    const spoofed = { ...ownerProposal, id: 'proposal-spoofed', operation: 'course.update', target: { kind: `course${SPOOFING}`, id: 'course-1' } };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [spoofed], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      `1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse${SPOOFING_SHOWN}:course-1\tCatalogue agent\t-\t(proposal-spoofed)`,
+    );
+    logSpy.mockClear();
+    const note = `This release applies the operation "product.update" only to a product target, not to a "course${SPOOFING}" target, so the proposal cannot be applied; nothing was changed`;
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...spoofed, status: 'stale', events: [
+      { sequence: 1, kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note, at: '1998-08-02T00:00:00.000Z' },
+    ] } }));
+    await run('proposals', 'show', 'proposal-spoofed');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain(`target: course${SPOOFING_SHOWN} course-1`);
+    expect(printed.at(-1)).toBe(`  1998-08-02T00:00:00.000Z\tstale\towner-1\t${note.replace(SPOOFING, SPOOFING_SHOWN)}`);
+    expect(['\u001b', '\u009b', '\u202e', '\u2028'].filter((character) => printed.join('\n').includes(character))).toEqual([]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-spoofed');
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { target: { kind: `course${SPOOFING}` }, events: [{ note }] } } });
+  });
+  it('says why an approval of a proposal this version cannot apply ended stale, without blaming the live state', async () => {
+    const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'price', id: 'price-1' }, status: 'stale' };
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: misfiled }));
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...misfiled, events: [] } }));
+    await run('proposals', 'approve', 'proposal-misfiled');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed[0]).toBe('stale: This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed. Reject it, or decide it with a version that can apply it.');
+    expect(printed.join('\n')).not.toContain('live state');
+    expect(printed[1]).toBe('proposal proposal-misfiled: product.update [stale] (cannot be applied by this version)');
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
   });
   it('shows one proposal with its before/after effect and history', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, events: [
@@ -3192,6 +3241,67 @@ describe('owner change proposal group commands', () => {
     expect(outcome.split('\n')[0]).toBe('stale: item 2: The proposed file staged-1 is no longer available, so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
     expect(outcome).not.toContain('file_unavailable');
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
+
+  const withLater = ownerGroup('open', [
+    pending.items[0] ?? groupItem(1),
+    groupItem(2, { operation: 'product.update', target: { kind: 'course\u001b\u202e', id: 'course-1' } }),
+  ]);
+  const laterDigest = changeProposalGroupItemsDigest(['proposal-1', 'proposal-2']);
+
+  it('shows a group holding an item this version cannot apply without an approve command, and with the command that rejects it', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: withLater }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain(String.raw`item 2: product.update (cannot be applied by this version) [pending] course\u001b\u202e course-1 (proposal-2)`);
+    expect(printed.slice(-2)).toEqual([
+      `items digest: ${laterDigest}`,
+      'this version cannot approve this group: item 2 (proposal-2) cannot be applied by it; reject the group with: together --tenant one proposals group reject group-1',
+    ]);
+    expect(printed.join('\n')).not.toContain('approve exactly these items');
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    const shown = soleJson();
+    expect(shown).toMatchObject({
+      ok: true,
+      data: { itemsDigest: laterDigest, notApplicableItem: 'proposal-2', rejectCommand: 'together --tenant one proposals group reject group-1' },
+    });
+    expect(JSON.stringify(shown)).not.toContain('approveCommand');
+  });
+
+  it.each([[[]], [['--json']]])('refuses to approve a group holding an item this version cannot apply before sending anything (%j)', async (flags) => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: withLater }));
+    h.approveChangeProposalGroup.mockReset();
+    await run(...flags, 'proposals', 'group', 'approve', 'group-1', '--items-digest', laterDigest);
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+    if (flags.length === 0) {
+      const printed = String(logSpy.mock.calls[0]?.[0]);
+      expect(printed.split('\n')[0]).toBe('the group holds:');
+      expect(printed).toContain('reject the group with: together --tenant one proposals group reject group-1');
+      expect(printed).not.toContain('approve exactly these items');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('error(conflict): This group holds an item this version cannot apply'));
+    } else {
+      const answer = soleJson();
+      expect(answer).toMatchObject({
+        ok: false,
+        error: { code: 'conflict', details: { changeProposalGroupItem: 'proposal-2', rejectCommand: 'together --tenant one proposals group reject group-1' } },
+      });
+      expect(JSON.stringify(answer)).not.toContain('approveCommand');
+    }
+  });
+
+  it('names the item this version cannot apply as the reason a group approval ended stale', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('stale', [
+      groupItem(1, { status: 'stale' }),
+      groupItem(2, { status: 'stale', operation: 'course.update', target: { kind: 'course', id: 'course-1' } }),
+    ]) }));
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    const outcome = String(logSpy.mock.calls[1]?.[0]).split('\n');
+    expect(outcome[0]).toBe('stale: item 2: This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
+    expect(outcome).toContain('item 2: course.update (unknown to this version, cannot be applied) [stale] course course-1 (proposal-2)');
   });
 
   it('refuses an approval without a well-formed items digest before reading the group', async () => {

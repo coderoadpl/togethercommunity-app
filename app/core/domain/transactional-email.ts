@@ -75,7 +75,7 @@ export const orderShippedEmailDetailsSchema = z.object({
   orderNumber: z.string().min(1),
   items: z.array(z.string().min(1)).min(1),
   delivery: purchaseDeliverySchema,
-  carrier: z.enum(['inpost', 'other']),
+  carrier: z.enum(['inpost', 'other', 'furgonetka']),
   trackingNumber: z.string().min(1),
   trackingUrl: z.string().url().nullable(),
 });

@@ -5,6 +5,7 @@ import {
   shipmentTrackingUrl,
   shippingCarrierSchema,
   trackingNumberSchema,
+  orderShipmentSendsMail,
   type OrderListItem,
   type ShippingCarrier,
 } from '#core/domain/index.js';
@@ -57,7 +58,7 @@ export const OrderShipment = ({ order, canShip, pending, error, onShip }: OrderS
 const OrderShipmentForm = ({ order, pending, error, onShip }: Omit<OrderShipmentProps, 'canShip'>) => {
   const t = useTranslations();
   const label = order.label;
-  const [carrier, setCarrier] = useState<ShippingCarrier>(label?.carrier ?? (order.shipping?.carrier === 'furgonetka' ? 'other' : order.shipping?.carrier ?? 'inpost'));
+  const [carrier, setCarrier] = useState<ShippingCarrier>(label?.carrier ?? order.shipping?.carrier ?? 'inpost');
   const [trackingNumber, setTrackingNumber] = useState(label?.trackingNumber ?? '');
   const [confirming, setConfirming] = useState(false);
   const tracking = trackingNumberSchema.safeParse(trackingNumber);
@@ -73,6 +74,7 @@ const OrderShipmentForm = ({ order, pending, error, onShip }: Omit<OrderShipment
           sx={{ minWidth: '10rem' }}
         >
           <MenuItem value="inpost">{t.shipping.carriers.inpost}</MenuItem>
+          <MenuItem value="furgonetka">{t.shipping.carriers.furgonetka}</MenuItem>
           <MenuItem value="other">{t.shipping.carriers.other}</MenuItem>
         </TextField>
         <TextField
@@ -95,7 +97,7 @@ const OrderShipmentForm = ({ order, pending, error, onShip }: Omit<OrderShipment
       <ConfirmDialog
         open={confirming}
         title={t.shipping.shipConfirmTitle}
-        body={<Typography>{order.mode === 'test'
+        body={<Typography>{!orderShipmentSendsMail(order, carrier)
           ? t.shipping.shipConfirmBodyTest({ trackingNumber: tracking.success ? tracking.data : trackingNumber })
           : t.shipping.shipConfirmBody({ email: order.memberEmail, trackingNumber: tracking.success ? tracking.data : trackingNumber })}</Typography>}
         confirmLabel={t.shipping.shipConfirm}

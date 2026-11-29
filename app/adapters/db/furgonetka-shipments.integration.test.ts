@@ -1,0 +1,94 @@
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { and, asc, eq } from 'drizzle-orm';
+import { orderShippingSchema } from '#core/domain/index.js';
+import { createFurgonetkaShipmentRepository } from './furgonetka-shipments.js';
+import { orders, orderShipmentEvents, tenants } from './schema.js';
+import { createShipxShipmentRepository } from './shipx.js';
+import { createTestDatabase } from './test-database-name.js';
+
+const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
+const now = '2026-11-28T10:00:00.000Z';
+const later = '2026-11-28T10:01:30.000Z';
+const shipping = orderShippingSchema.parse({
+  carrier: 'furgonetka', label: 'Delivery', rateId: 'rate', amountCents: 499, vatRatePercent: 23, pickupPoint: null,
+  furgonetka: { companyId: 42, serviceId: 101, carrierCode: 'dpd', carrierLabel: 'DPD' }, phone: '+48500000000',
+  address: { name: 'Example Receiver', line1: 'Example Road 1', line2: null, postalCode: '00-001', city: 'Example City', country: 'PL' },
+});
+let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;
+
+beforeAll(async () => {
+  database = await createTestDatabase('together_furgonetka_shipments', baseUrl);
+  await database.db.insert(tenants).values([
+    { id: 'workspace', slug: 'workspace', name: 'Example workspace', createdAt: now },
+    { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now },
+  ]);
+  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual'].map((id) => ({
+    id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time' as const, status: 'paid' as const,
+    fulfilmentStatus: 'to_pack' as const, amountCents: 1500, currency: 'PLN', provider: 'stripe' as const, mode: 'test' as const, shipping, createdAt: now,
+  })));
+});
+
+afterAll(async () => { await database?.close(); });
+
+const repos = () => {
+  if (database === undefined) throw new Error('Test database unavailable');
+  const db = database.db;
+  return { db, furgonetka: createFurgonetkaShipmentRepository(db), shipx: createShipxShipmentRepository(db) };
+};
+
+const claim = (orderId: string, token: string, at = now) => ({ orderId, token, now: at, actorUserId: 'staff' });
+const acquisition = (orderId: string, token: string, at = now) => ({
+  ...claim(orderId, token, at), id: `${orderId}-${token}`, slot: 'sandbox' as const, companyId: 42, matchesOrder: () => true,
+});
+const stage = { reference: 'demo_01234567890123456', serviceId: 101, fingerprint: 'a'.repeat(64), format: 'digital' as const };
+const charge = { uuid: '9cb78eaf-50c4-42f9-a1b3-8cb70a6f27f1', grossCents: 1199 };
+
+it('preserves stage and charge intents across takeovers and prevents replays or cross-provider operations', async () => {
+  const { db, furgonetka, shipx } = repos();
+  const contenders = [acquisition('workflow', 'a'), acquisition('workflow', 'b')];
+  const both = await Promise.all(contenders.map((attempt) => furgonetka.acquire('workspace', attempt)));
+  expect(both.map((result) => result.kind).sort()).toEqual(['acquired', 'lease_held']);
+  const first = contenders[both.findIndex((result) => result.kind === 'acquired')];
+  if (first === undefined) throw new Error('Claim missing');
+  expect(await shipx.acquire('workspace', {
+    ...first, id: 'shipx-denied', environment: 'sandbox', organizationId: '42', leaseExpiredBefore: later, orderShippable: () => true,
+  })).toEqual({ kind: 'other_provider' });
+  expect(await shipx.findByOrder('workspace', first.orderId)).toBeNull();
+  expect(await shipx.discardUnconfirmed('workspace', first.orderId, later, { at: later, actorUserId: null })).toBe(false);
+  expect(await shipx.listEvents('workspace', first.orderId)).toEqual([]);
+  expect(await furgonetka.beginStage('workspace', first, stage)).toBe(true);
+  expect(await furgonetka.beginStage('workspace', first, stage)).toBe(false);
+  expect(await furgonetka.discard('workspace', first.orderId, { now: later, actorUserId: null })).toBe(false);
+  expect(await furgonetka.findByOrder('other', first.orderId)).toBeNull();
+  expect(await furgonetka.recordPackage('workspace', { ...first, now: later }, '99', false)).toBe(false);
+  const recovered = acquisition(first.orderId, 'recovered', later);
+  expect(await furgonetka.acquire('workspace', recovered)).toMatchObject({ kind: 'acquired', shipment: { stage, packageId: null } });
+  expect(await furgonetka.recordPackage('workspace', first, '99', false)).toBe(false);
+  expect(await furgonetka.recordPackage('workspace', recovered, '99', true)).toBe(true);
+  expect(await furgonetka.beginCharge('workspace', recovered, charge)).toBe(true);
+  expect(await furgonetka.beginCharge('workspace', recovered, { ...charge, uuid: 'e88f4535-274d-446a-a644-00474a90a6bc' })).toBe(false);
+  expect(await furgonetka.confirmBought('workspace', recovered)).toBe(true);
+  expect(await furgonetka.finish('workspace', recovered)).toBe(true);
+  expect(await furgonetka.findByOrder('workspace', first.orderId)).toMatchObject({ token: null, stage, charge, packageId: '99', boughtAt: later });
+  const events = await db.select({ type: orderShipmentEvents.type }).from(orderShipmentEvents)
+    .where(and(eq(orderShipmentEvents.tenantId, 'workspace'), eq(orderShipmentEvents.orderId, first.orderId))).orderBy(asc(orderShipmentEvents.sequence));
+  expect(events.map(({ type }) => type)).toEqual(['attempt_claimed', 'attempt_marked', 'lease_taken_over', 'shipment_adopted', 'charge_intended', 'offer_bought', 'operation_finished']);
+});
+
+it('rejects existing ShipX rows, allows discard only before dispatch and rechecks eligibility before a write', async () => {
+  const { db, furgonetka, shipx } = repos();
+  await shipx.acquire('workspace', {
+    ...claim('shipx', 'shipx-token'), id: 'shipx-shipment', environment: 'sandbox', organizationId: '42', leaseExpiredBefore: later, orderShippable: () => true,
+  });
+  expect(await furgonetka.acquire('workspace', acquisition('shipx', 'refused'))).toEqual({ kind: 'other_provider' });
+  const noWrite = acquisition('discard', 'unwritten');
+  expect(await furgonetka.acquire('workspace', { ...noWrite, matchesOrder: () => false })).toEqual({ kind: 'order_changed' });
+  expect(await furgonetka.acquire('workspace', noWrite)).toMatchObject({ kind: 'acquired' });
+  expect(await furgonetka.discard('workspace', noWrite.orderId, noWrite)).toBe(false);
+  expect(await furgonetka.finish('workspace', noWrite)).toBe(true);
+  expect(await furgonetka.discard('workspace', noWrite.orderId, noWrite)).toBe(true);
+  const manual = acquisition('manual', 'claimed');
+  expect(await furgonetka.acquire('workspace', manual)).toMatchObject({ kind: 'acquired' });
+  await db.update(orders).set({ fulfilmentStatus: 'shipped' }).where(and(eq(orders.tenantId, 'workspace'), eq(orders.id, 'manual')));
+  expect(await furgonetka.beginStage('workspace', manual, stage)).toBe(false);
+});

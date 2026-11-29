@@ -1,6 +1,8 @@
 import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
 
+import type { FurgonetkaPackagePayload } from '#core/domain/furgonetka-fulfilment.js';
+
 export type FurgonetkaGrant = FurgonetkaTokens & { expiresIn: number };
 export type FurgonetkaAccount = { tenantId: string; accessToken: string; companyId: number };
 export type FurgonetkaMapClient = { uuid: string; urls: string[]; status: string };
@@ -63,4 +65,16 @@ export interface FurgonetkaCheckoutDirectory extends FurgonetkaServiceCheck {
   company(tenantId: string, slot: FurgonetkaSlot): Promise<number | null>;
   lookup(tenantId: string, slot: FurgonetkaSlot, companyId: number, point: FurgonetkaPointRequest): Promise<FurgonetkaPointLookup>;
   map?(tenantId: string, origin: string): Promise<{ apiKey: string } | null>;
+}
+
+export interface FurgonetkaQuoteProvider {
+  sendingPoint(slot: FurgonetkaSlot, account: FurgonetkaAccount, query: { carrierCode: string; code: string; digital: boolean }): Promise<FurgonetkaResponse<boolean>>;
+  validatePackage(slot: FurgonetkaSlot, account: FurgonetkaAccount, payload: FurgonetkaPackagePayload): Promise<FurgonetkaResponse<null>>;
+  calculateGrossCents(slot: FurgonetkaSlot, account: FurgonetkaAccount, payload: FurgonetkaPackagePayload): Promise<FurgonetkaResponse<number | null>>;
+}
+
+export interface FurgonetkaQuoteSigner {
+  fingerprint(serializedPayload: string): string;
+  sign(message: string): string;
+  verify(message: string, signature: string): boolean;
 }

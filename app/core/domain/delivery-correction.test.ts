@@ -98,3 +98,11 @@ describe('delivery correction', () => {
     expect(deliveryCorrectionAllowed(ready, [{ status: 'offers_prepared', trackingNumber: null, boughtAt: null, operationToken: null, providerShipmentId: null, createAttemptedAt: null }])).toMatchObject({ ok: true });
   });
 });
+
+it('blocks uncertain Furgonetka attempts without relying on ShipX status names', () => {
+  const ready = { status: 'paid', fulfilmentStatus: 'to_pack' as const };
+  const shipment = { provider: 'furgonetka' as const, status: 'canceled', trackingNumber: null, boughtAt: null,
+    operationToken: null, providerShipmentId: null, createAttemptedAt: null };
+  expect(deliveryCorrectionAllowed(ready, [shipment])).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_exists' } });
+  expect(deliveryCorrectionAllowed(ready, [{ ...shipment, boughtAt: '2026-11-28T10:00:00.000Z' }])).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_bought' } });
+});

@@ -1,8 +1,8 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 import { err, furgonetkaPointCodeSchema, ok, storableText } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
-import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, pointsSchema, servicesSchema } from './wire.js';
+import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
+import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, pointsSchema, quotePricesSchema, servicesSchema } from './wire.js';
 
 const origins = { sandbox: 'https://api.sandbox.furgonetka.pl', production: 'https://api.furgonetka.pl' } as const;
 const v1 = 'application/vnd.furgonetka.v1+json';
@@ -53,8 +53,21 @@ const resolvePoint = (points: z.infer<typeof pointsSchema>['points'], query: Fur
   } };
 };
 
-export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): FurgonetkaProvider => {
-  const request = async <T>(slot: FurgonetkaSlot, path: string, init: RequestInit, schema: z.ZodType<T, z.ZodTypeDef, unknown>, timeout = 5_000): Promise<FurgonetkaResponse<T>> => {
+const v2 = 'application/vnd.furgonetka.v2+json';
+const jsonPost = (account: FurgonetkaAccount, version: string, payload: unknown): RequestInit => ({
+  method: 'POST', headers: { ...serviceHeaders(account), accept: version, 'content-type': version }, body: JSON.stringify(payload),
+});
+
+const grossCents = (value: number | null | undefined) => {
+  const price = value?.toString() ?? '';
+  if (!/^\d+(?:\.\d{1,2})?$/.test(price)) return null;
+  const [whole, fraction = ''] = price.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+};
+
+export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): FurgonetkaProvider & FurgonetkaQuoteProvider => {
+  const request = async <T>(slot: FurgonetkaSlot, path: string, init: RequestInit, schema: z.ZodType<T, z.ZodTypeDef, unknown>, timeout = 5_000, expectedStatus?: 204): Promise<FurgonetkaResponse<T>> => {
     try {
       const response = await fetcher(`${origins[slot]}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
       if (!response.ok) {
@@ -62,6 +75,10 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
         if (response.status === 401) return err('unauthorized');
         if (response.status === 400 || response.status === 403) return err('denied');
         if (response.status === 429) return err('retryable');
+        return err('ambiguous');
+      }
+      if (expectedStatus !== undefined && response.status !== expectedStatus) {
+        await response.body?.cancel();
         return err('ambiguous');
       }
       const parsed = schema.safeParse(await readJson(response));
@@ -106,6 +123,29 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
         }),
       }, pointsSchema, 2_000);
       return result.ok ? ok(resolvePoint(result.value.points, query)) : result;
+    },
+    sendingPoint: async (slot, account, query) => {
+      const result = await request(slot, '/points/map', jsonPost(account, v1, {
+        location: { search_phrase: query.code },
+        filters: { services: [query.carrierCode], point_types: ['send_points'], country_codes: ['PL'], limit: POINT_LIMIT },
+      }), pointsSchema, 2_000);
+      if (!result.ok) return result;
+      const exact = result.value.points.filter((point) => point.code === query.code);
+      const [point] = exact;
+      if (exact.length > 1 || (point === undefined && result.value.points.length === POINT_LIMIT)) return err('ambiguous');
+      return ok(point !== undefined && point.service === query.carrierCode && point.address?.country_code === 'PL'
+        && point.active === true && point.is_send_point === true && (!query.digital || point.digital_label === true));
+    },
+    validatePackage: (slot, account, payload) => request(slot, '/packages/validate', jsonPost(account, v2, payload), z.null(), 4_000, 204),
+    calculateGrossCents: async (slot, account, payload) => {
+      const result = await request(slot, '/packages/calculate-price', jsonPost(account, v2, {
+        package: payload, services: { service_id: [payload.service_id] },
+      }), quotePricesSchema, 4_000);
+      if (!result.ok) return result;
+      const matches = result.value.services_prices.filter((row) => row.service_id === payload.service_id);
+      const [row] = matches;
+      if (matches.length !== 1 || row?.available !== true || (row.calculation_pending_in_background != null && row.calculation_pending_in_background !== false)) return ok(null);
+      return ok(grossCents(row.pricing?.price_gross));
     },
     listMapClients: async (slot, account) => {
       const result = await request(slot, '/ecommerce/map/clients', { headers: serviceHeaders(account) }, mapClientsSchema);

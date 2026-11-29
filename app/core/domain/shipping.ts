@@ -53,7 +53,7 @@ export const requiresWorkspaceCheckout = (product: {
 
 const shippingVatRateSchema = z.union([z.literal(5), z.literal(8), z.literal(23)]);
 
-export const shippingCarrierSchema = z.enum(['inpost', 'other']);
+export const shippingCarrierSchema = z.enum(['inpost', 'other', 'furgonetka']);
 const deliveryCarrierSchema = z.enum(['inpost', 'other', 'furgonetka']);
 
 export type ShippingCarrier = z.infer<typeof shippingCarrierSchema>;

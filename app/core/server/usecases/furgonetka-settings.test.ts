@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { err, ok, type Identity, type TenantSecret } from '#core/domain/index.js';
+import { err, ok, orderListItemSchema, type Identity, type TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaConnection, FurgonetkaProvider, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
+import type { FurgonetkaConnection, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
 import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, finishFurgonetkaOAuth, getFurgonetkaSettings, listFurgonetkaServices, startFurgonetkaOAuth, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
+
+import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
 
 const identity: Identity = {
   userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null,
@@ -183,5 +185,81 @@ describe('Furgonetka settings and OAuth', () => {
     const configured = value(await configureFurgonetka(ctx, { slot: sandbox, map: { origin: browser.origin, apiKey: 'recovery-key' } }, h.deps));
     expect(configured.map).toEqual({ origin: browser.origin, managed: true, status: 'configured' });
     expect(JSON.stringify(configured)).not.toContain('recovery-key');
+  });
+});
+
+const quoteOrder = orderListItemSchema.parse({
+  id: 'order-1', tenantId: 'tenant-one', memberId: 'member-1', productId: 'order-item', priceId: null, kind: 'one_time',
+  status: 'paid', amountCents: 2499, currency: 'PLN', provider: 'stripe', providerObjectIds: {}, couponId: null, discountCents: 0,
+  createdAt: '2026-11-04T09:00:00.000Z', memberEmail: 'buyer@example.test', memberName: 'Example Receiver', productTitle: 'Example parcel', couponCode: null,
+  mode: 'test', fulfilmentStatus: 'to_pack', shipping: {
+    carrier: 'furgonetka', label: 'Delivery', rateId: 'rate', amountCents: 499, vatRatePercent: 23, pickupPoint: null,
+    furgonetka: { companyId: 42, serviceId: 101, carrierCode: 'dpd', carrierLabel: 'DPD' }, phone: '+48500000000',
+    address: { name: 'Example Receiver', line1: 'Example Road 5', line2: null, postalCode: '00-001', city: 'Example City', country: 'PL' },
+  },
+});
+
+const setupQuote = async () => {
+  const h = harness();
+  await h.connect();
+  value(await configureFurgonetka(ctx, { slot: sandbox, defaults: {
+    sender: { name: 'Example Sender', email: 'sender@example.test', phone: '+48500000001', street: 'Example Way 1', city: 'Example City', postcode: '00-002' },
+    sendingPoints: { dpd: 'TEST01' }, parcel: { lengthCm: 10, widthCm: 10, heightCm: 10, weightKg: 1 }, labelMode: 'printed',
+  } }, h.deps));
+  const provider = {
+    sendingPoint: vi.fn<FurgonetkaQuoteProvider['sendingPoint']>().mockResolvedValue(ok(true)),
+    validatePackage: vi.fn<FurgonetkaQuoteProvider['validatePackage']>().mockResolvedValue(ok(null)),
+    calculateGrossCents: vi.fn<FurgonetkaQuoteProvider['calculateGrossCents']>().mockResolvedValue(ok(1199)),
+  };
+  const signatures = new Map<string, string>();
+  const sign = (message: string) => {
+    const existing = signatures.get(message);
+    if (existing !== undefined) return existing;
+    const signature = (signatures.size + 1).toString(16).padStart(64, '0');
+    signatures.set(message, signature);
+    return signature;
+  };
+  const signer: FurgonetkaQuoteSigner = { fingerprint: sign, sign, verify: (message, signature) => signatures.get(message) === signature };
+  const deps = { settings: h.deps, clock: h.deps.clock, orderDetails: { findById: vi.fn().mockResolvedValue(quoteOrder) }, provider, signer };
+  return { h, deps, quote: () => quoteFurgonetkaShipment(ctx, { orderId: quoteOrder.id }, deps) };
+};
+
+describe('Furgonetka quote confirmation', () => {
+  it('uses the sandbox account and authenticates a price, tenant, order, account, payload, format and expiry', async () => {
+    const { deps, quote } = await setupQuote();
+    const result = value(await quote());
+    expect(result.grossCents).toBe(1199);
+    expect(result.handle).toMatch(/^\d{13}\.1199\.[a-f0-9]{64}$/);
+    expect(deps.orderDetails.findById).toHaveBeenCalledWith('tenant-one', 'order-1');
+    const call = deps.provider.validatePackage.mock.calls[0];
+    if (call === undefined) throw new Error('Expected package validation');
+    expect(call[0]).toBe('sandbox');
+    expect(call[1].companyId).toBe(42);
+    expect(deps.provider.sendingPoint).toHaveBeenCalledWith('sandbox', call[1], { carrierCode: 'dpd', code: 'TEST01', digital: false });
+    const binding = { tenantId: 'tenant-one', orderId: 'order-1', slot: sandbox, companyId: 42, serviceId: 101,
+      fingerprint: deps.signer.fingerprint(JSON.stringify(call[2])), format: 'pdf_a6' as const };
+    const now = Date.parse(deps.clock.nowIso());
+    expect(confirmFurgonetkaQuote(result.handle, binding, 1199, now, deps.signer).ok).toBe(true);
+    expect(confirmFurgonetkaQuote(result.handle, binding, 2999, now, deps.signer).ok).toBe(false);
+    expect(confirmFurgonetkaQuote(result.handle, binding, 1199, Date.parse(result.expiresAt), deps.signer).ok).toBe(false);
+    expect(confirmFurgonetkaQuote(result.handle.replace('.1199.', '.1200.'), binding, 1200, now, deps.signer).ok).toBe(false);
+    for (const change of [
+      { tenantId: 'another-tenant' }, { orderId: 'another-order' }, { companyId: 7 }, { serviceId: 102 },
+      { slot: 'production' as const }, { format: 'zpl' as const }, { fingerprint: 'a'.repeat(64) },
+    ]) expect(confirmFurgonetkaQuote(result.handle, { ...binding, ...change }, 1199, now, deps.signer).ok).toBe(false);
+  });
+
+  it('never sends parcel data to a replacement company and retries only an unauthorized quote read', async () => {
+    const { h, deps, quote } = await setupQuote();
+    h.provider.company.mockResolvedValueOnce(ok(81));
+    expect((await quote()).ok).toBe(false);
+    expect(deps.provider.validatePackage).not.toHaveBeenCalled();
+    deps.provider.calculateGrossCents.mockResolvedValueOnce(err('unauthorized'));
+    expect((await quote()).ok).toBe(true);
+    expect(h.provider.refresh).toHaveBeenCalledTimes(1);
+    expect(deps.provider.calculateGrossCents.mock.calls.map(([, account]) => account.accessToken)).toEqual(['example-access-token', 'example-new-access']);
+    deps.provider.validatePackage.mockResolvedValueOnce(err('denied'));
+    expect(await quote()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(deps.provider.calculateGrossCents).toHaveBeenCalledTimes(2);
   });
 });

@@ -1226,6 +1226,13 @@
       "when": 1795824000000,
       "tag": "0174_furgonetka_oauth",
       "breakpoints": true
+    },
+    {
+      "idx": 175,
+      "version": "7",
+      "when": 1795824000001,
+      "tag": "0175_furgonetka_shipment_intents",
+      "breakpoints": true
     }
   ]
 }

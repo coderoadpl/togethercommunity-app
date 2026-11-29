@@ -1204,7 +1204,7 @@ export const en: Messages = {
     removeRate: 'Remove delivery option',
     maxRates: 'Stripe accepts up to five delivery options.',
     noRates: 'No delivery options yet.',
-    carriers: { inpost: 'InPost', other: 'Other carrier' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', other: 'Other carrier' },
     pickupPoints: { none: 'Delivery to an address', inpost_locker: 'InPost parcel locker' },
     geowidgetToken: 'InPost parcel locker map token',
     geowidgetTokenHint: 'Public token from the InPost Geowidget portal. With a token the checkout shows a map of parcel lockers; without it buyers type the locker code. Owners and admins see the typed locker code instead of the map on their own checkout.',

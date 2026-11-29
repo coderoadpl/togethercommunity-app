@@ -40,7 +40,8 @@ export interface ShipxShipmentRecord extends ShipxShipment {
 export type ShipxShipmentAcquisition =
   | { kind: 'acquired'; shipment: ShipxShipmentRecord }
   | { kind: 'in_progress'; shipment: ShipxShipmentRecord }
-  | { kind: 'order_changed' };
+  | { kind: 'order_changed' }
+  | { kind: 'other_provider' };
 
 export interface ShipxLockedOrder {
   status: string;

@@ -26,5 +26,12 @@ const pointText = z.string().nullish();
 export const pointsSchema = z.object({ points: z.array(z.object({
   point_id: pointText, code: pointText, name: pointText, service: pointText, service_type: pointText,
   active: z.boolean().nullish(), is_delivery_point: z.boolean().nullish(),
+  is_send_point: z.boolean().nullish(), digital_label: z.boolean().nullish(),
   address: z.object({ street: pointText, postcode: pointText, city: pointText, country_code: pointText }).nullish(),
 })).max(30) });
+
+export const quotePricesSchema = z.object({ services_prices: z.array(z.object({
+  service_id: furgonetkaCompanyIdSchema.nullish(), available: z.boolean().optional(),
+  calculation_pending_in_background: z.unknown(),
+  pricing: z.object({ price_gross: z.number().finite().nullish() }).nullish(),
+})).max(100) });

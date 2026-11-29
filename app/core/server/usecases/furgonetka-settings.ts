@@ -377,3 +377,32 @@ export const createFurgonetkaMapClient = async (ctx: Ctx, browser: Browser, slot
   }
   return ok(await slotView(tenantId, slot, origin, deps));
 };
+
+export const withFurgonetkaReadAccount = async <T>(
+  tenantId: string,
+  slot: FurgonetkaSlot,
+  companyId: number,
+  deps: FurgonetkaSettingsDeps,
+  operation: (account: Account, defaults: FurgonetkaConnection['defaults']) => Promise<FurgonetkaResponse<Result<T, AppError>>>,
+  failure: (reason: FurgonetkaFailure) => AppError,
+): Promise<Result<T, AppError>> => {
+  const read = async (account: Account): Promise<FurgonetkaResponse<Result<T, AppError>>> => {
+    if (account.companyId !== companyId) return ok(err(conflict('This order belongs to a different Furgonetka account.')));
+    const verified = await verifyCompany(slot, account, deps);
+    if (!verified.ok) return verified;
+    const row = await deps.store.read(tenantId, slot);
+    if (row?.connection.generation !== account.generation) return ok(err(conflict()));
+    const result = await operation(account, row.connection.defaults);
+    const current = await deps.store.read(tenantId, slot);
+    return current?.connection.generation === account.generation ? result : ok(err(conflict()));
+  };
+  let account = await accountFor(tenantId, slot, deps);
+  if (!account.ok) return account;
+  let result = await read(account.value);
+  if (!result.ok && result.error === 'unauthorized') {
+    account = await accountFor(tenantId, slot, deps, account.value);
+    if (!account.ok) return account;
+    result = await read(account.value);
+  }
+  return result.ok ? result.value : err(failure(result.error));
+};

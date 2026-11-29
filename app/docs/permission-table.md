@@ -34,7 +34,7 @@ The staging use-cases of `key-download-files.ts` authorize through the same-file
 
 The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.
 
-Closed capability count: 145. Route rows: 585. Exported `Ctx` use-case rows: 437.
+Closed capability count: 145. Route rows: 585. Exported `Ctx` use-case rows: 438.
 
 ## Human-readable diff
 
@@ -743,6 +743,7 @@ no changes
 | `events.ts#rsvpEvent` | event:rsvp | owner, admin, member | owner, admin, member | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#listUpcomingEvents` | event:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#getEventIcs` | event:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/events.ts authorization call |
+| `furgonetka-fulfilment.ts#quoteFurgonetkaShipment` | order:write | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-fulfilment.ts authorization call |
 | `furgonetka-settings.ts#getFurgonetkaSettings` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-settings.ts authorization call |
 | `furgonetka-settings.ts#configureFurgonetka` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-settings.ts authorization call |
 | `furgonetka-settings.ts#startFurgonetkaOAuth` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-settings.ts authorization call |

@@ -1981,7 +1981,7 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
 ordersCommand
   .command('ship <orderId>')
   .description('Mark a paid order to pack as shipped and e-mail the buyer the tracking number')
-  .requiredOption('--carrier <carrier>', 'inpost or other')
+  .requiredOption('--carrier <carrier>', 'inpost, furgonetka or other')
   .requiredOption('--tracking <number>', 'parcel tracking number, 4-64 characters')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipOptionsSchema]), async (ctx, [orderId, options]) => {

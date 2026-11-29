@@ -47,7 +47,7 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     carrier: 'Przewoźnik',
     trackingNumber: 'Numer przesyłki',
     trackLabel: 'Śledź przesyłkę',
-    carriers: { inpost: 'InPost' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka' },
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
       subject: `Zamówienie wysłane — ${tenantName} (${orderReference})`,
       html: `${header}<p>Cześć!</p><p>Twoje zamówienie ${orderReferenceHtml} w ${tenantNameHtml} zostało wysłane.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,

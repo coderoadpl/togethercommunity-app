@@ -766,7 +766,7 @@ export const registerShopKeyCommands = (
   keyed(orders.command('show <orderId>').description('Show one order with its current invoice'))
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [orderId]) => client.getOrder(orderId), (data) => JSON.stringify(data, null, 2)));
   keyed(orders.command('ship <orderId>').description('Mark a paid order to pack as shipped and e-mail the buyer the tracking number')
-    .requiredOption('--carrier <carrier>', 'inpost or other')
+    .requiredOption('--carrier <carrier>', 'inpost, furgonetka or other')
     .requiredOption('--tracking <number>', 'parcel tracking number, 4-64 characters'))
     .action(run(z.tuple([idSchema, shipSchema]), (client, [orderId, options]) =>
       client.shipOrder({ orderId, carrier: options.carrier, trackingNumber: options.tracking }),

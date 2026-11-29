@@ -1,6 +1,6 @@
 {
-  "hash": "ecc1672e6c522a0f2ef48bb694349752e45bbdcd277097df1872dc576dc35814",
-  "shortId": "ecc1672e6c52",
+  "hash": "2dbb380a165c7908feb81d0cfcefd7d8c203801a087bc02384e1c013747e0f2d",
+  "shortId": "2dbb380a165c",
   "schema": {
     "constraints": [
       {
@@ -604,19 +604,19 @@
         "table": "tenants"
       },
       {
-        "definition": "CHECK ((provider = 'inpost_shipx'::text))",
+        "definition": "CHECK ((provider = 'stripe'::text))",
+        "name": "provider_customer_owners_provider_check",
+        "table": "provider_customer_owners"
+      },
+      {
+        "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
         "name": "order_shipment_events_provider_check",
         "table": "order_shipment_events"
       },
       {
-        "definition": "CHECK ((provider = 'inpost_shipx'::text))",
+        "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
         "name": "order_shipments_provider_check",
         "table": "order_shipments"
-      },
-      {
-        "definition": "CHECK ((provider = 'stripe'::text))",
-        "name": "provider_customer_owners_provider_check",
-        "table": "provider_customer_owners"
       },
       {
         "definition": "CHECK ((quantity > 0))",
@@ -774,7 +774,7 @@
         "table": "order_fulfilment_events"
       },
       {
-        "definition": "CHECK ((type = ANY (ARRAY['attempt_claimed'::text, 'attempt_marked'::text, 'shipment_adopted'::text, 'shipment_created'::text, 'offer_bought'::text, 'payment_failed'::text, 'attempt_released'::text, 'attempt_discarded'::text, 'lease_taken_over'::text, 'label_fetched'::text, 'status_refreshed'::text, 'operation_finished'::text])))",
+        "definition": "CHECK ((type = ANY (ARRAY['attempt_claimed'::text, 'attempt_marked'::text, 'shipment_adopted'::text, 'shipment_created'::text, 'offer_bought'::text, 'payment_failed'::text, 'attempt_released'::text, 'attempt_discarded'::text, 'lease_taken_over'::text, 'label_fetched'::text, 'status_refreshed'::text, 'operation_finished'::text, 'charge_intended'::text])))",
         "name": "order_shipment_events_type_check",
         "table": "order_shipment_events"
       },
@@ -3438,6 +3438,11 @@
         "table": "order_shipment_events"
       },
       {
+        "definition": "CREATE INDEX order_shipments_furgonetka_due_idx ON order_shipments USING btree (tracking_refresh_due_at) WHERE ((provider = 'furgonetka'::text) AND (tracking_refresh_due_at IS NOT NULL))",
+        "name": "order_shipments_furgonetka_due_idx",
+        "table": "order_shipments"
+      },
+      {
         "definition": "CREATE INDEX order_staff_refunds_due_idx ON order_staff_refunds USING btree (status, next_attempt_at)",
         "name": "order_staff_refunds_due_idx",
         "table": "order_staff_refunds"
@@ -3981,6 +3986,11 @@
         "definition": "CREATE UNIQUE INDEX order_refund_jobs_tenant_order_uidx ON order_refund_jobs USING btree (tenant_id, order_id)",
         "name": "order_refund_jobs_tenant_order_uidx",
         "table": "order_refund_jobs"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX order_shipments_furgonetka_package_uidx ON order_shipments USING btree (tenant_id, environment, organization_id, provider_shipment_id) WHERE ((provider = 'furgonetka'::text) AND (provider_shipment_id IS NOT NULL))",
+        "name": "order_shipments_furgonetka_package_uidx",
+        "table": "order_shipments"
       },
       {
         "definition": "CREATE UNIQUE INDEX order_shipments_tenant_order_uidx ON order_shipments USING btree (tenant_id, order_id)",
@@ -14642,6 +14652,22 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "furgonetka_charge",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "furgonetka_stage",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "id",
             "notNull": true,
             "type": "text"
@@ -14725,6 +14751,22 @@
             "name": "tracking_number",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tracking_observed_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tracking_refresh_due_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

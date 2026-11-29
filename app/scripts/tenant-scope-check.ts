@@ -203,6 +203,8 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   SesOnboardingControlPlane: 'External SES and SNS control-plane boundary.',
   ShipOrderDeps: 'Use-case email dispatch callback.',
   FurgonetkaProvider: 'External Furgonetka API boundary; callers resolve tenant credentials and the fake scopes its map clients by tenant and slot.',
+  FurgonetkaQuoteProvider: 'External Furgonetka API boundary; each operation uses the tenant and company bound to the supplied provider account.',
+  FurgonetkaQuoteSigner: 'Cryptographic primitive with no persistence access.',
   ShipxClient: 'External InPost ShipX API boundary; callers resolve tenant credentials.',
   ShopMachineRouteFields: 'Route registration descriptor; its handler receives a request whose workspace the shop key authenticator already resolved.',
   ShipxIntegrationDeps: 'Server composition polling wait callback.',

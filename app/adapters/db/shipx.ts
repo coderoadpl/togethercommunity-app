@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxShipmentSchema } from '#core/domain/index.js';
+import { SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxShipmentEventTypeSchema, shipxShipmentSchema } from '#core/domain/index.js';
 import type {
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
@@ -50,12 +50,12 @@ const patchValues = (patch: ShipxShipmentPatch) => ({
   updatedAt: patch.updatedAt,
 });
 
-type EventInput = Pick<typeof orderShipmentEvents.$inferInsert, 'type' | 'providerShipmentId' | 'actorUserId' | 'operationToken' | 'details' | 'createdAt'>;
+type EventInput = Pick<ShipxShipmentEvent, 'type'> & Pick<typeof orderShipmentEvents.$inferInsert, 'providerShipmentId' | 'actorUserId' | 'operationToken' | 'details' | 'createdAt'>;
 
 const toEvent = (row: EventRow): ShipxShipmentEvent => ({
   orderId: row.orderId,
   shipxShipmentId: row.providerShipmentId,
-  type: row.type,
+  type: shipxShipmentEventTypeSchema.parse(row.type),
   actorUserId: row.actorUserId,
   operationToken: row.operationToken,
   details: row.details,
@@ -105,8 +105,10 @@ const boughtTransition = (before: ShipmentRow, after: ShipmentRow) =>
     : [];
 
 export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository => {
-  const byOrder = (tenantId: string, orderId: string) =>
+  const orderKey = (tenantId: string, orderId: string) =>
     and(eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, orderId));
+  const byOrder = (tenantId: string, orderId: string) =>
+    and(orderKey(tenantId, orderId), eq(orderShipments.provider, 'inpost_shipx'));
   const owned = (tenantId: string, orderId: string, token: string) =>
     and(byOrder(tenantId, orderId), eq(orderShipments.operationToken, token));
   const operationFree = (leaseExpiredBefore: string) =>
@@ -148,8 +150,9 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
         await claimed(inserted, 'attempt_claimed', { environment: input.environment });
         return { kind: 'acquired', shipment: toShipment(inserted) };
       }
-      const [current] = await tx.select().from(orderShipments).where(byOrder(tenantId, input.orderId)).for('update');
+      const [current] = await tx.select().from(orderShipments).where(orderKey(tenantId, input.orderId)).for('update');
       if (current === undefined) throw new Error('Order shipment row vanished while acquiring it');
+      if (current.provider !== 'inpost_shipx') return { kind: 'other_provider' };
       const [taken] = await tx.update(orderShipments)
         .set({ operationToken: input.token, operationStartedAt: input.now })
         .where(and(byOrder(tenantId, input.orderId), operationFree(input.leaseExpiredBefore)))
@@ -234,7 +237,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
     }),
     listEvents: async (tenantId, orderId) => {
       const rows = await db.select().from(orderShipmentEvents)
-        .where(and(eq(orderShipmentEvents.tenantId, tenantId), eq(orderShipmentEvents.orderId, orderId)))
+        .where(and(eq(orderShipmentEvents.tenantId, tenantId), eq(orderShipmentEvents.orderId, orderId), eq(orderShipmentEvents.provider, 'inpost_shipx')))
         .orderBy(asc(orderShipmentEvents.createdAt), asc(orderShipmentEvents.sequence));
       return rows.map(toEvent);
     },

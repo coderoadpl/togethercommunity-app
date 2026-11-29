@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { FurgonetkaPackagePayload } from '#core/domain/furgonetka-fulfilment.js';
 import { createFurgonetkaHttpProvider } from './http.js';
 
 const app = { clientId: 'example-id', clientSecret: 'example-secret' };
@@ -82,5 +83,49 @@ describe('Furgonetka point lookup', () => {
     expect(await provider.lookupPoint('sandbox', account, query)).toEqual({ ok: true, value: { kind: 'unavailable' } });
     expect(await provider.lookupPoint('sandbox', account, query)).toEqual({ ok: false, error: 'retryable' });
     expect(await provider.lookupPoint('sandbox', account, query)).toEqual({ ok: false, error: 'ambiguous' });
+  });
+});
+
+const party = { email: 'example@example.test', phone: '500000000', country_code: 'PL' as const };
+const payload = { pickup: party, receiver: party, service_id: 71,
+  parcels: [{ type: 'package', quantity: 1, height: 5, width: 10, depth: 20, weight: 1.2 }] } satisfies FurgonetkaPackagePayload;
+const priceRow = { service_id: 71, available: true, pricing: { price_gross: 20.76 } };
+
+describe('Furgonetka quote wire', () => {
+  it('requires a 204 validation response and asks for the matching service in v2', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ services_prices: [{ ...priceRow, service_id: 42, pricing: { price_gross: 50 } }, priceRow] }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const provider = createFurgonetkaHttpProvider(fetcher);
+    expect(await provider.validatePackage('sandbox', account, payload)).toEqual({ ok: true, value: null });
+    expect(await provider.calculateGrossCents('sandbox', account, payload)).toEqual({ ok: true, value: 2076 });
+    expect(await provider.validatePackage('sandbox', account, payload)).toEqual({ ok: false, error: 'ambiguous' });
+    const version = 'application/vnd.furgonetka.v2+json';
+    const headers = expect.objectContaining({ authorization: 'Bearer example-access', 'X-Company-Id': '42', accept: version, 'content-type': version });
+    expect(fetcher).toHaveBeenNthCalledWith(1, 'https://api.sandbox.furgonetka.pl/packages/validate', expect.objectContaining({ headers, body: JSON.stringify(payload) }));
+    expect(fetcher).toHaveBeenNthCalledWith(2, 'https://api.sandbox.furgonetka.pl/packages/calculate-price', expect.objectContaining({
+      headers, body: JSON.stringify({ package: payload, services: { service_id: [71] } }),
+    }));
+  });
+
+  it.each([
+    [], [priceRow, priceRow], [{ ...priceRow, available: false }], [{ ...priceRow, service_id: 42 }],
+    [{ ...priceRow, calculation_pending_in_background: true }], [{ ...priceRow, pricing: { price_gross: 20.761 } }],
+    [{ ...priceRow, pricing: { price_gross: null } }],
+  ].map((rows) => ({ rows })))('rejects ambiguous, unavailable and pending prices: %o', async ({ rows }) => {
+    const provider = createFurgonetkaHttpProvider(async () => Response.json({ services_prices: rows }));
+    expect(await provider.calculateGrossCents('sandbox', account, payload)).toEqual({ ok: true, value: null });
+  });
+
+  it('requires an exact active sending point with digital support when requested', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ points: [{ ...point, is_send_point: true, digital_label: false }] }));
+    const provider = createFurgonetkaHttpProvider(fetcher);
+    expect(await provider.sendingPoint('sandbox', account, { code: point.code, carrierCode: 'dpd', digital: true })).toEqual({ ok: true, value: false });
+    expect(await provider.sendingPoint('sandbox', account, { code: point.code, carrierCode: 'dpd', digital: false })).toEqual({ ok: true, value: true });
+    expect(await provider.sendingPoint('sandbox', account, { code: '001 DPD-1', carrierCode: 'dpd', digital: false })).toEqual({ ok: true, value: false });
+    expect(fetcher).toHaveBeenCalledWith('https://api.sandbox.furgonetka.pl/points/map', expect.objectContaining({ body: JSON.stringify({
+      location: { search_phrase: point.code }, filters: { services: ['dpd'], point_types: ['send_points'], country_codes: ['PL'], limit: 30 },
+    }) }));
   });
 });

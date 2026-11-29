@@ -1,0 +1,101 @@
+import { and, eq, gt, isNotNull, isNull, lte, or, type SQL } from 'drizzle-orm';
+import { furgonetkaCompanyIdSchema } from '#core/domain/furgonetka.js';
+import { furgonetkaChargeIntentSchema, furgonetkaPackageIdSchema, furgonetkaStageIntentSchema } from '#core/domain/furgonetka-fulfilment.js';
+import { orderShipmentAllowed, orderShippingSchema } from '#core/domain/index.js';
+import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '#core/server/furgonetka-shipment-ports.js';
+import { orders } from './app-schema.js';
+import type { Db } from './client.js';
+import { orderShipmentEvents, orderShipments } from './shipx-schema.js';
+
+const rows = orderShipments;
+const leaseMs = 90_000;
+const leaseStart = (now: string) => new Date(Date.parse(now) - leaseMs).toISOString();
+const iso = (value: string | null) => value === null ? null : new Date(value).toISOString();
+const toShipment = (row: typeof rows.$inferSelect): FurgonetkaShipmentRecord => ({
+  orderId: row.orderId, slot: row.environment, companyId: furgonetkaCompanyIdSchema.parse(Number(row.organizationId)),
+  packageId: furgonetkaPackageIdSchema.nullable().parse(row.providerShipmentId),
+  stage: furgonetkaStageIntentSchema.nullable().parse(row.furgonetkaStage),
+  charge: furgonetkaChargeIntentSchema.nullable().parse(row.furgonetkaCharge),
+  token: row.operationToken, stageAttemptedAt: iso(row.createAttemptedAt), boughtAt: iso(row.boughtAt),
+  trackingNumber: row.trackingNumber,
+});
+
+const byOrder = (tenantId: string, orderId: string) => and(eq(rows.tenantId, tenantId), eq(rows.orderId, orderId));
+const byProvider = (tenantId: string, orderId: string) => and(byOrder(tenantId, orderId), eq(rows.provider, 'furgonetka'));
+const leaseFree = (now: string) => or(isNull(rows.operationStartedAt), lte(rows.operationStartedAt, leaseStart(now)));
+const owned = (tenantId: string, claim: FurgonetkaClaim) =>
+  and(byProvider(tenantId, claim.orderId), eq(rows.operationToken, claim.token), gt(rows.operationStartedAt, leaseStart(claim.now)));
+const beforeStage = and(isNull(rows.furgonetkaStage), isNull(rows.createAttemptedAt), isNull(rows.providerShipmentId), isNull(rows.furgonetkaCharge));
+
+type EventType = typeof orderShipmentEvents.$inferInsert.type;
+const event = async (tx: Db, row: typeof rows.$inferSelect, type: EventType, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>, token: string | null) => {
+  await tx.insert(orderShipmentEvents).values({
+    tenantId: row.tenantId, orderId: row.orderId, provider: 'furgonetka', providerShipmentId: row.providerShipmentId,
+    type, actorUserId: audit.actorUserId, operationToken: token, createdAt: audit.now,
+    details: type === 'attempt_marked' ? row.furgonetkaStage : type === 'charge_intended' ? row.furgonetkaCharge : null,
+  });
+};
+
+export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRepository => {
+  const step = (tenantId: string, claim: FurgonetkaClaim, expected: SQL | undefined, patch: Partial<typeof rows.$inferInsert>, type: EventType) => db.transaction(async (tx) => {
+    if (type === 'attempt_marked' || type === 'charge_intended') {
+      const [order] = await tx.select({ status: orders.status, fulfilmentStatus: orders.fulfilmentStatus })
+        .from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, claim.orderId))).for('update');
+      if (order === undefined || !orderShipmentAllowed(order).ok) return false;
+    }
+    const [row] = await tx.update(rows).set({ ...patch, updatedAt: claim.now }).where(and(owned(tenantId, claim), expected)).returning();
+    if (row === undefined) return false;
+    await event(tx, row, type, claim, claim.token);
+    return true;
+  });
+  return {
+    findByOrder: async (tenantId, orderId) => {
+      const [row] = await db.select().from(rows).where(byProvider(tenantId, orderId)).limit(1);
+      return row === undefined ? null : toShipment(row);
+    },
+    acquire: (tenantId, input) => db.transaction(async (tx) => {
+      const [order] = await tx.select({ status: orders.status, fulfilmentStatus: orders.fulfilmentStatus, mode: orders.mode, provider: orders.provider, shipping: orders.shipping })
+        .from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
+      if (order === undefined) return { kind: 'order_changed' };
+      const shipping = orderShippingSchema.safeParse(order.shipping);
+      const slot = order.mode === 'test' || order.provider === 'simulated' ? 'sandbox' : 'production';
+      if (slot !== input.slot || !shipping.success || shipping.data.carrier !== 'furgonetka' || shipping.data.furgonetka?.companyId !== input.companyId
+        || !input.matchesOrder({ ...order, shipping: shipping.data })) return { kind: 'order_changed' };
+      const [current] = await tx.select().from(rows).where(byOrder(tenantId, input.orderId)).for('update');
+      if (current?.provider === 'inpost_shipx') return { kind: 'other_provider' };
+      if (current !== undefined && (current.environment !== input.slot || current.organizationId !== String(input.companyId))) return { kind: 'other_account' };
+      const lease = { operationToken: input.token, operationStartedAt: input.now };
+      if (current === undefined) {
+        if (!orderShipmentAllowed(order).ok) return { kind: 'order_changed' };
+        const [inserted] = await tx.insert(rows).values({
+          id: input.id, tenantId, orderId: input.orderId, provider: 'furgonetka', environment: input.slot,
+          organizationId: String(furgonetkaCompanyIdSchema.parse(input.companyId)), status: 'creating', ...lease, createdAt: input.now, updatedAt: input.now,
+        }).returning();
+        if (inserted === undefined) throw new Error('Furgonetka claim was not inserted');
+        await event(tx, inserted, 'attempt_claimed', input, input.token);
+        return { kind: 'acquired', shipment: toShipment(inserted) };
+      }
+      const [taken] = await tx.update(rows).set(lease).where(and(byProvider(tenantId, input.orderId), leaseFree(input.now))).returning();
+      if (taken === undefined) return { kind: 'lease_held' };
+      await event(tx, taken, current.operationToken === null ? 'attempt_claimed' : 'lease_taken_over', input, input.token);
+      return { kind: 'acquired', shipment: toShipment(taken) };
+    }),
+    beginStage: (tenantId, claim, intent) => step(tenantId, claim, beforeStage,
+      { furgonetkaStage: furgonetkaStageIntentSchema.parse(intent), createAttemptedAt: claim.now, status: 'unconfirmed' }, 'attempt_marked'),
+    recordPackage: (tenantId, claim, packageId, adopted) => step(tenantId, claim, and(isNotNull(rows.furgonetkaStage), isNull(rows.providerShipmentId)),
+      { providerShipmentId: furgonetkaPackageIdSchema.parse(packageId), status: 'staged' }, adopted ? 'shipment_adopted' : 'shipment_created'),
+    beginCharge: (tenantId, claim, intent) => step(tenantId, claim, and(isNotNull(rows.providerShipmentId), isNotNull(rows.furgonetkaStage), isNull(rows.furgonetkaCharge), isNull(rows.boughtAt)),
+      { furgonetkaCharge: furgonetkaChargeIntentSchema.parse(intent), status: 'charge_pending' }, 'charge_intended'),
+    confirmBought: (tenantId, claim) => step(tenantId, claim, and(isNotNull(rows.furgonetkaCharge), isNull(rows.boughtAt)),
+      { boughtAt: claim.now, status: 'bought' }, 'offer_bought'),
+    finish: (tenantId, claim) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished'),
+    discard: (tenantId, orderId, audit) => db.transaction(async (tx) => {
+      const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
+      if (order === undefined) return false;
+      const [removed] = await tx.delete(rows).where(and(byProvider(tenantId, orderId), beforeStage, leaseFree(audit.now))).returning();
+      if (removed === undefined) return false;
+      await event(tx, removed, 'attempt_discarded', audit, null);
+      return true;
+    }),
+  };
+};

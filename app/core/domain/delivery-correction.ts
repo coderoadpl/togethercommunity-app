@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { appError, validation, type AppError } from './errors.js';
 import { orderShipmentAllowed } from './fulfilment.js';
+import type { ShipmentProvider } from './furgonetka-fulfilment.js';
 import { err, ok, type Result } from './result.js';
 import { SHIPX_STATUS_CANCELED, shipxLabelUsable } from './shipx.js';
 import { furgonetkaPointCodeSchema, normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, storableText, type OrderShipping, type FulfilmentStatus } from './shipping.js';
@@ -61,15 +62,17 @@ export const deliveryCorrectionReasonSchema = z.enum(['unchanged', 'history_full
 export const deliveryCorrectionRefused = (reason: z.infer<typeof deliveryCorrectionReasonSchema>): AppError =>
   validation('Delivery details cannot be corrected', { deliveryCorrection: reason });
 
-export const deliveryCorrectionAllowed = (order: { status: string; fulfilmentStatus?: FulfilmentStatus | null | undefined }, shipments: readonly { status: string; trackingNumber: string | null; boughtAt: string | null; operationToken: string | null; providerShipmentId: string | null; createAttemptedAt: string | null }[]): Result<void, AppError> => {
+export const deliveryCorrectionAllowed = (order: { status: string; fulfilmentStatus?: FulfilmentStatus | null | undefined }, shipments: readonly { provider?: ShipmentProvider; status: string; trackingNumber: string | null; boughtAt: string | null; operationToken: string | null; providerShipmentId: string | null; createAttemptedAt: string | null }[]): Result<void, AppError> => {
   if (order.fulfilmentStatus === 'shipped') return err(appError('delivery_correction_shipped', 'The order has already been shipped'));
   const allowed = orderShipmentAllowed(order);
   if (!allowed.ok) return allowed;
-  const nonCanceled = shipments.filter((shipment) => shipment.status !== SHIPX_STATUS_CANCELED);
-  if (nonCanceled.some((shipment) => shipxLabelUsable(shipment) || shipment.boughtAt !== null)) {
+  const nonCanceled = shipments.filter((shipment) => shipment.provider === 'furgonetka' || shipment.status !== SHIPX_STATUS_CANCELED);
+  if (nonCanceled.some((shipment) => shipment.boughtAt !== null || (shipment.provider !== 'furgonetka' && shipxLabelUsable(shipment)))) {
     return err(appError('delivery_correction_shipment_bought', 'The shipment has already been bought'));
   }
-  if (nonCanceled.some((shipment) => shipment.operationToken !== null || shipment.providerShipmentId !== null || shipment.createAttemptedAt !== null)) return err(appError('delivery_correction_shipment_exists', 'An InPost shipment already exists'));
+  if (nonCanceled.some((shipment) => shipment.provider === 'furgonetka' || shipment.operationToken !== null || shipment.providerShipmentId !== null || shipment.createAttemptedAt !== null)) {
+    return err(appError('delivery_correction_shipment_exists', 'A carrier shipment attempt already exists'));
+  }
   return ok(undefined);
 };
 

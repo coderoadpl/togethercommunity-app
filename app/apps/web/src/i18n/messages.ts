@@ -1028,7 +1028,7 @@ export interface Messages {
     removeRate: string;
     maxRates: string;
     noRates: string;
-    carriers: { inpost: string; other: string };
+    carriers: { inpost: string; furgonetka: string; other: string };
     pickupPoints: { none: string; inpost_locker: string };
     geowidgetToken: string;
     geowidgetTokenHint: string;

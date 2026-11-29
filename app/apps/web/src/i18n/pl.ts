@@ -1250,7 +1250,7 @@ export const pl: Messages = {
     removeRate: 'Usuń sposób dostawy',
     maxRates: 'Stripe przyjmuje maksymalnie pięć sposobów dostawy.',
     noRates: 'Brak sposobów dostawy.',
-    carriers: { inpost: 'InPost', other: 'Inny przewoźnik' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', other: 'Inny przewoźnik' },
     pickupPoints: { none: 'Dostawa pod adres', inpost_locker: 'Paczkomat InPost' },
     geowidgetToken: 'Token mapy paczkomatów InPost',
     geowidgetTokenHint: 'Publiczny token z portalu InPost Geowidget. Z tokenem strona zakupu pokazuje mapę paczkomatów; bez niego kupujący wpisuje kod paczkomatu. Właściciele i administratorzy zamiast mapy widzą na swojej stronie zakupu pole na kod paczkomatu.',

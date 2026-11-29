@@ -48,7 +48,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
   const [parcelTemplate, setParcelTemplate] = useState<ParcelTemplate | undefined>(undefined);
   const shipment = view?.shipment ?? null;
   const labelCanceled = shipment?.status === SHIPX_STATUS_CANCELED;
-  const labelReady = !labelCanceled && (order.label != null || (shipment?.shipxShipmentId != null && shipxLabelUsable(shipment)));
+  const labelReady = !labelCanceled && (order.label?.carrier === 'inpost' || (shipment?.shipxShipmentId != null && shipxLabelUsable(shipment)));
   const canPrint = labelReady && (order.fulfilmentStatus !== 'shipped' || (
     order.shipment?.carrier === 'inpost' && order.shipment.trackingNumber.trim() === (shipment?.trackingNumber ?? order.label?.trackingNumber)?.trim()
   ));

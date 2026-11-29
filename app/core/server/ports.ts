@@ -29,6 +29,7 @@ import type {
   EmailIntegrationTransport,
   EmailReputationCounts,
   EmailSendListQuery,
+  EmailSendPersonContext,
   EmailSendProjection,
   TransactionalEmailTransport,
   EmailOutboxPayload,
@@ -2065,8 +2066,10 @@ export interface EmailSendRepository {
     tenantId: string,
     kind: EmailEventMailKind,
     id: string,
+    context?: EmailSendPersonContext,
   ): Promise<EmailSendProjection | null>;
   listByEmailAcrossKinds(tenantId: string, email: string): Promise<EmailSendProjection[]>;
+  listForMember(tenantId: string, input: { memberId: string; email: string }): Promise<EmailSendProjection[]>;
 }
 
 export interface EmailOutboxItem {

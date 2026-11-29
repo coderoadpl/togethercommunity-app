@@ -50,6 +50,20 @@ Permanent bounces and complaints received from tenant SES create a tenant suppre
 recipient address. This protects later marketing sends but does not silently block transactional
 messages such as password resets or invoices.
 
+### Suppression lists
+
+Studio and `GET /api/m2m/marketing/suppressions` list active and lifted
+suppressions. For addresses processed by member erasure, they return `null` for
+both `email` and `meta`. The reason, dates and workspace-scoped HMAC remain.
+Free-form manual references are cleared unless they have the format of an
+opaque identifier. Active rows continue to block by HMAC.
+
+Global unsubscribe links issued before erasure still work; any new suppression
+for the erased address is stored by HMAC, without an email address or metadata.
+Late SES complaints and bounces for erased recipients do not create new
+suppression rows. Earlier erasures are not backfilled; see
+[Member erasure](member-erasure.md).
+
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and
 failed delivery through their provider.

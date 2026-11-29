@@ -37,6 +37,10 @@ follow the same member-erasure selection as live orders.
 `adapters/db/repositories.ts` performs one transaction that:
 
 - records the erasure in `erasedMemberImports`;
+- clears the stored email address and metadata in every active or lifted
+  suppression in the workspace whose address key matches the member or a linked
+  contact. The key, reason, timestamps and non-personal references remain, so
+  active suppressions still block by key;
 - withdraws Meta purchase-sharing consent on the member's tenant-scoped orders,
   preserving an earlier withdrawal timestamp, and deletes their pending
   `meta_capi_outbox` rows (IP, user agent and browser identifier). Clearing the
@@ -146,6 +150,11 @@ send details use the campaign name or a neutral message label. Detail events
 omit personal fields such as headers and recipient addresses. The member
 overview timeline also substitutes message types for copied email subjects.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
+
+This suppression cleanup does not backfill earlier erasures. Suppressions for
+addresses erased before this rule can retain their stored details until another
+member erasure touches the same address key. Retrying an already completed
+member erasure does not revisit its suppression rows.
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the

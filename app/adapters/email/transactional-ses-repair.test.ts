@@ -14,7 +14,7 @@ import { expect, it, vi } from 'vitest';
 import { ok, tenantSesSettingsSchema } from '#core/domain/index.js';
 import { createLayeredTransactionalEmailSender } from '#core/server/usecases/layered-transactional-email.js';
 import { dispatchEmailBatch } from '#core/server/usecases/dispatch-email-batch.js';
-import { InMemoryTenantSesSettingsRepository, InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
+import { FakeEmailHmac, InMemoryTenantSesSettingsRepository, InMemoryEmailEventRepository, InMemoryEmailOutboxRepository, InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
 
 import { createSesEmailPort, type SesEmailSettings } from './ses.js';
 import { createSesOnboardingControlPlane } from './ses-onboarding.js';
@@ -206,7 +206,7 @@ it.each([true, false])('retries the transactional outbox without transport fallt
   const resolve = vi.fn(async (tenantId: string) => test.resolver.resolve(tenantId));
   const sender = createLayeredTransactionalEmailSender({ transports: { resolve }, platform: test.port,
     pool: { usage: async () => ({ sent: 0, reserved: 0 }), reserve: async () => true, settle: async () => undefined, recordCapExemptSend: async () => undefined }, platformLimit: 1000 });
-  const deps = { emailOutbox: outbox, events, email: sender, clock: { nowIso: () => now }, logger: { error: vi.fn() }, batchSize: 1, attemptsCap: 3, backoffBaseMs: 0, backoffCapMs: 0,
+  const deps = { emailOutbox: outbox, events, email: sender, hmac: new FakeEmailHmac(), clock: { nowIso: () => now }, logger: { error: vi.fn() }, batchSize: 1, attemptsCap: 3, backoffBaseMs: 0, backoffCapMs: 0,
     ids: { nextId: () => crypto.randomUUID() }, runs: new InMemorySchedulerRunRepository(), trigger: 'manual' as const };
   expect(await dispatchEmailBatch(deps)).toEqual(ok({ attemptsMade: 1, sentCount: 0, failedCount: 1 }));
   expect(resolve).toHaveBeenCalledTimes(1);

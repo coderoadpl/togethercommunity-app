@@ -1,9 +1,10 @@
-import { emailEventSchema, isAuthBearingEmailPayload, err, internal, ok, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { emailEventSchema, isAuthBearingEmailPayload, err, internal, normalizeEmail, ok, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 
 import type {
   Clock,
+  DispatchEmailOutboxRepository,
   EmailEventRepository,
-  EmailOutboxRepository,
+  EmailHmac,
   IdGenerator,
   SchedulerRunRepository,
   TransactionalEmailSender,
@@ -16,8 +17,9 @@ export interface DispatchEmailBatchResult {
 }
 
 export interface DispatchEmailBatchDeps {
-  emailOutbox: EmailOutboxRepository;
+  emailOutbox: DispatchEmailOutboxRepository;
   events: EmailEventRepository;
+  hmac: EmailHmac;
   email: TransactionalEmailSender;
   clock: Clock;
   logger: { error(message: string): void };
@@ -73,11 +75,13 @@ export const dispatchEmailBatch = async (
     batchSize: number;
     sent: number;
     failed: number;
+    skipped: number;
     errors: string[];
   }>();
   let attemptsMade = 0;
   let sentCount = 0;
   let failedCount = 0;
+  let skippedCount = 0;
   let result: Result<DispatchEmailBatchResult, AppError> | undefined;
   let thrown: unknown;
   try {
@@ -90,10 +94,9 @@ export const dispatchEmailBatch = async (
     if (!claimed.ok) {
       result = claimed;
     } else {
-      attemptsMade = claimed.value.length;
       for (const item of claimed.value) {
         if (item.tenantId === null) continue;
-        const current = tenantMetrics.get(item.tenantId) ?? { batchSize: 0, sent: 0, failed: 0, errors: [] };
+        const current = tenantMetrics.get(item.tenantId) ?? { batchSize: 0, sent: 0, failed: 0, skipped: 0, errors: [] };
         current.batchSize += 1;
         tenantMetrics.set(item.tenantId, current);
       }
@@ -108,10 +111,27 @@ export const dispatchEmailBatch = async (
             refId: item.id,
             type: 'rendered',
             occurredAt: now,
-          meta: { attempt: item.attempts + 1, runId },
+            meta: { attempt: item.attempts + 1, runId },
             createdAt: now,
           }));
         }
+        if (item.tenantId !== null) {
+          const prepared = await deps.emailOutbox.prepareSend(item.tenantId, {
+            id: item.id, attempts: item.attempts, now: deps.clock.nowIso(),
+            recipientSuppressionHmac: deps.hmac.compute(item.tenantId, normalizeEmail(item.to)),
+          });
+          if (!prepared.ok) {
+            result = prepared;
+            break;
+          }
+          if (!prepared.value) {
+            skippedCount += 1;
+            const metrics = tenantMetrics.get(item.tenantId);
+            if (metrics !== undefined) metrics.skipped += 1;
+            continue;
+          }
+        }
+        attemptsMade += 1;
         const sent = rendered.success
           ? await deps.email.send({
               tenantId: item.tenantId,
@@ -180,14 +200,14 @@ export const dispatchEmailBatch = async (
       finishedAt,
       durationMs: Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)),
       status: error === null ? 'completed' : 'failed',
-      idle: attemptsMade === 0 && sentCount === 0 && failedCount === 0 && error === null,
+      idle: attemptsMade === 0 && skippedCount === 0 && error === null,
       error,
       totals: {
         campaignsTouched: 0,
         sendsAttempted: attemptsMade,
         sent: sentCount,
         failed: failedCount,
-        skipped: 0,
+        skipped: skippedCount,
         reEnqueued: false,
       },
       tenants: [...tenantMetrics.entries()].map(([tenantId, metrics]) => ({
@@ -198,9 +218,9 @@ export const dispatchEmailBatch = async (
         batchSize: metrics.batchSize,
         sent: metrics.sent,
         failed: metrics.failed,
-        skipped: 0,
+        skipped: metrics.skipped,
         budgetComputed: metrics.batchSize,
-        budgetUsed: metrics.batchSize,
+        budgetUsed: metrics.batchSize - metrics.skipped,
         errors: metrics.errors,
         createdAt: finishedAt,
       })),

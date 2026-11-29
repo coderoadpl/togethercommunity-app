@@ -1,16 +1,20 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { err, internal, ok, type Member, type ProductGrant } from '#core/domain/index.js';
-import { dispatchEmailBatch } from '#core/server/index.js';
+import { DELETED_MEMBER_DISPLAY, err, internal, memberTombstone, ok, type Member, type ProductGrant } from '#core/domain/index.js';
+import { dispatchEmailBatch, type EmailHmac, type TransactionalEmailSender } from '#core/server/index.js';
+
+import { createEmailHmac } from '../crypto/email-hmac.js';
 
 import type { Db } from './client.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from './email-outbox.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
+import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents, createMemberEventRepository } from './member-events.js';
+import { createMemberErasureRepository } from './repositories.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
-import { emailEvents, emailOutbox, memberEvents, members, productGrants, products, schedulerRuns, tenantTransactionalEmailPools, tenants } from './schema.js';
+import { emailEvents, emailOutbox, marketingContacts, memberEvents, members, productGrants, products, schedulerRuns, tenantTransactionalEmailPools, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -27,7 +31,10 @@ beforeAll(async () => {
   const testDatabase = await createTestDatabase('together_email_outbox_test', baseDatabaseUrl);
   db = testDatabase.db;
   closeTestDatabase = testDatabase.close;
-  await db.insert(tenants).values({ id: 'tenant-outbox', slug: 'outbox', name: 'Outbox', createdAt: NOW });
+  await db.insert(tenants).values([
+    { id: 'tenant-outbox', slug: 'outbox', name: 'Outbox', createdAt: NOW },
+    { id: 'other-outbox', slug: 'other-outbox', name: 'Other', createdAt: NOW },
+  ]);
   await db.insert(products).values({ id: 'product-outbox', tenantId: 'tenant-outbox', type: 'course', slug: 'course', title: 'Course', description: '', priceCents: 0, currency: 'PLN', published: true, accessItems: [], createdAt: NOW });
 }, 60000);
 
@@ -59,7 +66,128 @@ const enqueue = async (id: string, now = NOW, tenantId: string | null = null) =>
   expect(result.ok).toBe(true);
 };
 
+const hmac: EmailHmac = createEmailHmac(Buffer.alloc(32, 1).toString('base64'));
+const transactionalRow = (id: string, to: string, tenantId = 'tenant-outbox') => ({
+  id, tenantId, to, kind: 'm2m-transactional' as const,
+  payload: { kind: 'm2m-transactional' as const, subject: 'Receipt', text: 'Paid' },
+  nextAttemptAt: NOW, createdAt: NOW, tenantTransportRequired: true,
+});
+const dispatch = (send: TransactionalEmailSender['send']) => {
+  const deps = {
+    emailOutbox: createEmailOutboxRepository(db), events: createEmailEventRepository(db), email: { send }, hmac,
+    clock: { nowIso: () => NOW }, logger: console, batchSize: 20, attemptsCap: 5,
+    backoffBaseMs: 1000, backoffCapMs: 10000, ...instrumentation(),
+  };
+  return dispatchEmailBatch(deps);
+};
+const accept = () => ok({ messageId: crypto.randomUUID(), transport: 'tenant-ses' as const });
+const terminalSuppression = { status: 'failed', attempts: 2_147_483_647, lastError: 'suppressed' };
+
+const expectSkipped = async (id: string, reason: string) => {
+  expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))
+    .toEqual([expect.objectContaining(terminalSuppression)]);
+  expect(await createEmailEventRepository(db).listByRef('tenant-outbox', 'transactional', id))
+    .toContainEqual(expect.objectContaining({ type: 'skipped', meta: { reason: `suppressed:${reason}` } }));
+};
+
+const recordSuppression = async (email: string, reason: 'complaint' | 'manual' | 'hard_bounce' | 'erasure') => {
+  expect(await createSuppressionRepository(db).record('tenant-outbox', {
+    id: crypto.randomUUID(), tenantId: 'tenant-outbox', email, emailHmac: hmac.compute('tenant-outbox', email), reason,
+    sourceRef: null, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null,
+  })).toBe(true);
+};
+
 describe('email outbox database adapter', () => {
+  it('permanently skips unsent outbox rows for the erased member and linked contact only', async () => {
+    const tenantId = 'tenant-outbox';
+    const email = 'erased@example.test';
+    const alias = 'linked@example.test';
+    const memberId = 'outbox-erased-member';
+    const unrelated = 'unrelated@example.test';
+    await db.insert(user).values({ id: memberId, name: 'Erased member', email });
+    await db.insert(members).values({ id: memberId, tenantId, userId: memberId, email, createdAt: NOW });
+    await db.insert(marketingContacts).values({ id: 'linked-contact', tenantId, email: alias,
+      emailHmac: hmac.compute(tenantId, alias), memberId, createdAt: NOW, updatedAt: NOW });
+    await db.insert(emailOutbox).values([
+      transactionalRow('erase-queued', email.toUpperCase()),
+      { ...transactionalRow('erase-sending', alias), status: 'sending', attempts: 1 },
+      { ...transactionalRow('erase-retry', alias), status: 'failed', attempts: 2, lastError: 'unavailable' },
+      { ...transactionalRow('already-sent', email), status: 'sent', attempts: 2, sentAt: NOW },
+      transactionalRow('other-address', unrelated),
+      transactionalRow('other-tenant', email, 'other-outbox'),
+    ]);
+    const [sentBefore] = await db.select().from(emailOutbox).where(eq(emailOutbox.id, 'already-sent'));
+    const tombstone = memberTombstone(memberId);
+    expect(await createMemberErasureRepository(db, hmac).pseudonymize(tenantId, {
+      memberId, deletedAt: NOW, tombstoneEmail: tombstone.email,
+      severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).toMatchObject({ alreadyDeleted: false });
+
+    const outbox = createEmailOutboxRepository(db);
+    expect(await outbox.markFailed({ id: 'erase-sending', attempts: 2, failedAt: NOW, nextAttemptAt: NOW,
+      error: 'unavailable', errorCode: 'internal', transport: null, runId: 'stale-dispatch' })).toEqual(ok(undefined));
+    for (const id of ['erase-queued', 'erase-sending', 'erase-retry']) await expectSkipped(id, 'erasure');
+    expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, 'already-sent'))).toEqual([sentBefore]);
+    expect(await createEmailEventRepository(db).listByRef(tenantId, 'transactional', 'already-sent')).toEqual([]);
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 2, sentCount: 2, failedCount: 0 }));
+    expect(send.mock.calls.map(([message]) => [message.tenantId, message.to])).toEqual(expect.arrayContaining([
+      [tenantId, unrelated], ['other-outbox', email],
+    ]));
+
+    const suppressions = createSuppressionRepository(db);
+    const active = await suppressions.findActive(tenantId, hmac.compute(tenantId, email));
+    if (active === null) throw new Error('Expected active erasure suppression');
+    expect(await suppressions.lift(tenantId, { ...active, liftedAt: NOW, liftedBy: 'operator' })).not.toBeNull();
+    const fresh = transactionalRow('after-lift', email);
+    expect(await createEmailOutboxRepository(db).enqueue({ ...fresh, now: NOW, recipientSuppressionHmac: active.emailHmac }))
+      .toEqual(ok({ id: fresh.id }));
+    send.mockClear();
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
+    await expectSkipped('erase-queued', 'erasure');
+  });
+
+  it.each(['complaint', 'hard_bounce', 'erasure'] as const)('skips transactional mail when %s is recorded after enqueue', async (reason) => {
+    const email = `${reason}@example.test`;
+    const id = `dispatch-suppression-${reason}`;
+    await db.insert(emailOutbox).values(transactionalRow(id, email.toUpperCase()));
+    await recordSuppression(email, reason);
+
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(send).not.toHaveBeenCalled();
+    await expectSkipped(id, reason);
+    const [run] = (await createSchedulerRunRepository(db).listPage({ limit: 1 })).runs;
+    expect(run).toMatchObject({ idle: false, totals: { sendsAttempted: 0, skipped: 1 } });
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('checks suppression again for each claimed row before sending it', async () => {
+    const first = 'first@example.test';
+    const second = 'second@example.test';
+    await db.insert(emailOutbox).values([
+      { ...transactionalRow('first-claimed', first), nextAttemptAt: '2026-07-21T11:59:00.000Z' },
+      transactionalRow('second-claimed', second),
+    ]);
+    const send = vi.fn<TransactionalEmailSender['send']>(async (message) => {
+      if (message.to === first) await recordSuppression(second, 'complaint');
+      return accept();
+    });
+    await dispatch(send);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: first }));
+    await expectSkipped('second-claimed', 'complaint');
+  });
+
+  it('does not block transactional dispatch on an active marketing-only suppression', async () => {
+    const email = 'manual@example.test';
+    await db.insert(emailOutbox).values(transactionalRow('manual-suppression', email));
+    await recordSuppression(email, 'manual');
+    const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
+    expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
+  });
   it('atomically deduplicates concurrent notification enqueues and their queued events', async () => {
     const repo = createEmailOutboxRepository(db);
     const input = { id: 'notification:retry-1', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
@@ -375,6 +503,7 @@ describe('email outbox database adapter', () => {
     const result = await dispatchEmailBatch({
       emailOutbox: createEmailOutboxRepository(db, 3),
       events: createEmailEventRepository(db),
+      hmac,
       email: {
         send: async (message) => {
           sent.push(message.to);
@@ -445,6 +574,7 @@ describe('email outbox database adapter', () => {
     const result = await dispatchEmailBatch({
       emailOutbox: repository,
       events: createEmailEventRepository(db),
+      hmac,
       email: {
         send: async (message) => {
           sent.push(message.to);
@@ -487,6 +617,7 @@ describe('email outbox database adapter', () => {
     const deps = {
       emailOutbox: createEmailOutboxRepository(db),
       events: createEmailEventRepository(db),
+      hmac,
       email: { send: async (message: { to: string }) => { sent.push(message.to); return ok({ messageId: message.to, transport: 'platform' as const }); } },
       clock: { nowIso: () => NOW },
       logger: console,
@@ -505,6 +636,7 @@ describe('email outbox database adapter', () => {
     const result = await dispatchEmailBatch({
       emailOutbox: createEmailOutboxRepository(db),
       events: createEmailEventRepository(db),
+      hmac,
       email: { send: async (message: { to: string }) => ok({ messageId: message.to, transport: 'platform' as const }) },
       clock: { nowIso: () => NOW },
       logger: console,
@@ -525,6 +657,7 @@ describe('email outbox database adapter', () => {
     const deps = {
       emailOutbox: createEmailOutboxRepository(db),
       events: createEmailEventRepository(db),
+      hmac,
       email: { send: async () => err(internal('sender unavailable')) },
       clock: { nowIso: () => now },
       logger,

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { err, internal, ok, SMOKE_TENANT_ID, type EmailOutboxPayload } from '#core/domain/index.js';
 import type { EmailIntegrationTransportResolver, EmailPort, PlatformTransactionalPool } from '../ports.js';
 import {
+  FakeEmailHmac,
   InMemoryEmailEventRepository,
   InMemoryEmailOutboxRepository,
   InMemorySchedulerRunRepository,
@@ -40,6 +41,7 @@ const setup = async ({
   return {
     events,
     emailOutbox,
+    hmac: new FakeEmailHmac(),
     clock: { nowIso: () => NOW },
     logger: { error: () => undefined },
     batchSize: 1,

@@ -2114,6 +2114,10 @@ export interface EmailOutboxRepository {
   hasPendingForTenant?(tenantId: string): Promise<boolean>;
 }
 
+export interface DispatchEmailOutboxRepository extends EmailOutboxRepository {
+  prepareSend(tenantId: string, input: { id: string; attempts: number; recipientSuppressionHmac: string; now: string }): Promise<Result<boolean, AppError>>;
+}
+
 export interface PlatformAuthSendLog {
   queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; now: string }): Promise<Result<void, AppError>>;
   settle(input: {

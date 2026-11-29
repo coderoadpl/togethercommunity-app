@@ -1,14 +1,15 @@
 import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
-import { appError, emailEventSchema, emailOutboxPayloadSchema, err, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
-import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
+import { appError, emailEventSchema, emailOutboxPayloadSchema, err, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import type { DispatchEmailOutboxRepository, EmailOutboxItem, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
+import { belowTerminalOutboxAttempts, findTransactionalSuppression, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
-import { emailEvents, emailOutbox, suppressions, tenantTransactionalEmailPools } from './schema.js';
+import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
 
 const reservationAbandoned = sql`${tenantTransactionalEmailPools.reservedAt} < now() - interval '15 minutes'`;
 
@@ -104,7 +105,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
               status: 'failed',
               lastErrorCode: input.outcome.error.code,
             })
-          .where(and(eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id)))
+          .where(and(eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id), belowTerminalOutboxAttempts))
           .returning({
             tenantId: emailOutbox.tenantId,
             recipient: emailOutbox.to,
@@ -145,7 +146,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
 export const createEmailOutboxRepository = (
   db: Db,
   attemptsCap = 5,
-): EmailOutboxRepository => ({
+): DispatchEmailOutboxRepository => ({
   enqueue: async (input) => {
     try {
       const payload = emailOutboxPayloadSchema.parse(input.payload);
@@ -157,15 +158,13 @@ export const createEmailOutboxRepository = (
         if (recipientSuppressionHmac !== undefined) {
           if (tenantId === null) return err(internal('Recipient suppression requires a tenant'));
           await lockEmailSuppression(tx, tenantId, recipientSuppressionHmac);
-          const [active] = await tx.select({ reason: suppressions.reason }).from(suppressions).where(and(
-            eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, recipientSuppressionHmac), isNull(suppressions.liftedAt),
-          )).limit(1);
-          if (active !== undefined && isTransactionalSuppressionReason(active.reason)) {
+          const reason = await findTransactionalSuppression(tx, tenantId, recipientSuppressionHmac);
+          if (reason !== null) {
             await tx.insert(emailEvents).values(emailEventSchema.parse({
               id: `${id}:skipped`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
-              occurredAt: now, meta: { reason: `suppressed:${active.reason}` }, createdAt: now,
+              occurredAt: now, meta: { reason: `suppressed:${reason}` }, createdAt: now,
             }));
-            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: active.reason }));
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason }));
           }
         }
         const inserted = await tx.insert(emailOutbox).values({
@@ -296,6 +295,25 @@ export const createEmailOutboxRepository = (
       return { ok: false, error: internal(`Could not claim email outbox batch: ${safeErrorMessage(cause)}`) };
     }
   },
+  prepareSend: async (tenantId, input) => {
+    try {
+      return await db.transaction(async (tx) => {
+        await lockEmailSuppression(tx, tenantId, input.recipientSuppressionHmac);
+        const claim = and(
+          eq(emailOutbox.id, input.id), eq(emailOutbox.status, 'sending'), eq(emailOutbox.attempts, input.attempts),
+        );
+        const [row] = await tx.select({ id: emailOutbox.id }).from(emailOutbox)
+          .where(and(eq(emailOutbox.tenantId, tenantId), claim)).for('update');
+        if (row === undefined) return ok(false);
+        const reason = await findTransactionalSuppression(tx, tenantId, input.recipientSuppressionHmac);
+        if (reason === null) return ok(true);
+        await skipSuppressedOutboxRows(tx, tenantId, eq(emailOutbox.id, row.id), reason, input.now);
+        return ok(false);
+      });
+    } catch (cause) {
+      return err(internal(`Could not prepare outbox send: ${safeErrorMessage(cause)}`));
+    }
+  },
   markSent: async (input) => {
     try {
       await db.transaction(async (tx) => {
@@ -305,7 +323,7 @@ export const createEmailOutboxRepository = (
           sesMessageId: input.sesMessageId,
           transport: input.transport,
           lastError: null,
-        }).where(eq(emailOutbox.id, input.id)).returning({
+        }).where(and(eq(emailOutbox.id, input.id), belowTerminalOutboxAttempts)).returning({
           tenantId: emailOutbox.tenantId,
           recipient: emailOutbox.to,
           source: emailOutbox.kind,
@@ -352,7 +370,7 @@ export const createEmailOutboxRepository = (
           lastError: input.error,
           lastErrorCode: input.errorCode,
           ...(input.transport === null ? {} : { transport: input.transport }),
-        }).where(eq(emailOutbox.id, input.id)).returning({ tenantId: emailOutbox.tenantId });
+        }).where(and(eq(emailOutbox.id, input.id), belowTerminalOutboxAttempts)).returning({ tenantId: emailOutbox.tenantId });
         if (row?.tenantId !== null && row?.tenantId !== undefined) {
           await tx.insert(emailEvents).values(emailEventSchema.parse({
             id: `${input.id}:failed:${String(input.attempts)}`,

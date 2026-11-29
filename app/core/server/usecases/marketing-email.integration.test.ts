@@ -1061,6 +1061,7 @@ describe('marketing e-mail use-case integration', () => {
     await dispatchEmailBatch({
       emailOutbox: deps.outbox,
       events: deps.events,
+      hmac: deps.hmac,
       email: { send: async () => ok({ messageId: 'transactional-ses-id', transport: 'platform' as const }) },
       clock,
       logger: { error: () => undefined },

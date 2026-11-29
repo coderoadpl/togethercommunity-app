@@ -42,6 +42,7 @@ import type {
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
+  DispatchEmailOutboxRepository,
   EmailLayoutRepository,
   EmailHmac,
   EmailEventRepository,
@@ -50,7 +51,6 @@ import type {
   MarketingAudienceMember,
   MarketingAudienceRepository,
   EmailOutboxItem,
-  EmailOutboxRepository,
   SchedulerPort,
   SchedulerRunRepository,
   SesMarketingSender,
@@ -866,7 +866,7 @@ export interface InMemoryEmailOutboxItem extends EmailOutboxItem {
   status: 'queued' | 'sending' | 'sent' | 'failed';
 }
 
-export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
+export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxRepository {
   readonly items: InMemoryEmailOutboxItem[] = [];
 
   constructor(
@@ -939,6 +939,10 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
       }
     }
     return ok(claimed.map((row) => structuredClone(row)));
+  }
+
+  async prepareSend(tenantId: string, input: { id: string; attempts: number }): Promise<Result<boolean, AppError>> {
+    return ok(this.items.some((item) => item.tenantId === tenantId && item.id === input.id && item.status === 'sending' && item.attempts === input.attempts));
   }
 
   async markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>> {

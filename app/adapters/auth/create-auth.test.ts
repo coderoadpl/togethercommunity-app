@@ -13,7 +13,7 @@ import { createEmailOutboxRepository, createPlatformAuthSendLog } from '#adapter
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailSendRepository } from '#adapters/db/email-sends.js';
 import { dispatchEmailBatch } from '#core/server/index.js';
-import { InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
+import { FakeEmailHmac, InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
 
 import {
   authRequestHost,
@@ -964,6 +964,7 @@ const buildAuth = (options: {
     dispatchEmailBatch({
       emailOutbox,
       events: createEmailEventRepository(db),
+      hmac: new FakeEmailHmac(),
       email: {
         send: async (message) => {
           const sent = await createDevEmailPort(db).send(message);

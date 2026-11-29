@@ -181,7 +181,7 @@ describe('send subjects after member erasure', () => {
     ]);
   });
 
-  it('dispatches a queued refund with its original subject while projecting a neutral label', async () => {
+  it('skips a queued refund after erasure while projecting a neutral label', async () => {
     const address = 'queued-refund-buyer@example.test';
     const subject = 'Your refund has been issued';
     await addMember('queued-refund-buyer', address);
@@ -192,7 +192,7 @@ describe('send subjects after member erasure', () => {
     const subjects: string[] = [];
     const db = fixture.db;
     const dispatched = await dispatchEmailBatch({
-      emailOutbox: createEmailOutboxRepository(db), events: createEmailEventRepository(db),
+      emailOutbox: createEmailOutboxRepository(db), events: createEmailEventRepository(db), hmac: fixture.deps.hmac,
       email: { send: async (message) => {
         subjects.push(message.subject);
         return ok({ messageId: 'queued-refund-provider', transport: 'platform' });
@@ -200,10 +200,10 @@ describe('send subjects after member erasure', () => {
       clock: fixture.deps.clock, ids: fixture.deps.ids, runs: fixture.deps.runs, logger: console,
       batchSize: 10, attemptsCap: 3, backoffBaseMs: 1000, backoffCapMs: 10000, trigger: 'manual',
     });
-    expect(dispatched).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
-    expect(subjects).toEqual([subject]);
+    expect(dispatched).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(subjects).toEqual([]);
     const detail = directoryValue(await api.getEmailSend('transactional', 'order-refund-issued:queued-refund'));
-    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'sent' });
+    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'failed', failureCode: 'suppressed' });
   });
 
   it('stores a neutral refund notice subject only for the erased order buyer', async () => {

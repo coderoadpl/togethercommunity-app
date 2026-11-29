@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
+import { normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -7,14 +8,20 @@ import { marketingCampaignAudienceContacts, marketingContacts, marketingContactI
 import { createMarketingDirectoryEventRepository, lockMarketingAddress } from './marketing-contact-repositories.js';
 import { eraseTelemetrySubject } from './telemetry-outbox.js';
 
-export const eraseMarketingMemberContact = async (db: Db, tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string; deletedAt: string }, hmac: EmailHmac): Promise<string[]> => {
+export const eraseMarketingMemberContact = async (db: Db, tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string; deletedAt: string }, hmac: EmailHmac): Promise<{ emails: string[]; emailHmacs: string[] }> => {
   const addressHmac = hmac.compute(tenantId, input.email);
   const stagedAddress = and(eq(marketingContactImportRows.tenantId, tenantId), or(eq(marketingContactImportRows.normalizedEmailHmac, addressHmac), sql`lower(btrim(${marketingContactImportRows.stagedPayload}->>'email')) = ${input.email}`));
   const batches = await db.selectDistinct({ importId: marketingContactImportRows.importId }).from(marketingContactImportRows).where(stagedAddress);
   for (const batch of batches.sort((a, b) => a.importId.localeCompare(b.importId))) await db.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + ':' + batch.importId}, 3))`);
   await lockMarketingAddress(db, tenantId, input.email);
-  const contacts = await db.update(marketingContacts).set({ email: input.tombstoneEmail, displayName: null, firstName: null, lastName: null, source: 'erasure', tags: [], memberId: null, archivedAt: input.deletedAt, updatedAt: input.deletedAt })
-    .where(and(eq(marketingContacts.tenantId, tenantId), or(eq(marketingContacts.memberId, input.memberId), eq(marketingContacts.emailHmac, addressHmac)))).returning();
+  const contacts = await db.select({ id: marketingContacts.id, email: marketingContacts.email, emailHmac: marketingContacts.emailHmac })
+    .from(marketingContacts)
+    .where(and(eq(marketingContacts.tenantId, tenantId), or(eq(marketingContacts.memberId, input.memberId), eq(marketingContacts.emailHmac, addressHmac))))
+    .for('update');
+  if (contacts.length > 0) {
+    await db.update(marketingContacts).set({ email: input.tombstoneEmail, displayName: null, firstName: null, lastName: null, source: 'erasure', tags: [], memberId: null, archivedAt: input.deletedAt, updatedAt: input.deletedAt })
+      .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contacts.map(({ id }) => id))));
+  }
   for (const contact of contacts) {
     await db.update(marketingCampaignAudienceContacts).set({ email: input.tombstoneEmail, memberIdSnapshot: null, displayNameSnapshot: null, firstNameSnapshot: null }).where(and(eq(marketingCampaignAudienceContacts.tenantId, tenantId), eq(marketingCampaignAudienceContacts.contactId, contact.id)));
     const removed = await db.update(marketingListMemberships).set({ removedAt: input.deletedAt }).where(and(eq(marketingListMemberships.tenantId, tenantId), eq(marketingListMemberships.contactId, contact.id), isNull(marketingListMemberships.removedAt))).returning();
@@ -30,5 +37,8 @@ export const eraseMarketingMemberContact = async (db: Db, tenantId: string, inpu
     const cancelled = await db.update(marketingContactImports).set({ status: 'cancelled', finishedAt: input.deletedAt, lockedBy: null, lockedUntil: null }).where(and(eq(marketingContactImports.tenantId, tenantId), inArray(marketingContactImports.id, importIds), inArray(marketingContactImports.status, ['draft', 'preview_queued', 'previewing', 'ready', 'queued', 'processing', 'failed']))).returning();
     for (const batch of cancelled) await createMarketingDirectoryEventRepository(db).append(tenantId, { id: crypto.randomUUID(), tenantId, subjectKind: 'import', subjectId: batch.id, type: 'import_cancelled', actor: 'member_erasure', importId: batch.id, payload: {}, occurredAt: input.deletedAt, createdAt: input.deletedAt });
   }
-  return [...new Set([addressHmac, ...contacts.map((contact) => contact.emailHmac)])];
+  return {
+    emails: [...new Set([input.email, ...contacts.filter((contact) => contact.emailHmac !== addressHmac).map(({ email }) => normalizeEmail(email))])],
+    emailHmacs: [...new Set([addressHmac, ...contacts.map(({ emailHmac }) => emailHmac)])],
+  };
 };

@@ -1269,6 +1269,7 @@ export const createDeps = (
   const dispatchDeps = {
     emailOutbox,
     events: emailEvents,
+    hmac: emailHmac,
     email: transactionalEmail,
     clock,
     logger,

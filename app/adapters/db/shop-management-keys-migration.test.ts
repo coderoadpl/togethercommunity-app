@@ -58,6 +58,7 @@ let migrationsBeforeCourseWrites: string;
 let legacyShapeBefore: unknown;
 let otherKeyChecksBefore: unknown;
 let otherKeyChecksAfterCourseReads: unknown;
+let checksBeforeCourseWrites: Array<{ table: string; conname: string; definition: string }> = [];
 
 const tenantApiKeysShape = async () => ({
   columns: (await pool.query<{ column_name: string; data_type: string; is_nullable: string; column_default: string | null }>(
@@ -93,6 +94,15 @@ const migrationsUpTo = (last: number): string => {
 const otherKeyChecks = async () => (await pool.query<{ conname: string; definition: string; validated: boolean }>(
   `select conname, pg_get_constraintdef(oid) as definition, convalidated as validated from pg_constraint
    where conrelid = 'shop_management_keys'::regclass and conname <> 'shop_management_keys_scopes_check' order by conname collate "C"`,
+)).rows;
+
+const COURSE_WRITE_CHECKS = [
+  'shop_management_keys_scopes_check', 'shop_management_keys_direct_courses_write_check', 'shop_management_keys_propose_read_scopes_check', 'change_proposals_target_kind_check',
+];
+
+const checksOfBothTables = async () => (await pool.query<{ table: string; conname: string; definition: string }>(
+  `select conrelid::regclass::text as table, conname, pg_get_constraintdef(oid) as definition from pg_constraint
+   where conrelid in ('shop_management_keys'::regclass, 'change_proposals'::regclass) order by conname collate "C"`,
 )).rows;
 
 const insertScopes = (id: string, scopes: readonly string[], mode: 'direct' | 'propose' = 'direct') => pool.query(
@@ -167,6 +177,7 @@ beforeAll(async () => {
   );
   await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeCourseWrites });
   otherKeyChecksAfterCourseReads = await otherKeyChecks();
+  checksBeforeCourseWrites = await checksOfBothTables();
   for (const [id, scopes, mode] of KEYS_BEFORE_COURSE_WRITES) await insertScopes(id, scopes, mode);
   await runMigrations({ connectionString: testUrl, migrationsFolder: 'drizzle' });
 }, 120_000);
@@ -303,6 +314,18 @@ describe('course write scope migration', () => {
       expect(await constraint(name), name).toEqual([expect.objectContaining({ validated: true })]);
     }
     expect((await constraint('change_proposals_target_kind_check'))[0]?.definition).toContain("'course'::text");
+  });
+
+  it('leaves every other check of both tables exactly as it was and only adds the course kind to the target check', async () => {
+    const after = await checksOfBothTables();
+    const untouched = (rows: typeof after) => rows.filter((row) => !COURSE_WRITE_CHECKS.includes(row.conname));
+    expect(untouched(after)).toEqual(untouched(checksBeforeCourseWrites));
+    expect(untouched(after).length).toBeGreaterThan(5);
+    const kinds = (rows: typeof after) => [...(rows.find((row) => row.conname === 'change_proposals_target_kind_check')?.definition ?? '').matchAll(/'([a-z-]+)'::text/gu)]
+      .map((match) => match[1]);
+    expect(kinds(checksBeforeCourseWrites)).toEqual(['product', 'price', 'sales-link', 'settings']);
+    expect(kinds(after)).toEqual([...kinds(checksBeforeCourseWrites), 'course']);
+    expect(checksBeforeCourseWrites.map((row) => row.conname)).not.toContain('shop_management_keys_direct_courses_write_check');
   });
 
   it('keeps every key stored before it valid and readable with its scopes', async () => {

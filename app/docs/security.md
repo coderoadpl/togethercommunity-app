@@ -611,8 +611,9 @@ its database transaction.
 
 Keys use the existing organization secret keys and encryption envelope.
 Endpoint signing secrets use that envelope in a separate table, with one
-organization-and-mode slot and an expiring previous-secret envelope. Responses
-expose only a masked key preview, endpoint presence, API version and timestamp.
+organization-and-mode slot and an expiring previous-secret envelope.
+Configuration returns the mode, masked key preview, endpoint presence, API
+version and timestamp; status returns the same fields for both modes.
 Neither a signing secret nor an endpoint id is part of the wire view, logs or
 audit. `stripe.credential_configured` records the mode, masked preview and
 rotation flag; removal uses the existing `secret.deleted` kind.

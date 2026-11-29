@@ -576,10 +576,11 @@ It refuses the Stripe keys and the telemetry connection. Stripe keys use the
 dedicated organization flow below; workspace webhook secrets and endpoint ids,
 storage, video and Meta conversions credentials stay per workspace. Each
 generic-setter refusal is a `validation` error.
-Deleting a secret is a `conflict` while a workspace of the organization takes
-that key's group from the organization. Each change is recorded as `secret.set`
-or `secret.deleted` with the key name and its configuration group, never any
-character of the value. A masked preview shows the last four characters only
+Deleting a secret is a `conflict` while a workspace inherits that key's group
+from the organization. A Stripe key also requires `org stripe remove` while
+its mode has a stored organization endpoint. Each change is recorded as
+`secret.set` or `secret.deleted` with the key name and its configuration group,
+never any character of the value. A masked preview shows the last four characters only
 for a value of at least twelve characters; a shorter value shows only the mask.
 
 ### Organization Stripe configuration
@@ -601,12 +602,14 @@ and `updatedAt`; configuration returns that view for the selected mode.
 Neither response includes the key, signing secret or endpoint id.
 
 Configuration probes the submitted key before registration. The CLI shows
-`stripe_permissions_missing` on a missing permission, `configuration_changed`
-when a concurrent write changes the configuration, `provider_account_mismatch`
-when same-account proof cannot match the stored endpoint, and `config_inherited`
-when removal is refused because a workspace inherits the mode. An unavailable
-proof returns `integration_unavailable`, not an account mismatch. Reason tokens
-are printed on stderr in human mode and in `error.details.reason` in JSON mode.
+`stripe_permissions_missing` when the probe returns no checks or a check fails,
+`configuration_changed` when the endpoint snapshot changes or the slot lock
+wait expires (5 seconds by default), and `provider_account_mismatch` when an
+inherited mode has no stored endpoint or the check reports that the key cannot
+access it. Removal reports `config_inherited` when a workspace still inherits
+the mode. An unavailable proof returns `integration_unavailable`, not an
+account mismatch. The CLI prints reason tokens on stderr in human mode and in
+`error.details.reason` in JSON mode.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.

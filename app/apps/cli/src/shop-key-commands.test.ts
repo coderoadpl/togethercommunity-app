@@ -785,6 +785,44 @@ describe('shop integrations CLI', () => {
     expect(logSpy).toHaveBeenCalledWith(['sandbox: configured', 'production: not configured', 'sender: Warehouse, Garden Street 5, 00-950 Warsaw'].join('\n'));
   });
 
+  it('prints stored sender values with control, bidirectional and line separator characters as visible escapes, and keeps them in --json', async () => {
+    const stored = { ...shipxView.sender, name: 'Ware\u001b[2J\u0085house', street: 'Garden\u2028Street', city: 'War\u202esaw' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
+    await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');
+    const printed = printedOutput();
+    expect(printed).toContain('sender: Ware\\u{1b}[2J\\u{85}house, Garden\\u{2028}Street 5, 00-950 War\\u{202e}saw');
+    expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+    logSpy.mockClear();
+    await run('shop', 'integrations', 'shipx', 'sender', 'show');
+    expect(soleJson()).toEqual({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
+  });
+
+  it('shows a neutral line when the narrow read has no sender to show', async () => {
+    h.fetchImpl = async () => Response.json({ ok: true, data: { sender: null, connections: { sandbox: { configured: false }, production: { configured: false } } } });
+    await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');
+    expect(logSpy).toHaveBeenCalledWith(['sandbox: not configured', 'production: not configured', 'sender: (no sender to show)'].join('\n'));
+  });
+
+  it('answers a fixed message for a sender file that is not valid JSON, quoting none of it, before any request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-shipx-sender-json-'));
+    try {
+      const file = join(directory, 'sender.json');
+      const canary = 'canary-sender-3b8f1d';
+      await writeFile(file, `{"name": "${canary}", ${canary}`);
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'The sender file is not valid JSON' } });
+      expect(printedOutput()).not.toContain(canary);
+      logSpy.mockClear();
+      errorSpy.mockClear();
+      await runPlain('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(printedOutput()).toContain('The sender file is not valid JSON');
+      expect(printedOutput()).not.toContain(canary);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+
   it('configures the ShipX sender from a file and the token from the environment', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'shop-shipx-cli-'));
     try {

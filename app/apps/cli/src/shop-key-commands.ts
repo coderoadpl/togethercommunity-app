@@ -298,8 +298,13 @@ const shipxSenderSetInput = async (options: z.output<typeof shipxSenderSetSchema
   } catch (cause) {
     return err(validation(`Could not read the sender JSON from "${options.jsonFile}": ${String(cause)}`));
   }
-  const parsed = inlineJson(raw, 'InPost sender');
-  return parsed.ok ? contractInput(shopIntegrationContracts.shipxSetSender.input, { sender: parsed.value }, 'Invalid InPost sender') : parsed;
+  let sender: unknown;
+  try {
+    sender = JSON.parse(raw);
+  } catch {
+    return err(validation('The sender file is not valid JSON'));
+  }
+  return contractInput(shopIntegrationContracts.shipxSetSender.input, { sender }, 'Invalid InPost sender');
 };
 
 const shipxConfigureInput = async (options: z.output<typeof shipxConfigureSchema>) => {

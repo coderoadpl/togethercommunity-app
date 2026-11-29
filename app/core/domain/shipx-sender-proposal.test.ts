@@ -50,7 +50,7 @@ describe('the sender a key may propose', () => {
   it.each(['name', 'street', 'city', 'company', 'buildingNumber'] as const)(
     'refuses both Unicode line separators inside %s and a tab or line break at either end instead of trimming it away',
     (field) => {
-      for (const injected of ['Main Second', 'Main Second', '\tMain', 'Main\t', '\nMain', 'Main\n', '\rMain', 'Main\r']) {
+      for (const injected of ['Main\u2028Second', 'Main\u2029Second', '\tMain', 'Main\t', '\nMain', 'Main\n', '\rMain', 'Main\r']) {
         expect(parse({ sender: { ...sender, [field]: injected } }).success, JSON.stringify(injected)).toBe(false);
       }
       expect(parse({ sender: { ...sender, [field]: '  Main  ' } }).success).toBe(true);

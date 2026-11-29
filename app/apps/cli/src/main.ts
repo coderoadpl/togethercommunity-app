@@ -4332,14 +4332,14 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
 
-const changeProposalChangeLines = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect'>): string[] => {
+const changeProposalChangeLines = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
   const sender = changeProposalSenderLines(proposal);
   if (sender === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
   const rest = changeProposalEffectLines(effectOutsideSenderReview(proposal.effect));
   return [...sender, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
 };
 
-const changeProposalItemChangeLines = (item: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect'>): string[] => {
+const changeProposalItemChangeLines = (item: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
   const sender = changeProposalSenderLines(item);
   return sender === null
     ? changeProposalEffectLines(item.effect)

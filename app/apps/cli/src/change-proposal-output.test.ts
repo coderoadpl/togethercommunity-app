@@ -26,6 +26,7 @@ describe('changeProposalSenderLines', () => {
   it('prints all eight sender fields, now and after approval, each marked', () => {
     expect(changeProposalSenderLines({
       operation: 'shipx.set-sender',
+      status: 'pending',
       input: { sender: { ...sender, phone: '600100300' } },
       effect: { senderDigest: { before: 'a', after: 'b' }, senderPhone: { before: '600100200', after: '600100300' } },
     })).toEqual([
@@ -44,12 +45,14 @@ describe('changeProposalSenderLines', () => {
   it('prints a removal as removed fields and an unreadable stored sender in words', () => {
     const removal = changeProposalSenderLines({
       operation: 'shipx.set-sender',
+      status: 'pending',
       input: { sender: null },
       effect: { senderState: { before: 'readable', after: 'absent' }, senderName: { before: 'Studio Parcels', after: null } },
     });
     expect(removal).toContain('  name: "Studio Parcels" -> (empty) (removed)');
     const replaced = changeProposalSenderLines({
       operation: 'shipx.set-sender',
+      status: 'pending',
       input: { sender },
       effect: { senderState: { before: 'unreadable', after: 'readable' }, senderName: { before: null, after: 'Studio Parcels' } },
     });
@@ -58,10 +61,30 @@ describe('changeProposalSenderLines', () => {
     expect(replaced).toContain('  company: (could not be read) -> (no company) (replaced)');
   });
 
-  it('prints a terminal control character escaped, and has no review for another operation', () => {
-    const lines = changeProposalSenderLines({ operation: 'shipx.set-sender', input: { sender: { ...sender, street: 'Main\u001b[2J' } }, effect: {} });
-    expect(lines).toContain('  street: "Main\\u001b[2J" -> "Main\\u001b[2J" (unchanged)');
-    expect(changeProposalSenderLines({ operation: 'settings.update', input: {}, effect: {} })).toBeNull();
+  it('prints a stored value with control, bidirectional and line separator characters as visible escapes, and has no review for another operation', () => {
+    const lines = changeProposalSenderLines({
+      operation: 'shipx.set-sender',
+      status: 'pending',
+      input: { sender },
+      effect: { senderStreet: { before: 'Main\u001b[2J\u0085\u202eNorth\u2028Side\\', after: 'Main' } },
+    });
+    expect(lines).toContain('  street: "Main\\u{1b}[2J\\u{85}\\u{202e}North\\u{2028}Side\\\\" -> "Main" (changed)');
+    expect((lines ?? []).join('\n')).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+    expect(changeProposalSenderLines({ operation: 'settings.update', status: 'pending', input: {}, effect: {} })).toBeNull();
+  });
+
+  it('says that approving replaces an unreadable sender only while the proposal is pending', () => {
+    const unreadable = (status: string) => changeProposalSenderLines({
+      operation: 'shipx.set-sender',
+      status,
+      input: { sender },
+      effect: { senderState: { before: 'unreadable', after: 'readable' }, senderName: { before: null, after: 'Studio Parcels' } },
+    });
+    expect(unreadable('pending')).toContain('  the stored sender could not be read when this was proposed; approving replaces it');
+    for (const status of ['applied', 'rejected', 'stale', 'expired']) {
+      expect(unreadable(status), status).toContain('  the stored sender could not be read when this was proposed');
+      expect((unreadable(status) ?? []).join('\n'), status).not.toContain('approving replaces it');
+    }
   });
 
   it('keeps every effect field outside the sender review', () => {

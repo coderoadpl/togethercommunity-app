@@ -10,6 +10,8 @@ import {
   type ShipxSenderField,
 } from '#core/domain/index.js';
 
+import { shipxSenderValueText } from './shipx-settings.js';
+
 const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string | null> = {
   'product.create': 'product',
   'product.update': 'product',
@@ -64,19 +66,22 @@ const SENDER_FIELD_LABEL: Record<ShipxSenderField, string> = {
 };
 
 const senderValueText = (field: ShipxSenderField, value: string | null, unreadable: boolean): string => {
-  if (value !== null) return JSON.stringify(value);
+  if (value !== null) return `"${shipxSenderValueText(value)}"`;
   if (unreadable) return '(could not be read)';
   return field === 'company' ? '(no company)' : '(empty)';
 };
 
 export const changeProposalSenderLines = (
-  proposal: { operation: string; input: ChangeProposalInput; effect: ChangeProposalEffect },
+  proposal: { operation: string; status: string; input: ChangeProposalInput; effect: ChangeProposalEffect },
 ): string[] | null => {
   const review = shipxSenderReview(proposal);
   if (review === null) return null;
+  const unreadable = proposal.status === 'pending'
+    ? '  the stored sender could not be read when this was proposed; approving replaces it'
+    : '  the stored sender could not be read when this was proposed';
   return [
     'InPost sender (now -> after approval):',
-    ...(review.storedUnreadable ? ['  the stored sender could not be read when this was proposed; approving replaces it'] : []),
+    ...(review.storedUnreadable ? [unreadable] : []),
     ...review.rows.map((row) => `  ${SENDER_FIELD_LABEL[row.field]}: ${senderValueText(row.field, row.before, review.storedUnreadable)} -> ${
       senderValueText(row.field, row.after, false)} (${review.storedUnreadable ? 'replaced' : row.change})`),
   ];

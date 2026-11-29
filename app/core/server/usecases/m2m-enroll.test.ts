@@ -134,8 +134,8 @@ const harness = (options: {
       return ok({ id: message.id });
     },
     claimBatch: async () => ok([]),
-    markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markSent: async () => ok(false),
+    markFailed: async () => ok(false),
   };
 
   const devMagicLinks: DevMagicLinkReader = {

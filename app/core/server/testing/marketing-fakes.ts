@@ -808,7 +808,7 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
       if (active?.reason === 'erasure' && suppression.reason === 'complaint') {
         active.liftedAt = suppression.createdAt;
         this.rows.push({ ...suppression, email: null, meta: null, sourceRef: null });
-        if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, { ...event, meta: { reason: 'complaint' } });
+        if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, emailEventSchema.parse({ ...event, meta: { reason: 'complaint' } }));
         return true;
       }
       if (
@@ -1026,9 +1026,8 @@ export class InMemoryEmailOutboxRepository implements DispatchEmailOutboxReposit
     return this.items.some(
       (row) =>
         row.tenantId === tenantId &&
-        (row.status === 'queued' ||
-          row.status === 'sending' ||
-          (row.status === 'failed' && row.attempts < this.attemptsCap)),
+        (row.status === 'sending' ||
+          ((row.status === 'queued' || row.status === 'failed') && row.attempts < this.attemptsCap)),
     );
   }
 }

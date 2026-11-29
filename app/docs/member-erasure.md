@@ -86,8 +86,8 @@ follow the same member-erasure selection as live orders.
   name or a neutral campaign label. Sends to the member's current address use
   the tombstone address. Sends to prior addresses keep their delivery
   correlation. The member's rendered marketing outbox payloads are purged;
-- permanently skips queued transactional e-mail and failed rows below the
-  dispatch attempts cap for the member's address and linked contact addresses
+- permanently skips queued and failed transactional rows below the dispatch
+  attempts cap for the member's address and linked contact addresses
   in the same workspace. The worker and erasure compare normalized recipients.
   The database records `status = failed`, `attempts = 2147483647`,
   `last_error = suppressed`, `last_error_code = suppressed` and a `skipped`

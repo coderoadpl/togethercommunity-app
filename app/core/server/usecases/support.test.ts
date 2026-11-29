@@ -109,8 +109,8 @@ const harness = (supportEmail: string | null, defaultLanguage?: Language) => {
         return ok({ id: message.id });
       },
       claimBatch: async () => ok([]),
-      markSent: async () => ok(undefined),
-      markFailed: async () => ok(undefined),
+      markSent: async () => ok(false),
+      markFailed: async () => ok(false),
     },
     ids: { nextId: () => 'mail-1' },
     clock: { nowIso: () => '2026-07-28T10:00:00.000Z' },

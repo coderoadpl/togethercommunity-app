@@ -11,6 +11,11 @@ export const DEFAULT_OUTBOX_ATTEMPTS_CAP = 5;
 export const platformAuthOutboxKinds = [...REDACTED_AUTH_EMAIL_KINDS];
 export const dispatchableOutboxKinds = notInArray(emailOutbox.kind, platformAuthOutboxKinds);
 export const belowTerminalOutboxAttempts = lt(emailOutbox.attempts, TERMINAL_OUTBOX_ATTEMPTS);
+export const claimableOutboxRows = (attemptsCap: number) => and(
+  or(eq(emailOutbox.status, 'queued'), eq(emailOutbox.status, 'failed')),
+  lt(emailOutbox.attempts, attemptsCap),
+  belowTerminalOutboxAttempts,
+);
 
 export const findTransactionalSuppression = async (db: Db, tenantId: string, emailHmac: string) => {
   const [active] = await db.select({ reason: suppressions.reason }).from(suppressions).where(and(
@@ -44,7 +49,6 @@ export const skipErasedOutboxRows = (
   db: Db, tenantId: string, match: SQL, attemptsCap: number, now: string,
 ): Promise<void> => skipSuppressedOutboxRows(db, tenantId, and(
   dispatchableOutboxKinds,
-  belowTerminalOutboxAttempts,
-  or(eq(emailOutbox.status, 'queued'), and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, attemptsCap))),
+  claimableOutboxRows(attemptsCap),
   match,
 ) ?? sql`false`, 'erasure', now);

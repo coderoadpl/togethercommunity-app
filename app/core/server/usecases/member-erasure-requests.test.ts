@@ -181,8 +181,8 @@ describe('member erasure requests', () => {
           return ok({ id: input.id });
         },
         claimBatch: async () => ok([]),
-        markSent: async () => ok(undefined),
-        markFailed: async () => ok(undefined),
+        markSent: async () => ok(false),
+        markFailed: async () => ok(false),
       },
       tenantDomains: createInMemoryTenantDomainRepository(domain === null ? [] : [
         tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain, verified: true }),
@@ -251,8 +251,8 @@ describe('member erasure requests', () => {
       emailOutbox: {
         enqueue: async () => err(integrationUnavailable('outbox unavailable')),
         claimBatch: async () => ok([]),
-        markSent: async () => ok(undefined),
-        markFailed: async () => ok(undefined),
+        markSent: async () => ok(false),
+        markFailed: async () => ok(false),
       },
       tenantDomains: createInMemoryTenantDomainRepository(),
       appBaseUrl: 'https://app.example.com',

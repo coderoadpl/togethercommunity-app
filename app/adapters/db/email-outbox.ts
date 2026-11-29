@@ -5,7 +5,7 @@ import type { DispatchEmailOutboxRepository, EmailHmac, EmailOutboxItem, Enrollm
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
-import { belowTerminalOutboxAttempts, DEFAULT_OUTBOX_ATTEMPTS_CAP, dispatchableOutboxKinds, findTransactionalSuppression, platformAuthOutboxKinds, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
+import { belowTerminalOutboxAttempts, claimableOutboxRows, DEFAULT_OUTBOX_ATTEMPTS_CAP, dispatchableOutboxKinds, findTransactionalSuppression, platformAuthOutboxKinds, skipSuppressedOutboxRows } from './email-outbox-suppression.js';
 import { lockEmailSuppression } from './email-suppression-lock.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { lockNotAvailable } from './pg-errors.js';
@@ -248,8 +248,7 @@ export const createEmailOutboxRepository = (
           .from(emailOutbox)
           .where(
             and(
-              or(eq(emailOutbox.status, 'queued'), eq(emailOutbox.status, 'failed')),
-              lt(emailOutbox.attempts, input.attemptsCap),
+              claimableOutboxRows(input.attemptsCap),
               lte(emailOutbox.nextAttemptAt, input.now),
               dispatchableOutboxKinds,
             ),
@@ -459,9 +458,8 @@ export const createEmailOutboxRepository = (
       .where(and(
         eq(emailOutbox.tenantId, tenantId),
         or(
-          eq(emailOutbox.status, 'queued'),
           eq(emailOutbox.status, 'sending'),
-          and(eq(emailOutbox.status, 'failed'), lt(emailOutbox.attempts, attemptsCap)),
+          claimableOutboxRows(attemptsCap),
         ),
         dispatchableOutboxKinds,
       ))

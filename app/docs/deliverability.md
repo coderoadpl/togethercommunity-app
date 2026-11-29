@@ -87,8 +87,8 @@ checks the recipient's active suppression before submitting each claimed row. A 
 complaint or erasure at that check permanently skips the row. The database records `status = failed`,
 `attempts = 2147483647`, `last_error = suppressed`, `last_error_code = suppressed` and a `skipped`
 event with reason `suppressed:<reason>`. Workspace send views classify these rows as skipped, not
-as transport failures. [Member erasure](member-erasure.md) also skips queued and retryable failed
-rows for the member and linked contact addresses in that workspace; it leaves claimed sends alone.
+as transport failures. [Member erasure](member-erasure.md) also skips queued and failed rows below the attempts cap for the
+member and linked contact addresses in that workspace; it leaves claimed sends alone.
 A message whose last check preceded erasure may still be delivered and a provider submission cannot
 be recalled.
 

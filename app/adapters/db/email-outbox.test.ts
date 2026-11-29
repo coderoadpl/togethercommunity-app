@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, err, internal, memberTombstone, ok, type Member, type ProductGrant } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, err, internal, memberSchema, memberTombstone, ok, type Member, type ProductGrant } from '#core/domain/index.js';
 import { dispatchEmailBatch, type EmailHmac, type TransactionalEmailSender } from '#core/server/index.js';
 
 import { createEmailHmac } from '../crypto/email-hmac.js';
@@ -86,7 +86,7 @@ const dispatch = (send: TransactionalEmailSender['send'], attemptsCap = 5) => {
   return dispatchEmailBatch(deps);
 };
 const accept = () => ok({ messageId: crypto.randomUUID(), transport: 'tenant-ses' as const });
-const terminalSuppression = { status: 'failed', attempts: 2_147_483_647, lastError: 'suppressed', lastErrorCode: 'suppressed' };
+const terminalSuppression = { status: 'failed' as const, attempts: 2_147_483_647, lastError: 'suppressed', lastErrorCode: 'suppressed' };
 
 const expectSkipped = async (id: string, reason: string) => {
   expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))
@@ -120,6 +120,7 @@ describe('email outbox database adapter', () => {
       { ...transactionalRow('erase-sending', alias), status: 'sending', attempts: 1 },
       { ...transactionalRow('erase-retry', alias), status: 'failed', attempts: 2, lastError: 'unavailable' },
       { ...transactionalRow('erase-exhausted', email), status: 'failed', attempts: 3, lastError: 'unavailable' },
+      { ...transactionalRow('erase-queued-at-cap', email), attempts: 3 },
       { ...transactionalRow('already-sent', email), status: 'sent', attempts: 2, sentAt: NOW },
       transactionalRow('other-address', unrelated),
       transactionalRow('other-tenant', email, 'other-outbox'),
@@ -148,6 +149,8 @@ describe('email outbox database adapter', () => {
       .toMatchObject({ status: 'sending', attempts: 1, lastErrorCode: null });
     expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, 'erase-exhausted') }))
       .toMatchObject({ status: 'failed', attempts: 3, lastError: 'unavailable' });
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, 'erase-queued-at-cap') }))
+      .toMatchObject({ status: 'queued', attempts: 3 });
     expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, 'already-sent') }))
       .toMatchObject({ status: 'sent', attempts: 2 });
     expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, 'erase-auth') }))
@@ -185,13 +188,26 @@ describe('email outbox database adapter', () => {
     await expectSkipped('erase-queued', 'erasure');
   });
 
+  it('settles direct auth metadata independently from dispatch attempts', async () => {
+    const id = 'direct-auth-settle';
+    const tenantId = 'tenant-outbox';
+    const auth = createPlatformAuthSendLog(db);
+    expect(await auth.queue({ id, tenantId, to: 'direct-auth@example.test', kind: 'auth-password-reset', now: NOW }))
+      .toEqual(ok(undefined));
+    await db.update(emailOutbox).set(terminalSuppression).where(eq(emailOutbox.id, id));
+    expect(await auth.settle({ id, tenantId, at: NOW, outcome: ok({ messageId: 'direct-auth-provider' }) }))
+      .toEqual(ok(undefined));
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) }))
+      .toMatchObject({ status: 'sent', sesMessageId: 'direct-auth-provider', lastErrorCode: null });
+  });
+
   it('lifts only an active erasure suppression when a new member returns', async () => {
     const tenantId = 'tenant-outbox';
     const email = 'returning@example.test';
-    const createMember = (id: string, address: string) => createMemberRepository(db, hmac).create(tenantId, {
+    const createMember = (id: string, address: string) => createMemberRepository(db, hmac).create(tenantId, memberSchema.parse({
       id, tenantId, userId: id, email: address, displayName: null, tags: [], marketingConsents: {},
       externalCustomerIds: {}, createdAt: NOW, deletedAt: null,
-    });
+    }));
     await db.insert(user).values({ id: 'previous-member', name: 'Previous member', email });
     await createMember('previous-member', email);
     const tombstone = memberTombstone('previous-member');
@@ -214,11 +230,15 @@ describe('email outbox database adapter', () => {
       expect(await repo.findActive(tenantId, hmac.compute(tenantId, blocked))).toMatchObject({ reason, liftedAt: null });
     }
     const id = 'return-welcome';
-    const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Together', actionUrl: 'https://example.test/welcome', productType: 'course' };
+    const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Together', actionUrl: 'https://example.test/welcome', productType: 'course' as const };
     expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: email, payload: welcome, now: NOW })).toEqual(ok({ id }));
     const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());
     expect(await dispatch(send)).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: email }));
+
+    await recordSuppression(email, 'erasure');
+    await createMember('new-member', email);
+    expect(await repo.findActive(tenantId, addressKey)).toMatchObject({ reason: 'erasure', liftedAt: null });
   });
 
   it('defers an unchanged attempt when a tenant lock is held and sends for another tenant', async () => {
@@ -301,7 +321,7 @@ describe('email outbox database adapter', () => {
   it('skips a tenant system email that is not M2M', async () => {
     const id = 'welcome-suppression';
     const to = 'welcome-suppression@example.test';
-    const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Together', actionUrl: 'https://example.test/welcome', productType: 'course' };
+    const welcome = { kind: 'welcome-sign-in' as const, language: 'en', tenantName: 'Together', actionUrl: 'https://example.test/welcome', productType: 'course' as const };
     expect(await createEmailOutboxRepository(db).enqueue({ id, tenantId: 'tenant-outbox', to, payload: welcome, now: NOW })).toEqual(ok({ id }));
     await recordSuppression(to, 'complaint');
     const send = vi.fn<TransactionalEmailSender['send']>(async () => accept());

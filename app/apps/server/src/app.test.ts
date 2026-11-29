@@ -605,8 +605,8 @@ const deps = (input: {
     emailOutbox: {
       enqueue: async (message) => ok({ id: message.id }),
       claimBatch: async () => ok([]),
-      markSent: async () => ok(undefined),
-      markFailed: async () => ok(undefined),
+      markSent: async () => ok(false),
+      markFailed: async () => ok(false),
       correlateBySesMessageId: async () => null,
       markDelivery: async () => ok(undefined),
     },
@@ -637,8 +637,8 @@ const deps = (input: {
         emailOutbox: {
           enqueue: async (message) => ok({ id: message.id }),
           claimBatch: async () => ok([]),
-          markSent: async () => ok(undefined),
-          markFailed: async () => ok(undefined),
+          markSent: async () => ok(false),
+          markFailed: async () => ok(false),
         },
       }),
     },
@@ -2318,6 +2318,24 @@ describe('marketing HTTP surfaces', () => {
       headers: { host: 'acme.localhost:48730', 'x-api-key': 'other-transactional-key' },
     });
     expect(otherAppStatus.status).toBe(404);
+    const lookup = marketing.emailSends.findById;
+    marketing.emailSends.findById = async (...args) => {
+      const send = await lookup(...args);
+      return send === null ? null : { ...send, status: 'skipped', skipReason: 'suppressed' };
+    };
+    await marketing.events.append('t-acme', {
+      id: `${messageId}:skipped:outbox`, tenantId: 't-acme', mailKind: 'transactional', refId: messageId,
+      type: 'skipped', meta: { reason: 'suppressed:complaint' }, occurredAt: '1998-08-10T00:00:00.000Z',
+      createdAt: '1998-08-10T00:00:00.000Z',
+    });
+    const skippedStatus = await app.request(`/api/m2m/transactional/messages/${encodeURIComponent(messageId)}`, {
+      headers: { host: 'acme.localhost:48730', 'x-api-key': 'transactional-key' },
+    });
+    expect(skippedStatus.status).toBe(200);
+    expect(await skippedStatus.json()).toMatchObject({
+      ok: true,
+      data: { send: { status: 'failed', failureCode: 'suppressed', skipReason: null }, events: [{ type: 'queued' }, { type: 'skipped' }] },
+    });
     const replay = await app.request('/api/m2m/transactional/messages', request);
     expect(replay.status).toBe(200);
     expect(await replay.json()).toEqual(firstBody);

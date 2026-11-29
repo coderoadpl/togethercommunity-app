@@ -2058,15 +2058,22 @@ release's source, not tested.
 A retreat from migration `0176_propose_integration_scope` needs no data step
 and no purge. The migration replaces one check on `shop_management_keys` so
 that a propose-mode row may hold `shop:integrations:write`, and it stays after
-an application rollback. For the release on production when the sender
-proposal was added, `883a763a`, copies of its key schema and propose-mode
-mapping in `scripts/change-proposal-sender-rollback-883a763a.test.ts` parse
-such a row and give that scope no capability on a propose-mode key, so the key
-reads and proposes nothing of the integrations there; the copy of its creation
-schema refuses new such keys. That release treats a pending `shipx.set-sender`
-proposal as an unknown operation; [Rolling back](change-proposals.md#rolling-back)
-under The credential lists what the test checks on copies of that release and
-what follows from reading its code. Reverting
+an application rollback. The release before this one, which carries the
+readers of [Unknown scopes](#unknown-scopes), reads such a row, and its
+propose-mode mapping gives that scope no capability while the key keeps what
+its other scopes grant, so the key reads and proposes nothing of the
+integrations there; its creation schema refuses new such keys, and it treats a
+pending `shipx.set-sender` proposal as an unknown operation it never applies.
+This is read from that release's code. For the older release on production
+when the sender proposal was added, `883a763a`, copies of its key schema and
+propose-mode mapping in
+`scripts/change-proposal-sender-rollback-883a763a.test.ts` parse such a row
+and give that scope no capability on a propose-mode key; the copy of its
+creation schema refuses new such keys, and that release treats a pending
+`shipx.set-sender` proposal as an unknown operation too.
+[Rolling back](change-proposals.md#rolling-back) under The credential lists
+what the test checks on copies of `883a763a`, what the tests of the release
+before this one check, and what follows from reading the code of each. Reverting
 the scope rule itself needs a reviewed migration that first rewrites the
 scopes of the incompatible rows, revoked keys included.
 

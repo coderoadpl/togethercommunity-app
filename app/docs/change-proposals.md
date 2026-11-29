@@ -270,12 +270,37 @@ rollback the relaxed check stays. Reverting the scope later needs a reviewed
 migration that first rewrites the scopes of the incompatible rows, revoked keys
 included, because revocation keeps a key's scopes.
 
-Rolling back to `883a763a`, the release before this one:
+Rolling back to the release before this one, which carries the readers
+described under Values this release does not know, above. Read from its code:
+
+- its key schema reads a stored propose-mode key row holding
+  `shop:integrations:write`; its propose-mode mapping gives that scope no
+  capability and leaves what the key's other scopes grant as it is, so the key
+  reads and proposes nothing of the integrations there; its creation schema
+  refuses a new such key;
+- its registry has no `shipx.set-sender`, so it reads a stored sender proposal,
+  whose target kind `settings` it knows, as an [unknown operation](#approval):
+  listed, shown and counted, open to rejection and withdrawal, never applied.
+  Its approval ends the proposal `stale` with the unknown-operation note before
+  any target lock. A group that holds the sender item takes no new item, and
+  its approval, unless the group has expired, ends before any item runs, with
+  every item `stale` and nothing applied.
+
+The tests of that release, not of this one, check the same rules on other
+values: its propose-mode mapping test gives `shop:integrations:write` no
+capability, and its tests of operations it does not know (`image.attach-cover`
+alone, `course.update` in a group) end the approval `stale` with the
+unknown-operation note and change nothing. No test runs a `shipx.set-sender`
+proposal through that release.
+
+Rolling back further, to `883a763a`, the release on production when the
+sender proposal was added:
 `scripts/change-proposal-sender-rollback-883a763a.test.ts` holds copies of that
 release's key schemas and propose-mode capability mapping, its stored proposal
 and owner detail schemas, its registry lookup and the first statements of its
 approval step (up to the unknown-operation check, before any target lock),
-taken from that release as it shipped. Its assertions on those copies show:
+taken from that release as it shipped. Its assertions on those copies show the
+behaviour of that older release:
 
 - the copied key schema parses a stored propose-mode key row holding
   `shop:integrations:write`, and the copied propose-mode mapping gives that
@@ -303,14 +328,14 @@ and file checks first, and an earlier check can end the group before any item
 runs. Otherwise the items run in order inside a savepoint: an earlier item can
 end the group before the sender item is reached, and otherwise the sender item
 ends `stale`; the savepoint is then rolled back. In every case no live effect
-of the group is committed. On that release the four integration writes without
-a resource id (Stripe configuration and probe, storage configuration and the
-ShipX configuration) again record a top-level `id` or `productId` of the
-request body as the resource id in the key history, also for a request the
-route then refuses.
+of the group is committed. On both earlier releases the four integration writes
+without a resource id (Stripe configuration and probe, storage configuration
+and the ShipX configuration) again record a top-level `id` or `productId` of
+the request body as the resource id in the key history, also for a request the
+route then refuses; this too is read from their code.
 
-Before such a rollback, count the pending, unexpired proposals that release
-cannot apply (the summary counts a pending row only until it expires):
+Before either rollback, count the pending, unexpired proposals that neither
+release can apply (the summary counts a pending row only until it expires):
 
 ```sql
 select count(*) from change_proposals where status = 'pending' and operation = 'shipx.set-sender'

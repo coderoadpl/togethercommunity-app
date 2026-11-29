@@ -997,8 +997,8 @@ scopes on every shop key.
   checked and written. A module
   or lesson item opens that module or lesson wherever it is used, so the check
   only keeps the course shown next to it true. It is a point-in-time check:
-  the write locks only the courses, and a later module detach or lesson move
-  is not prevented. The content import, the legacy importer and lesson
+  of the rows it reads, the write locks only the courses (and the product row
+  it writes), and a later module detach or lesson move is not prevented. The content import, the legacy importer and lesson
   deletion write access items without this check; an import key can thereby
   change, with no owner approval, what members with active grants to an
   unpublished product it imported open. An excluded module stays closed only

@@ -118,8 +118,9 @@ const repository: EmailSendRepository = {
   },
   findById: async (_tenantId, kind, id) =>
     sends.find((send) => send.kind === kind && send.id === id) ?? null,
-  listByEmailAcrossKinds: async (_tenantId, email) =>
-    email === 'member@example.test' ? sends : [],
+  listByEmailAcrossKinds: async () => [],
+  listForMember: async (tenantId, { memberId, email }) =>
+    tenantId === 'tenant-1' && memberId === 'member-1' && email === 'member@example.test' ? sends : [],
 };
 
 describe('email send observability use-cases', () => {

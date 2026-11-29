@@ -202,10 +202,10 @@ describe('exportOrders — CSV', () => {
     const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
     if (!csv.ok) throw new Error('export failed');
     const [header, first, second, third] = csv.value.content.split('\n');
-    expect(header?.split(',').at(-3)).toBe('personalization');
-    expect(first).toMatch(/,"Printed book: For Alex; Mug: -Sam","","0"$/u);
-    expect(second).toMatch(/,"","","0"$/u);
-    expect(third).toMatch(/,"'@Printed book: Hi","","0"$/u);
+    expect(header?.split(',').at(-4)).toBe('personalization');
+    expect(first).toMatch(/,"Printed book: For Alex; Mug: -Sam","","0","unknown"$/u);
+    expect(second).toMatch(/,"","","0","unknown"$/u);
+    expect(third).toMatch(/,"'@Printed book: Hi","","0","unknown"$/u);
     const json = await exportOrders({ identity: identity('owner') }, { format: 'json' }, h.deps);
     if (!json.ok) throw new Error('export failed');
     expect(JSON.parse(json.value.content)).toMatchObject([
@@ -225,7 +225,7 @@ describe('exportOrders — CSV', () => {
     if (!result.ok) return;
     const lines = result.value.content.split('\n');
     expect(lines[0]).toBe(
-      'date,member,email,product,kind,amount_cents,currency,status,coupon,discount_cents,billing_nip,billing_company,billing_address,billing_postal_code,billing_city,billing_country,utm_source,utm_medium,utm_campaign,utm_content,utm_term,fbclid,gclid,shipping_rate,shipping_point,shipping_name,shipping_phone,shipping_address,shipping_postal_code,shipping_city,shipping_country,fulfilment_status,client_reference,personalization,cancel_reason,refunded_amount',
+      'date,member,email,product,kind,amount_cents,currency,status,coupon,discount_cents,billing_nip,billing_company,billing_address,billing_postal_code,billing_city,billing_country,utm_source,utm_medium,utm_campaign,utm_content,utm_term,fbclid,gclid,shipping_rate,shipping_point,shipping_name,shipping_phone,shipping_address,shipping_postal_code,shipping_city,shipping_country,fulfilment_status,client_reference,personalization,cancel_reason,refunded_amount,invoice_requested',
     );
     expect(lines[1]).toContain('"\'=SUM(A1:A9)"');
     expect(lines[2]).toContain('""');
@@ -237,25 +237,35 @@ describe('exportOrders — CSV', () => {
     const result = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
     if (!result.ok) throw new Error(result.error.message);
     const [header, cancelled, kept] = result.value.content.split('\n');
-    expect(header?.split(',').at(-2)).toBe('cancel_reason');
+    expect(header?.split(',').at(-3)).toBe('cancel_reason');
     expect(header?.split(',').indexOf('status')).toBe(7);
-    expect(cancelled).toMatch(/,"out_of_stock","0"$/u);
+    expect(cancelled).toMatch(/,"out_of_stock","0","unknown"$/u);
     expect(cancelled?.split(',')[7]).toBe('"paid"');
     expect(kept?.split(',')).toHaveLength(header?.split(',').length ?? 0);
-    expect(kept?.split(',').at(-2)).toBe('""');
+    expect(kept?.split(',').at(-3)).toBe('""');
   });
 
-  it('exports only the refunded amount the platform saw reach the provider, never the whole amount of an order marked refunded, as the last column and a JSON field', async () => {
+  it('exports only the refunded amount the platform saw reach the provider, never the whole amount of an order marked refunded, as the penultimate column and a JSON field', async () => {
     const h = harness([orderItem('partly'), orderItem('refunded', { status: 'refunded' }), orderItem('untouched')]);
     const staffRefunds = { refundedCentsByOrder: async () => new Map([['partly', 1200], ['refunded', 300]]) };
     const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, { ...h.deps, staffRefunds });
     if (!csv.ok) throw new Error(csv.error.message);
     const rows = csv.value.content.split('\n');
-    expect(rows[0]?.split(',').at(-1)).toBe('refunded_amount');
-    expect(rows.slice(1).map((row) => row.split(',').at(-1))).toStrictEqual(['"1200"', '"300"', '"0"']);
+    expect(rows[0]?.split(',').at(-2)).toBe('refunded_amount');
+    expect(rows.slice(1).map((row) => row.split(',').at(-2))).toStrictEqual(['"1200"', '"300"', '"0"']);
     const json = await exportOrders({ identity: identity('owner') }, { format: 'json' }, { ...h.deps, staffRefunds });
     if (!json.ok) throw new Error(json.error.message);
     expect(JSON.parse(json.value.content)).toMatchObject([{ refundedCents: 1200 }, { refundedCents: 300 }, { refundedCents: 0 }]);
+  });
+
+  it('exports all three invoice choices in the last CSV column and in JSON', async () => {
+    const h = harness([orderItem('yes', { invoiceRequested: true }), orderItem('no', { invoiceRequested: false }), orderItem('unknown')]);
+    const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
+    if (!csv.ok) throw new Error(csv.error.message);
+    expect(csv.value.content.split('\n').map((row) => row.split(',').at(-1))).toEqual(['invoice_requested', '"yes"', '"no"', '"unknown"']);
+    const json = await exportOrders({ identity: identity('owner') }, { format: 'json' }, h.deps);
+    if (!json.ok) throw new Error(json.error.message);
+    expect(JSON.parse(json.value.content)).toMatchObject([{ invoiceRequested: true }, { invoiceRequested: false }, { invoiceRequested: null }]);
   });
 
   it('exports the immutable billing snapshot in CSV and JSON', async () => {
@@ -376,7 +386,7 @@ it('exports all seven attribution columns in CSV and JSON with empty absent valu
   const h = harness([orderItem('attributed', { attribution }), orderItem('unattributed')]);
   const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
   expect(csv.ok && csv.value.content).toContain('"meta","paid","launch","\'@creative","term","meta-click","google-click"');
-  expect(csv.ok && csv.value.content.split('\n')[2]).toMatch(/,"","","","","","","","0"$/);
+  expect(csv.ok && csv.value.content.split('\n')[2]).toMatch(/,"","","","","","","","0","unknown"$/);
   const json = await exportOrders({ identity: identity('owner') }, { format: 'json', source: 'meta' }, h.deps);
   expect(h.queries.at(-1)?.source).toBe('meta');
   if (!json.ok) throw new Error('Expected JSON export');
@@ -397,6 +407,7 @@ describe('invoice, billing and sort parameters', () => {
   it.each([
     { invoice: 'with' }, { invoice: 'without' },
     { billing: 'requested' }, { billing: 'company' }, { billing: 'private' }, { billing: 'none' },
+    { invoiceRequested: 'yes' }, { invoiceRequested: 'no' }, { invoiceRequested: 'unknown' },
     { sortBy: 'createdAt', sortDirection: 'asc' }, { sortBy: 'amountCents', sortDirection: 'desc' },
   ] as const)('passes %o through to the tenant repository', async (filter) => {
     const h = harness();
@@ -416,7 +427,7 @@ describe('invoice, billing and sort parameters', () => {
   it.each(['csv', 'json'] as const)('exports %s with list filters and sorting but only live orders', async (format) => {
     const filters = {
       status: 'paid', productId: 'p1', kind: 'one_time', couponId: 'coupon-1', fulfilmentStatus: 'to_pack',
-      search: 'anna', source: 'none', sourceMatch: 'exact', invoice: 'without', billing: 'company',
+      search: 'anna', source: 'none', sourceMatch: 'exact', invoice: 'without', billing: 'company', invoiceRequested: 'unknown',
       sortBy: 'amountCents', sortDirection: 'asc',
     } as const;
     const h = harness();

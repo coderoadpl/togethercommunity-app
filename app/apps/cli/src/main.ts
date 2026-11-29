@@ -1969,7 +1969,7 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
   );
 ordersCommand
   .command('ship <orderId>')
-  .description('Mark a paid order to pack as shipped and, except for a test-mode order, e-mail the buyer the tracking number')
+  .description('Mark a paid, refunded or partially refunded order that is to pack as shipped and, except for a test-mode order, e-mail the buyer the tracking number')
   .requiredOption('--carrier <carrier>', 'inpost or other')
   .requiredOption('--tracking <number>', 'parcel tracking number, 4-64 characters')
   .action(
@@ -2103,7 +2103,7 @@ ordersCommand
   .option('--product <id>')
   .option('--kind <kind>', 'one_time or recurring')
   .option('--coupon <id>')
-  .option('--fulfilment <status>', 'to_pack (paid orders that still need shipping) or shipped')
+  .option('--fulfilment <status>', 'to_pack (orders that still need shipping) or shipped')
   .option('--source <utm_source|none>', 'filter by campaign source or no attribution')
   .option('--source-exact', 'treat --source literally, including the campaign source none')
   .option('--search <text>', 'search by member e-mail, member name or product title')
@@ -2158,7 +2158,7 @@ ordersCommand
   .option('--product <id>')
   .option('--kind <kind>', 'one_time or recurring')
   .option('--coupon <id>')
-  .option('--fulfilment <status>', 'to_pack (paid orders that still need shipping) or shipped')
+  .option('--fulfilment <status>', 'to_pack (orders that still need shipping) or shipped')
   .option('--source <utm_source|none>', 'filter by campaign source or no attribution')
   .option('--source-exact', 'treat --source literally, including the campaign source none')
   .option('--search <text>', 'search by member e-mail, member name or product title')

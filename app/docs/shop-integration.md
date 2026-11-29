@@ -1030,8 +1030,10 @@ or certify a live provider/KSeF submission.
   current behavior). Download, course and other non-physical products allow
   quantity 1 only; membership products cannot be in a cart. The single-product
   and sales-link requests buy one unit of each product.
-- **One delivery fee per order.** The fee of the chosen delivery option is
-  charged once, whatever the number of products and units.
+- **One delivery fee per order.** The chosen delivery option is charged once,
+  not per product or unit: its price, or zero once the list-price product
+  subtotal reaches that option's free-delivery threshold. If a coupon makes the
+  products free, the option's price applies again.
 - **Coupon scope.** A coupon limited to some products applies only when every
   product of the cart is in its scope.
 - **Server-side prices.** The server sets every price; a request cannot override

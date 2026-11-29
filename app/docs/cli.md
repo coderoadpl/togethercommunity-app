@@ -140,7 +140,8 @@ changes before the correction is saved, it exits with code 38
 `order shipx create <orderId>` creates and pays for the label, stores the
 tracking number and leaves the order **to pack** without e-mailing the buyer.
 `order shipx create <orderId> --mark-shipped` buys the label and marks the
-order as shipped in one step.
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 

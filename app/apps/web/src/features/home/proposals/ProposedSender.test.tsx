@@ -165,13 +165,10 @@ describe('the sender confirmation', () => {
     expect(t.approveSenderCutover).toContain('If the carrier refuses the new sender, label creation fails until the sender is corrected.');
   });
 
-  const sentenceOf = (sender: typeof storedSender | typeof senderFirstProposal.input.sender) => {
-    if (sender === null || typeof sender === 'string') throw new Error('The fixture holds a whole sender');
-    return {
-      name: sender.name, company: sender.company, email: sender.email, phone: sender.phone,
-      street: sender.street, building: sender.buildingNumber, postCode: sender.postCode, city: sender.city,
-    };
-  };
+  const sentenceOf = (sender: Omit<typeof storedSender, 'company'> & { company: string | null }) => ({
+    name: sender.name, company: sender.company, email: sender.email, phone: sender.phone,
+    street: sender.street, building: sender.buildingNumber, postCode: sender.postCode, city: sender.city,
+  });
   const firstWithCompany = { ...senderFirstProposal, input: { sender: storedSender } };
   const isolatedValues = (proposal: ChangeProposalOwnerView): (string | null)[] => {
     const { unmount } = render(<ApprovalSummary proposal={proposal} />);
@@ -181,7 +178,7 @@ describe('the sender confirmation', () => {
   };
 
   it('names the whole new sender, the company only when set, isolating each value, and replaces an unreadable one in words', () => {
-    expect(summaryOf(senderFirstProposal).summary).toBe(`${t.approveSenderSet(sentenceOf(senderFirstProposal.input.sender))} ${t.approveNothingElse}`);
+    expect(summaryOf(senderFirstProposal).summary).toBe(`${t.approveSenderSet(sentenceOf({ ...storedSender, company: null }))} ${t.approveNothingElse}`);
     expect(summaryOf(firstWithCompany).summary).toBe(`${t.approveSenderSet(sentenceOf(storedSender))} ${t.approveNothingElse}`);
     expect(summaryOf(senderUnreadableProposal).summary).toBe(`${t.approveSenderReplaceUnreadable(sentenceOf(storedSender))} ${t.approveNothingElse}`);
     for (const proposal of [firstWithCompany, senderUnreadableProposal]) {

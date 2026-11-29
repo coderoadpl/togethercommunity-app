@@ -530,7 +530,7 @@ const proposeSender = async (city = 'Warsaw'): Promise<string> => {
 
 const pendingSenderCount = async (now = NOW): Promise<number> => {
   const result = await database.db.execute(`select count(*)::int as count from change_proposals where status = 'pending' and operation = 'shipx.set-sender' and expires_at > '${now}'`);
-  return z.object({ count: z.number() }).parse(result.rows[0]).count;
+  return z.object({ rows: z.tuple([z.object({ count: z.number() })]) }).parse(result).rows[0].count;
 };
 
 const neverLocks = (): ApprovalOutcome => { throw new Error('release 883a763a locked a target of an operation it does not know'); };

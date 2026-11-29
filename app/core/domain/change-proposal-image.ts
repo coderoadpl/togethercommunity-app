@@ -82,6 +82,17 @@ export const quarantinedImageAssetSchema = z.object({
 
 export type QuarantinedImageAsset = z.output<typeof quarantinedImageAssetSchema>;
 
+// A later release may store an image kind this one does not know; such a row reads, and this release never publishes, signs or serves it.
+const storedProposalImageKindSchema = z.string().min(1);
+
+const storedQuarantinedImageAssetSchema = quarantinedImageAssetSchema.extend({ kind: storedProposalImageKindSchema });
+
+export const knownQuarantinedImageAsset = (row: unknown): QuarantinedImageAsset | null => {
+  const stored = storedQuarantinedImageAssetSchema.parse(row);
+  const kind = proposalImageKindSchema.safeParse(stored.kind);
+  return kind.success ? { ...stored, kind: kind.data } : null;
+};
+
 export const quarantinedImageUploadSchema = z.object({
   apiKeyId: z.string().min(1),
   objectKey: z.string().startsWith('image-asset-candidates/'),
@@ -97,6 +108,18 @@ export const proposalImagePublicationSchema = z.object({
 }).strict();
 
 export type ProposalImagePublication = z.output<typeof proposalImagePublicationSchema>;
+
+const storedProposalImagePublicationSchema = proposalImagePublicationSchema.extend({
+  image: z.object({ kind: storedProposalImageKindSchema, digest: proposalImageDigestSchema, extension: proposalImageExtensionSchema }).strict(),
+});
+
+export const knownProposalImagePublication = (row: unknown): ProposalImagePublication | null => {
+  const stored = storedProposalImagePublicationSchema.parse(row);
+  const kind = proposalImageKindSchema.safeParse(stored.image.kind);
+  return kind.success ? { ...stored, image: { ...stored.image, kind: kind.data } } : null;
+};
+
+export const PROPOSAL_IMAGE_KINDS: readonly ProposalImageKind[] = proposalImageKindSchema.options;
 
 export const proposalImageExtensionFor = (file: string): ProposalImageExtension | null => {
   const parsed = proposalImageExtensionSchema.safeParse(file.split('.').at(-1));

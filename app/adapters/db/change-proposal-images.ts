@@ -2,7 +2,10 @@ import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lt, not, or, sql, 
 
 import {
   CHANGE_PROPOSAL_IMAGE_FIELDS,
+  knownProposalImagePublication,
+  knownQuarantinedImageAsset,
   parseProposalImagePath,
+  PROPOSAL_IMAGE_KINDS,
   proposalImageExtensionsFor,
   storageFailureIsDefinite,
   proposalImagePublicationSchema,
@@ -48,7 +51,7 @@ import {
 
 type ChangeProposalImageRow = typeof changeProposalImages.$inferSelect;
 
-const parseImage = (row: ChangeProposalImageRow): QuarantinedImageAsset => quarantinedImageAssetSchema.parse({
+const parseKnownImage = (row: ChangeProposalImageRow): QuarantinedImageAsset | null => knownQuarantinedImageAsset({
   tenantId: row.tenantId,
   apiKeyId: row.apiKeyId,
   kind: row.kind,
@@ -58,11 +61,30 @@ const parseImage = (row: ChangeProposalImageRow): QuarantinedImageAsset => quara
   createdAt: row.createdAt,
 });
 
-const parsePublication = (row: typeof changeProposalImagePublications.$inferSelect): ProposalImagePublication => proposalImagePublicationSchema.parse({
-  attemptId: row.attemptId,
-  image: { kind: row.kind, digest: row.digest, extension: row.extension },
-  startedAt: row.startedAt,
+const knownImages = (rows: readonly ChangeProposalImageRow[]): QuarantinedImageAsset[] => rows.flatMap((row) => {
+  const image = parseKnownImage(row);
+  return image === null ? [] : [image];
 });
+
+const parseImage = (row: ChangeProposalImageRow): QuarantinedImageAsset => {
+  const image = parseKnownImage(row);
+  if (image === null) throw new Error('A quarantined image row selected by a known image kind read as an unknown kind');
+  return image;
+};
+
+const knownPublications = (rows: ReadonlyArray<typeof changeProposalImagePublications.$inferSelect>): ProposalImagePublication[] => rows.flatMap((row) => {
+  const publication = knownProposalImagePublication({
+    attemptId: row.attemptId,
+    image: { kind: row.kind, digest: row.digest, extension: row.extension },
+    startedAt: row.startedAt,
+  });
+  return publication === null ? [] : [publication];
+});
+
+// Rows of an image kind a later release added are left exactly as they are: never selected for a release, a sweep or a publication.
+const knownImageKind = inArray(changeProposalImages.kind, [...PROPOSAL_IMAGE_KINDS]);
+
+const knownPublicationKind = inArray(changeProposalImagePublications.kind, [...PROPOSAL_IMAGE_KINDS]);
 
 const parseUpload = (row: typeof changeProposalImageUploads.$inferSelect): QuarantinedImageUpload => quarantinedImageUploadSchema.parse({
   apiKeyId: row.apiKeyId,
@@ -100,7 +122,7 @@ const findUnreleased = async (
 ): Promise<QuarantinedImageAsset | null> => {
   const query = executor.select().from(changeProposalImages).where(and(imageOfKey(tenantId, apiKeyId, image), unreleased, written));
   const [row] = lock === null ? await query.limit(1) : await query.for(lock);
-  return row === undefined ? null : parseImage(row);
+  return row === undefined ? null : parseKnownImage(row);
 };
 
 export const quarantinedImagesPresent = async (
@@ -217,11 +239,11 @@ const pendingAbandoned = (now: string): SQL | undefined => lt(changeProposalImag
 
 const releasable = (now: string): SQL | undefined => or(written, pendingAbandoned(now));
 
-const sweepable = (createdBefore: string, now: string): SQL | undefined => or(
+const sweepable = (createdBefore: string, now: string): SQL | undefined => and(knownImageKind, or(
   and(isNotNull(changeProposalImages.releasedAt), deleteSettled(now)),
   and(unreleased, pendingAbandoned(now)),
   and(unreleased, written, or(lt(changeProposalImages.createdAt, createdBefore), sql`not ${keyIsActive}`), not(attached(now))),
-);
+));
 
 const selectionFilter = (tenantId: string, selection: QuarantinedImageRelease, now: string): SQL | undefined => {
   const workspace = eq(changeProposalImages.tenantId, tenantId);
@@ -229,6 +251,7 @@ const selectionFilter = (tenantId: string, selection: QuarantinedImageRelease, n
   const images = selection.images;
   return and(
     workspace,
+    knownImageKind,
     eq(changeProposalImages.apiKeyId, selection.apiKeyId),
     or(isNotNull(changeProposalImages.releasedAt), releasable(now)),
     ...(images === undefined ? [] : [images.length === 0 ? sql`false` : or(...images.map(sameImage))]),
@@ -328,11 +351,12 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
       if (fresh.length > 0 && !await inTime()) return { kind: 'busy' };
       const marked = fresh.length === 0 ? [] : await tx.update(changeProposalImages).set({ releasedAt: now, pendingSince: null }).where(and(
         eq(changeProposalImages.tenantId, tenantId),
+        knownImageKind,
         or(...fresh.map((row) => and(eq(changeProposalImages.apiKeyId, row.apiKeyId), sameImage(row)))),
         unreleased,
         or(not(written), not(attached(now))),
       )).returning();
-      return { kind: 'written', value: [...earlier, ...marked].map(parseImage) };
+      return { kind: 'written', value: knownImages([...earlier, ...marked]) };
     }), { kind: 'busy' } as const),
     finishRelease: async (tenantId, asset, removeObject, now, wait) => {
       const { lockWaitMs: scoped } = boundsFor(wait);
@@ -430,14 +454,14 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
     },
     listTenantIdsWithPublicationsBefore: (startedBefore, limit, boundMs) => within(boundMs, async (executor) =>
       (await executor.select({ tenantId: changeProposalImagePublications.tenantId }).from(changeProposalImagePublications)
-        .where(publicationDueBefore(startedBefore)).groupBy(changeProposalImagePublications.tenantId)
+        .where(and(knownPublicationKind, publicationDueBefore(startedBefore))).groupBy(changeProposalImagePublications.tenantId)
         .orderBy(sql`min(${publicationWaiting})`, asc(changeProposalImagePublications.tenantId)).limit(limit))
         .map((row) => row.tenantId), []),
     listPublicationsBefore: (tenantId, startedBefore, limit, boundMs) => within(boundMs, async (executor) =>
-      (await executor.select().from(changeProposalImagePublications)
-        .where(and(eq(changeProposalImagePublications.tenantId, tenantId), publicationDueBefore(startedBefore)))
+      knownPublications(await executor.select().from(changeProposalImagePublications)
+        .where(and(eq(changeProposalImagePublications.tenantId, tenantId), knownPublicationKind, publicationDueBefore(startedBefore)))
         .orderBy(asc(publicationWaiting), asc(changeProposalImagePublications.attemptId), asc(changeProposalImagePublications.kind),
-          asc(changeProposalImagePublications.digest), asc(changeProposalImagePublications.extension)).limit(limit)).map(parsePublication), []),
+          asc(changeProposalImagePublications.digest), asc(changeProposalImagePublications.extension)).limit(limit)), []),
     markPublicationAttempted: (tenantId, attemptId, image, now, boundMs) => within(boundMs, async (executor) => {
       await executor.update(changeProposalImagePublications).set({ sweepAttemptedAt: now }).where(publicationOf(tenantId, attemptId, image));
     }, undefined),

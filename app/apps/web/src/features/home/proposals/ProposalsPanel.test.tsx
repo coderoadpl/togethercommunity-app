@@ -285,6 +285,47 @@ describe('ProposalsPanel', () => {
     expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
   });
 
+  it('shows a target kind the page does not know as text and offers only reject', async () => {
+    usePending([{ ...settingsProposal, id: 'proposal-course', operation: 'course.update', target: { kind: 'course', id: 'course-1' } }]);
+
+    renderPanel();
+
+    const card = await screen.findByTestId('proposal-card-proposal-course');
+    expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(normalized(t.unknownTargetKind({ kind: 'course' })));
+    expect(within(card).getByText(t.unknownOperationName({ operation: 'course.update' }))).toBeInTheDocument();
+    expect(within(card).getByText(t.unknownTargetKindName({ kind: 'course' }))).toBeInTheDocument();
+    expect(within(card).getByText(t.unknownOperationNotApprovable)).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
+    expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
+  });
+
+  it('offers only reject for a known operation stored with a target kind it does not change', async () => {
+    usePending([{ ...settingsProposal, id: 'proposal-misfiled', target: { kind: 'product', id: 'product-1' } }]);
+
+    renderPanel();
+
+    const card = await screen.findByTestId('proposal-card-proposal-misfiled');
+    expect(within(card).getByText(t.unknownOperation)).toBeInTheDocument();
+    expect(within(card).getByText(t.unknownOperationName({ operation: settingsProposal.operation }))).toBeInTheDocument();
+    expect(within(card).getByText(t.unknownTargetKindName({ kind: 'product' }))).toBeInTheDocument();
+    expect(within(card).getByTestId('proposal-target')).toHaveTextContent(t.targetKind.product);
+    expect(within(card).getByTestId('proposal-approve')).toBeDisabled();
+    expect(within(card).getByTestId('proposal-reject')).toBeEnabled();
+  });
+
+  it('says an image of a kind this version does not know is not available, and never loads it', async () => {
+    const later = `/api/public/assets/lesson-image/${'a'.repeat(64)}.png`;
+    usePending([{ ...settingsProposal, id: 'proposal-later-image', input: { logoUrl: later }, effect: { logoUrl: { before: null, after: later } } }]);
+
+    const { container } = renderPanel();
+
+    const row = await screen.findByTestId('proposal-field-logoUrl');
+    expect(within(row).getByTestId('proposal-image-unavailable')).toHaveTextContent(t.imageUnavailableInThisVersion);
+    expect(within(row).getByText(later)).toBeInTheDocument();
+    expect([...container.querySelectorAll('img')].map((image) => image.getAttribute('src'))).not.toContain(later);
+  });
+
   it('shows a foreign image address as text, never as an image', async () => {
     usePending([{
       ...settingsProposal,

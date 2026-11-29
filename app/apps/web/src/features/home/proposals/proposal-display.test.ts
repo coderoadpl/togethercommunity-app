@@ -75,6 +75,17 @@ describe('proposal display', () => {
       .toMatchObject({ after: { kind: 'text', text: 'https://images.example.org/a.png' } });
   });
 
+  it('shows a content-addressed image of a kind this version does not know as not available, in any field', () => {
+    const later = `/api/public/assets/lesson-image/${'a'.repeat(64)}.png`;
+    const known = `/api/public/assets/product-cover/${'b'.repeat(64)}.png`;
+    expect(proposalRows({ input: {}, effect: { coverUrl: { before: known, after: later }, imageUrl: { before: null, after: later } } }, undefined, 'proposal-1'))
+      .toEqual([
+        { kind: 'change', field: 'coverUrl', before: { kind: 'image', path: known, awaitingApproval: null }, after: { kind: 'unavailable-image', path: later } },
+        { kind: 'change', field: 'imageUrl', before: { kind: 'empty' }, after: { kind: 'unavailable-image', path: later } },
+      ]);
+    expect(proposedImagePaths([{ id: 'proposal-1', input: { coverUrl: later }, effect: { coverUrl: { before: null, after: later } } }])).toEqual([]);
+  });
+
   it('keeps a stock adjustment a delta', () => {
     expect(proposalRows({ input: { productId: 'p1', delta: -3, reason: 'Damaged' }, effect: { onHand: { delta: -3 } } }))
       .toEqual([{ kind: 'delta', field: 'onHand', delta: -3 }]);

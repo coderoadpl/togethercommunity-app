@@ -245,7 +245,7 @@ export const ProductGallery = ({
       {!showGallery ? (
         <Cover src={coverUrl} title={title} alt={title} frame={frame} whenMissing={whenMissing} testId={testId} fallbackTestId={fallbackTestId} />
       ) : primary === undefined ? (
-        <Box ref={fallback} tabIndex={-1}>
+        <Box ref={fallback} tabIndex={-1} role="group" aria-label={title}>
           <Cover src={null} title={title} alt={title} frame={frame} fallbackTestId={fallbackTestId} />
         </Box>
       ) : (
@@ -317,7 +317,7 @@ export const ProductGalleryThumb = ({
   return (
     <>
       {primary === undefined ? (
-        <Box ref={fallback} tabIndex={-1}>
+        <Box ref={fallback} tabIndex={-1} role="group" aria-label={title}>
           <Cover src={null} title={title} alt={title} frame={frame} />
         </Box>
       ) : (

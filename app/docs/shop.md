@@ -1290,7 +1290,8 @@ checkout layout and have no photo viewer.
 
 In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
 closes it and returns focus to the button that opened it, or to the main image
-or the gallery when that button is gone. A horizontal one-finger swipe also
+when that button is gone, or to the product's placeholder when every photo
+failed to load. A horizontal one-finger swipe also
 moves between photos. The alt text is shown as the caption; an image with no
 alt text has no caption and is named by the product title and photo position,
 for example “Printed handbook, photo 2”.

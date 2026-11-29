@@ -294,9 +294,12 @@ lesson and its ready attachment count; names and titles are shown exactly as
 written, and the scope has no field for lesson content, course descriptions or
 addresses and none about members or buyers; the `--scope` help says the same.
 With `shop:courses:write` among the scopes it prints, after that note, a second
-note on what such a key can propose: a new course by its name, created private,
-not archived and without modules, and a new name for an existing course of the
-workspace, archived ones included, with nothing changed until the owner
+note on what such a key can propose: a key that also holds
+`shop:courses:read` proposes a new course by its name and a new name for an
+existing course of the workspace, archived ones included; a new course is
+created private, not archived, without modules or lessons and off the public
+course list, staff see it in the panel at once, and a signed-in member of the
+workspace who has its id can read its name; nothing changes until the owner
 approves; the `--scope` help says the same.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
@@ -365,7 +368,9 @@ whose field values, `nextCursor` included, are those of the answer, unchanged.
 With a propose-mode key holding `shop:courses:write`,
 `shop courses create --name <name>` proposes a new course and
 `shop courses rename <id> --name <name>` proposes a new name for a course of the
-workspace; both print the proposal receipt, accept `--group <id>`, and in a
+workspace; both check the name with the server's name rule and the id with
+the id rule of the course reads before sending anything, print the proposal
+receipt, accept `--group <id>`, and in a
 group the course of `rename` may be a `'$proposal:<id>'` of an earlier
 `shop courses create` item ([Course write routes](shop-management-keys.md#course-write-routes)).
 `shop integrations shipx sender show` prints the narrow read a propose-mode key
@@ -390,8 +395,9 @@ be read), in place of the sender fields of its raw effect
 ([InPost sender review](change-proposals.md#inpost-sender-review)). They print
 a new course as `new course: "<name>"` and a new course name as
 `course name (now -> after approval): "<before>" -> "<after>"`, and, while the
-proposal is pending, a line that the course is private, not archived and
-without modules, or that the public page of the course shows the new name, as
+proposal is pending, a line that the course is private, not archived, without
+modules or lessons and off the public course list and who can see it, or a line
+about the public page of a course that is public and not archived, as
 [Course review](change-proposals.md#course-review) describes; a stored name is
 printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`, in place of the fields of its raw
@@ -400,11 +406,14 @@ effect that the review accounts for.
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
 in their own session, read every change proposal of the workspace with its
-before/after effect, approve it or reject it. `proposals show` and
+review or its before/after effect, approve it or reject it; `--json` prints the
+full stored effect. `proposals show` and
 `proposals group show` print, under `names:`, the title of every course, module
-and lesson of a `product.set-access` proposal, `no longer exists` for an id
-that no longer names one, or `created by an earlier item of this group` for a
-`$proposal:` reference. `proposals show` also lists the
+and lesson of a `product.set-access` proposal and `no longer exists` for an id
+that names nothing; `proposals group show` prints `created by an earlier item
+of this group` for a `$proposal:` reference to a `course.create` item earlier
+in the shown group, and any other `$proposal:` course id of a grouped proposal
+reads `a reference to an item of its group`. `proposals show` also lists the
 staged file a download file proposal attaches, where a copy comes from and,
 while the proposal is pending, whether it still holds the file and the command
 that downloads it: `proposals file <id> <file id> --out <path> [--force]` asks the

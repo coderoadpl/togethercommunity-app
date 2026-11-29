@@ -674,15 +674,21 @@ scopes on every shop key.
   `shop:courses:read` (creation and a database check), and its proposals are
   authorized with `course:catalog:read` through the same family function as
   every other proposal. A key proposes only a new course by its name, created
-  private, not archived and without modules, or a new name for a course of the
-  workspace; the approving owner's session applies it, and a rename of a
-  publicly visible course changes its public page, which the owner view
-  states by carrying whether the course is publicly visible when it is read.
-  A course id of another workspace answers the same `404` as an id that does
-  not exist and is never touched.
+  private, not archived and without modules or lessons, and off the public
+  course list, or a new name for a course of the workspace; staff see a new
+  course in the panel at once, and a signed-in member of the workspace who has
+  its id can read its name. The approving owner's session applies it, and the
+  approval of a rename writes the name and no other column. A rename of a
+  course that is publicly visible and not archived changes its public page:
+  the effect records both facts as they were at submission, the review states
+  the public page only then, and an approval after either moved ends
+  `stale`. A course id of another workspace answers the same `404` as an id
+  that does not exist and is never touched.
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
-  in both modes, and only the five course structure routes under
-  `/api/m2m/shop` need it. Their use-cases refuse every caller that is not a
+  in both modes. The five course structure routes under `/api/m2m/shop` need
+  it, and so do the two course proposal routes, where it is the read
+  capability of the courses family checked beside `proposal:submit:courses`.
+  The use-cases of the five read routes refuse every caller that is not a
   shop management key, an owner, admin or member session and a view as a
   member included, although the owner role lists the capability so that the
   key's intersection with its issuing owner keeps it. A key never holds
@@ -966,8 +972,10 @@ scopes on every shop key.
   200 per key and 1,000 per workspace and creation at 500 per key a day,
   checked read-only before the dry run and again atomically at insert. A dry
   run never takes a second database connection (the storage credentials of a
-  draft deletion are read through the transaction) and locks its target with
-  `FOR NO KEY UPDATE` so it cannot deadlock with a live stock write. Every
+  draft deletion are read through the transaction) and locks a product target
+  with `FOR NO KEY UPDATE` so it cannot deadlock with a live stock write; a
+  course target is locked `FOR UPDATE`, as the live course writers lock it, and
+  a draft deletion and the file operations take stronger product locks. Every
   lock wait of a dry run or an approval transaction, the workspace lock, the
   proposal row, the target rows, the rows the live use-case locks and the
   sales-link workspace lock, is bounded by a transaction-local 5-second
@@ -1103,17 +1111,22 @@ scopes on every shop key.
   Submitting an item replays the group's earlier items and the new item in
   one transaction that always rolls back and keeps only the new item's
   effect, so it leaves nothing behind; an earlier item that no longer applies,
-  or that this release cannot apply, answers `409` and stores nothing. Created ids appear in stored effects only
-  in their reference form, which names the creating item, so swapping
-  references between items changes the effect. The owner's approval names
+  or that this release cannot apply, answers `409` and stores nothing. At the
+  id positions of an operation's stored snapshots whose kind matches, a
+  created id appears in the stored effect only in its reference form, which
+  names the creating item, so swapping references between items changes the
+  effect; a string anywhere else, such as a title equal to a created id, is
+  stored and compared as written. A proposal outside a group is refused with
+  `400` when any string of its validated input starts with `$proposal:`. The owner's approval names
   the ordered item ids they were shown; any other list answers `409`, so an
   item added after the owner looked is never applied, and the owner CLI
   approves only with the digest of the item ids that `proposals group show`
   printed, sending nothing when the group changed since. One transaction locks
   the group and its items, applies each item with every check of a single
   approval and commits only when every item matches; otherwise all live work
-  is rolled back and every item is recorded `stale` or `failed`. Targets are
-  locked in item order; two groups locking the same rows in opposite orders
+  is rolled back and every item is recorded `stale` or `failed`. The live
+  courses the items name, renamed ones included, are locked first in course-id
+  order; the other targets are then locked in item order; two groups locking the same rows in opposite orders
   end on the bounded lock wait or the database's deadlock detection and are
   answered busy with nothing applied. A grouped item cannot be decided on its
   own. A group holds at most 50 items and a key at most 20 open groups; with

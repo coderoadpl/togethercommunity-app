@@ -81,7 +81,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived and without modules, and propose a new name for a course of the workspace, archived ones included ([Course write routes](#course-write-routes)). Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included ([Course write routes](#course-write-routes)). Valid only in propose mode, and only together with `shop:courses:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
@@ -273,7 +273,9 @@ group the owner approves as one unit: it creates the group
 and sends each proposal with the header `x-proposal-group: <group id>` (CLI
 `--group <id>` on every proposing command). Only the key that created a group
 can add to it, read it or withdraw it; for any other key the group answers
-`404`. A direct-mode key's writes ignore the header and stay live.
+`404`. A direct-mode key's writes that its scopes allow ignore the header and
+stay live; the two [course write routes](#course-write-routes) refuse a
+direct-mode key whatever the header.
 
 A receipt carries the submitted input, the target id and the status, and after
 an approval the id of the applied resource, which the key can already read with
@@ -588,10 +590,13 @@ resource for a direct-mode key; `isProposedChange(value)` narrows the result.
 `forbidden` whatever its scopes. Change what an existing product grants with a
 propose-mode key and an owner's approval, or in an owner's or admin's session. `listProposals`, `getProposal`
 and `withdrawProposal` reach the key's own proposals. Each of these nineteen
-writes takes an optional third argument `{ groupId }` that sends the
-`x-proposal-group` header, and its proposed outcome then also carries the
-`group` receipt; `createProposalGroup`, `getProposalGroup` and
-`withdrawProposalGroup` reach the key's own groups.
+writes takes, after its input and an optional `AbortSignal`, an optional third
+argument `{ groupId }` that sends the `x-proposal-group` header, and its
+proposed outcome then also carries the `group` receipt. Two more calls only
+ever propose, `proposeCourse` and `proposeCourseRename`; they take the same
+options as their last argument ([Course write routes](#course-write-routes)).
+`createProposalGroup`, `getProposalGroup` and `withdrawProposalGroup` reach
+the key's own groups.
 
 ## Course structure routes
 
@@ -751,29 +756,42 @@ handler runs.
 | `POST /api/m2m/shop/courses` | `shop:courses:write` | `{ "name": "…" }` | `course.create` |
 | `POST /api/m2m/shop/courses/:id` | `shop:courses:write` | `{ "name": "…" }` | `course.update` of the course in the path |
 
-The name follows the live course name rules (trimmed, not empty) and must be
-one line without control, bidirectional formatting or line separator
-characters. The body takes `name` and nothing else: a description, an image, a
+The name as sent must be well-formed Unicode on one line, without control,
+bidirectional formatting or line separator characters; it is then trimmed and
+must not be empty, the live course name rule. The rename body is checked with
+the same schema as the body of a new course. The id in the path of a rename
+follows the id rule of the course read routes (at most 200 characters, no
+NUL, well-formed Unicode) and answers `400` otherwise. The body takes `name`
+and nothing else: a description, an image, a
 sales address, the visibility, the archive state or the modules of a course
 cannot be proposed (`400`). A new course is created private, not archived,
-with no modules, no description, no image and no sales address. A rename
-changes the name only; the course may be archived. A rename to the name the
+with no modules or lessons, no description, no image and no sales address, and
+is not on the public course list; staff see it in the panel at once, and a
+signed-in member of the workspace who has its id can read its name. A rename
+writes the name only; the course may be archived. A rename approved after the
+course was made public or private, archived or restored ends `stale`. A rename to the name the
 course already has answers `400` as a change of nothing, and a course id of
 another workspace answers the same `404 Course not found` as an id that does
 not exist and as the course read route. In a [group](change-proposals.md#groups)
 the path id of a rename may be `$proposal:<id>` of an earlier `course.create`
 item, percent-encoded (`%24proposal%3A…`), and the access items of a
 `product.create` or `product.set-access` item may name such a course in
-`courseId` ([References](change-proposals.md#references)).
+`courseId`, granting the whole course only
+([References](change-proposals.md#references)).
 
 ```bash
 curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course"}' "$SHOP/courses"
 curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course, second edition"}' "$SHOP/courses/<course-id>"
 ```
 
-The typed client calls are `proposeCourse({ name })` and
-`proposeCourseRename(id, { name })`, each taking an optional last argument
-`{ groupId }`; both resolve to `{ outcome: 'proposed', proposal }`. The CLI
+The typed client calls are `proposeCourse(input, signal?, options?)` and
+`proposeCourseRename(id, input, signal?, options?)`, where `input` is
+`{ name }` and `options` is `{ groupId }`: the options come after the optional
+`AbortSignal`, so a call without one passes `undefined` there, as in
+`proposeCourse({ name: 'Field course' }, undefined, { groupId })`. Each
+resolves to a `Result`: `{ ok: true, value: { outcome: 'proposed', proposal,
+group? } }`, with `group`, the group receipt, on a grouped submission, or
+`{ ok: false, error }`. The CLI
 commands are `shop courses create --name <name>` and
 `shop courses rename <id> --name <name>`, with `--group <id>`:
 
@@ -783,7 +801,8 @@ pnpm --silent run cli --tenant acme shop courses rename <course-id> --name 'Fiel
 ```
 
 The owner's `api-key shop-management create` help names what a key with
-`shop:courses:write` can propose, and its text output repeats it after the
+`shop:courses:write` can propose, that it needs `shop:courses:read`, and who
+can see a new course, and its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to
 standard error.
 
@@ -2313,7 +2332,7 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Since `6befddc8`, every release reads
 them this way.
 
-A retreat from this release to `d5857f06`, the release before it, needs no
+A retreat from this release to `d5857f06`, the build it was made on, needs no
 data step. Migration `0178_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
@@ -2338,24 +2357,31 @@ select (select count(*) from shop_management_keys) as keys, (select count(*) fro
 The database keeps the widened checks after the retreat, so `d5857f06`
 reports `schemaFingerprintMatch: false`, and the health monitor alerts once
 as the note above describes. `d5857f06` does not know `shop:courses:write`:
-it reads, lists and revokes a key that holds it, keeps the scope as stored and
-grants nothing for it, and its key creation refuses the scope. It knows no
-course operation and no `course` target kind: a pending `course.create` or
-`course.update` proposal stays listed and can be rejected, and its approval
-ends `stale` with the unknown-operation note before any target lock; a group
-that holds one applies none of its items; and a `product.create` or
-`product.set-access` item that names a course created earlier in its group
-ends `stale`, because that release's reference positions do not include the
-`courseId` of an access item.
+its key schema reads a key that holds it with the scope as stored, its scope
+mapping grants nothing for it, and its key creation refuses the scope. It
+knows no course operation and no `course` target kind: its stored proposal
+schema reads a pending `course.create` or `course.update`, and its approval
+step ends one `stale` with the unknown-operation note before any course or
+target lock; a group that holds one ends `stale` at that item before any of
+its items is replayed, so none of them applies; and, on its own, a
+`product.create` or `product.set-access` item that names a course created
+earlier in its group fails that build's reference check, whose positions do
+not include the `courseId` of an access item.
 `scripts/change-proposal-courses-c2a-rollback-d5857f06.test.ts` holds literal
 copies of the key schema, capability mapping and creation schema, the stored
 proposal schema, the registry lookup, the applicability checks, the reference
-check and the first statements of the approval step of `d5857f06`, and tests
-those statements on keys and proposals this release stored. Before such a
-retreat, count the pending course proposals:
+check and the choice of a group's first item it cannot apply of `d5857f06`,
+and models of its approval step up to the target lock and of its group
+approval's choice between ending a group `stale` and replaying its items. It
+asserts the statements above on those copies and models, over keys and
+proposals this release stored; that such proposals stay listed and can be
+rejected and that a revoked key keeps the scope are shown with this release's
+use-cases over the copied schemas, not by running `d5857f06`. Before such a
+retreat, count the pending course proposals that can still be decided:
 
 ```sql
-select count(*) from change_proposals where status = 'pending' and target_kind = 'course';
+select count(*) from change_proposals where status = 'pending' and target_kind = 'course'
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
 A retreat from `d5857f06` to `6befddc8` needs no data step. Migration

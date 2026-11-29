@@ -1,4 +1,4 @@
-import type { Language, OrderChangeFeed } from '#core/domain/index.js';
+import type { EmailSendPersonContext, Language, OrderChangeFeed } from '#core/domain/index.js';
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
@@ -1070,17 +1070,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       signal,
       { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret } },
     ),
-  getEmailSend: (kind: 'transactional' | 'marketing', id: string, signal?: AbortSignal) =>
-    request(
-      options,
-      API_ROUTES.emailSend.method,
-      API_ROUTES.emailSend.path
-        .replace(':kind', encodeURIComponent(kind))
-        .replace(':id', encodeURIComponent(id)),
-      emailSendDetailOutputSchema,
-      undefined,
-      signal,
-    ),
+  getEmailSend: (kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (context?.contactId !== undefined) params.set('contactId', context.contactId);
+    if (context?.memberId !== undefined) params.set('memberId', context.memberId);
+    const path = API_ROUTES.emailSend.path
+      .replace(':kind', encodeURIComponent(kind))
+      .replace(':id', encodeURIComponent(id));
+    return request(options, API_ROUTES.emailSend.method, params.size === 0 ? path : `${path}?${params.toString()}`, emailSendDetailOutputSchema, undefined, signal);
+  },
   exportEmailSends: (input: EmailSendsExportQueryInput, signal?: AbortSignal) => {
     const params = new URLSearchParams({ format: input.format });
     if (input.kind !== undefined) params.set('kind', input.kind);
@@ -1460,6 +1458,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (input.sourceMatch !== undefined) params.set('sourceMatch', input.sourceMatch);
     if (input.invoice !== undefined) params.set('invoice', input.invoice);
     if (input.billing !== undefined) params.set('billing', input.billing);
+    if (input.invoiceRequested !== undefined) params.set('invoiceRequested', input.invoiceRequested);
     if (input.sortBy !== undefined) params.set('sortBy', input.sortBy);
     if (input.sortDirection !== undefined) params.set('sortDirection', input.sortDirection);
     if (input.page !== undefined) params.set('page', String(input.page));
@@ -1567,6 +1566,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (input.sourceMatch !== undefined) params.set('sourceMatch', input.sourceMatch);
     if (input.invoice !== undefined) params.set('invoice', input.invoice);
     if (input.billing !== undefined) params.set('billing', input.billing);
+    if (input.invoiceRequested !== undefined) params.set('invoiceRequested', input.invoiceRequested);
     if (input.sortBy !== undefined) params.set('sortBy', input.sortBy);
     if (input.sortDirection !== undefined) params.set('sortDirection', input.sortDirection);
     return request(

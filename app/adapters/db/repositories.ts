@@ -323,7 +323,7 @@ const parseLesson = (
 export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
     ...module,
-    name: computeCourseModuleName(module.prefix, module.title),
+    name: computeCourseModuleName(module.prefix, module.title.trim()),
   });
 
 export const parseCourse = (course: Course): Course => courseSchema.parse({

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, TransactionRollbackError } from 'drizzle-orm';
 
 import type { AppError, Course, CourseModule, Result } from '#core/domain/index.js';
 import type {
@@ -84,14 +84,16 @@ export const createCourseWriteTransaction = (db: Db): CourseWriteTransaction => 
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
+        // Every course write locks the course before the module, so two of them never wait on each other in a cycle.
         const course = targets.courseId === undefined ? null : await lockCourse(tx, tenantId, targets.courseId);
-        const module = targets.moduleId === undefined ? null : await lockModule(tx, tenantId, targets.moduleId);
+        const courseMissing = targets.courseId !== undefined && course === null;
+        const module = targets.moduleId === undefined || courseMissing ? null : await lockModule(tx, tenantId, targets.moduleId);
         const result = await operation({ course, module }, repositoriesOver(tx));
         if (!result.ok) { rejected = result; tx.rollback(); }
         return result;
       }, { isolationLevel: 'read committed' });
     } catch (cause) {
-      if (rejected !== null) return rejected;
+      if (rejected !== null && cause instanceof TransactionRollbackError) return rejected;
       throw cause;
     }
   },

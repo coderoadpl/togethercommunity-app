@@ -14,11 +14,11 @@ export interface CourseWriteFakeRepositories {
   lessons: Pick<CourseLessonRepository, 'findByIds'>;
 }
 
-/** Runs the operation over in-memory repositories; unlike the database transaction it neither locks nor rolls back. */
-export const fakeCourseWriteTransaction = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
+export const courseWriteFakeWithoutLocksOrRollback = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
   run: async (tenantId, targets, operation) => {
     const course = targets.courseId === undefined ? null : await repositories.courses.findById(tenantId, targets.courseId);
-    const module = targets.moduleId === undefined ? null : await repositories.modules.findById(tenantId, targets.moduleId);
+    const courseMissing = targets.courseId !== undefined && course === null;
+    const module = targets.moduleId === undefined || courseMissing ? null : await repositories.modules.findById(tenantId, targets.moduleId);
     return operation({ course, module }, {
       courses: {
         updateFields: async (courseTenantId, courseId, changes, version) => {

@@ -41,7 +41,7 @@ import {
   updateProductAccessItems,
   type CourseWriteDeps,
 } from './course-management.js';
-import { fakeCourseWriteTransaction } from '../testing/course-write-fake.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
 
 const now = '2026-07-12T00:00:00.000Z';
 
@@ -287,7 +287,7 @@ const deps = (input: {
     courses,
     modules,
     lessons,
-    courseWrites: fakeCourseWriteTransaction({ courses, modules, lessons }),
+    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules, lessons }),
     products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
     progress: progressRepo(input.progress ?? []),
     attachments: {
@@ -789,6 +789,20 @@ describe('course management use-cases', () => {
       d,
     );
     expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('refuses a module order with duplicate ids before reading any module', async () => {
+    const d = deps({ courses: [course('c1', 't-acme', ['m1'])] });
+    const unreadModules = { ...d.modules, list: () => Promise.reject(new Error('Modules must not be read')) };
+    const result = await updateCourse(
+      { identity: identity('t-acme', 'owner') },
+      { id: 'c1', moduleOrder: ['m1', 'm1'] },
+      { ...d, courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: d.courses, modules: unreadModules, lessons: d.lessons }) },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'validation', message: 'Module order may not contain duplicate module ids' },
+    });
   });
 
   it('lists what references a lesson before deletion', async () => {

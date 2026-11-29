@@ -223,10 +223,9 @@ const restoreCourse = (
       imageUrl: snapshot.imageUrl,
       salesUrl: snapshot.salesUrl ?? null,
       publiclyVisible: snapshot.publiclyVisible,
-      moduleOrder: snapshot.moduleOrder,
     },
     deps,
-    { moduleOrder: 'attached-only' },
+    { restoredModuleOrder: snapshot.moduleOrder },
   );
 };
 

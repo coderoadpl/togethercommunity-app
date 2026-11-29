@@ -274,12 +274,13 @@ const orderedModules = async (
   mode: 'strict' | 'attached-only',
   modules: Pick<CourseModuleRepository, 'list'>,
 ): Promise<Result<string[], AppError>> => {
+  const duplicates = (order: string[]) => unique(order).length !== order.length;
+  const duplicateError = () => err(validation('Module order may not contain duplicate module ids'));
+  if (mode === 'strict' && duplicates(moduleOrder)) return duplicateError();
   const attached = (await modules.list(tenantId)).filter((module) => module.courseIds.includes(course.id));
   const attachedIds = new Set(attached.map((module) => module.id));
   const requested = mode === 'attached-only' ? moduleOrder.filter((moduleId) => attachedIds.has(moduleId)) : moduleOrder;
-  if (unique(requested).length !== requested.length) {
-    return err(validation('Module order may not contain duplicate module ids'));
-  }
+  if (mode === 'attached-only' && duplicates(requested)) return duplicateError();
   if (requested.some((moduleId) => !attachedIds.has(moduleId))) {
     return err(validation('Module order may only reference modules attached to this course'));
   }
@@ -292,21 +293,24 @@ export const updateCourse = async (
   ctx: Ctx,
   input: unknown,
   deps: CourseWriteDeps,
-  options: { moduleOrder?: 'strict' | 'attached-only' } = {},
+  options: { restoredModuleOrder?: string[] } = {},
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = updateCourseInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid course update', parsed.error.flatten()));
   const request = parsed.data;
+  const orderRequest = options.restoredModuleOrder === undefined
+    ? request.moduleOrder === undefined ? null : { order: request.moduleOrder, mode: 'strict' as const }
+    : { order: options.restoredModuleOrder, mode: 'attached-only' as const };
 
   const written = await deps.courseWrites.run(tenant.value, { courseId: request.id }, async (locked, repositories) => {
     const existing = locked.course;
     if (existing === null) return err(notFound(`No course "${request.id}" in this tenant`));
 
-    const moduleOrder = request.moduleOrder === undefined
+    const moduleOrder = orderRequest === null
       ? null
-      : await orderedModules(tenant.value, existing, request.moduleOrder, options.moduleOrder ?? 'strict', repositories.modules);
+      : await orderedModules(tenant.value, existing, orderRequest.order, orderRequest.mode, repositories.modules);
     if (moduleOrder !== null && !moduleOrder.ok) return moduleOrder;
 
     const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);

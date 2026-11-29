@@ -26,7 +26,7 @@ import {
   type ContentHistoryDeps,
   type ContentRestoreDeps,
 } from './content-history.js';
-import { fakeCourseWriteTransaction } from '../testing/course-write-fake.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
 
 const identity = (tenantId: string | null, staffRole: StaffRole | null): Identity => ({
   userId: 'u1',
@@ -242,7 +242,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
-    courseWrites: fakeCourseWriteTransaction({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
+    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,
@@ -510,7 +510,7 @@ describe('restoring a content version', () => {
     ]);
   });
 
-  it('drops module ids the course no longer has attached', async () => {
+  const orderRestoreHarness = (moduleOrder: string[]): RestoreHarness => {
     const harness = restoreHarness([
       record({
         tenantId: 't-acme',
@@ -521,7 +521,7 @@ describe('restoring a content version', () => {
           name: 'Old name',
           description: '',
           imageUrl: null,
-          moduleOrder: ['m1', 'gone'],
+          moduleOrder,
           publiclyVisible: false,
           legacyId: null,
           createdAt: '2026-01-01T00:00:00.000Z',
@@ -529,14 +529,51 @@ describe('restoring a content version', () => {
         schemaVersion: 4,
       }),
     ]);
+    harness.modules.push({ ...moduleRow, id: 'm2', title: 'Second', name: 'Second' });
+    harness.courses.splice(0, 1, { ...course, moduleOrder: ['m1', 'm2'] });
+    return harness;
+  };
 
-    await restoreContentVersion(
+  it('drops module ids the course no longer has attached', async () => {
+    const harness = orderRestoreHarness(['m2', 'gone', 'm1']);
+
+    const result = await restoreContentVersion(
       { identity: identity('t-acme', 'owner') },
       { versionId: 'v9' },
       harness.deps,
     );
 
-    expect(harness.courses[0]?.moduleOrder).toEqual(['m1']);
+    expect(result).toMatchObject({ ok: true, value: { entityKind: 'course', entityId: 'c1' } });
+    expect(harness.courses[0]?.moduleOrder).toEqual(['m2', 'm1']);
+  });
+
+  it('restores an old order holding an entry the editor would refuse', async () => {
+    const harness = orderRestoreHarness(['', 'm2']);
+
+    const result = await restoreContentVersion(
+      { identity: identity('t-acme', 'owner') },
+      { versionId: 'v9' },
+      harness.deps,
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { entityKind: 'course', entityId: 'c1' } });
+    expect(harness.courses[0]?.moduleOrder).toEqual(['m2', 'm1']);
+  });
+
+  it('answers a valid version of a course that no longer exists with not found and no audit event or bump', async () => {
+    const harness = restoreHarness([record({ tenantId: 't-acme', id: 'v9', entityId: 'gone' })]);
+    let bumps = 0;
+    const deps: ContentRestoreDeps = {
+      ...harness.deps,
+      products: { ...harness.deps.products, bumpContentVersion: async () => { bumps += 1; } },
+    };
+
+    const result = await restoreContentVersion({ identity: identity('t-acme', 'owner') }, { versionId: 'v9' }, deps);
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'not_found', message: 'No course "gone" in this tenant' } });
+    expect(harness.auditTrail).toEqual([]);
+    expect(harness.writtenVersions).toEqual([]);
+    expect(bumps).toBe(0);
   });
 
   it('restores a product snapshot through the product update path', async () => {

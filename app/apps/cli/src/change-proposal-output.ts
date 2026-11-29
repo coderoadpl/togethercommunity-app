@@ -208,7 +208,7 @@ const nameList = (labels: readonly CourseReachLabel[]): string =>
   labels.map((label) => (label.title === null ? `${terminalSafeText(label.id)} (no longer exists)` : quoted(label.title))).join(', ');
 
 const addressText = ({ address, host, asciiHost }: CourseSalesAddress): string => {
-  const site = host === null ? '' : `; site ${terminalSafeText(host)}${asciiHost === null ? '' : `, written in ASCII as ${terminalSafeText(asciiHost)}`}`;
+  const site = host === null ? '' : ` (site ${terminalSafeText(host)}${asciiHost === null ? '' : `, written in ASCII as ${terminalSafeText(asciiHost)}`})`;
   return `${quoted(address)}${site}`;
 };
 

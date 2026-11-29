@@ -38,7 +38,7 @@ type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typ
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
-  capability: Capability;
+  capability: Capability | null;
   capabilities: readonly Capability[];
   before: readonly InventoryPrincipal[];
   after: readonly InventoryPrincipal[];
@@ -457,8 +457,12 @@ interface KeyModeRouteBranch {
   effect: string;
 }
 
+interface KeyModeRouteRefusal {
+  refusedByMode: string;
+}
+
 export interface KeyModeRoute {
-  direct: KeyModeRouteBranch;
+  direct: KeyModeRouteBranch | KeyModeRouteRefusal;
   propose: KeyModeRouteBranch;
 }
 
@@ -490,8 +494,7 @@ const fileProposalBranches = (operation: RegisteredChangeProposalOperation, live
 
 const courseProposalBranches = (operation: RegisteredChangeProposalOperation): KeyModeRoute => ({
   direct: {
-    capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit],
-    effect: 'is refused before any handler: shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key',
+    refusedByMode: 'shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
   },
   propose: {
     capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.read],
@@ -533,14 +536,26 @@ export const KEY_MODE_ROUTES: Readonly<Record<string, KeyModeRoute>> = {
 
 const keyModeRow = (
   subject: string,
-  branches: Readonly<Record<ShopManagementKeyMode, { capabilities: readonly Capability[]; effect?: string }>>,
+  branches: Readonly<Record<ShopManagementKeyMode, { capabilities: readonly Capability[]; effect?: string } | KeyModeRouteRefusal>>,
   source: string,
 ): PermissionRow => {
   const modeRow = (mode: ShopManagementKeyMode): PermissionModeRow => {
-    const { capabilities, effect } = branches[mode];
+    const branch = branches[mode];
+    const principal = mode === 'direct' ? SHOP_MANAGEMENT_KEY_PRINCIPAL : SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
+    if ('refusedByMode' in branch) {
+      return {
+        principal,
+        capability: null,
+        capabilities: [],
+        before: [],
+        after: [],
+        evidence: `${source}, ${mode} mode: refused by mode; ${branch.refusedByMode}`,
+        effect: branch.refusedByMode,
+      };
+    }
+    const { capabilities, effect } = branch;
     const capability = capabilities[0];
     if (capability === undefined) throw new Error(`${subject} has no ${mode}-mode capability`);
-    const principal = mode === 'direct' ? SHOP_MANAGEMENT_KEY_PRINCIPAL : SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
     return {
       principal,
       capability,
@@ -1083,7 +1098,7 @@ export const collectPermissionInventory = (): PermissionInventory => ({
 const principals = (values: readonly InventoryPrincipal[]): string =>
   values.length === 0 ? 'none' : values.join(', ');
 
-type PermissionLine = Omit<PermissionRow, 'modes'>;
+type PermissionLine = Omit<PermissionRow, 'modes'> & { refusedByMode?: true };
 
 const tableModeOrder: readonly ShopManagementKeyMode[] = ['direct', 'propose'];
 
@@ -1097,6 +1112,7 @@ const modeLines = ({ subject, derivable, modes }: PermissionRow): PermissionLine
       after: modes[mode].after,
       derivable,
       evidence: modes[mode].evidence,
+      ...(modes[mode].capability === null ? { refusedByMode: true } : {}),
     }));
 
 const tableLines = (rows: readonly PermissionRow[]): PermissionLine[] =>
@@ -1104,7 +1120,7 @@ const tableLines = (rows: readonly PermissionRow[]): PermissionLine[] =>
 
 const renderRows = (rows: readonly PermissionLine[]): string[] =>
   rows.map((row) =>
-    `| \`${row.subject}\` | ${row.capability ?? 'UNCLASSIFIED'} | ${principals(row.before)} | ${principals(row.after)} | ${row.derivable ? 'yes' : 'review'} | ${row.evidence} |`,
+    `| \`${row.subject}\` | ${row.refusedByMode === true ? 'none (refused in this mode)' : row.capability ?? 'UNCLASSIFIED'} | ${principals(row.before)} | ${principals(row.after)} | ${row.derivable ? 'yes' : 'review'} | ${row.evidence} |`,
   );
 
 export const renderPermissionTable = (inventory: PermissionInventory): string => {
@@ -1162,7 +1178,7 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     '`course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.',
     '',
-    '`proposal:submit:courses` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/courses` and `POST /api/m2m/shop/courses/:id` list no principal: `shop:courses:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `course.create` or `course.update` proposal, which runs `course-management.ts#createCourse` or `course-management.ts#updateCourse` in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner; those use-cases need `course:write`, which the owner holds.',
+    '`proposal:submit:courses` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/courses` and `POST /api/m2m/shop/courses/:id` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:courses:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `course.create` or `course.update` proposal, which runs `course-management.ts#createCourse` or `course-management.ts#updateCourse` in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner; those use-cases need `course:write`, which the owner holds.',
     '',
     `Closed capability count: ${CAPABILITIES.length}. Route rows: ${routeLines.length}. Exported \`Ctx\` use-case rows: ${useCaseLines.length}.`,
     '',

@@ -431,6 +431,38 @@ describe('permission inventory', () => {
     }
   });
 
+  it('lists the direct mode of the course write routes as refused by mode, with no capability and no principal, and the propose mode with both proposal capabilities', () => {
+    const inventory = collectPermissionInventory();
+    const routes = new Map(inventory.routes.map((row) => [row.subject, row]));
+    const table = renderPermissionTable(inventory).split('\n');
+    for (const [route, operation] of [['POST /api/m2m/shop/courses', 'course.create'], ['POST /api/m2m/shop/courses/:id', 'course.update']] as const) {
+      const row = routes.get(route);
+      expect(row?.modes?.direct, route).toEqual({
+        principal: SHOP_MANAGEMENT_KEY_PRINCIPAL,
+        capability: null,
+        capabilities: [],
+        before: [],
+        after: [],
+        evidence: 'Shop management key, direct mode: refused by mode; shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
+        effect: 'shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
+      });
+      expect(row?.modes?.propose, route).toMatchObject({
+        capability: 'proposal:submit:courses',
+        capabilities: ['proposal:submit:courses', 'course:catalog:read'],
+        before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        after: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        effect: `stores a ${operation} proposal, which only an owner approval applies`,
+      });
+      expect(row, route).toMatchObject({ capability: 'proposal:submit:courses', before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] });
+      expect(table.find((line) => line.startsWith(`| \`${route} (direct-mode key)\` |`)), route)
+        .toMatch(/^\| `[^`]+` \| none \(refused in this mode\) \| none \| none \| yes \| Shop management key, direct mode: refused by mode; /u);
+      expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain('| proposal:submit:courses |');
+    }
+    expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.direct).toMatchObject({ capability: 'product:access:write', before: [], after: [] });
+    expect(table.find((line) => line.startsWith('| `POST /api/m2m/shop/products/access (direct-mode key)` |'))).toContain('| product:access:write | none | none |');
+    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(2);
+  });
+
   it('gives the sender read to the propose-mode key, the sender-only save to the direct-mode key and the proposal run to the owner', () => {
     const useCases = collectPermissionInventory().useCases.filter((row) => row.subject.startsWith('shipx-sender.ts#'));
     expect(useCases.map(({ subject, capability, after }) => [subject.replace('shipx-sender.ts#', ''), capability, after])).toEqual([

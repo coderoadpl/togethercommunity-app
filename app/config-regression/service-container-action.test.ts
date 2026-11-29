@@ -287,9 +287,8 @@ describe('registry-login composite action', () => {
         if: configured,
         shell: 'bash',
         env: { REGISTRY_LOGIN_ROLE_ARN: '${{ inputs.role-arn }}' },
-        run: 'account="${REGISTRY_LOGIN_ROLE_ARN#arn:*:iam::}"\n'
-          + 'account="${account%%:*}"\n'
-          + `if [[ "$account" =~ ^[0-9]{12}$ ]]; then printf '::add-mask::%s\\n' "$account"; fi\n`,
+        run: 'if [[ "$REGISTRY_LOGIN_ROLE_ARN" =~ :iam::([0-9]{12}): ]]; '
+          + 'then printf \'::add-mask::%s\\n\' "${BASH_REMATCH[1]}"; fi\n',
       },
       {
         id: 'aws',
@@ -335,7 +334,9 @@ describe('registry-login composite action', () => {
   it.each([
     { arn: 'arn:aws:iam::123456789012:role/ci-registry-login', stdout: '::add-mask::123456789012\n' },
     { arn: 'arn:aws-us-gov:iam::210987654321:role/path/ci', stdout: '::add-mask::210987654321\n' },
+    { arn: ' arn:aws:iam::123456789012:role/ci-registry-login\n', stdout: '::add-mask::123456789012\n' },
     { arn: 'arn:aws:iam::12345:role/ci-registry-login', stdout: '' },
+    { arn: 'arn:aws:iam::1234567890123:role/ci-registry-login', stdout: '' },
     { arn: 'ci-registry-login', stdout: '' },
   ])('masks the account number of $arn before the AWS action runs', ({ arn, stdout }) => {
     const result = runBash(shellStep(0), tmpdir(), '', { REGISTRY_LOGIN_ROLE_ARN: arn });

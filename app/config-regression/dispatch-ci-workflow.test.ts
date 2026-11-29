@@ -20,7 +20,7 @@ const stepSchema = z.object({
   run: z.string().optional(),
   env: z.record(z.string()).optional(),
   with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
-  'continue-on-error': z.union([z.string(), z.boolean()]).optional(),
+  'continue-on-error': z.boolean().optional(),
   'timeout-minutes': z.number().optional(),
 });
 

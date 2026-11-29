@@ -1394,6 +1394,7 @@ const marketingDeps = (): MarketingAppDeps => {
     listPage: async () => ({ sends: [], nextCursor: null }),
     findById: async () => null,
     listByEmailAcrossKinds: async () => [],
+    listForMember: async () => [],
   },
   definitions: new InMemoryConsentDefinitionRepository(),
   marketingConsents: new InMemoryMarketingConsentRepository(),

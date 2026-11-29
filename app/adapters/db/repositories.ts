@@ -580,6 +580,11 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
     return saved ? parseCourse(saved) : null;
   }),
+  findStoredRenameState: async (tenantId, courseId) => {
+    const [row] = await db.select({ name: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
+    return row ? { name: row.name, publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null } : null;
+  },
   setArchived: async (tenantId, courseId, archivedAt, version) => db.transaction(async (tx) => {
     const [existing] = await tx.select().from(courses)
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).for('update');

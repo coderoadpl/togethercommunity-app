@@ -347,6 +347,10 @@ const catalogRepositoriesOver = (
         state.entityVersionAuthors.push(version.createdBy);
         return { ...renamed };
       },
+      findStoredRenameState: async (tenantId, courseId) => {
+        const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
+        return found === undefined ? null : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt) };
+      },
     },
     modules: {
       findByIds: async (tenantId, ids) => state.modules.filter((module) => module.tenantId === tenantId && ids.includes(module.id)),

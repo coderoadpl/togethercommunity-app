@@ -584,6 +584,36 @@ describe('approving course proposals over the database', () => {
     expect(await contentVersion()).toBe(versionBefore);
   });
 
+  it('ends a rename stale, writing nothing, once the stored name gained surrounding whitespace after submission', async () => {
+    await database.db.insert(courses).values({ id: 'course-padded', tenantId: TENANT, name: 'Padded course', description: '', createdAt: NOW });
+    const id = await submit('course.update', { id: 'course-padded', name: 'Padded course, renamed' });
+    await database.db.update(courses).set({ name: '  Padded course  ' }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'course-padded')));
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await courseRow('course-padded')).toMatchObject({ name: '  Padded course  ' });
+    expect(await courseVersionAuthors('course-padded')).toEqual([]);
+  });
+
+  it('renames only the course of its own workspace when another workspace holds a course with the same id', async () => {
+    const otherTenant = 't-change-proposal-approve-other';
+    await database.db.insert(tenants).values({ id: otherTenant, slug: 'studio', name: 'Studio', createdAt: NOW });
+    await database.db.insert(courses).values([
+      { id: 'course-twin', tenantId: TENANT, name: 'Twin course', description: '', createdAt: NOW },
+      { id: 'course-twin', tenantId: otherTenant, name: 'Twin course', description: 'Other workspace', publiclyVisible: true, createdAt: NOW },
+    ]);
+    const otherRow = async () => (await database.db.select().from(courses).where(and(eq(courses.tenantId, otherTenant), eq(courses.id, 'course-twin'))))[0];
+    const otherVersions = async () => database.db.select().from(entityVersions).where(eq(entityVersions.tenantId, otherTenant));
+    const otherBefore = await otherRow();
+    const id = await submit('course.update', { id: 'course-twin', name: 'Twin course, renamed' });
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'course-twin' } });
+
+    expect(await courseRow('course-twin')).toMatchObject({ name: 'Twin course, renamed' });
+    expect(await courseVersionAuthors('course-twin')).toEqual([{ createdBy: OWNER, entityKind: 'course' }]);
+    expect(await otherRow()).toEqual(otherBefore);
+    expect(await otherVersions()).toEqual([]);
+  });
+
   const productInput = (slug: string, courseId: string) => ({
     title: `Pack ${slug}`, slug, type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems: [{ level: 'course', courseId }],
   });

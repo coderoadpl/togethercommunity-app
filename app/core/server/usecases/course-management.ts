@@ -326,7 +326,7 @@ const courseRenameInputSchema = updateCourseInputSchema.pick({ id: true, name: t
 export const renameCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseWriteDeps & { courses: Pick<CourseRepository, 'findById'> & CourseRenameRepository },
+  deps: CourseWriteDeps & { courses: Pick<CourseRepository, 'findById'> & Pick<CourseRenameRepository, 'rename'> },
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;

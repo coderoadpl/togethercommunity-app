@@ -351,6 +351,15 @@ const courseSnapshot = async (
   });
 };
 
+const courseRenameSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  courseId: string,
+): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.courses.findStoredRenameState(tenantId, courseId);
+  return stored === null ? { exists: false } : { exists: true, ...stored };
+};
+
 // A rename shows on a public page only while the course is public and not archived, so the effect records both as they
 // were at submission, and an approval after either moved ends stale instead of renaming a page the review did not name.
 const courseRenameEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
@@ -656,7 +665,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid course rename',
     target: (input) => ({ kind: 'course', id: input.id }),
     lockedCourseIds: (input) => [input.id],
-    snapshot: (repositories, tenantId, input) => courseSnapshot(repositories, tenantId, input.id),
+    snapshot: (repositories, tenantId, input) => courseRenameSnapshot(repositories, tenantId, input.id),
     refusesEmptyEffect: true,
     effect: courseRenameEffect,
     run: async (ctx, input, scope, deps) =>

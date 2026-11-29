@@ -326,8 +326,16 @@ export interface CourseRepository {
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
+interface CourseStoredRenameState {
+  name: string;
+  publiclyVisible: boolean;
+  archived: boolean;
+}
+
 export interface CourseRenameRepository {
   rename(tenantId: string, courseId: string, name: string, version: EntityVersionRecord): Promise<Course | null>;
+  /** The name exactly as stored, untrimmed, so a rename's stale check sees a change of surrounding whitespace too. */
+  findStoredRenameState(tenantId: string, courseId: string): Promise<CourseStoredRenameState | null>;
 }
 
 export interface CourseArchiveRepository {

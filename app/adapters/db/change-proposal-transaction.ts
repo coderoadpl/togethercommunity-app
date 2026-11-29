@@ -71,6 +71,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       findById: (tenantId, id) => courses.findById(tenantId, id),
       create: (tenantId, course) => courses.create(tenantId, course),
       rename: (tenantId, courseId, name, version) => courses.rename(tenantId, courseId, name, version),
+      findStoredRenameState: (tenantId, courseId) => courses.findStoredRenameState(tenantId, courseId),
     },
     modules: {
       findByIds: (tenantId, ids) => modules.findByIds(tenantId, ids),

@@ -149,9 +149,13 @@ An unusable entry, including an exact hit with no archive, warns and falls back
 to a pinned pull. The pull path logs the reported ID when metadata is usable.
 If verification fails, the script warns and runs the pinned reference. It saves
 only on a miss, by verified ID, and checks the new archive before upload.
-Raise the generation in both cache keys in
-`.github/actions/service-container/action.yml` to retire a bad entry.
-Restore, image start and save all run within the calling step's six-minute
+To retire an entry, raise the generation for the affected pair of restore
+and save keys in `.github/actions/service-container/action.yml`. The service
+image keys (`service-image-v2-…`) and job image keys (`job-images-v1-…`)
+have independent generations.
+Service image restore, start and save, and job image planning, restore,
+loading and save all run within the calling step's six-minute limit. Job
+image planning has its own 20-second limit and loading has a two-minute
 limit. The cache downloader has its own socket timeout and retries; a restore
 that still stalls fails the step at the six-minute limit. Pulls use the error
 patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
@@ -170,6 +174,17 @@ environment and the health command if the pull request changed them. The gate
 shows any failure of that step as
 `failed: check (service container: step "Start service container: postgres")`;
 the verdict stays red.
+
+`app/ci/job-images.json` lists additional images by CI job. The service container
+action restores them separately and applies the same archive checks. It
+accepts only the platform manifest and image config IDs listed for that
+reference and runner architecture in `app/ci/service-images.json`, not the
+reference digest itself. Job image errors are non-fatal: the Caddyfile test
+runs the verified local image when present and otherwise pulls the pinned
+reference with its own retries. To change the Caddy pin, update
+`app/docker-compose.yml`. Add the new reference and both IDs for each
+architecture to `app/ci/service-images.json`, then replace the reference in
+`app/ci/job-images.json`.
 
 The `check` job runs each sub-gate of `pnpm run check` as its own step named
 after the command, so the gate can name the failing one. `pnpm run check`

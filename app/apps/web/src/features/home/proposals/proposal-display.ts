@@ -30,6 +30,7 @@ export type DisplayValue =
   }
   | { kind: 'date'; iso: string }
   | { kind: 'image'; path: string; awaitingApproval: ImageAwaitingApproval | null }
+  | { kind: 'unavailable-image'; path: string }
   | { kind: 'reference'; thing: ChangeProposalReferenceKind | 'item'; position: number; label: string | null }
   | { kind: 'file'; fileName: string; sizeBytes: number | null }
   | { kind: 'list'; items: DisplayValue[] }
@@ -87,6 +88,8 @@ const FIELD_ORDER = [
 ];
 
 const PUBLIC_ASSET_PATH = /^\/api\/public\/assets(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
+
+const CONTENT_ADDRESSED_ASSET_PATH = /^\/api\/public\/assets\/[^/]+\/[0-9a-f]{64}\.[^/.]+$/;
 
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -156,6 +159,7 @@ const stringValue = (field: string, value: string, context: ValueContext, image:
   if (value.length === 0) return { kind: 'empty' };
   const reference = referenceOf(value, context.references);
   if (reference !== null) return reference;
+  if (CONTENT_ADDRESSED_ASSET_PATH.test(value) && parseProposalImagePath(value) === null) return { kind: 'unavailable-image', path: value };
   if (image) {
     const proposed = context.pendingProposalId === null ? null : parseProposalImagePath(value);
     if (proposed !== null && context.pendingProposalId !== null) {

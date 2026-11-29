@@ -699,6 +699,9 @@ export const pl: Messages = {
     unknownOperation: 'Zmiana nieznanego rodzaju',
     unknownOperationName: ({ operation }) => format('Nazwa techniczna: {operation}', { operation }),
     unknownOperationNotApprovable: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc tutaj możesz ją tylko odrzucić.',
+    unknownOperationNotApprovableInGroup: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc tę grupę możesz tylko odrzucić w całości.',
+    unknownTargetKind: ({ kind }) => format('Nieznany rodzaj obiektu: {kind}', { kind }),
+    unknownTargetKindName: ({ kind }) => format('Rodzaj obiektu (nazwa techniczna): {kind}', { kind }),
     targetKind: {
       product: 'Produkt',
       price: 'Cena',
@@ -728,6 +731,7 @@ export const pl: Messages = {
     columnRemoved: 'Teraz (do usunięcia)',
     newRecordCaption: 'Powstanie z takimi danymi:',
     imageNotShown: 'Nie udało się wyświetlić tego obrazka.',
+    imageUnavailableInThisVersion: 'Ten obrazek nie jest dostępny w tej wersji aplikacji.',
     proposedImageAlt: 'Proponowany obrazek',
     proposedImageLoading: 'Wczytywanie proponowanego obrazka…',
     proposedImageFailed: 'Nie udało się wczytać proponowanego obrazka. Jeśli go już nie ma, zatwierdzenie niczego nie zmieni, a obrazek trzeba będzie przesłać i zaproponować ponownie. W przeciwnym razie spróbuj ponownie za chwilę.',
@@ -976,6 +980,8 @@ export const pl: Messages = {
     outcomeStale: 'Od czasu tej propozycji sklep się zmienił, więc nic nie zostało wprowadzone. Nadawca może wysłać ją ponownie.',
     outcomeImageUnavailable: 'Proponowanego obrazka już nie ma, więc nic nie zostało zmienione. Trzeba go przesłać i zaproponować ponownie.',
     outcomeStaleUnconfirmed: 'Nic nie zostało wprowadzone: sklep zmienił się od czasu tej propozycji albo proponowany obrazek lub plik nie jest już dostępny. Historia propozycji pokazuje, co się stało.',
+    outcomeStaleNotApplicable: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc nic nie zostało wprowadzone.',
+    outcomeStaleUndetermined: 'Nic nie zostało wprowadzone.',
     outcomeFileUnavailable: 'Proponowanego pliku już nie ma, więc nic nie zostało zmienione. Trzeba go ponownie przesłać lub skopiować i zaproponować.',
     outcomeFailed: ({ reason }) => format('Sklep nie przyjął tej zmiany, więc nic nie zostało wprowadzone: {reason}', { reason }),
     refusal: {
@@ -1027,6 +1033,10 @@ export const pl: Messages = {
     eventStaleImageUnavailable: 'Nie wprowadzono: proponowanego obrazka już nie było',
     statusStaleFileUnavailable: 'Nie wprowadzono: pliku już nie ma',
     eventStaleFileUnavailable: 'Nie wprowadzono: proponowanego pliku już nie było',
+    statusStaleNotApplicable: 'Nie wprowadzono: ta wersja tego nie obsługuje',
+    eventStaleNotApplicable: 'Nie wprowadzono: ta wersja aplikacji nie umie tego wprowadzić',
+    statusStaleUndetermined: 'Nie wprowadzono',
+    eventStaleUndetermined: 'Nie wprowadzono',
     fields: {
       type: 'Rodzaj produktu',
       slug: 'Adres strony',
@@ -1198,6 +1208,7 @@ export const pl: Messages = {
     deliveryHeading: 'Dostawa',
     deliveryOptionsLabel: 'Sposób dostawy',
     deliveryEstimate: ({ min, max }) => (min === max ? `${min} ${plural(min, 'dzień roboczy', 'dni robocze', 'dni roboczych')}` : `${min}–${max} dni roboczych`),
+    freeDeliveryFrom: ({ price }) => `Darmowa dostawa od ${price}`,
     lockerPhoneLabel: 'Telefon komórkowy do SMS z kodem odbioru',
     lockerPhoneHint: 'InPost wysyła kod odbioru SMS-em tylko na polski numer komórkowy (9 cyfr, można z +48). Numer zagraniczny nie zadziała.',
     lockerPhoneInvalid: 'To nie jest polski numer komórkowy. Podaj 9 cyfr albo wybierz dostawę kurierem.',
@@ -1234,10 +1245,12 @@ export const pl: Messages = {
     freeOrderUnavailable: 'Dostawa nie jest dostępna dla darmowych zamówień',
     shippedTo: ({ destination }) => `Wysyłka do: ${destination}`,
     settingsHeading: 'Wysyłka',
-    settingsIntro: 'Sposoby dostawy oferowane przy zakupie produktów fizycznych z wysyłką. Stripe zbiera adres dostawy i numer telefonu, a opłata jest pobierana raz za zamówienie. Maksymalnie pięć sposobów.',
+    settingsIntro: 'Sposoby dostawy oferowane przy zakupie produktów fizycznych z wysyłką. Przy każdej opcji InPost kupujący podaje polski numer komórkowy, który trafia do zamówienia. Stripe zbiera adres dostawy i też prosi o telefon, z którego korzystają inni przewoźnicy. Opłata jest pobierana raz za zamówienie. Maksymalnie pięć sposobów.',
     rateId: 'Identyfikator',
     rateLabel: 'Nazwa widoczna dla kupujących',
     ratePrice: 'Cena',
+    rateFreeFrom: 'Darmowa od kwoty produktów',
+    rateFreeFromHint: 'Próg dotyczy łącznej ceny produktów przed rabatami z kodów. Puste pole oznacza, że zawsze obowiązuje cena dostawy. Jeśli kod obniży cenę produktów do zera, obowiązuje zwykła opłata za dostawę.',
     rateVat: 'Stawka VAT',
     rateCarrier: 'Przewoźnik',
     ratePickupPoint: 'Punkt odbioru',
@@ -1336,7 +1349,7 @@ export const pl: Messages = {
     markShippedTest: 'Oznacz od razu jako wysłane (bez wysyłania e-maila)',
     createConfirmBody: ({ service, size }) => `InPost utworzy i opłaci przesyłkę: ${service}, gabaryt ${size}. Etykieta będzie gotowa do wydruku, a zamówienie pozostanie do spakowania, dopóki nie oznaczysz go jako wysłanego.`,
     createConfirmBodyShipped: ({ service, size, email }) => `InPost utworzy i opłaci przesyłkę: ${service}, gabaryt ${size}. Zamówienie zostanie od razu oznaczone jako wysłane, a ${email} dostanie e-mail z numerem przesyłki.`,
-    createConfirmBodyTest: ({ service, size }) => `Zamówienie testowe: przesyłkę utworzy sandbox InPost (${service}, gabaryt ${size}). Nic nie zostanie pobrane i nie wyślemy e-maila.`,
+    createConfirmBodyTest: ({ service, size }) => `Zamówienie testowe: sandbox InPost utworzy i kupi przesyłkę (${service}, gabaryt ${size}). Nie wyślemy e-maila.`,
     createConfirm: 'Utwórz przesyłkę',
     parcelTemplateOverrideLabel: 'Gabaryt paczki tej przesyłki',
     parcelTemplateAutomatic: ({ size }) => `Automatycznie: największy gabaryt produktów, ${size}`,
@@ -4088,7 +4101,7 @@ export const pl: Messages = {
     breakdownTotal: 'Razem',
     goToPayment: ({ price }) => format('Przejdź do płatności · {price}', { price }),
     nextStep: ({ email, address, terms }) => {
-      const parts = [...(email ? ['e-mail'] : []), ...(address ? ['adres dostawy'] : []), ...(terms ? ['regulamin'] : []), 'płatność'];
+      const parts = [...(email ? ['e-mail'] : []), ...(address ? ['adres dostawy', 'telefon'] : []), ...(terms ? ['regulamin'] : []), 'płatność'];
       const list = parts.length === 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} i ${parts.at(-1) ?? ''}`;
       return `Następny krok, na stronie Stripe: ${list}.`;
     },

@@ -31,6 +31,7 @@ one Checkout Session) and the InPost parcel locker map token.
 | `id` | 1–40 lowercase letters, digits or hyphens; unique in the workspace |
 | `label` | 1–100 characters; shown to buyers, in Stripe Checkout, on the order and on the invoice |
 | `amountCents` | gross fee in the checkout currency, an integer of at least 0 |
+| `freeFromCents` | optional positive integer in the checkout currency; the fee is waived when the list-price product subtotal before discount codes reaches it and products still have an amount payable |
 | `vatRatePercent` | 5, 8 or 23; defaults to 23 |
 | `carrier` | `inpost` or `other` |
 | `pickupPoint` | `none` (delivery to an address) or `inpost_locker` |
@@ -44,8 +45,9 @@ allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
 public offer and payment configuration responses together with the active
-options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`,
-`deliveryEstimateDays`). The VAT rate and inactive options are not public.
+options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate and
+inactive options are not public.
 
 ## Checkout
 
@@ -189,7 +191,7 @@ link checkout and the hosted cart page through `DeliveryStep`:
 ### Layout of the Together checkout page
 
 `/checkout/<productRef>` and `/offer/<slug>?checkout=together` show one short
-step before Stripe and keep only what Stripe Checkout does not show:
+step before Stripe with what Together needs before payment:
 
 1. A step indicator, `1 Delivery · 2 Details and payment`, or `1 Your order`
    when nothing is shipped. It is shown only when the order continues to
@@ -199,8 +201,9 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the description and, for a sales link, the per-line net amount, VAT rate,
    VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
-   delivery options with the parcel locker picker under the locker option, and
-   the personalisation rows.
+   delivery options with the parcel locker picker under the locker option, the
+   Polish mobile number for every InPost option (Stripe still asks for a phone
+   during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (the invoice data stays on the
    page because Stripe's tax ID form does not guarantee an address for the
    invoice) and **I have a discount code** (the coupon rules and the lowest
@@ -209,7 +212,7 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
    bottom of the screen, a line that names what Stripe asks for next (email,
-   delivery address, terms) and, when the button is disabled, the reason under
+   delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
 
 The email and the terms acceptance move to Stripe when the workspace has both a
@@ -277,12 +280,15 @@ The server validates it again:
 | order total, shipping fee included, is zero (a free or fully discounted product with a zero-fee option) | `validation` with the message `Delivery is not available for free orders`, returned before any checkout snapshot or coupon session is written; the checkout page shows it as a localized message |
 
 The zero-total rule exists because a free order never reaches Stripe, so
-nothing would collect the delivery address. A fully discounted product with a
-paid delivery option is a normal Stripe checkout for the fee alone: Stripe
-collects the address, and the webhook claims the coupon redemption. When a
-concurrent buyer takes the coupon's last redemption before that claim, the buyer
-has already paid the delivery fee on Stripe, so the webhook still records the
-order normally, with the coupon and the discount Stripe applied, its delivery
+nothing would collect the delivery address. The threshold is evaluated against
+the list-price product subtotal, so a partial discount does not change whether
+delivery is free. When a coupon makes the products free, the rate's base fee
+applies even if the subtotal qualifies. If that fee is zero, checkout is refused.
+Otherwise Stripe charges only the delivery fee and collects the address, and
+the webhook claims the coupon redemption. When a concurrent buyer takes the
+coupon's last redemption before that claim, the buyer has already paid the
+delivery fee on Stripe, so the webhook still records the order normally, with
+the coupon and the discount Stripe applied, its delivery
 data and `to_pack` status, sends the purchase confirmation and logs a warning
 with `reason=coupon_over_redeemed`. No redemption row is written, so such a race
 can over-redeem a coupon by one shipped order; staff see the order on the
@@ -393,8 +399,10 @@ its name, gross, net and VAT split at the option's VAT rate and
 `issuedCount: null`. `checkout_snapshots.shipping` freezes the option
 (`rateId`, `label`, `amountCents`, `vatRatePercent`, `carrier`, `pickupPoint`),
 the canonical `phone` for an InPost rate and the allowed countries at checkout
-start, so later edits to the option do not
-change an order in flight.
+start, so later edits to the option do not change an order in flight.
+`amountCents` is the effective fee charged: zero when the free-delivery
+threshold waives the fee, or the configured rate price if a coupon makes the
+products free.
 
 When Stripe reports the completed session, the webhook requires a shipping fee
 reported by the event (`shipping_cost.amount_total`, or
@@ -543,8 +551,8 @@ trimmed and must have 4 to 64 characters. In one transaction the order row is
 locked, the status is checked again, `orders.shipment` receives
 `{ carrier, trackingNumber, shippedAt, shippedBy }`, an immutable
 `order_fulfilment_events` row (`type = 'shipped'`, the carrier and tracking
-number as payload, the staff user and the time) is appended and the buyer
-e-mail is queued. A unique index on the order and event type keeps one shipped
+number as payload, the staff user and the time) is appended and, except for a
+test-mode order, the buyer e-mail is queued. A unique index on the order and event type keeps one shipped
 event per order. Two concurrent requests serialize on the order row: one ships
 the order, the other returns `fulfilment_conflict` and queues nothing.
 
@@ -858,8 +866,9 @@ first and last name at the last space), the member e-mail and the delivery phone
 street line is split into street and building number; an address without a
 building number is refused with a validation message. Staff can
 [correct the delivery address](#correct-delivery-details) when no shipment
-blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off
-because Together sends its own shipment e-mail. The ShipX `reference` is the
+blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off;
+Together sends its own shipment e-mail for a live order, and none for a
+test-mode order. The ShipX `reference` is the
 order id (cut to 100 characters).
 
 `POST /api/orders/<orderId>/shipx` then:
@@ -893,7 +902,8 @@ order id (cut to 100 characters).
    or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
    opts in to the one-step flow: the existing **Mark as shipped** use-case runs
    with `inpost` and the stored tracking number. Its conditional transaction
-   writes the fulfilment event and queues the buyer e-mail. In either create
+   writes the fulfilment event and, except for a test-mode order, queues the
+   buyer e-mail. In either create
    mode, if another request dispatched the same InPost label meanwhile, the
    request returns the shipped order without queuing another e-mail. If the
    other request used a different carrier or tracking number, create returns

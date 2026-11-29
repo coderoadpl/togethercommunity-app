@@ -77,7 +77,8 @@ Equivalent configuration reads include:
 
 For a live paid checkout, `stripeConfigured` checks for the workspace's live
 restricted key **and** webhook signing secret, including a key-mode conflict
-check. A creator checklist flag or a stored key alone is not a live-payment
+check. A workspace whose live payments are taken from its organization reports
+`false` (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)). A creator checklist flag or a stored key alone is not a live-payment
 certification. Leave an already configured provider alone. Creating or replacing
 provider configuration is a real external operation: obtain separate operational
 approval and verify the provider-side result before opening sales. A platform
@@ -109,6 +110,7 @@ Content-Type: application/json
       "id": "courier",
       "label": "Courier",
       "amountCents": 1500,
+      "freeFromCents": 9900,
       "vatRatePercent": 23,
       "carrier": "other",
       "pickupPoint": "none",
@@ -133,14 +135,30 @@ merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
 `amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Only active rates are public; the public
-projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
+(`none` or `inpost_locker`) and `active`. `freeFromCents` is an optional positive
+integer in the checkout currency. It waives `amountCents` once the product
+subtotal qualifies, as long as some amount remains payable for products. Omit
+it to always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
+or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
 selected locker code; a typed code works without the optional map. A pickup
 product needs no shipping selection: publish practical pickup instructions in
 the product or storefront.
+
+The public `shippingRates` list in `GET /api/public/offer` and
+`GET /api/public/payment-config` includes only active rates. Each entry includes
+`id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured; it omits
+`vatRatePercent`. For a custom storefront, compare the threshold with the gross
+list-price subtotal of all product lines (unit price × quantity), excluding delivery
+and before coupon discounts. This applies to single-product, sales-link and cart
+checkout. A partial discount does not change delivery eligibility. If a coupon
+makes products free, the rate's base `amountCents` applies and Stripe collects
+the address. A shipped order with nothing to pay, including delivery, is refused
+because there is no Stripe session to collect the address. Send only the
+selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -591,9 +609,11 @@ quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
-applies to the subtotal of the product lines without the delivery fee. A coupon
-limited to some products is valid only when every product of the cart is in its
-scope; otherwise the answer is the usual unavailable-coupon `validation` error.
+applies to the subtotal of the product lines without the delivery fee. Free delivery
+uses the same subtotal before the discount, but if a coupon makes every product
+free, the selected rate's base `amountCents` applies. A coupon limited to some
+products is valid only when every product of the cart is in its scope; otherwise
+the answer is the usual unavailable-coupon `validation` error.
 
 The cart answers with the same error envelope as the other routes:
 
@@ -832,11 +852,17 @@ The corresponding staff-session read is
 `GET /api/orders?mode=live&status=paid&page=1&pageSize=100`. Success has
 `data.orders`, `total`, `page`, `pageSize` and `sources`. `pageSize` is at most
 100. The list also accepts `productId`, `kind`, `couponId`, `fulfilmentStatus`,
-`search`, `source` and `sourceMatch` (`exact`). Omitted mode preserves the mixed
+`search`, `source`, `sourceMatch` (`exact`), `invoice` (`with`, `without`),
+`billing` (`requested`, `company`, `private`, `none`), `invoiceRequested`
+(`yes`, `no`, `unknown`), `sortBy` (`createdAt`, `amountCents`) and
+`sortDirection` (`asc`, `desc`); `GET /api/orders/export` accepts the same
+filters and sort. Omitted mode preserves the mixed
 live/test list; `mode=test` selects test rows; an unknown or empty mode is a
 validation error. Workspace authorization still applies independently of mode.
 
-The list is newest-first offset pagination: new orders can shift page
+By default the list is newest-first (`sortBy=createdAt`,
+`sortDirection=desc`); `sortBy` and `sortDirection` change that order. It is
+offset pagination: new orders can shift page
 boundaries, and older orders can change state. To follow every new order and
 every later change, read the change feed below instead of rescanning the list.
 Use `GET /api/orders/<order-id>` for protected detail (`data.order` and nullable
@@ -1005,8 +1031,10 @@ or certify a live provider/KSeF submission.
   current behavior). Download, course and other non-physical products allow
   quantity 1 only; membership products cannot be in a cart. The single-product
   and sales-link requests buy one unit of each product.
-- **One delivery fee per order.** The fee of the chosen delivery option is
-  charged once, whatever the number of products and units.
+- **One delivery fee per order.** The chosen delivery option is charged once,
+  not per product or unit: its price, or zero once the list-price product
+  subtotal reaches that option's free-delivery threshold. If a coupon makes the
+  products free, the option's price applies again.
 - **Coupon scope.** A coupon limited to some products applies only when every
   product of the cart is in its scope.
 - **Server-side prices.** The server sets every price; a request cannot override

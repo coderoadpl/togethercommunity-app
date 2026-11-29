@@ -17,6 +17,34 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
+Passkey registration and sign-in accept the configured platform origin and
+origins trusted explicitly for the request. On a host one label under the base
+domain, they also accept that host's own origin at the configured scheme and
+port when an existing workspace wildcard already covers it. A wildcard does
+not make other workspace origins eligible for that ceremony. The added entry
+comes from the host of the request being served, not the `Origin` header or the
+origin the credential reports. A verified custom domain's own origin is trusted
+explicitly; no workspace origin is synthesized for that request. WebAuthn
+verifies the relying-party ID as well as the origin, so a credential for the
+shared base-domain relying party cannot be used for a custom domain's relying
+party, or the other way around.
+
+An ordinary sign-up or resend verification link carrying an account ID is
+refused if that ID does not match the account holding the address when the link
+is opened. Links already issued without an account ID remain usable until they
+expire. On a rollback to Better Auth 1.7.15, the account-ID check is not applied
+to outstanding links. They retain their original expiry: one hour from issue,
+the [library default](https://github.com/better-auth/better-auth/blob/v1.7.28/packages/better-auth/src/api/routes/email-verification.ts#L17-L27),
+which this app does not override. The library's change-of-address flow is disabled.
+
+A remembered sign-in clears any stale session-only marker. The authentication
+library's revocation routes expire the browser's session cookie when revoking
+the current session or all sessions, using the same scope and security attributes
+as when it was issued. The web account pages use the application's own
+session-management routes (`apps/server/src/internal-app.ts:1989-2013`). Those
+routes revoke the stored sessions through `adapters/auth/create-auth.ts:1103-1110`
+and do not send an expiry cookie; that behaviour is unchanged.
+
 ## Session tokens and browsers
 
 Better Auth's bearer plugin copies the session cookie value into a readable
@@ -883,9 +911,10 @@ scopes on every shop key.
   bound and nothing is applied. Approval runs in one transaction: it locks the
   pending, unexpired proposal row, re-reads the clock (a proposal that expired
   during the wait is recorded as expired and not applied), re-validates the
-  stored input strictly (an unknown operation, or an unknown key at any depth
-  such as a retired field or a settings field outside the key's allow-list,
-  makes it `stale` without running anything), locks the target and re-reads
+  stored input strictly (an unknown operation, a stored target kind other than
+  the one its operation changes, or an unknown key at any depth such as a
+  retired field or a settings field outside the key's allow-list, makes it
+  `stale` without running anything), locks the target and re-reads
   the clock again, runs the live use-case as the approving owner inside a
   savepoint, recomputes the effect and commits the change only when it equals
   the stored effect the owner saw; otherwise the savepoint is rolled back and
@@ -1006,8 +1035,8 @@ scopes on every shop key.
   resource, never to a live id, and anything else is refused with `400`.
   Submitting an item replays the group's earlier items and the new item in
   one transaction that always rolls back and keeps only the new item's
-  effect, so it leaves nothing behind; an earlier item that no longer applies
-  answers `409` and stores nothing. Created ids appear in stored effects only
+  effect, so it leaves nothing behind; an earlier item that no longer applies,
+  or that this release cannot apply, answers `409` and stores nothing. Created ids appear in stored effects only
   in their reference form, which names the creating item, so swapping
   references between items changes the effect. The owner's approval names
   the ordered item ids they were shown; any other list answers `409`, so an

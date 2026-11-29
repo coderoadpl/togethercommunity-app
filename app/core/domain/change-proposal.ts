@@ -115,8 +115,15 @@ export const changeProposalFamily = (operation: RegisteredChangeProposalOperatio
 export const changeProposalTargetKind = (operation: RegisteredChangeProposalOperation): ChangeProposalTargetKind =>
   operationDefinition(operation).targetKind;
 
+const NOTE_TARGET_KIND_MAX_CODE_POINTS = 64;
+
+const noteTargetKind = (kind: string): string => {
+  const codePoints = Array.from(kind);
+  return codePoints.length <= NOTE_TARGET_KIND_MAX_CODE_POINTS ? kind : `${codePoints.slice(0, NOTE_TARGET_KIND_MAX_CODE_POINTS).join('')}...`;
+};
+
 const foreignTargetKindNote = (operation: string, expected: ChangeProposalTargetKind, stored: string): string =>
-  `This release applies the operation "${operation}" only to a ${expected} target, not to a "${stored}" target, so the proposal cannot be applied; nothing was changed`;
+  `This release applies the operation "${operation}" only to a ${expected} target, not to a "${noteTargetKind(stored)}" target, so the proposal cannot be applied; nothing was changed`;
 
 export const changeProposalNotApplicableNote = (proposal: { operation: string; target: { kind: string } }): string | null => {
   const known = registeredChangeProposalOperation(proposal.operation);

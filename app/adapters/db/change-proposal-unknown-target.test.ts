@@ -292,6 +292,51 @@ describe('a proposal whose target kind this release does not know', () => {
   });
 });
 
+describe('a known operation stored with a target kind longer than its stale note can hold', () => {
+  const longKind = 'later-kind-'.repeat(40);
+  const longKindNote = `This release applies the operation "product.update" only to a product target, not to a "${longKind.slice(0, 64)}..." target, so the proposal cannot be applied; nothing was changed`;
+
+  beforeAll(async () => {
+    await database.db.execute(sql`alter table change_proposals drop constraint change_proposals_target_kind_check`);
+    await database.db.execute(sql`alter table change_proposals add constraint change_proposals_target_kind_check check (char_length(target_kind) between 1 and 1000)`);
+  });
+
+  afterAll(async () => {
+    await database.db.delete(changeProposalEvents);
+    await database.db.delete(changeProposals);
+    await database.db.execute(sql`alter table change_proposals drop constraint change_proposals_target_kind_check`);
+    await database.db.execute(sql`alter table change_proposals add constraint change_proposals_target_kind_check check (char_length(target_kind) between 1 and 64)`);
+  });
+
+  it('ends stale with a note that holds the start of the kind, and the proposal keeps the whole kind', async () => {
+    const id = await plant({ id: 'misfiled-long', operation: 'product.update', targetKind: longKind });
+
+    const approved = changeProposalOwnerViewSchema.parse(unwrap(await approveChangeProposal(ownerSession, { id }, deps())));
+
+    expect(approved).toMatchObject({ status: 'stale', target: { kind: longKind } });
+    expect(await staleNote(id)).toBe(longKindNote);
+    expect(await productTitle()).toBe('Mug');
+    expect(await productVersions()).toBe(0);
+  });
+
+  it('ends a group stale with every decision recorded when such an item sits beside an applicable one', async () => {
+    await database.db.insert(changeProposalGroups).values({ id: 'group-long', tenantId: TENANT, title: 'Long group', proposedByKeyId: KEY_ID, createdAt: '2026-02-28T10:00:00.000Z' });
+    const known = await plant({ id: 'group-long-known', operation: 'product.update', targetKind: 'product', groupId: 'group-long', groupPosition: 1 });
+    const misfiled = await plant({ id: 'group-long-misfiled', operation: 'product.update', targetKind: longKind, groupId: 'group-long', groupPosition: 2 });
+
+    const approved = changeProposalGroupOwnerViewSchema.parse(unwrap(await approveChangeProposalGroup(ownerSession, { id: 'group-long', itemIds: [known, misfiled] }, deps())));
+
+    expect(approved.status).toBe('stale');
+    expect(approved.items.map((item) => [item.id, item.status, item.events.at(-1)?.note])).toEqual([
+      [known, 'stale', `Not applied: item 2 (${misfiled}) of this group could not be applied, so nothing in the group was changed`],
+      [misfiled, 'stale', longKindNote],
+    ]);
+    expect(approved.items[1]?.target.kind).toBe(longKind);
+    expect(await productTitle()).toBe('Mug');
+    expect(await productVersions()).toBe(0);
+  });
+});
+
 describe('the writers of this release', () => {
   const draft = (id: string, operation: string, kind: string, overrides: { groupId?: string; groupPosition?: number } = {}) => ({
     id, tenantId: TENANT, groupId: overrides.groupId ?? null, groupPosition: overrides.groupPosition ?? null, operation,

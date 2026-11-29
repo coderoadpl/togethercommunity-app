@@ -113,6 +113,14 @@ describe('contacts CSV to campaign delivery', () => {
     expect(await fixture.db.select().from(marketingSnsInbox)).toHaveLength(1);
     expect((await fixture.db.select().from(emailEvents)).filter((event) => event.type === 'delivered')).toHaveLength(1);
     expect(directoryValue(await api.listEmailSends({ contactId: sent.contactId })).sends).toMatchObject([{ id: sent.id, contactId: sent.contactId, deliveryStatus: 'delivered' }]);
+    const guest = sends.find((send) => send.email === 'first@example.test');
+    if (guest?.contactId == null) throw new Error('Missing guest send');
+    expect(directoryValue(await api.listEmailSends({ contactId: guest.contactId, recipient: guest.email })).sends).toMatchObject([
+      { id: guest.id, subject: campaign.name, subjectRedacted: true },
+    ]);
+    expect(directoryValue(await api.listEmailSends({ recipient: guest.email })).sends).toMatchObject([
+      { id: guest.id, subject: guest.subject },
+    ]);
     const replay = await importCsv(csv, 'contacts', 'contacts-replay');
     expect(replay.resultCounts.membershipsAdded).toBe(0);
     fixture.setNow('2026-09-09T10:00:51.000Z');

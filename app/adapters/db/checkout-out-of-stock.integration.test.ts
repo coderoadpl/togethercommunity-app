@@ -25,6 +25,7 @@ import {
   memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenants,
 } from './schema.js';
 import { createStockRepository } from './stock.js';
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -500,7 +501,7 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     expect(await storedOrder()).toStrictEqual(cancelled);
   });
 
-  it('gives each due job to exactly one of two concurrent dispatcher runs', async () => {
+  it('gives each due job to exactly one of two concurrent dispatcher runs', async ({ signal }) => {
     const h = harness();
     await track('printed-1', 2);
     const firstSnapshot = await publicCheckout(h, printedRequest);
@@ -519,10 +520,15 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const first = refundDispatcher(h, gate);
     const second = refundDispatcher(h, gate);
-    const running = Promise.all([first.run(), second.run()]);
-    for (let wait = 0; wait < 200 && first.calls.length + second.calls.length < 2; wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    open();
-    const results = await running;
+    const running = [first.run(), second.run()];
+    const settled = Promise.allSettled(running);
+    try {
+      await waitForTestCondition(AbortSignal.any([signal, AbortSignal.timeout(5_000)]), () => first.calls.length + second.calls.length >= 2);
+    } finally {
+      open();
+      await settled;
+    }
+    const results = await Promise.all(running);
 
     const calls = [...first.calls, ...second.calls];
     expect(calls.map((call) => call.paymentIntentId).toSorted()).toStrictEqual(['pi_oos_c1', 'pi_oos_c2']);

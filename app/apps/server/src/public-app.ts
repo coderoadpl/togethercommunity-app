@@ -63,13 +63,14 @@ import {
   type Language,
   type Member,
   type Result,
-  type TenantSettings
+  type TenantSettings,
 } from '#core/domain/index.js';
 import {
   getPublicSurvey,
   submitSurvey,
   listLessonEditions,
   authLinkBaseUrl,
+  checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
   recordStripeWebhookOutcome,
@@ -101,6 +102,8 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   type PaymentWebhookEvent,
   type ResolvedTenant
 } from '#core/server/index.js';
@@ -710,11 +713,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!isCheckoutCartRequest(body)) {
       const parsed = checkoutSessionRequestSchema.safeParse(body);
       if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return invoiceRequest;
       const selection = await validateCheckoutSelection(tenantId, parsed.data, deps);
       return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
     }
     const parsed = checkoutCartSessionRequestSchema.safeParse(body);
     if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
+    const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+    if (!invoiceRequest.ok) return invoiceRequest;
     const selection = await validateCartSelection(tenantId, parsed.data, deps);
     return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
   };
@@ -794,6 +801,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
     const testMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, testMode ? 'test' : 'live', deps);
+    if (!paymentSource.ok) return respondPublic(paymentSource);
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
     const stripeTerms = cart || termsOnPage ? undefined : checkoutStripeTerms(await deps.tenants.findSettings(tenant.value.tenant.id), request.value.input.language);
@@ -821,17 +830,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
     if (captureConsent) {
       const legal = testMode ? await deps.tenants.findSettings(tenant.value.tenant.id) : null;
-      const checkoutConsent = {
-        termsAccepted: input.termsAccepted === true,
+      const checkoutConsent = buildCheckoutConsentCapture(input, {
         ...(legal?.termsUrl == null ? {} : { termsUrl: legal.termsUrl }),
         ...(legal?.privacyUrl == null ? {} : { privacyUrl: legal.privacyUrl }),
-        selectedDefinitionIds: input.marketingConsentDefinitionIds,
         attachedDefinitionIds: [...new Set((selection.products ?? [selection.product]).flatMap((product) => product.checkoutConsentDefinitionIds ?? []))],
         collectedAt: deps.clock.nowIso(),
         confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
-        ...(input.billing === undefined ? {} : { billing: input.billing }),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-      };
+      });
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
         id: checkoutConsentCaptureId,
         capture: checkoutConsent,
@@ -843,7 +849,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       baseUrl,
       testMode && testEmail !== undefined ? { ...input, email: testEmail } : input,
       selection,
-      deps,
+      { ...deps, paymentSource: paymentSource.value },
       captureConsent ? checkoutConsentCaptureId : undefined,
       testMember?.ok === true ? { mode: 'test', memberId: testMember.value.id } : undefined,
       stripeTerms,

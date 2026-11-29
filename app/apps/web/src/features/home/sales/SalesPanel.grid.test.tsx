@@ -17,6 +17,7 @@ import { server } from '../../../test/server.js';
 import { PanelContextProvider, type PanelContextValue } from '../panel-context.js';
 import { validateOrdersSearch } from './order-filters.js';
 import { SalesPanel } from './SalesPanel.js';
+import { orderInvoiceRequestKind } from './OrderInvoiceCells.js';
 import { heldInvoice } from './sales-test-fixtures.js';
 
 vi.mock('../../../components/ui/data-grid/load-studio-data-grid.js', async (importOriginal) => {
@@ -41,10 +42,10 @@ const order = (id: string, overrides: Partial<OrderListItem> = {}): OrderListIte
 });
 
 const orders = [
-  order('issued', { billing: billing('5555555555') }),
-  order('company', { billing: billing('5555555555'), invoice: null }),
+  order('issued', { billing: billing('5555555555'), invoiceRequested: true }),
+  order('company', { billing: billing('5555555555'), invoice: null, invoiceRequested: true }),
   order('private', { billing: billing(null) }),
-  order('nobilling', { billing: null }),
+  order('nobilling', { billing: null, invoiceRequested: false }),
 ];
 
 const savedLayout: ListLayout = {
@@ -83,7 +84,8 @@ const serve = (layout: ListLayout | null, rows: OrderListItem[] = orders, total?
     http.get('/api/orders', ({ request }) => {
       const params = new URL(request.url).searchParams;
       recorded.list.push(params);
-      const filtered = params.get('billing') === 'requested' ? rows.filter((row) => row.billing != null) : rows;
+      const requested = params.get('invoiceRequested');
+      const filtered = requested === null ? rows : rows.filter((row) => orderInvoiceRequestKind(row) === requested);
       return HttpResponse.json({ ok: true, data: { orders: filtered, total: total ?? filtered.length, page: Number(params.get('page') ?? 1), pageSize: 25, sources: [] } });
     }),
     http.get('/api/orders/export', ({ request }) => {
@@ -190,6 +192,9 @@ describe('orders grid', () => {
     expect(within(rows[2] ?? document.body).getByTestId('sales-billing-state')).toHaveAccessibleDescription(en.sales.billingHints.private);
     expect(screen.getByTestId('studio-grid-count')).toHaveTextContent(en.sales.orderCount({ count: 4 }));
     expect(screen.queryAllByTestId('sales-billing-caption')).toEqual([]);
+    expect(rows.map((row) => within(row).getByTestId('sales-invoice-request-state').textContent))
+      .toEqual(['Yes', 'Yes', 'Unknown', 'No']);
+    expect(screen.queryAllByTestId('sales-invoice-request-caption')).toEqual([]);
   });
 
   it('hides the billing data column below the widest screens and shows it as a caption under the invoice state', async () => {
@@ -205,6 +210,9 @@ describe('orders grid', () => {
       en.sales.date, en.sales.member, en.sales.product, en.sales.amount, en.sales.status, en.shipping.fulfilmentColumn, en.sales.invoiceColumn,
     ]);
     expect(screen.queryAllByTestId('sales-billing-state')).toEqual([]);
+    expect(screen.queryAllByTestId('sales-invoice-request-state')).toEqual([]);
+    expect(rows.map((row) => within(row).queryByTestId('sales-invoice-request-caption')?.textContent ?? null))
+      .toEqual(['Requested: Yes', 'Requested: Yes', null, 'Requested: No']);
     expect(rows.map((row) => within(row).getByTestId('sales-billing-caption').textContent))
       .toEqual([en.sales.billings.company, en.sales.billings.company, en.sales.billings.private, en.sales.billings.none]);
     expect(within(rows[2] ?? document.body).getByTestId('sales-billing-caption')).toHaveAccessibleDescription(en.sales.billingHints.private);
@@ -223,7 +231,7 @@ describe('orders grid', () => {
     await render();
     await waitFor(() => expect(headers()).toContain(en.sales.amount));
     await waitFor(() => expect(headers().slice(1)).toEqual([
-      en.sales.amount, en.sales.date, en.sales.member, en.sales.product, en.sales.status, en.sales.invoiceColumn, en.sales.invoiceData,
+      en.sales.amount, en.sales.date, en.sales.member, en.sales.product, en.sales.status, en.sales.invoiceColumn, en.sales.invoiceRequestedColumn, en.sales.invoiceData,
     ]));
     await waitFor(() => expect(recorded.list.at(-1)?.get('status')).toBe('paid'));
     expect(recorded.list.at(-1)?.get('sortBy')).toBe('amountCents');
@@ -282,7 +290,9 @@ describe('orders grid', () => {
     const { router } = await render({ path: '/panel/sales?search=old' });
     const search = await screen.findByTestId('sales-search');
     expect(search).toHaveValue('old');
+    await screen.findAllByTestId('sales-row');
     const next = await screen.findByRole('button', { name: 'Go to next page' });
+    await waitFor(() => expect(next).toBeEnabled());
     await user.click(next);
     await waitFor(() => expect(recorded.list.at(-1)?.get('page')).toBe('2'));
     const checkbox = await screen.findByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: held` });
@@ -305,25 +315,43 @@ describe('orders grid', () => {
     expect(recorded.exports.at(-1)?.get('search')).toBe(capped);
   });
 
-  it('counts orders with recorded billing data with one click and removes the chip from the keyboard', async () => {
+  it('counts orders where the buyer asked for an invoice with one click and removes the chip from the keyboard', async () => {
     const user = userEvent.setup();
     const recorded = serve(null);
     const { router } = await render();
     await screen.findAllByTestId('sales-row');
-    const quick = screen.getByRole('button', { name: en.sales.withBillingData });
+    const quick = screen.getByRole('button', { name: en.sales.invoiceRequestedColumn });
     expect(quick).toHaveAttribute('aria-pressed', 'false');
     await user.click(quick);
-    await waitFor(() => expect(recorded.list.at(-1)?.get('billing')).toBe('requested'));
-    await waitFor(() => expect(screen.getByTestId('studio-grid-count')).toHaveTextContent(en.sales.orderCount({ count: 3 })));
-    expect(router.state.location.search).toEqual({ billing: 'requested' });
-    expect(screen.getByRole('button', { name: en.sales.withBillingData })).toHaveAttribute('aria-pressed', 'true');
-    const chip = screen.getByRole('button', { name: en.dataGrid.removeFilter({ filter: `${en.sales.invoiceData}: ${en.sales.withBillingData}` }) });
+    await waitFor(() => expect(recorded.list.at(-1)?.get('invoiceRequested')).toBe('yes'));
+    await waitFor(() => expect(screen.getByTestId('studio-grid-count')).toHaveTextContent(en.sales.orderCount({ count: 2 })));
+    expect(router.state.location.search).toEqual({ invoiceRequested: 'yes' });
+    expect(screen.getByRole('button', { name: en.sales.invoiceRequestedColumn })).toHaveAttribute('aria-pressed', 'true');
+    const chip = screen.getByRole('button', { name: en.dataGrid.removeFilter({ filter: `${en.sales.invoiceRequestedColumn}: ${en.sales.invoiceRequestedStates.yes}` }) });
     chip.focus();
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(recorded.list.at(-1)?.has('billing')).toBe(false));
+    await waitFor(() => expect(recorded.list.at(-1)?.has('invoiceRequested')).toBe(false));
     expect(screen.queryByRole('group', { name: en.dataGrid.activeFilters })).toBeNull();
     await waitFor(() => expect(recorded.saves.length).toBeGreaterThan(0), { timeout: 3000 });
     expect(recorded.saves.at(-1)).toMatchObject({ layout: { filters: {} } });
+  });
+
+  it.each([
+    { column: en.sales.invoiceRequestedColumn, choice: en.sales.invoiceRequestedStates.no, key: 'invoiceRequested', value: 'no' },
+    { column: en.sales.invoiceData, choice: en.sales.withBillingData, key: 'billing', value: 'requested' },
+  ])('filters via the $column column menu', async ({ column, choice, key, value }) => {
+    const user = userEvent.setup();
+    const recorded = serve(null);
+    await render();
+    await screen.findAllByTestId('sales-row');
+    await user.click(screen.getByRole('columnheader', { name: column }));
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await user.click(await screen.findByRole('menuitem', { name: en.dataGrid.filter }));
+    const popover = await screen.findByRole('dialog', { name: en.dataGrid.filterTitle({ column }) });
+    within(popover).getByRole('combobox', { name: column }).focus();
+    await user.keyboard('{ArrowDown}');
+    await user.click(await screen.findByRole('option', { name: choice }));
+    await waitFor(() => expect(recorded.list.at(-1)?.get(key)).toBe(value));
   });
 
   it('filters from a column menu through a keyboard-operable popover', async () => {
@@ -467,8 +495,12 @@ describe('orders grid', () => {
   it('finishes a reset after a delayed save and unmount, discarding a superseded queued save', async () => {
     const user = userEvent.setup();
     serve(null);
-    let finishPut: () => void = () => undefined;
+    let startPut = (): void => undefined;
+    let finishPut = (): void => undefined;
+    let finishReset = (): void => undefined;
+    const putStarted = new Promise<void>((resolve) => { startPut = resolve; });
     const delayedPut = new Promise<void>((resolve) => { finishPut = resolve; });
+    const resetFinished = new Promise<void>((resolve) => { finishReset = resolve; });
     const operations: string[] = [];
     let stored: ListLayout | null = null;
     server.use(
@@ -476,6 +508,7 @@ describe('orders grid', () => {
       http.put('/api/panel/list-layouts/orders', async ({ request }) => {
         const { layout } = z.object({ layout: listLayoutSchema }).parse(await request.json());
         operations.push('put');
+        startPut();
         await delayedPut;
         stored = layout;
         return HttpResponse.json({ ok: true, data: { layout } });
@@ -483,6 +516,7 @@ describe('orders grid', () => {
       http.delete('/api/panel/list-layouts/orders', () => {
         operations.push('delete');
         stored = null;
+        finishReset();
         return HttpResponse.json({ ok: true, data: { reset: true } });
       }),
     );
@@ -490,19 +524,31 @@ describe('orders grid', () => {
     await screen.findByTestId('sales-grid');
     await user.click(screen.getByRole('button', { name: en.dataGrid.columns }));
     const dialog = await screen.findByRole('dialog', { name: en.dataGrid.columnsDialogTitle });
+    const queueColumnSave = (name: string) => {
+      const checkbox = within(dialog).getByRole('checkbox', { name });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        fireEvent.click(checkbox);
+        act(() => { vi.runOnlyPendingTimers(); });
+      } finally {
+        vi.useRealTimers();
+      }
+    };
     try {
-      await user.click(within(dialog).getByRole('checkbox', { name: en.sales.invoiceData }));
-      await waitFor(() => expect(operations).toEqual(['put']), { timeout: 2000 });
-      await user.click(within(dialog).getByRole('checkbox', { name: en.sales.coupon }));
-      await new Promise((resolve) => setTimeout(resolve, 850));
+      queueColumnSave(en.sales.invoiceData);
+      await putStarted;
+      expect(operations).toEqual(['put']);
+      expect(headers()).not.toContain(en.sales.invoiceData);
+      queueColumnSave(en.sales.coupon);
       await user.click(within(dialog).getByRole('button', { name: en.dataGrid.resetLayout }));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(headers()).toContain(en.sales.invoiceData);
       expect(operations).toEqual(['put']);
       unmount();
     } finally {
       finishPut();
     }
-    await waitFor(() => expect(operations).toEqual(['put', 'delete']));
+    await resetFinished;
+    expect(operations).toEqual(['put', 'delete']);
     expect(stored).toBeNull();
     await render();
     await waitFor(() => expect(headers()).toContain(en.sales.invoiceData));
@@ -549,7 +595,7 @@ describe('orders grid', () => {
     expect(countSuffix(12)).toBe(countSuffix(5));
     expect(screen.getByRole('columnheader', { name: pl.sales.invoiceData })).toBeInTheDocument();
     expect(screen.getAllByText(pl.sales.noInvoice).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: pl.sales.withBillingData })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: pl.sales.invoiceRequestedColumn })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: pl.dataGrid.columns })).toBeInTheDocument();
   });
 });

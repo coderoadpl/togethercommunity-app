@@ -84,11 +84,16 @@ no other payload fields change except the stored subject of a sent buyer refund 
 message type. Subjects of queued, sending or failed transactional rows stay intact. The dispatcher can still use the
 existing payload format. `eraseMemberSendSubjects` and pending marketing cancellation stay as they are.
 
-Reads (`transactionalRows`, `marketingRows`, `getEmailSend` event stripping, CSV export, member timeline) treat a row as
-redacted when `redacted_at is not null` or the recorded owner member has `deleted_at` or the recorded owner contact has
-`source = 'erasure'`; the owner-state joins cover erasures run by 0.49.0 during a rollback window. The existing
-proofs for owner-unknown rows are listed in section 5. Machine marketing reads also mask a recorded address-only
-send on durable HMAC proof. An API marketing attempt skipped because of erasure stores the neutral subject label.
+Immediately after `markOwnerSendsRedacted`, `markOwnerlessSendsRedacted` marks owner-less sends to the member's
+current address in both tables and owner-less campaign sends linked to the member's consent. This preserves the
+decision if retention deletes the consent row. The marker changes neither attribution nor delivery data. The stored campaign subject is
+rewritten only when the member matches `campaign_sends.member_id`; the current address is tombstoned only in that set.
+
+`sendRedaction` and `finishSendRedaction` apply one rule across the workspace log, detail, CSV, person history and
+machine reads. A marker or erased recorded owner masks the subject. Owner-less sends also mask on durable evidence,
+listed in section 5. For an unfiltered read, `finishSendRedaction` hashes the pending addresses and batches their proof
+lookup. The timeline masks erased owned sends and legacy copied subjects; recorded sends without the requested
+member as owner stay excluded. An API marketing attempt skipped because of erasure stores the neutral subject label.
 
 ## 5. Existing rows (no guessing)
 
@@ -101,19 +106,26 @@ send on durable HMAC proof. An API marketing attempt skipped because of erasure 
 - The member timeline retains legacy email events with a neutral kind label and `subjectRedacted`, even when the
   send address differs. It hides an event when the send records a different member or records no member owner.
   It masks an erased recorded owner.
-- Workspace delivery log by address (`listPage`, `listByEmailAcrossKinds`): owner-unknown rows keep their content unless
-  an existing erasure proof applies. Transactional proofs are a tombstone delivery address, an erased order buyer,
-  or an address HMAC in `erased_member_imports.email_hmac` or `suppressions` (reason `erasure`). Marketing proofs
-  are a tombstone send or contact address, an erased campaign member or linked contact, or the same HMAC proof.
-  The HMAC can mask legacy mail to a later holder of the address. Staff retain status, delivery and message type.
-- Machine marketing lists exclude masked rows before applying the page limit when filtering by email. Masked
-  machine reads use a placeholder recipient and omit personal event fields.
+- Workspace delivery log by address (`listPage`, `listByEmailAcrossKinds`): owner-less rows (ownership unknown or
+  both owner IDs null) keep their content unless an erasure proof applies. Transactional proofs are a tombstone
+  delivery address, an erased order buyer, or an address HMAC in `erased_member_imports.email_hmac` or
+  `suppressions` (reason `erasure`). Marketing proofs are a tombstone send or contact address, an erased campaign
+  member or linked contact, a consent linked to an erased member, or the same HMAC proof. The HMAC can mask
+  owner-less mail to a later holder of the address but never overrides a live recorded owner. Staff retain status,
+  delivery and message type.
+- Machine marketing lists exclude masked rows before applying the page limit when filtering by email. A masked
+  marketing response has a neutral subject, `subjectRedacted`, the placeholder `redacted@anonymized.invalid`,
+  and null `memberId`, `contactId`, `audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and `idempotencySource`.
+  A masked transactional response has the same placeholder recipient and null `failureMessage`; delivery events
+  on both surfaces omit personal fields.
 - Backfill `scripts/backfill-send-ownership.ts` (TypeScript, idempotent, batched by tenant and id, run after
   `db:migrate`; needs the HMAC key, so not SQL): sets owners only where provable: order notices via `buyerNoticeOrderId`
-  → `orders.member_id` (including `welcome-sign-in` via `purchase.orderNumber`); `notification:<id>` rows whose kind
-  matches the notification and whose recipient member already existed when it was created; `campaign_sends` with
-  non-null `member_id` / `contact_id`. Transactional backfill never records a contact. The command sets `redacted_at`
-  on rows whose backfilled owner is already erased or that carry an HMAC proof. Everything else stays owner-unknown.
+  → `orders.member_id` (including `welcome-sign-in` via `purchase.orderNumber`); `notification:<id>` rows whose outbox
+  kind matches the rendered email kind and whose recipient member already existed when the notification was created;
+  `campaign_sends` with non-null `member_id` / `contact_id`. The rendered kind is `direct-message` for `dm-message`,
+  `thread-reply` for `dm-report`, and unchanged for the other supported kinds. Transactional backfill never records
+  a contact. The command marks redacted rows when it finds an erased backfilled owner, an HMAC proof, or consent
+  evidence of an erased member on an owner-less marketing send. Erasure marking never infers an owner.
   `--apply` holds the tenant erasure lock for each batch; a dry run does not.
 
 ## 6. Migration and rollback

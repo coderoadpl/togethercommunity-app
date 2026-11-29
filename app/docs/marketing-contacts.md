@@ -231,10 +231,13 @@ The send journal accepts `contactId` on list and CSV-export queries. A send
 recorded for the contact shows its subject only when its recorded member is
 still the contact's linked member, or both member IDs are empty. The card also
 includes sends recorded for the linked member without a recorded contact.
-A former linkage or erasure masks the send. Owner-unknown rows may appear at
-the contact's current address unless an existing record identifies another
-owner. Masked and owner-unknown entries show a campaign name or message type,
-status, and date, without a delivery timeline link.
+A former linkage or erasure masks the send. Owner-unknown rows can appear only
+at the contact's current address and only when the campaign member or order
+buyer is unassigned or matches the contact's linked member. A legacy
+`contact_id` pointing to another contact does not exclude the row. Masked
+entries show a campaign name or message type, status, and date. They set
+`subjectRedacted`, return an empty recipient and null failure text, and have
+no delivery timeline link. Contact-scoped detail returns `not_found`.
 
 ## Public signup forms
 

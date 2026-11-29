@@ -82,10 +82,11 @@ follow the same member-erasure selection as live orders.
   wording, the condition and its acceptance time stay (see
   [Personalisation](shop.md#personalisation)); an abandoned checkout snapshot
   is bound to no order and keeps its text;
-- replaces rendered subjects of the member's campaign sends with the campaign
-  name or a neutral campaign label. Sends to the member's current address use
-  the tombstone address. Sends to prior addresses keep their delivery
-  correlation. The member's rendered marketing outbox payloads are purged;
+- replaces stored campaign subjects with the campaign name or a neutral label
+  only where `campaign_sends.member_id` is the erased member. Among those rows,
+  only sends to the current address are tombstoned and have their campaign
+  member link cleared. Sends to prior addresses keep their delivery correlation.
+  The member's rendered marketing outbox payloads are purged;
 - replaces the stored subject of a sent refund notice with its message type.
   Refund notices that can still be dispatched keep their delivery subject;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
@@ -140,25 +141,25 @@ their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
 
-The erasure transaction marks transactional and marketing send rows owned by
-the member or a contact erased in that transaction. The mark does not change
-outbox payloads, recipients, attempts or dispatch status. Erasure also removes
-delivery address fields and personalisation text from outbox payloads and
-cancels pending marketing mail. Subjects of queued, sending or failed
+The erasure transaction sets `redacted_at` on transactional and marketing
+sends owned by the member or by a contact erased in that transaction. It also
+marks sends without a recorded owner if they match the member's current
+address or, for marketing, link to the member's consent evidence. The marker
+changes no payload, recipient, attempt count or dispatch status and survives
+deletion of the consent row. Erasure also removes delivery address fields and
+personalisation text from outbox payloads and cancels pending marketing mail. Subjects of queued, sending or failed
 transactional mail are not rewritten. The stored subject of a sent buyer refund
 notice is replaced with its message type.
 
-Delivery lists, detail and export substitute a campaign name or neutral message
-label when the mark is set or a recorded owner is erased. Detail events omit
-personal fields such as headers and recipient addresses. The member timeline
-substitutes message types for copied email subjects without changing stored
-member events. In the workspace delivery log, an owner-unknown transactional
-send is also masked for a tombstone delivery address, an erased order buyer,
-or a matching address HMAC in `erased_member_imports` or an erasure suppression.
-For an owner-unknown marketing send the proofs are a tombstone send or contact
-address, an erased campaign member or linked contact, or the same HMAC proof.
-Machine marketing reads also mask recorded address-only sends with that HMAC
-proof, without attributing them to a member.
+Studio, export and machine reads substitute a campaign name or neutral message
+label when the marker is set or a recorded owner is erased. For owner-less
+sends, the same rule checks durable evidence: a tombstone address, an erased
+legacy member, contact or buyer, a marketing consent linked to an erased
+member, or the stored address HMAC in `erased_member_imports` or an erasure
+suppression. None of these proofs attributes a send to a person. Detail events
+omit personal fields such as headers and recipient addresses. The member
+timeline substitutes neutral labels for masked email subjects without
+changing stored member events.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address

@@ -231,22 +231,27 @@ The member timeline masks legacy copied subjects and excludes events for
 recorded sends that do not name the requested member as owner.
 
 The workspace delivery log and CSV export are records by delivery address.
-They keep the rendered subject unless a send is marked redacted, its recorded
-member or contact is erased, or an owner-unknown row has an erasure proof.
-Transactional legacy proofs are a tombstone delivery address, an erased order
-buyer, or the address HMAC in `erased_member_imports` or an erasure suppression.
-Marketing legacy proofs are a tombstone send or contact address, an erased
-campaign member or linked contact, or the same HMAC proof. The HMAC can also
-mask legacy mail to a reused address; a recorded owner is not inferred from
-it. Machine marketing reads check the HMAC for recorded address-only sends as
-well. Machine marketing address filters exclude masked rows before pagination.
+They use the same rule as machine reads: mask a send when its redaction marker
+is set, its recorded owner is erased, or it has no recorded owner and durable
+erasure evidence. Owner-less sends include owner-unknown and recorded
+address-only rows. Evidence can be a tombstone delivery address, an erased
+legacy order buyer, campaign member or campaign contact, a marketing consent
+linked to an erased member, or the address HMAC in `erased_member_imports` or an
+erasure suppression. The HMAC can also mask owner-less operational mail or
+mail to a reused address; it never assigns ownership or overrides a live
+recorded owner. Machine marketing address filters exclude masked rows before
+pagination.
 
 A redacted entry uses the campaign name or a neutral message label. Detail
 events omit personal fields such as headers and recipient addresses while
 retaining event types, timestamps and provider IDs. The workspace log retains
 the delivery address, which can be a tombstone address. The CSV leaves redacted
-auth subjects empty. Machine reads use `redacted@anonymized.invalid` for the
-masked recipient address.
+auth subjects empty. A masked machine marketing response sets
+`subjectRedacted`, uses a neutral subject and the placeholder address
+`redacted@anonymized.invalid`, and sets `memberId`, `contactId`,
+`audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and
+`idempotencySource` to null. Masked machine transactional responses use the
+same placeholder as the recipient and set `failureMessage` to null.
 
 ### Backfill older send ownership
 
@@ -262,12 +267,15 @@ pnpm exec tsx scripts/backfill-send-ownership.ts --tenant <tenant-id>
 Check the counts and take a restorable database backup before adding `--apply`.
 Repeat per tenant. The operation is idempotent and uses bounded batches ordered
 by send ID. Transactional rows record only the order buyer or the notification's
-member, never a contact. A notification links only when the outbox kind matches
-its notification kind and the member already existed when the notification was
-created. Marketing rows use existing campaign member or contact IDs. An erased
-owner or an address HMAC can mark a row redacted; an address match alone never
-assigns ownership. `--apply` takes the tenant erasure lock before reading each
-batch; a dry run does not. An unknown tenant ID fails without writing or
+member, never a contact. A notification links only when the outbox kind
+matches the rendered email kind and the member already existed when the
+notification was created. The mapping is `dm-message` → `direct-message`,
+`dm-report` → `thread-reply`; the other supported kinds keep their names.
+Marketing rows use existing campaign member or contact IDs. An erased owner,
+an address HMAC, or an owner-less marketing send's link to an erased member's
+consent can set a marker; erasure evidence alone never assigns ownership.
+`--apply` takes the tenant erasure lock before reading each batch; a dry run
+does not. An unknown tenant ID fails without writing or
 printing a result. The command changes only the ownership and redaction
 columns, not payloads, statuses or member events.
 

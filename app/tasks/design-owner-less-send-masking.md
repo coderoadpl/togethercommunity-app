@@ -62,10 +62,11 @@ The read-side consent and HMAC proofs stay for erasures done before this change 
 ## 4. Table-driven test
 
 New `adapters/db/send-redaction-matrix.integration.test.ts`: one fixture set × every reader, each reader wrapped to
-return `masked | unmasked | absent`. Masked also asserts: neutral subject, `subjectRedacted`, null failure text, M2M
-placeholder address and the six null marketing ids, scrubbed events. Run the matrix twice: after a real `pseudonymize`
-(markers written), then again with every `redacted_at` set back to null (read fallback path). CSV is checked through
-the export use case.
+return `masked | unmasked | absent`. Masked projections use a neutral subject and `subjectRedacted`. Studio and
+transactional API projections set `failureMessage` to null. Machine projections use the placeholder address;
+marketing also sets the six fields listed below to null. Detail events omit personal fields. Run the matrix twice:
+after `pseudonymize` calls `markOwnerlessSendsRedacted`, then with each `redacted_at` set to null to check the
+`sendRedaction` and `finishSendRedaction` fallbacks. CSV is checked through the export use case.
 
 Fixtures: **F1** recorded owner-less API marketing send, consent → A, A sole holder without a contact, A erased.
 **F2** same, but A changes address before erasure. **F3** recorded owner A (one outbox row, one campaign row), A erased.
@@ -93,11 +94,13 @@ F1 in the Studio list, detail and CSV must equal the machine API result.
    and contact-scoped detail returns `not_found`.
 4. `docs/deliverability.md:265` and 5. `tasks/design-durable-send-ownership.md:113`: the outbox kind must equal the rendered
    email kind (`dm-message` → `direct-message`, `dm-report` → `thread-reply`, the others are themselves).
-6. `docs/deliverability.md:248` and 7. design note `:109`: masked marketing body = placeholder email, neutral subject,
-   `subjectRedacted`, and `memberId`, `contactId`, `audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId`, `idempotencySource` null;
+6. `docs/deliverability.md:248` and 7. [durable send ownership design](design-durable-send-ownership.md#5-existing-rows-no-guessing): masked
+   marketing body = placeholder email, neutral subject, `subjectRedacted`, and null `memberId`, `contactId`,
+   `audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and `idempotencySource`;
    masked transactional = placeholder recipient and `failureMessage` null; personal event fields omitted.
 8. `docs/transactional-m2m-email.md:48`: add that the redacted projection sets `failureMessage` null.
-   Design note sections 4 and 5 also get this rule, the two functions and `markOwnerlessSendsRedacted`.
+   The durable-ownership design also records `sendRedaction`, `finishSendRedaction` and the marker written by
+   `markOwnerlessSendsRedacted` before tombstoning.
 
 ## 6. Migration
 

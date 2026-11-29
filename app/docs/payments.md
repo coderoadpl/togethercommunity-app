@@ -685,9 +685,9 @@ Known limitations until a product flow can create a source row:
   the key in force, which for an inherited group is the organization's key.
 - Refunds and subscription cancellations (in webhook payment adjustments and in
   member removal) also use the key in force, and a subscription the provider
-  does not know counts as already cancelled. These act on existing payment
-  objects, so they matter only for an inheriting workspace that still has
-  payments on its own Stripe account.
+  does not know counts as already cancelled. For an existing payment or
+  subscription, that key can belong to another Stripe account than the one
+  that holds the object.
 - Subscription adoption looks the subscription up with the key in force as
   well; it does not depend on earlier payments of the workspace.
 - The source is read on each call, so a source that changes while a checkout

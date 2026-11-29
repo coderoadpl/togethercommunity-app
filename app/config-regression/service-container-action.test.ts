@@ -114,12 +114,61 @@ describe('service containers in ci.yml', () => {
 
 describe('service-container composite action', () => {
   const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
-  const serviceSteps = action.runs.steps.slice(0, 4);
-  const [store, restore, start, save] = serviceSteps;
-  const lookupOnly = "${{ inputs.mode == 'warm' }}";
-  const serviceCondition = "${{ inputs.mode != 'warm' || inputs.name != '' || inputs.image != '' || inputs.job-images-job == '' }}";
+  const serviceSteps = action.runs.steps.slice(0, 5);
+  const [modeStep, store, restore, start, save] = serviceSteps;
+  const lookupOnly = "${{ steps.mode.outputs.mode == 'warm' }}";
+  const serviceCondition = "${{ steps.mode.outputs.service == 'true' }}";
   const jobOverride = '${{ inputs.job-images-job }}';
   const mode = '${{ inputs.mode }}';
+
+  it('validates the mode in Node before checking Docker or restoring an archive', () => {
+    expect(modeStep).toEqual({
+      id: 'mode', shell: 'bash', run: 'node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" action-mode',
+      env: {
+        SERVICE_CONTAINER_MODE: mode,
+        SERVICE_CONTAINER_NAME: '${{ inputs.name }}',
+        SERVICE_CONTAINER_IMAGE: '${{ inputs.image }}',
+        SERVICE_CONTAINER_JOB_IMAGES_JOB: jobOverride,
+      },
+    });
+    expect(store?.if).toBe("${{ steps.mode.outputs.mode != '' }}");
+  });
+
+  it.each([
+    { mode: '', name: 'postgres', image: '', target: '', status: 0, outputs: 'mode=start\nservice=true\n' },
+    { mode: 'start', name: '', image: '', target: 'check', status: 0, outputs: 'mode=start\nservice=true\n' },
+    { mode: 'warm', name: 'postgres', image: '', target: '', status: 0, outputs: 'mode=warm\nservice=true\n' },
+    { mode: 'warm', name: '', image: '', target: 'check', status: 0, outputs: 'mode=warm\nservice=false\n' },
+    { mode: 'Warm', name: '', image: 'postgres', target: 'check', status: 1, outputs: '' },
+    { mode: 'Warm', name: '', image: '', target: 'check', status: 0, outputs: '' },
+  ])('routes mode $mode with service $name/$image and target $target', ({ mode, name, image, target, status, outputs }) => {
+    if (modeStep?.run === undefined) throw new Error('Missing mode step');
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-mode-'));
+    try {
+      const output = join(directory, 'output');
+      writeFileSync(output, '');
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', modeStep.run], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: {
+          ...process.env,
+          GITHUB_WORKSPACE: join(githubDir, '..'),
+          GITHUB_OUTPUT: output,
+          SERVICE_CONTAINER_MODE: mode,
+          SERVICE_CONTAINER_NAME: name,
+          SERVICE_CONTAINER_IMAGE: image,
+          SERVICE_CONTAINER_JOB_IMAGES_JOB: target,
+        },
+      });
+      if (result.error !== undefined) throw result.error;
+      expect(result.status).toBe(status);
+      expect(readFileSync(output, 'utf8')).toBe(outputs);
+      if (status === 1) expect(result.stdout).toMatch(/^::error title=service-container::.*SERVICE_CONTAINER_MODE/);
+      else expect(result.stdout).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
@@ -128,7 +177,7 @@ describe('service-container composite action', () => {
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
-    expect(serviceSteps).toHaveLength(4);
+    expect(serviceSteps).toHaveLength(5);
     expect(store).toMatchObject({ id: 'store', shell: 'bash' });
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
     expect(restore).toEqual({
@@ -153,11 +202,11 @@ describe('service-container composite action', () => {
     const pin = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
     const [plan, jobRestore, load, jobSave] = action.runs.steps.slice(serviceSteps.length);
 
-    expect(action.runs.steps).toHaveLength(8);
+    expect(action.runs.steps).toHaveLength(9);
     expect(plan).toEqual({
       id: 'job-images',
       shell: 'bash',
-      env: { SERVICE_CONTAINER_JOB_IMAGES_JOB: jobOverride },
+      env: { SERVICE_CONTAINER_JOB_IMAGES_JOB: jobOverride, SERVICE_CONTAINER_MODE: mode },
       run: 'if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then\n'
         + "  printf '%s\\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true\n"
         + `  printf 'count=0\\n' >> "$GITHUB_OUTPUT" || true\nfi\n`,
@@ -267,7 +316,8 @@ describe('service-container composite action', () => {
   });
 
   it('passes every input to the script through the environment, never through shell text', () => {
-    expect(serviceSteps.filter((entry) => entry.run !== undefined)).toEqual([store, start]);
+    expect(serviceSteps.filter((entry) => entry.run !== undefined)).toEqual([modeStep, store, start]);
+    expect(modeStep?.run).not.toContain('${{');
     expect(store?.run).not.toContain('${{');
     expect(start?.uses).toBeUndefined();
     expect(start).toEqual({

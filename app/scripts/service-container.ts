@@ -80,6 +80,15 @@ const required = (env: Env, key: string): string => {
   return value;
 };
 
+type Mode = 'start' | 'warm';
+
+const parseMode = (env: Env): Mode | undefined => {
+  const mode = env['SERVICE_CONTAINER_MODE'] || 'start';
+  return mode === 'start' || mode === 'warm' ? mode : undefined;
+};
+
+const modeError = 'service-container: SERVICE_CONTAINER_MODE must be empty, "start" or "warm"';
+
 const matching = (value: string, key: string, pattern: RegExp): string => {
   if (!pattern.test(value)) throw new Error(`service-container: ${key} "${value}" must match ${String(pattern)}`);
   return value;
@@ -709,6 +718,8 @@ export const startServiceContainer = async (
 const annotation = (value: string): string =>
   value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 
+const configErrorAnnotation = (message: string): string => `::error title=service-container::${annotation(message)}`;
+
 export const failureAnnotation = (failure: StartFailure): string =>
   failure.infrastructure
     ? `::error title=CI infrastructure::${annotation(
@@ -778,14 +789,25 @@ const readJobImages = (env: Env, deps: ServiceDeps): string[] => {
   }
 };
 
-const writeJobOutput = (env: Env, output: string): void => {
+const writeOutput = (env: Env, output: string): void => {
   appendFileSync(required(env, 'GITHUB_OUTPUT'), output);
+};
+
+const planActionMode = (env: Env): void => {
+  const mode = parseMode(env);
+  const jobImagesOnly = Boolean(env['SERVICE_CONTAINER_JOB_IMAGES_JOB'])
+    && !env['SERVICE_CONTAINER_NAME'] && !env['SERVICE_CONTAINER_IMAGE'];
+  if (mode === undefined) {
+    if (!jobImagesOnly) throw new Error(modeError);
+    return;
+  }
+  writeOutput(env, `mode=${mode}\nservice=${String(mode === 'start' || !jobImagesOnly)}\n`);
 };
 
 const planJobImages = (env: Env, deps: ServiceDeps): void => {
   const images = readJobImages(env, deps);
   const key = images.length === 0 ? '' : `key=${createHash('sha256').update(images.join('\n')).digest('hex').slice(0, 16)}\n`;
-  writeJobOutput(env, `count=${String(images.length)}\n${key}`);
+  writeOutput(env, `count=${String(images.length)}\n${key}`);
 };
 
 const acceptedJobImageIds = (image: string, deps: ServiceDeps): ReadonlySet<string> | undefined => {
@@ -866,9 +888,9 @@ const prepareJobImage = async (
     && await saveCachedImage(image, cache, id, deps, jobImageWarning, remaining);
 };
 
-const loadJobImages = async (env: Env, deps: ServiceDeps, remaining: TimeRemaining): Promise<void> => {
+const loadJobImages = async (env: Env, deps: ServiceDeps, remaining: TimeRemaining, mode: Mode): Promise<void> => {
   const hit = env['SERVICE_CONTAINER_JOB_IMAGES_HIT'] === 'true';
-  const warm = env['SERVICE_CONTAINER_MODE'] === 'warm';
+  const warm = mode === 'warm';
   if (warm && hit) return;
   const images = readJobImages(env, deps);
   if (images.length === 0) return;
@@ -883,20 +905,29 @@ const loadJobImages = async (env: Env, deps: ServiceDeps, remaining: TimeRemaini
       jobImageWarning(deps, `Could not prepare ${image}: ${errorMessage(cause)}. The job will pull it itself.`);
     }
   }
-  if (writable && saved === images.length) writeJobOutput(env, 'saved=true\n');
+  if (writable && saved === images.length) writeOutput(env, 'saved=true\n');
 };
 
 const runJobImages = async (command: 'job-images-plan' | 'job-images-load', env: Env, deps: ServiceDeps): Promise<void> => {
   try {
-    if (command === 'job-images-plan') planJobImages(env, deps);
-    else await loadJobImages(env, deps, timeRemaining(deps, CACHE_BUDGET_MS));
+    const mode = parseMode(env);
+    if (mode === undefined) {
+      deps.log(configErrorAnnotation(modeError));
+      if (command === 'job-images-plan') writeOutput(env, 'count=0\n');
+    } else if (command === 'job-images-plan') {
+      planJobImages(env, deps);
+    } else {
+      await loadJobImages(env, deps, timeRemaining(deps, CACHE_BUDGET_MS), mode);
+    }
   } catch (cause) {
     jobImageWarning(deps, `Job image cache skipped: ${errorMessage(cause)}. The job will pull its images itself.`);
   }
 };
 
 export const main = async (env: Env, options: Pick<ServiceDeps, 'dockerCacheTimeoutMs'> = {}): Promise<number> => {
-  if (env['SERVICE_CONTAINER_MODE'] === 'warm') return warmServiceCache(env, { ...commandDeps, ...options });
+  const mode = parseMode(env);
+  if (mode === undefined) throw new Error(modeError);
+  if (mode === 'warm') return warmServiceCache(env, { ...commandDeps, ...options });
   const spec = parseServiceSpec(env);
   const directory = env['SERVICE_CONTAINER_CACHE_DIR'];
   const cache = directory === undefined || directory === '' ? undefined : {
@@ -915,14 +946,23 @@ export const main = async (env: Env, options: Pick<ServiceDeps, 'dockerCacheTime
 const invokedDirectly =
   process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 
-const command = process.argv[2];
-if (invokedDirectly && (command === 'job-images-plan' || command === 'job-images-load')) {
-  void runJobImages(command, process.env, commandDeps);
-} else if (invokedDirectly) {
-  main(process.env).then((code) => {
+const runCommand = async (command: string | undefined, env: Env): Promise<number> => {
+  if (command === 'action-mode') {
+    planActionMode(env);
+    return 0;
+  }
+  if (command === 'job-images-plan' || command === 'job-images-load') {
+    await runJobImages(command, env, commandDeps);
+    return 0;
+  }
+  return main(env);
+};
+
+if (invokedDirectly) {
+  runCommand(process.argv[2], process.env).then((code) => {
     process.exitCode = code;
   }, (cause: unknown) => {
-    process.stdout.write(`::error title=service-container::${annotation(errorMessage(cause))}\n`);
+    commandDeps.log(configErrorAnnotation(errorMessage(cause)));
     process.exitCode = 1;
   });
 }

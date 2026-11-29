@@ -47,7 +47,16 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: mode
+      shell: bash
+      env:
+        SERVICE_CONTAINER_MODE: ${{ inputs.mode }}
+        SERVICE_CONTAINER_NAME: ${{ inputs.name }}
+        SERVICE_CONTAINER_IMAGE: ${{ inputs.image }}
+        SERVICE_CONTAINER_JOB_IMAGES_JOB: ${{ inputs.job-images-job }}
+      run: node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" action-mode
     - id: store
+      if: ${{ steps.mode.outputs.mode != '' }}
       shell: bash
       run: |
         if ! driver=$(timeout --signal=KILL "${SERVICE_CONTAINER_DRIVER_TIMEOUT:-20}" docker info --format '{{.Driver}}'); then
@@ -56,15 +65,15 @@ runs:
         [[ $driver =~ ^[A-Za-z0-9_.-]+$ ]] || driver=''
         printf 'driver=%s\n' "$driver" >> "$GITHUB_OUTPUT"
     - id: restore
-      if: ${{ inputs.mode != 'warm' || inputs.name != '' || inputs.image != '' || inputs.job-images-job == '' }}
+      if: ${{ steps.mode.outputs.service == 'true' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
         key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}
-        lookup-only: ${{ inputs.mode == 'warm' }}
+        lookup-only: ${{ steps.mode.outputs.mode == 'warm' }}
     - id: start
-      if: ${{ inputs.mode != 'warm' || inputs.name != '' || inputs.image != '' || inputs.job-images-job == '' }}
+      if: ${{ steps.mode.outputs.service == 'true' }}
       shell: bash
       env:
         SERVICE_CONTAINER_CACHE_DIR: ${{ runner.temp }}/service-container/${{ inputs.name }}
@@ -89,6 +98,7 @@ runs:
       shell: bash
       env:
         SERVICE_CONTAINER_JOB_IMAGES_JOB: ${{ inputs.job-images-job }}
+        SERVICE_CONTAINER_MODE: ${{ inputs.mode }}
       run: |
         if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then
           printf '%s\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true
@@ -101,7 +111,7 @@ runs:
       with:
         path: ${{ runner.temp }}/service-container-job-images
         key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.job-images-job || github.job }}-${{ steps.job-images.outputs.key }}
-        lookup-only: ${{ inputs.mode == 'warm' }}
+        lookup-only: ${{ steps.mode.outputs.mode == 'warm' }}
     - id: job-images-load
       if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' }}
       shell: bash

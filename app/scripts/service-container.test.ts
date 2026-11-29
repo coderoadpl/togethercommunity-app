@@ -630,6 +630,17 @@ describe('service container entry point', () => {
     expect(calls).toEqual([]);
   });
 
+  const invalidModeAnnotation = '::error title=service-container::service-container: SERVICE_CONTAINER_MODE must be empty, "start" or "warm"\n';
+
+  it.each(['Warm', 'Start', 'warm ', 'unknown'])('rejects service mode %j before calling Docker', (mode) => {
+    const { result, calls, output } = runEntry({ SERVICE_CONTAINER_MODE: mode });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe(invalidModeAnnotation);
+    expect(calls).toEqual([]);
+    expect(output).toBe('');
+  });
+
   describe('service cache warm-up', () => {
     const warm = {
       SERVICE_CONTAINER_MODE: 'warm',
@@ -694,8 +705,8 @@ describe('service container entry point', () => {
     });
   });
 
-  it('pulls, starts and reports a healthy container without saving when no cache directory is set', () => {
-    const { result, calls, output } = runEntry({});
+  it.each([undefined, '', 'start'])('pulls, starts and reports a healthy container without saving in mode %j when no cache directory is set', (mode) => {
+    const { result, calls, output } = runEntry({ SERVICE_CONTAINER_MODE: mode });
 
     expect(result.status).toBe(0);
     expect(calls.map((line) => line.split(' ')[0])).toEqual(['pull', 'image', 'run', 'inspect']);
@@ -1644,15 +1655,35 @@ describe('service container entry point', () => {
       expect(count.calls).toEqual([]);
     });
 
-    it('plans the same image list and key with the check override as with GITHUB_JOB=check', () => {
+    it('plans the same image list and key in warm mode with the check override as with GITHUB_JOB=check', () => {
       const value = JSON.stringify({ plan: [unlistedReference], check: [spec.image] });
-      const override = plan(value, { GITHUB_JOB: 'plan', SERVICE_CONTAINER_JOB_IMAGES_JOB: 'check' });
+      const override = plan(value, { GITHUB_JOB: 'plan', SERVICE_CONTAINER_JOB_IMAGES_JOB: 'check', SERVICE_CONTAINER_MODE: 'warm' });
       const fallback = plan(value, { GITHUB_JOB: 'check', SERVICE_CONTAINER_JOB_IMAGES_JOB: '' });
 
       expect(override.result.status).toBe(0);
       expect(override.output).toBe(`count=1\nkey=${keyFor([spec.image])}\n`);
       expect(override.output).toBe(fallback.output);
       expect(override.calls).toEqual([]);
+    });
+
+    it.each(['Warm', 'Start', 'warm ', 'unknown'])('plans zero job images with an error for mode %j', (mode) => {
+      const { result, calls, output } = plan(manifest([spec.image]), { SERVICE_CONTAINER_MODE: mode });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(invalidModeAnnotation);
+      expect(calls).toEqual([]);
+      expect(output).toBe('count=0\n');
+    });
+
+    it.each(['Warm', 'Start', 'warm ', 'unknown'])('does not load or change the cache and reports an error for mode %j', (mode) => {
+      const { result, calls, output, image, cacheEntries } = load({ SERVICE_CONTAINER_MODE: mode }, { restored: true });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(invalidModeAnnotation);
+      expect(calls).toEqual([]);
+      expect(output).toBe('');
+      expect(image).toBe('restored image');
+      expect(cacheEntries.sort()).toEqual(['0', 'stray']);
     });
 
     it('does nothing on an exact job-image warm hit, even without a manifest or archive', () => {

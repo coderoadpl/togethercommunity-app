@@ -6,20 +6,18 @@ import type { SuppressionRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { campaignSends, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, suppressions, tenants } from './schema.js';
 
-const opaqueReference = /^[A-Za-z0-9_:/.-]+$/;
-
 export const scrubErasedSuppression = (suppression: Suppression): Suppression => ({
   ...suppression,
   email: null,
   meta: null,
-  sourceRef: suppression.reason === 'manual' && !opaqueReference.test(suppression.sourceRef ?? '') ? null : suppression.sourceRef,
+  sourceRef: suppression.reason === 'manual' ? null : suppression.sourceRef,
 });
 
 export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHashes: string[]): Promise<void> => {
   await db.update(suppressions).set({
     email: null,
     meta: null,
-    sourceRef: sql`case when ${suppressions.reason} = 'manual' and ${suppressions.sourceRef} !~ ${opaqueReference.source} then null else ${suppressions.sourceRef} end`,
+    sourceRef: sql`case when ${suppressions.reason} = 'manual' then null else ${suppressions.sourceRef} end`,
   }).where(and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, emailHashes)));
 };
 

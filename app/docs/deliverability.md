@@ -55,8 +55,8 @@ messages such as password resets or invoices.
 Studio and `GET /api/m2m/marketing/suppressions` list active and lifted
 suppressions. For addresses processed by member erasure, they return `null` for
 both `email` and `meta`. The reason, dates and workspace-scoped HMAC remain.
-Free-form manual references are cleared unless they have the format of an
-opaque identifier. Active rows continue to block by HMAC.
+References on manual blocks are cleared because the stored reason does not
+identify whether staff supplied the reference. Active rows continue to block by HMAC.
 
 Global unsubscribe links issued before erasure still work; any new suppression
 for the erased address is stored by HMAC, without an email address or metadata.

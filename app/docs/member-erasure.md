@@ -39,8 +39,8 @@ follow the same member-erasure selection as live orders.
 - records the erasure in `erasedMemberImports`;
 - clears the stored email address and metadata in every active or lifted
   suppression in the workspace whose address key matches the member or a linked
-  contact. The key, reason, timestamps and non-personal references remain, so
-  active suppressions still block by key;
+  contact. The key, reason and timestamps remain, so active suppressions still
+  block by key. References on manual blocks are cleared;
 - withdraws Meta purchase-sharing consent on the member's tenant-scoped orders,
   preserving an earlier withdrawal timestamp, and deletes their pending
   `meta_capi_outbox` rows (IP, user agent and browser identifier). Clearing the

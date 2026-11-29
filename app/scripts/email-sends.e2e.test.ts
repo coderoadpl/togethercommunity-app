@@ -399,7 +399,7 @@ it('clears suppression details for the erased member and linked addresses in bot
   await fixture.db.insert(suppressions).values([
     { id: 'lifted-bounce', tenantId, email: address, emailHmac, reason: 'hard_bounce', sourceRef: 'earlier-send', meta: raw,
       createdAt: DELIVERY_NOW, liftedAt: DELIVERY_NOW, liftedBy: owner.userId },
-    { id: 'linked-manual', tenantId, email: linkedAddress, emailHmac: linkedHmac, reason: 'manual', sourceRef: `Address: ${linkedAddress}`,
+    { id: 'linked-manual', tenantId, email: linkedAddress, emailHmac: linkedHmac, reason: 'manual', sourceRef: '123456789',
       meta: { recipient: linkedAddress }, createdAt: DELIVERY_NOW },
     { id: 'unrelated-workspace', tenantId: 'delivery-b', email: address, emailHmac, reason: 'manual', meta: raw, createdAt: DELIVERY_NOW },
   ]);
@@ -499,7 +499,7 @@ it('stores and returns a key-only manual block for a previously erased address',
   const emailHmac = fixture.deps.hmac.compute(tenantId, address);
   await fixture.db.insert(erasedMemberImports).values({ tenantId, memberId: 'manual-erased', emailHmac, erasedAt: DELIVERY_NOW });
 
-  const saved = directoryValue(await api.addMarketingSuppression({ email: address, sourceRef: `Address: ${address}` })).suppression;
+  const saved = directoryValue(await api.addMarketingSuppression({ email: address, sourceRef: '987654321' })).suppression;
 
   expect(saved).toMatchObject({ email: null, emailHmac, reason: 'manual', meta: null, sourceRef: null });
   expect(await fixture.deps.suppressions.findActive(tenantId, emailHmac)).toEqual(saved);

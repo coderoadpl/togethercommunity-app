@@ -230,9 +230,9 @@ mode, workspace or URL. It is issued, revoked and expires like any shop
 management key (a verified owner in their own session, 30 days at most), and
 the fixture reseed keeps it without minting, extending or restoring it. The
 workspace's payment slot uses a provider sandbox that serves only this
-fixture; the runner holds a separate restricted key of that sandbox that can
-read checkouts, events and webhook endpoints and create refunds, and nothing
-else. Risk accepted by the owner: whoever holds the key can start up to 40
+fixture; the runner holds a separate restricted key of that sandbox, which the
+owner must restrict to reading checkouts, events and webhook endpoints and to
+creating and reading refunds. Risk accepted by the owner: whoever holds the key can start up to 40
 test-mode checkouts per day in the fixture workspace and read their results,
 and whoever holds the runner's provider key can refund test payments in that
 sandbox, until the keys expire or are revoked; neither reaches live money.

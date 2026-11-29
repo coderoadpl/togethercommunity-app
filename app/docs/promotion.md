@@ -133,19 +133,20 @@ Failures and cancellations are listed apart, so a red job is never read as a
 cancellation. The step names and matrix legs come from a best-effort read of
 the run's jobs API with `actions: read`; when that read fails the verdict
 stands and the gate says the step names are unavailable. Steps listed in the
-manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
-are never named as the failed step.
+manifest's `advisorySteps` (registry sign-in and the three image cache warm-up
+steps, all with `continue-on-error: true`) are never named as the failed step.
 
 To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
-sign in through GitHub OIDC before starting service containers. Set the
-`ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
-identifier, not a credential; it is stored as a secret only so that the AWS
-account number is masked in the public run logs; the `registry-login` action
-registers the account number itself as a masked value as well. Only `check`, `smoke`, `e2e`,
-and `telemetry-mongodb` have `id-token: write` in `ci.yml`. Any step of those
-jobs, including code from a pull request branch of this repository, can
-request that identity and so use the role's one ability: signed-in pulls of
-public images, which AWS bills to the role's account above its free allowance.
+sign in through GitHub OIDC before warming caches or starting service
+containers. Set the `ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN.
+A role ARN is an identifier, not a credential; it is stored as a secret only
+so that the AWS account number is masked in the public run logs. The
+`registry-login` action also masks the account number itself. Only `plan`,
+`check`, `smoke`, `e2e`, and `telemetry-mongodb` have `id-token: write` in
+`ci.yml`. Any step of those jobs, including code from a pull request branch
+of this repository, can request that identity and so use the role's one
+ability: signed-in pulls of public images, which AWS bills to the role's
+account above its free allowance.
 Removing the secret turns the sign-in step off; the role stays usable by this
 repository's workflow runs until it is deleted in AWS. The AWS role must
 trust only this repository and grant only the actions needed to request a
@@ -175,12 +176,14 @@ its scope before its base branch's.
 
 After writing its outputs, `plan` warms the Postgres cache if `check`, `smoke`
 or `e2e` will run, the MongoDB cache if `telemetry-mongodb` will run, and the
-`check` job's image cache if `check` will run. The lookup does not download or
-load archives or start containers; on a miss it pulls, verifies and saves the
-image. A successful warm-up in an empty cache scope replaces parallel pulls by
-consuming jobs with one pull per image in `plan`. Each warm-up step has a
-5-minute limit within the 20-minute `plan` job, and the service warm-up script
-keeps its 180-second budget. Warm-up errors do not fail `plan`. A
+`check` job's image cache if `check` will run. If any warm-up step will run,
+`plan` attempts registry sign-in first, with a two-minute limit. The cache
+lookup does not download or load archives or start containers; on a miss it
+pulls, verifies and saves the image. A successful warm-up in an empty cache
+scope replaces parallel pulls by consuming jobs with one pull per image in
+`plan`. Each warm-up step has a five-minute limit within the 22-minute `plan`
+job, and the service warm-up script keeps its 180-second budget. The three
+warm-up steps are advisory: their errors do not fail `plan`. A
 `Service container cache` or `Job image cache` warning in `plan` means an entry
 could not be warmed; consuming jobs fall back to their own pinned pulls if needed.
 

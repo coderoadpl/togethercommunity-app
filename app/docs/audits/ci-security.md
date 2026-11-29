@@ -48,6 +48,7 @@ map to these release tags:
 - [`browser-actions/setup-chrome` v2.1.2](https://github.com/browser-actions/setup-chrome/releases/tag/v2.1.2) — `2e1d749697dd1612b833dba4a722266286fbefcd`
 - [`contributor-assistant/github-action` v2.6.1](https://github.com/contributor-assistant/github-action/releases/tag/v2.6.1) — `ca4a40a7d1004f18d9960b404b97e5f30a505a08`
 - [`actions/github-script` v8.0.0](https://github.com/actions/github-script/releases/tag/v8.0.0) — `ed597411d8f924073f98dfc5c65a23a2325f34cd`
+- [`aws-actions/configure-aws-credentials` v6.3.0](https://github.com/aws-actions/configure-aws-credentials/releases/tag/v6.3.0) — `e1253824e5c10ff9df46874f81ed3ec929e19cfd`
 
 ## Manual checks
 
@@ -73,6 +74,10 @@ map to these release tags:
    guard, effective top-level and job permissions, fork/untrusted checkout path,
    checkout credential persistence, and every secret consumer. Identify whether
    untrusted code can run before a privileged action or consume its artifacts.
+   Jobs that sign in to the public image registry keep the registry ticket in
+   the Docker client configuration for the rest of the job, where later steps
+   in the same job, including code from a pull request branch of this repository,
+   can use it. The ticket only allows pulls of public images.
 9. Inspect every `run` step for user-controlled shell interpolation, including
    pull-request titles/bodies, issue text, branch names, and workflow inputs.
    Trace values through environment variables and quoting to the actual shell

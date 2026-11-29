@@ -47,8 +47,9 @@ oracle.
 | Platform pool | Pool-level acceptance and only the feedback exposed by the platform transport | Results describe the shared fallback pool rather than a tenant-owned sender identity. |
 
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
-recipient address. This protects later marketing sends but does not silently block transactional
-messages such as password resets or invoices.
+recipient address. Any active suppression blocks marketing. Hard-bounce, complaint, and erasure
+suppressions also block new messages submitted through the [transactional API](transactional-m2m-email.md).
+Platform-generated service messages, such as password resets and invoices, use their own delivery policy.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and
@@ -78,7 +79,8 @@ marketing outbox. A scheduled campaign advances its member cursor in that same t
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,
 suppression, SES readiness and shared tenant quota before submitting to SES. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
-Transactional password resets, invoices and other service messages retain their existing policy.
+The transactional API checks suppression atomically with enqueue. That check does not cancel
+transactional messages already in the outbox.
 
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an

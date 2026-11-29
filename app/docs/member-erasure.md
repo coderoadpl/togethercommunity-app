@@ -202,10 +202,12 @@ Campaign send rows survive evidence expiry for delivery auditing. Purging the
 referenced marketing-consent row sets `campaign_sends.consent_row_id` to null;
 the stale-pending cleanup does the same when removing never-confirmed evidence.
 
-The marketing suppression path degrades the address to an HMAC, as pinned in
-`adapters/db/repositories.test.ts`; retained plaintext is confined to the
-consent-evidence rows. The long-term backlog direction is to key consent
-evidence to a non-email subject reference.
+Erasure keeps one active suppression per original member or linked contact
+address, keyed by a tenant-scoped HMAC without plaintext address or provider
+metadata. An active complaint remains permanent; otherwise the active reason
+is erasure. Closing a superseded suppression does not lift the erasure
+suppression. Only an explicit staff action on the erasure entry can lift it,
+and lifting it does not restore the member, contact, or withdrawn consent.
 
 ### Meta purchase-sharing evidence
 

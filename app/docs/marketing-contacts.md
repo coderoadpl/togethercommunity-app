@@ -135,7 +135,8 @@ contacts through a database trigger, which also schedules missing projections.
 The application computes HMACs during synchronization. Existing members are queued
 by the additive migration. Address advisory locks serialize import and linking.
 Member erasure pseudonymizes contacts, removes identifying metadata and staged
-payloads, cancels affected unfinished imports, and preserves the original suppression.
+payloads, and cancels affected unfinished imports. Active complaints remain
+permanent; other erased addresses retain an erasure suppression.
 
 Uncommitted staging expires after 24 hours. Completed/cancelled payloads are purged
 after 30 days; unresolved failed batches remain available. Attestations, hashes,

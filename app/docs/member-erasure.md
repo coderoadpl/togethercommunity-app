@@ -241,65 +241,6 @@ workspace currently has the same normalized address. Member creation dates do
 not affect this exception. It does not apply to complaints, hard bounces, or
 marketing sends.
 
-### Reconcile historical suppressions
-
-Run from `app/` with `DATABASE_URL` set for the intended database. Both modes
-report counts in one JSON line with a `mode` field and never print the key or
-addresses. The default is a dry run across workspaces; append
-`--tenant <tenant-id>` to scope either command to one workspace. Only `--apply`
-writes changes. Do not run `--apply` alongside a bulk workspace import.
-
-Both modes use recorded HMACs from `erased_member_imports` and marketing contacts
-with source `erasure`. They leave active complaints, hard bounces and erasure
-suppressions in place and honor explicit staff and rejoin lifts at or after the
-latest recorded erasure. They count identified live members as `liveMember` and
-leave those candidates untouched. Repeated application does not duplicate
-protections.
-
-**Reduced mode (`mode: reduced`).** Dry run without `SECRETS_MASTER_KEY`:
-
-```bash
-env -u SECRETS_MASTER_KEY pnpm exec tsx scripts/reconcile-erasure-suppressions.ts
-```
-
-Apply after reviewing the dry-run counts:
-
-```bash
-env -u SECRETS_MASTER_KEY pnpm exec tsx scripts/reconcile-erasure-suppressions.ts --apply
-```
-
-Reduced mode identifies live members only through a marketing contact's stored
-`email_hmac` and `member_id` linking to a non-deleted member in the same
-workspace. For other eligible candidates it replaces an active `manual` or
-`unsubscribe_global` suppression with `erasure`. It does not add a suppression
-where none is active: it counts otherwise eligible candidates without an active
-suppression as `needsKey` and leaves them untouched. The dispatch-time erasure cutoff still
-skips mail queued at or before the recorded erasure. Without an active
-suppression, the erasure does not block new transactional mail until a full-mode
-run creates one.
-
-**Full mode (`mode: full`).** Use an environment that already holds the running
-application's `SECRETS_MASTER_KEY`, such as a self-hosted server shell with the
-application environment loaded. Both variables must already be exported. Dry run:
-
-```bash
-printenv SECRETS_MASTER_KEY >/dev/null && pnpm exec tsx scripts/reconcile-erasure-suppressions.ts
-```
-
-Apply after reviewing the dry-run counts:
-
-```bash
-printenv SECRETS_MASTER_KEY >/dev/null && pnpm exec tsx scripts/reconcile-erasure-suppressions.ts --apply
-```
-
-Full mode hashes a snapshot of live member addresses once per workspace. For
-other eligible candidates, it creates missing erasure suppressions and replaces
-active `manual` or `unsubscribe_global` suppressions. Before any writes, `--apply`
-samples up to 20 contacts with a stored address and HMAC per selected workspace,
-excluding erased contacts. If a nonempty sample has no HMAC matching the supplied
-key, the command exits with code 1 and `hmac-key-mismatch` without writing
-changes. A workspace with no eligible contacts cannot be checked this way.
-
 ### Meta purchase-sharing evidence
 
 Erasure retains `meta_capi_consent_evidence` and terminal `meta_capi_events`

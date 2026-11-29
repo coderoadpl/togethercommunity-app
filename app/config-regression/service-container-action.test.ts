@@ -140,6 +140,8 @@ describe('service-container composite action', () => {
     ['succeeds', 'printf "overlay2\\n"', 'overlay2'],
     ['fails', 'printf "partial\\n"; exit 1', ''],
     ['times out', 'printf "partial\\n"; exec sleep 10', ''],
+    ['prints more than one line', 'printf "overlay2\\nextra line\\n"', ''],
+    ['prints a value with a space', 'printf "over lay\\n"', ''],
   ])('writes the storage driver output and exits successfully when docker info %s', (_case, body, driver) => {
     if (store?.run === undefined) throw new Error('Missing storage driver step');
     const directory = mkdtempSync(join(tmpdir(), 'service-container-driver-'));

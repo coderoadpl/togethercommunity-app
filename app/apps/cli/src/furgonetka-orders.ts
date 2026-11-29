@@ -17,7 +17,10 @@ export const furgonetkaShipmentLine = (shipment: FurgonetkaShipmentView) => {
   if (shipment.state === 'regulations_required') return 'A workspace owner must review and accept the current Furgonetka terms in Studio. Get a fresh quote before buying.';
   if (shipment.state === 'reconciliation_required' || shipment.state === 'charge_pending') return 'Furgonetka has not confirmed the operation. Refresh the existing attempt instead of starting another purchase.';
   if (shipment.state === 'charge_failed') return 'Furgonetka reported a failed command. Check the existing command and package in Furgonetka before buying elsewhere.';
-  return `${shipment.state}${shipment.trackingNumber === null ? '' : `: ${shipment.trackingNumber}`}${shipment.format === 'digital' ? ' (retrieve the sending code in Studio)' : ''}`;
+  const number = shipment.trackingNumber === null ? '' : `: ${shipment.trackingNumber}`;
+  const status = shipment.trackingState === undefined ? '' : ` (${shipment.trackingState})`;
+  const sendingCode = shipment.format === 'digital' ? ' (retrieve the sending code in Studio)' : '';
+  return `${shipment.state}${number}${status}${sendingCode}`;
 };
 
 type File = { bytes: Uint8Array; contentType: string; filename: string };

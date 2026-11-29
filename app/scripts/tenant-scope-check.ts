@@ -88,6 +88,8 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
   'TenantRepository.findBySlug': 'Tenant resolution must look up a tenant before a tenant ID exists.',
   'TenantRepository.findSole': 'Single-tenant resolution must identify the sole tenant before a tenant ID exists.',
   'TenantRepository.hasAny': 'Bootstrap admission checks whether any tenant exists before creating the tenant boundary.',
+  'FurgonetkaTrackingRepository.findWebhook': 'A hashed provider capability resolves the owning workspace and linked company before scoped enqueue.',
+  'FurgonetkaTrackingRepository.listDue': 'A platform cron discovers due shipments before taking a tenant-scoped shipment lease.',
   'FurgonetkaSettingsDeps.randomState': 'Generates random OAuth state; does not access tenant data.',
   'FurgonetkaSettingsDeps.hashState': 'Hashes the OAuth state locally; lookups are independently tenant-scoped.',
   'FurgonetkaSettingsDeps.wait': 'Sleeps during refresh contention; does not access tenant data.',

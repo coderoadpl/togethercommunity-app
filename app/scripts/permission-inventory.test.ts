@@ -17,8 +17,8 @@ const root = join(import.meta.dirname, '..');
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(586);
-    expect(inventory.useCases).toHaveLength(440);
+    expect(inventory.routes).toHaveLength(589);
+    expect(inventory.useCases).toHaveLength(442);
     expect(inventory.useCases.find((entry) => entry.subject === 'furgonetka-fulfilment.ts#quoteFurgonetkaShipment'))
       .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/furgonetka/regulations/accept'))

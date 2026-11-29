@@ -3,7 +3,7 @@ import { err, furgonetkaPointCodeSchema, ok, storableText } from '#core/domain/i
 import { furgonetkaRegulationSchema } from '#core/domain/furgonetka-fulfilment.js';
 import type { FurgonetkaApp, FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaAccount, FurgonetkaPointLookup, FurgonetkaPointRequest, FurgonetkaProvider, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaResponse } from '#core/server/furgonetka-ports.js';
-import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, orderCommandIdSchema, orderResultSchema, packageDetailsSchema, packageRegulationsSchema, packagesSchema, pointsSchema, quotePricesSchema, regulationDocumentsSchema, regulationsSchema, servicesSchema } from './wire.js';
+import { companiesSchema, mapClientSchema, mapClientsSchema, oauthGrantSchema, orderCommandIdSchema, orderResultSchema, packageDetailsSchema, packageRegulationsSchema, packagesSchema, packageTrackingSchema, pointsSchema, quotePricesSchema, regulationDocumentsSchema, regulationsSchema, servicesSchema } from './wire.js';
 
 const origins = { sandbox: 'https://api.sandbox.furgonetka.pl', production: 'https://api.furgonetka.pl' } as const;
 const v1 = 'application/vnd.furgonetka.v1+json';
@@ -204,6 +204,23 @@ export const createFurgonetkaHttpProvider = (fetcher: typeof fetch = fetch): Fur
       const result = await request(slot, `/packages/${id}`, { headers: { ...serviceHeaders(account), accept: v2 } }, packageDetailsSchema, 2_000);
       if (!result.ok) return result;
       return result.value.package_id === id ? ok(packageView(result.value)) : err('ambiguous');
+    },
+    tracking: async (account, slot, id, trackingNumber) => {
+      const result = await request(slot, `/packages/${encodeURIComponent(id)}/tracking`, { headers: { ...serviceHeaders(account), accept: v2 } }, packageTrackingSchema, 2_000);
+      if (!result.ok) return result;
+      const entries = Object.entries(result.value.parcels);
+      const parcel = trackingNumber === null ? (entries.length === 1 ? entries[0]?.[1] : undefined)
+        : entries.find(([number]) => number === trackingNumber)?.[1];
+      let latest: { time: number; item: NonNullable<NonNullable<typeof parcel>['tracking'][number]> } | undefined;
+      let conflict = false;
+      for (const item of parcel?.tracking ?? []) {
+        if (item === null) continue;
+        const time = Date.parse(item.datetime);
+        if (!Number.isFinite(time)) continue;
+        if (latest === undefined || time > latest.time) { latest = { time, item }; conflict = false; }
+        else if (time === latest.time && item.state !== latest.item.state) conflict = true;
+      }
+      return ok(latest === undefined || conflict ? null : { trackingState: latest.item.state, trackingObservedAt: new Date(latest.time).toISOString() });
     },
     regulations: async (account, slot, id) => {
       const required = await request(slot, `/packages/regulations?${new URLSearchParams({ 'packagesIds[]': id })}`, { headers: serviceHeaders(account) }, packageRegulationsSchema, 2_000);

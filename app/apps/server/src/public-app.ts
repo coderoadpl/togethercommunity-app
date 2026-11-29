@@ -1,3 +1,4 @@
+import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
 import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
@@ -308,6 +309,7 @@ const checkoutStripeTerms = (settings: TenantSettings | null, language: Language
 };
 
 export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
+  registerFurgonetkaWebhookReceiver(app, deps.furgonetkaWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };

@@ -7,12 +7,16 @@ const orderBase = '/api/orders/:orderId/furgonetka';
 
 const base = '/api/integrations/furgonetka';
 
+export const FURGONETKA_WEBHOOK_PREFIX = '/api/webhooks/furgonetka/';
+
 export const FURGONETKA_PATHS = {
   settings: base,
   configure: `${base}/configure`,
   services: `${base}/services`,
   start: `${base}/oauth/start`,
   callback: FURGONETKA_CALLBACK_PATH,
+  webhook: `${base}/webhook`,
+  webhookReceiver: `${FURGONETKA_WEBHOOK_PREFIX}:capability`,
   disconnect: `${base}/disconnect`,
   mapClient: `${base}/map-client`,
 } as const;
@@ -43,6 +47,9 @@ export const FURGONETKA_ROUTES = {
   furgonetkaOAuthStart: { method: 'POST', path: FURGONETKA_PATHS.start },
   furgonetkaOAuthCallback: { method: 'GET', path: FURGONETKA_PATHS.callback },
   furgonetkaDisconnect: { method: 'POST', path: FURGONETKA_PATHS.disconnect },
+  furgonetkaWebhook: { method: 'GET', path: FURGONETKA_PATHS.webhook },
+  furgonetkaWebhookRotate: { method: 'POST', path: FURGONETKA_PATHS.webhook },
+  furgonetkaWebhookReceiver: { method: 'POST', path: FURGONETKA_PATHS.webhookReceiver },
   furgonetkaMapClient: { method: 'POST', path: FURGONETKA_PATHS.mapClient },
 } as const;
 
@@ -52,6 +59,7 @@ export const furgonetkaContracts = {
   services: { input: furgonetkaSlotInputSchema, output: z.array(furgonetkaServiceSchema) },
   start: { input: furgonetkaOAuthStartSchema, output: z.object({ url: z.string().url().regex(/^https?:\/\//u) }) },
   disconnect: { input: furgonetkaSlotInputSchema, output: z.object({ disconnected: z.literal(true), providerRevocation: z.literal('unconfirmed') }) },
+  webhook: { output: z.object({ url: z.string().url().nullable() }) },
   mapClient: { input: furgonetkaSlotInputSchema, output: furgonetkaSlotViewSchema },
 } as const;
 

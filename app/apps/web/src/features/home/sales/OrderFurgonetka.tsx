@@ -79,6 +79,7 @@ export const OrderFurgonetka = ({ order, canWrite, canAccept }: { order: OrderLi
       {notice === null ? null : <Alert severity={notice.severity}>{notice.text}</Alert>}
       {state === 'staged' || state === 'bought' ? <Typography>{m[state]}</Typography> : null}
       {state === 'reconciliation_required' || state === 'charge_pending' || state === 'charge_failed' ? <Alert severity="warning">{m[state]}</Alert> : null}
+      {view?.trackingState === undefined ? null : <Typography>{m.trackingStatus}: {m.trackingStates[view.trackingState]}</Typography>}
       {view?.trackingNumber == null ? null : <Typography>{m.tracking}: {view.trackingNumber}</Typography>}
       {canQuote || state === 'regulations_required' ? <form onSubmit={requestQuote} onChange={() => setQuote(null)}>
         <Stack spacing={1}>

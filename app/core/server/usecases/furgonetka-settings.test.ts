@@ -9,6 +9,8 @@ import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
 import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
+import { dispatchFurgonetkaTracking, readFurgonetkaWebhook, receiveFurgonetkaWebhook, rotateFurgonetkaWebhook } from './furgonetka-webhook.js';
+import type { FurgonetkaTrackingBinding, FurgonetkaTrackingRepository } from '../furgonetka-tracking-ports.js';
 
 const identity: Identity = {
   userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null,
@@ -298,7 +300,7 @@ const setupPurchase = async () => {
   let shipment: FurgonetkaShipmentRecord | null = null;
   let currentOrder = quoteOrder;
   const initial: FurgonetkaShipmentRecord = { orderId: quoteOrder.id, slot: sandbox, companyId: 42, packageId: null, stage: null, charge: null,
-    token: null, stageAttemptedAt: null, boughtAt: null, trackingNumber: null };
+    token: null, stageAttemptedAt: null, boughtAt: null, trackingNumber: null, tracking: null };
   const changeShipment = (claim: FurgonetkaClaim, patch: Partial<FurgonetkaShipmentRecord>) => {
     if (shipment?.token !== claim.token) return false;
     shipment = { ...shipment, ...patch };
@@ -317,6 +319,7 @@ const setupPurchase = async () => {
     releaseRejectedCharge: async (_tenant, claim) => changeShipment(claim, { charge: null }),
     confirmBought: async (_tenant, claim) => changeShipment(claim, { boughtAt: claim.now }),
     recordTracking: async (_tenant, claim, trackingNumber) => changeShipment(claim, { trackingNumber }),
+    recordTrackingStatus: async (_tenant, claim, tracking) => changeShipment(claim, { tracking }),
     finish: vi.fn(async (_tenant, claim) => changeShipment(claim, { token: null })),
     discard: async () => false,
   };
@@ -324,11 +327,11 @@ const setupPurchase = async () => {
   const defaults: FurgonetkaFulfilmentProvider = {
     ...deps.provider, stage: async () => ok(remote), recoverPackage: async () => ok(remote), packageDetails: async () => ok(remote),
     regulations: async () => ok([]), acceptRegulations: async () => ok(null), order: async () => ok(null), orderResult: async () => ok('pending'),
-    label: async () => ok(null),
+    label: async () => ok(null), tracking: async () => ok(null),
   };
   const provider = { ...defaults, stage: vi.fn(defaults.stage), recoverPackage: vi.fn(defaults.recoverPackage), order: vi.fn(defaults.order),
     orderResult: vi.fn(defaults.orderResult), regulations: vi.fn(defaults.regulations), acceptRegulations: vi.fn(defaults.acceptRegulations),
-    packageDetails: vi.fn(defaults.packageDetails), label: vi.fn(defaults.label) };
+    tracking: vi.fn(defaults.tracking), packageDetails: vi.fn(defaults.packageDetails), label: vi.fn(defaults.label) };
   const orderDetails = { findById: async () => currentOrder };
   const fulfilment: OrderFulfilmentRepository = { ship: vi.fn(async (_tenant, command) => {
     currentOrder = { ...currentOrder, fulfilmentStatus: 'shipped', shipment: command.shipment };
@@ -399,4 +402,70 @@ describe('Furgonetka purchase reconciliation', () => {
     expect(h.provider.order).not.toHaveBeenCalled();
     expect(h.shipments.finish).toHaveBeenLastCalledWith('tenant-one', expect.anything(), [{ service: 'dpd', version: 2 }]);
   });
+});
+
+it('refreshes after purchase, ignores out-of-order REST events and never dispatches through a tracking refresh', async () => {
+  const h = await setupPurchase();
+  h.provider.orderResult.mockResolvedValue(ok('bought'));
+  h.provider.packageDetails.mockResolvedValue(ok({ ...h.remote, ordered: true, trackingNumber: 'TRACK001' }));
+  h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'transit', trackingObservedAt: '2025-12-01T08:00:00.000Z' }));
+  expect(value(await h.buy())).toMatchObject({ state: 'bought', trackingNumber: 'TRACK001', trackingState: 'transit' });
+  h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'collected', trackingObservedAt: '2025-11-30T08:00:00.000Z' }));
+  expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).trackingState).toBe('transit');
+  expect(h.fulfilment.ship).not.toHaveBeenCalled();
+  expect(h.dispatchEmail).not.toHaveBeenCalled();
+  expect(h.provider.order).toHaveBeenCalledTimes(1);
+});
+
+it('rotates the owner-only webhook URL and uses notification content only to schedule a scoped REST read', async () => {
+  const h = await setupPurchase();
+  const connected = await h.purchase.settings.store.read('tenant-one', sandbox);
+  if (connected === null) throw new Error('Expected Furgonetka connection');
+  const tenantId = 'tenant-one';
+  const binding = { slot: sandbox, companyId: 42, generation: connected.connection.generation };
+  let capability: { hash: string; nonce: string } | null = null;
+  const enqueue = vi.fn(async () => undefined);
+  const settle = vi.fn(async () => undefined);
+  const repository: FurgonetkaTrackingRepository = {
+    readWebhook: async () => ({ ...binding, nonce: capability?.nonce ?? null, hash: capability?.hash ?? null }),
+    rotateWebhook: async (_tenant: string, _binding: FurgonetkaTrackingBinding, nonce: string, hash: string) => {
+      capability = { hash, nonce };
+      return true;
+    },
+    findWebhook: async (hash) => hash === capability?.hash ? { tenantId, binding } : null,
+    enqueue,
+    listDue: async () => [{ tenantId, binding, orderId: h.input.orderId }],
+    settle,
+  };
+  const allowed = vi.fn(async () => true);
+  const deps = { purchase: { ...h.purchase, settings: { ...h.purchase.settings, randomState: h.deps.settings.randomState } }, repository,
+    limiter: { clock: h.purchase.clock, buckets: { claim: allowed, purgeExpired: async () => 0 } } };
+  const prefix = '/api/webhooks/furgonetka/';
+  const getToken = (url: string | null) => url?.split('/').at(-1) ?? '';
+  expect(value(await readFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps))).toEqual({ url: null });
+  const first = value(await rotateFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps));
+  expect(first.url).toMatch(/^https:\/\/checkout\.example\.test\/api\/webhooks\/furgonetka\/[a-f0-9]{64}$/);
+  expect(value(await readFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps))).toEqual(first);
+  expect(await readFurgonetkaWebhook({ identity: { ...identity, staffRole: 'admin' } }, browser, sandbox, prefix, deps))
+    .toMatchObject({ ok: false, error: { code: 'forbidden' } });
+  const next = value(await rotateFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps));
+  expect(next.url).not.toBe(first.url);
+  const body = vi.fn(async () => ({ package_id: 47001, state: 'shipped', trackingNumber: 'UNTRUSTED', orderId: 'untrusted', companyId: 7 }));
+  expect(value(await receiveFurgonetkaWebhook(getToken(first.url), 'example-client', body, deps))).toBe(false);
+  expect(body).not.toHaveBeenCalled();
+  expect(value(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))).toBe(true);
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(tenantId, binding, expect.any(String), '47001', h.purchase.clock.nowIso());
+  expect(h.provider.tracking).not.toHaveBeenCalled();
+  h.provider.orderResult.mockResolvedValue(ok('bought'));
+  await h.buy();
+  h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'collected', trackingObservedAt: '2026-11-27T10:00:00.000Z' }));
+  expect(await dispatchFurgonetkaTracking(deps)).toBe(0);
+  expect(h.row()?.tracking?.trackingState).toBe('collected');
+  expect(settle).toHaveBeenCalledExactlyOnceWith(tenantId, { tenantId, binding, orderId: h.input.orderId }, uuid, h.purchase.clock.nowIso(), null);
+  expect(h.fulfilment.ship).not.toHaveBeenCalled();
+  allowed.mockResolvedValueOnce(false);
+  body.mockClear();
+  expect(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))
+    .toMatchObject({ ok: false, error: { code: 'rate_limited' } });
+  expect(body).not.toHaveBeenCalled();
 });

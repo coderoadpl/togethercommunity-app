@@ -18,8 +18,12 @@ export const furgonetkaSlots = pgTable('furgonetka_slots', {
   refreshClaimUntil: millis('refresh_claim_until'),
   reconnectRequired: boolean('reconnect_required').notNull().default(false),
   map: jsonb('map'),
+  webhookNonce: text('webhook_nonce'),
+  webhookHash: text('webhook_hash'),
+  webhookGeneration: text('webhook_generation'),
 }, (t) => [
   primaryKey({ columns: [t.tenantId, t.slot] }),
+  uniqueIndex('furgonetka_slots_webhook_hash_uidx').on(t.webhookHash).where(sql`${t.webhookHash} IS NOT NULL`),
   check('furgonetka_slots_slot_check', sql`${t.slot} IN ('sandbox', 'production')`),
 ]);
 

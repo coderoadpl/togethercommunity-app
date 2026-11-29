@@ -34,7 +34,7 @@ The staging use-cases of `key-download-files.ts` authorize through the same-file
 
 The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.
 
-Closed capability count: 145. Route rows: 599. Exported `Ctx` use-case rows: 445.
+Closed capability count: 145. Route rows: 602. Exported `Ctx` use-case rows: 447.
 
 ## Human-readable diff
 
@@ -44,6 +44,7 @@ no changes
 
 | Route | Required capability | BEFORE | AFTER | Machine-equivalent | Evidence |
 |---|---|---|---|---|---|
+| `POST /api/webhooks/furgonetka/:capability` | webhook:process | webhook | webhook | yes | public route manifest |
 | `GET /offer/:slug` | offer:read | public | public | yes | public route manifest |
 | `POST /api/public/sales-links/:slug/checkout` | checkout:start | public | public | yes | public route manifest |
 | `POST /api/public/meta-capi/consent` | marketing:consent:write | token | token | yes | public route manifest |
@@ -377,6 +378,8 @@ no changes
 | `GET /api/integrations/furgonetka/oauth/callback` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/integrations/furgonetka/disconnect` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/integrations/furgonetka/map-client` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
+| `GET /api/integrations/furgonetka/webhook` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
+| `POST /api/integrations/furgonetka/webhook` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/organizations` | tenant:list-own | owner, admin, member, authenticated | owner, admin, member, authenticated | yes | identity middleware + use-case guard |
 | `GET /api/organizations/:organizationId` | organization:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | identity middleware + use-case guard |
 | `POST /api/organizations/:organizationId/update` | organization:settings:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
@@ -772,6 +775,8 @@ no changes
 | `furgonetka-settings.ts#disconnectFurgonetka` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-settings.ts authorization call |
 | `furgonetka-settings.ts#listFurgonetkaServices` | tenant:secret:read | owner, admin | owner, admin | yes | core/server/usecases/furgonetka-settings.ts authorization call |
 | `furgonetka-settings.ts#createFurgonetkaMapClient` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-settings.ts authorization call |
+| `furgonetka-webhook.ts#readFurgonetkaWebhook` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-webhook.ts authorization call |
+| `furgonetka-webhook.ts#rotateFurgonetkaWebhook` | tenant:secret:write | owner | owner | yes | core/server/usecases/furgonetka-webhook.ts authorization call |
 | `grants.ts#listMemberGrants` | member:grant:read | owner, admin | owner, admin | yes | core/server/usecases/grants.ts authorization call |
 | `grants.ts#grantProductToMember` | member:grant:write | owner, admin | owner, admin | yes | core/server/usecases/grants.ts authorization call |
 | `grants.ts#revokeGrant` | member:grant:write | owner, admin | owner, admin | yes | core/server/usecases/grants.ts authorization call |
@@ -1102,14 +1107,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 |---|---|---|
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
-| api-key | `apps/server/src/internal-app.ts:39` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:224` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1329` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1331` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1353` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1367` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1903` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1903` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:41` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:226` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1339` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1341` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1363` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1377` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1914` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1914` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:45` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1118,7 +1123,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:119` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
 | api-key | `apps/server/src/marketing-routes.ts:125` | `identity: apiIdentity(resolved.value.tenant),` |
 | api-key | `apps/server/src/marketing-routes.ts:607` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:681` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| staff-role | `apps/server/src/public-app.ts:683` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:116` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |

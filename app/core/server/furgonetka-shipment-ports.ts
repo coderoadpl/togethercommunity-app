@@ -1,6 +1,6 @@
 import type { FulfilmentStatus, OrderShipping, StripeMode } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
-import type { FurgonetkaChargeIntent, FurgonetkaStageIntent } from '#core/domain/furgonetka-fulfilment.js';
+import type { FurgonetkaChargeIntent, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
 type FurgonetkaLockedOrder = { status: string; fulfilmentStatus: FulfilmentStatus | null; mode: StripeMode; provider: string; shipping: OrderShipping | null };
 
@@ -9,6 +9,7 @@ export type FurgonetkaShipmentRecord = {
   stage: FurgonetkaStageIntent | null; charge: FurgonetkaChargeIntent | null;
   token: string | null; stageAttemptedAt: string | null; boughtAt: string | null;
   trackingNumber: string | null;
+  tracking: FurgonetkaTrackingObservation | null;
 };
 
 export type FurgonetkaClaim = { orderId: string; token: string; actorUserId: string | null; now: string };
@@ -19,7 +20,7 @@ type FurgonetkaAcquisition =
 export interface FurgonetkaShipmentRepository {
   findByOrder(tenantId: string, orderId: string): Promise<FurgonetkaShipmentRecord | null>;
   acquire(tenantId: string, input: FurgonetkaClaim & {
-    id: string; slot: FurgonetkaSlot; companyId: number;
+    id: string; slot: FurgonetkaSlot; companyId: number; trackingOnly?: boolean;
     matchesOrder(order: FurgonetkaLockedOrder): boolean;
   }): Promise<FurgonetkaAcquisition>;
   beginStage(tenantId: string, claim: FurgonetkaClaim, intent: FurgonetkaStageIntent): Promise<boolean>;
@@ -28,6 +29,7 @@ export interface FurgonetkaShipmentRepository {
   releaseRejectedCharge(tenantId: string, claim: FurgonetkaClaim, uuid: string): Promise<boolean>;
   confirmBought(tenantId: string, claim: FurgonetkaClaim): Promise<boolean>;
   recordTracking(tenantId: string, claim: FurgonetkaClaim, trackingNumber: string): Promise<boolean>;
+  recordTrackingStatus(tenantId: string, claim: FurgonetkaClaim, observation: FurgonetkaTrackingObservation, generation: string): Promise<boolean>;
   finish(tenantId: string, claim: FurgonetkaClaim, regulations?: readonly { service: string; version: number }[]): Promise<boolean>;
   discard(tenantId: string, orderId: string, audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>): Promise<boolean>;
 }

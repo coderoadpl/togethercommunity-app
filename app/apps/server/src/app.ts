@@ -1,3 +1,4 @@
+import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
 import { Hono } from 'hono';
@@ -71,7 +72,7 @@ const apiNotFoundMessage = (routes: RouterRoute[], method: string, requestPath: 
   `No API route for ${method} ${redactedApiPath(routes, requestPath)}`;
 
 const isFurgonetkaPath = (path: string): boolean =>
-  [API_ROUTES.furgonetkaSettings.path, SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path]
+  path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || [API_ROUTES.furgonetkaSettings.path, SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path]
     .some((base) => path === base || path.startsWith(`${base}/`));
 
 export const buildApp = (deps: AppDeps) => {
@@ -128,7 +129,7 @@ export const buildApp = (deps: AppDeps) => {
     }
     return bodyLimit({
       maxSize,
-      onError: () => isMarketingSignupSubmissionPath(c.req.path) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
+      onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
     })(c, next);
   });
   app.use('*', signInTimingMiddleware(deps.signInTelemetrySecret));

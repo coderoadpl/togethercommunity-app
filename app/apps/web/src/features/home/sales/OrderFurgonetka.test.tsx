@@ -7,7 +7,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 
-const fake = vi.hoisted(() => ({ shipment: vi.fn<() => Promise<FurgonetkaShipmentView>>(), quote: vi.fn(), buy: vi.fn(), accept: vi.fn(), sendingCode: vi.fn(), label: vi.fn() }));
+const fake = vi.hoisted(() => ({ shipment: vi.fn<() => Promise<FurgonetkaShipmentView>>(), quote: vi.fn(), refresh: vi.fn(), buy: vi.fn(), accept: vi.fn(), sendingCode: vi.fn(), label: vi.fn() }));
 vi.mock('../../../api.js', () => ({ actions: { furgonetka: { ...fake,
   shipment: (orderId: string) => ({ queryKey: ['furgonetka-order', orderId], queryFn: fake.shipment }),
 } } }));
@@ -59,4 +59,14 @@ describe('OrderFurgonetka', () => {
     expect(await screen.findByText(messages.labelPending)).toBeVisible();
     expect(screen.getByRole('button', { name: messages.label })).toBeEnabled();
   });
+});
+
+it('refreshes the localized carrier status without requesting dispatch', async () => {
+  const bought = { state: 'bought', packageId: '47001', format: 'pdf_a6', trackingNumber: 'TRACK001' } as const;
+  fake.shipment.mockResolvedValue(bought);
+  fake.refresh.mockResolvedValue({ ...bought, trackingState: 'delivered', trackingObservedAt: '2026-11-28T10:00:00.000Z' });
+  renderWithProviders(<OrderFurgonetka order={order} canWrite canAccept />);
+  await userEvent.click(await screen.findByRole('button', { name: messages.refresh }));
+  expect(fake.refresh).toHaveBeenCalledWith({ orderId: order.id, markShipped: false });
+  expect(await screen.findByText('Carrier status: Delivered')).toBeInTheDocument();
 });

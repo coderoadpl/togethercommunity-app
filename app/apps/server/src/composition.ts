@@ -30,6 +30,8 @@ import { createOrderVerificationRepository } from '#adapters/db/order-verificati
 import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
+import { createFurgonetkaTrackingRepository } from '#adapters/db/furgonetka-tracking.js';
+import type { FurgonetkaWebhookDeps } from '#core/server/usecases/furgonetka-webhook.js';
 import { createFurgonetkaShipmentRepository } from '#adapters/db/furgonetka-shipments.js';
 import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
 import type { FurgonetkaPurchaseDeps } from '#core/server/usecases/furgonetka-purchase.js';
@@ -591,6 +593,7 @@ export interface AppDeps {
   shipxIntegration?: ShipxIntegrationDeps;
   furgonetka?: FurgonetkaSettingsDeps;
   furgonetkaPurchase?: FurgonetkaPurchaseDeps;
+  furgonetkaWebhook?: FurgonetkaWebhookDeps;
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
 
   pickupPoints?: PickupPointDirectory;
@@ -1633,6 +1636,15 @@ export const createDeps = (
     }),
   });
 
+  const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaFake === undefined ? undefined : {
+    settings: furgonetka, provider: furgonetkaFake, orderDetails: orderRepository, clock,
+    signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
+    ids,
+    ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
+  };
+  const furgonetkaFulfilment = purchase === undefined ? {} : { furgonetkaPurchase: purchase,
+    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } } };
+
   const deps: AppDeps = {
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
@@ -1708,12 +1720,7 @@ export const createDeps = (
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
     ...(furgonetka === undefined ? {} : {
       furgonetka,
-      ...(furgonetkaFake === undefined ? {} : { furgonetkaPurchase: {
-        settings: furgonetka, provider: furgonetkaFake, orderDetails: orderRepository, clock,
-        signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
-        ids,
-        ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
-      } }),
+      ...furgonetkaFulfilment,
       ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaCheckout: createFurgonetkaCheckoutDirectory(furgonetka, { buckets: lookupBudgetSpentOnError(publicRateLimitBuckets, logger), clock }) } : {}),
     }),
 

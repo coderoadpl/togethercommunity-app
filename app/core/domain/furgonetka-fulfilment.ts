@@ -34,6 +34,19 @@ export const furgonetkaChargeIntentSchema = z.object({
 export type FurgonetkaChargeIntent = z.infer<typeof furgonetkaChargeIntentSchema>;
 export const furgonetkaPackageIdSchema = z.string().regex(/^[1-9][0-9]{0,19}$/);
 
+const packageHintSchema = z.union([furgonetkaPackageIdSchema, z.number().int().safe().positive().transform(String)]);
+export const furgonetkaWebhookPayloadSchema = z.object({ package_id: packageHintSchema.optional().catch(undefined), packageId: packageHintSchema.optional().catch(undefined) });
+export const furgonetkaWebhookCapabilitySchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const furgonetkaTrackingStateSchema = z.enum([
+  'waiting', 'ordered', 'collect-problem', 'collected', 'transit', 'delivery', 'delivery-problem', 'delivered',
+  'unexpected-situation', 'canceled', 'returned', 'ready-for-transport', 'waiting-for-receiver',
+]);
+const furgonetkaTrackingObservationSchema = z.object({
+  trackingState: furgonetkaTrackingStateSchema, trackingObservedAt: z.string().datetime({ offset: true }),
+});
+export type FurgonetkaTrackingObservation = z.infer<typeof furgonetkaTrackingObservationSchema>;
+
 export const furgonetkaQuoteInputSchema = z.object({
   orderId: z.string().min(1),
   parcel: furgonetkaDefaultsSchema.shape.parcel.partial().strict().optional(),
@@ -64,7 +77,7 @@ export type FurgonetkaRegulation = z.infer<typeof furgonetkaRegulationSchema>;
 export const furgonetkaShipmentViewSchema = z.object({
   state: z.enum(['none', 'staging', 'reconciliation_required', 'staged', 'regulations_required', 'charge_pending', 'charge_failed', 'bought']),
   packageId: furgonetkaPackageIdSchema.nullable(), format: furgonetkaLabelFormatSchema.nullable(),
-  trackingNumber: z.string().nullable(), regulations: z.array(furgonetkaRegulationSchema).optional(), consent: fingerprintSchema.optional(),
+  trackingNumber: z.string().nullable(), ...furgonetkaTrackingObservationSchema.partial().shape, regulations: z.array(furgonetkaRegulationSchema).optional(), consent: fingerprintSchema.optional(),
 });
 export type FurgonetkaShipmentView = z.infer<typeof furgonetkaShipmentViewSchema>;
 export const furgonetkaSendingCodeSchema = z.object({ code: z.string().min(1).max(80).regex(/^[A-Za-z0-9 _-]+$/).nullable() });

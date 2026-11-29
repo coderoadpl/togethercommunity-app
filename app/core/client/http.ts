@@ -680,6 +680,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
   furgonetkaServices: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, 'GET', serviceQuery(furgonetkaPaths.services, input), furgonetkaContracts.services.output, undefined, signal),
   furgonetkaOAuthStart: (input: z.input<typeof furgonetkaContracts.start.input>) => request(options, 'POST', furgonetkaPaths.start, furgonetkaContracts.start.output, input),
   furgonetkaDisconnect: (input: FurgonetkaSlotInput) => request(options, 'POST', furgonetkaPaths.disconnect, furgonetkaContracts.disconnect.output, input),
+  furgonetkaWebhook: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, 'GET', serviceQuery(furgonetkaPaths.webhook, input), furgonetkaContracts.webhook.output, undefined, signal),
+  furgonetkaWebhookRotate: (input: FurgonetkaSlotInput) => request(options, 'POST', furgonetkaPaths.webhook, furgonetkaContracts.webhook.output, input),
   furgonetkaMapClient: (input: FurgonetkaSlotInput) => request(options, 'POST', furgonetkaPaths.mapClient, furgonetkaContracts.mapClient.output, input),
 
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),

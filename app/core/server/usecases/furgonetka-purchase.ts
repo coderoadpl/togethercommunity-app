@@ -3,6 +3,7 @@ import { buildFurgonetkaPackage, furgonetkaBuyInputSchema, furgonetkaConsentInpu
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { FurgonetkaAccount, FurgonetkaFailure, FurgonetkaFulfilmentProvider, FurgonetkaLabelFile, FurgonetkaPackage } from '../furgonetka-ports.js';
+import type { FurgonetkaTrackingJob, FurgonetkaTrackingRepository } from '../furgonetka-tracking-ports.js';
 import type { IdGenerator } from '../ports.js';
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import { confirmFurgonetkaQuote, furgonetkaQuoteError, furgonetkaSlotFor, priceFurgonetkaPackage, type FurgonetkaQuoteDeps } from './furgonetka-fulfilment.js';
@@ -22,6 +23,7 @@ const invalid = () => err(validation('Invalid Furgonetka shipment request'));
 const view = (row: FurgonetkaShipmentRecord | null, state?: FurgonetkaShipmentView['state']): FurgonetkaShipmentView => ({
   state: state ?? (row === null ? 'none' : row.boughtAt !== null ? 'bought' : row.charge !== null ? 'charge_pending'
     : row.packageId !== null ? 'staged' : row.stage !== null ? 'reconciliation_required' : 'staging'),
+  ...row?.tracking,
   packageId: row?.packageId ?? null, format: row?.stage?.format ?? null, trackingNumber: row?.trackingNumber ?? null,
 });
 
@@ -35,23 +37,23 @@ const findOrder = async (tenantId: string, orderId: string, deps: FurgonetkaPurc
   return ok({ order, shipping: shipping.data, slot: furgonetkaSlotFor(order), service: shipping.data.furgonetka });
 };
 type OrderTarget = Extract<Awaited<ReturnType<typeof findOrder>>, { ok: true }>['value'];
-const claimFor = (ctx: Ctx, orderId: string, deps: FurgonetkaPurchaseDeps): FurgonetkaClaim => ({
-  orderId, token: deps.ids.nextId(), now: deps.clock.nowIso(), actorUserId: ctx.machineActor === undefined ? ctx.identity.userId : null,
+const claimFor = (ctx: Ctx | null, orderId: string, deps: FurgonetkaPurchaseDeps): FurgonetkaClaim => ({
+  orderId, token: deps.ids.nextId(), now: deps.clock.nowIso(), actorUserId: ctx !== null && ctx.machineActor === undefined ? ctx.identity.userId : null,
 });
 
-const useClaim = async <T>(ctx: Ctx, tenantId: string, target: OrderTarget, deps: FurgonetkaPurchaseDeps,
-  run: (row: FurgonetkaShipmentRecord, current: () => FurgonetkaClaim, audit: (terms: FurgonetkaRegulation[]) => void) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>> => {
+const useClaim = async <T>(ctx: Ctx | null, tenantId: string, target: OrderTarget, deps: FurgonetkaPurchaseDeps,
+  run: (row: FurgonetkaShipmentRecord, current: () => FurgonetkaClaim, audit: (terms: FurgonetkaRegulation[]) => void, started: FurgonetkaClaim) => Promise<Result<T, AppError>>, trackingOnly = false): Promise<Result<T, AppError>> => {
   const claim = claimFor(ctx, target.order.id, deps);
   const shipping = JSON.stringify(target.shipping);
   const acquired = await deps.shipments.acquire(tenantId, {
-    ...claim, id: deps.ids.nextId(), slot: target.slot, companyId: target.service.companyId,
+    ...claim, id: deps.ids.nextId(), slot: target.slot, companyId: target.service.companyId, trackingOnly,
     matchesOrder: (locked) => JSON.stringify(locked.shipping) === shipping,
   });
   if (acquired.kind !== 'acquired') return err(conflict(acquired.kind === 'lease_held' ? 'A Furgonetka operation is still in progress.' : undefined));
   const current = () => ({ ...claim, now: deps.clock.nowIso() });
   let accepted: { service: string; version: number }[] | undefined;
   try {
-    return await run(acquired.shipment, current, (terms) => { accepted = terms.map(({ service, version }) => ({ service, version })); });
+    return await run(acquired.shipment, current, (terms) => { accepted = terms.map(({ service, version }) => ({ service, version })); }, claim);
   } finally {
     await deps.shipments.finish(tenantId, current(), accepted);
   }
@@ -71,7 +73,21 @@ const saveTracking = async (tenantId: string, row: FurgonetkaShipmentRecord, pkg
   return ok(view({ ...row, trackingNumber: pkg.trackingNumber }));
 };
 
-const chargeResult = async (tenantId: string, account: FurgonetkaAccount, row: FurgonetkaShipmentRecord, current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps, poll: boolean) => {
+const refreshTracking = async (tenantId: string, account: FurgonetkaAccount & { generation: string }, row: FurgonetkaShipmentRecord,
+  current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps, bestEffort: boolean, pkg?: FurgonetkaPackage | null) => {
+  if (row.packageId === null || row.boughtAt === null) return ok(view(row));
+  const saved = await saveTracking(tenantId, row, pkg ?? null, current, deps);
+  if (!saved.ok) return saved;
+  const result = await deps.provider.tracking(account, row.slot, row.packageId, saved.value.trackingNumber);
+  if (!result.ok) return bestEffort ? saved : err(providerError(result.error));
+  const observation = result.value;
+  if (observation === null || Date.parse(observation.trackingObservedAt) > Date.parse(current().now) + 300_000 ||
+    (row.tracking !== null && Date.parse(observation.trackingObservedAt) <= Date.parse(row.tracking.trackingObservedAt))) return saved;
+  if (!await deps.shipments.recordTrackingStatus(tenantId, current(), observation, account.generation)) return err(conflict());
+  return ok({ ...saved.value, ...observation });
+};
+
+const chargeResult = async (tenantId: string, account: FurgonetkaAccount & { generation: string }, row: FurgonetkaShipmentRecord, current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps, poll: boolean, bestEffortTracking = true) => {
   if (row.packageId === null || row.charge === null) return err(conflict());
   const { packageId, slot, charge } = row;
   const deadline = performance.now() + (poll ? 5_000 : 2_000);
@@ -87,13 +103,13 @@ const chargeResult = async (tenantId: string, account: FurgonetkaAccount, row: F
     }
     if (status === 'pending') return ok(view(row));
   }
-  const found = await deps.provider.packageDetails(account, slot, packageId);
-  const pkg = found.ok && packageMatches(row, found.value) ? found.value : null;
-  if (row.boughtAt !== null) return saveTracking(tenantId, row, pkg, current, deps);
+  const found = row.trackingNumber === null || row.boughtAt === null ? await deps.provider.packageDetails(account, slot, packageId) : null;
+  const pkg = found?.ok === true && packageMatches(row, found.value) ? found.value : null;
+  if (row.boughtAt !== null) return refreshTracking(tenantId, account, row, current, deps, bestEffortTracking, pkg);
   if (status !== 'bought' && pkg?.ordered !== true) return ok(view(row, status === 'failed' ? 'charge_failed' : 'charge_pending'));
   const confirmed = current();
   if (!await deps.shipments.confirmBought(tenantId, confirmed)) return err(conflict());
-  return saveTracking(tenantId, { ...row, boughtAt: confirmed.now }, pkg, current, deps);
+  return refreshTracking(tenantId, account, { ...row, boughtAt: confirmed.now }, current, deps, true, pkg);
 };
 
 const confirmDispatch = async (ctx: Ctx, order: OrderListItem, result: Result<FurgonetkaShipmentView, AppError>, markShipped: boolean | undefined, deps: FurgonetkaPurchaseDeps) => {
@@ -218,7 +234,7 @@ export const refreshFurgonetkaShipment = async (ctx: Ctx, input: unknown, deps: 
   if (existing?.stage == null) return ok(view(existing));
   const result = await useClaim<FurgonetkaShipmentView>(ctx, tenant.value, target.value, deps, (row, current) =>
     withFurgonetkaReadAccount(tenant.value, slot, service.companyId, deps.settings, async (account) => {
-      if (row.charge !== null) return ok(await chargeResult(tenant.value, account, row, current, deps, false));
+      if (row.charge !== null) return ok(await chargeResult(tenant.value, account, row, current, deps, false, parsed.data.markShipped === true));
       const adopted = row.packageId === null ? await recover(tenant.value, account, row, current, deps) : ok(null);
       if (!adopted.ok) return ok(adopted);
       const packageId = row.packageId ?? adopted.value?.id ?? null;
@@ -229,6 +245,22 @@ export const refreshFurgonetkaShipment = async (ctx: Ctx, input: unknown, deps: 
       return ok(ok(terms.value.length === 0 ? view(stage) : termsView(stage, tenant.value, terms.value, deps)));
     }, providerError, false));
   return confirmDispatch(ctx, order, result, parsed.data.markShipped, deps);
+};
+
+export const refreshQueuedFurgonetkaShipment = async (job: FurgonetkaTrackingJob, deps: FurgonetkaPurchaseDeps, queue: FurgonetkaTrackingRepository): Promise<void> => {
+  const { tenantId, orderId, binding } = job;
+  const target = await findOrder(tenantId, orderId, deps);
+  if (!target.ok || target.value.slot !== binding.slot || target.value.service.companyId !== binding.companyId) return;
+  await useClaim(null, tenantId, target.value, deps, async (row, current, _audit, started) => {
+    const result = await withFurgonetkaReadAccount(tenantId, row.slot, row.companyId, deps.settings, async (account) => {
+      if (account.generation !== binding.generation || row.boughtAt === null || row.packageId === null) return ok(err(conflict()));
+      const pkg = row.trackingNumber === null ? await deps.provider.packageDetails(account, row.slot, row.packageId) : null;
+      return ok(await refreshTracking(tenantId, account, row, current, deps, false, pkg?.ok === true ? pkg.value : null));
+    }, providerError, false);
+    const retryAt = result.ok ? null : new Date(Date.parse(current().now) + 300_000).toISOString();
+    await queue.settle(tenantId, job, started.token, started.now, retryAt);
+    return result;
+  }, true);
 };
 
 export const acceptFurgonetkaRegulations = async (ctx: Ctx, input: unknown, browser: FurgonetkaBrowser, deps: FurgonetkaPurchaseDeps) => {

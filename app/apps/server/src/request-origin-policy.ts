@@ -200,6 +200,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.furgonetkaOAuthStart,
     API_ROUTES.furgonetkaDisconnect,
     API_ROUTES.furgonetkaMapClient,
+    API_ROUTES.furgonetkaWebhookRotate,
 
     API_ROUTES.stripeProbePermissions,
     API_ROUTES.stripeConfigure,
@@ -315,6 +316,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     { method: 'POST', path: '/api/webhooks/ses/:webhookToken' },
   ]),
   ...classify('token', [
+    API_ROUTES.furgonetkaWebhookReceiver,
     { method: 'POST', path: '/u/:token' },
     { method: 'POST', path: '/u/:token/confirm' },
     { method: 'POST', path: '/u/:token/all' },

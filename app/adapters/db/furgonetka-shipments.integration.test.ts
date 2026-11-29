@@ -2,6 +2,8 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { and, asc, eq } from 'drizzle-orm';
 import { orderShippingSchema } from '#core/domain/index.js';
 import { createFurgonetkaShipmentRepository } from './furgonetka-shipments.js';
+import { furgonetkaSlots } from './furgonetka-schema.js';
+import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
 import { orders, orderShipmentEvents, tenants } from './schema.js';
 import { createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -23,7 +25,7 @@ beforeAll(async () => {
     { id: 'workspace', slug: 'workspace', name: 'Example workspace', createdAt: now },
     { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now },
   ]);
-  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual'].map((id) => ({
+  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking'].map((id) => ({
     id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time' as const, status: 'paid' as const,
     fulfilmentStatus: 'to_pack' as const, amountCents: 1500, currency: 'PLN', provider: 'stripe' as const, mode: 'test' as const, shipping, createdAt: now,
   })));
@@ -95,4 +97,48 @@ it('rejects existing ShipX rows, allows discard only before dispatch and recheck
   expect(await furgonetka.acquire('workspace', manual)).toMatchObject({ kind: 'acquired' });
   await db.update(orders).set({ fulfilmentStatus: 'shipped' }).where(and(eq(orders.tenantId, 'workspace'), eq(orders.id, 'manual')));
   expect(await furgonetka.beginStage('workspace', manual, stage)).toBe(false);
+});
+
+it('fences tracking by connection and event time, and does not lose a signal during refresh', async () => {
+  const { db, furgonetka } = repos();
+  const queue = createFurgonetkaTrackingRepository(db);
+  const tenantId = 'workspace';
+  const binding = { slot: 'sandbox' as const, companyId: 42, generation: 'track-generation' };
+  const job = { tenantId, binding, orderId: 'tracking' };
+  const hash = 'example-capability-hash';
+  await db.insert(furgonetkaSlots).values({ tenantId, ...binding, grant: { ciphertext: 'test-envelope' } });
+  expect(await queue.rotateWebhook(tenantId, binding, 'example-nonce', hash)).toBe(true);
+  expect(await queue.findWebhook(hash)).toEqual({ tenantId, binding });
+  const created = acquisition(job.orderId, 'purchase');
+  expect(await furgonetka.acquire(tenantId, created)).toMatchObject({ kind: 'acquired' });
+  expect(await furgonetka.beginStage(tenantId, created, stage)).toBe(true);
+  expect(await furgonetka.recordPackage(tenantId, created, '450', false)).toBe(true);
+  expect(await furgonetka.beginCharge(tenantId, created, charge)).toBe(true);
+  expect(await furgonetka.confirmBought(tenantId, created)).toBe(true);
+  expect(await furgonetka.finish(tenantId, created)).toBe(true);
+  await queue.enqueue(tenantId, binding, 'not-the-hash', '450', now);
+  await queue.enqueue(tenantId, binding, hash, '451', now);
+  expect(await queue.listDue(later)).toEqual([]);
+  await queue.enqueue(tenantId, binding, hash, '450', now);
+  expect(await queue.listDue(later)).toEqual([job]);
+  const refresh = { ...acquisition(job.orderId, 'track', later), trackingOnly: true };
+  expect(await furgonetka.acquire(tenantId, refresh)).toMatchObject({ kind: 'acquired' });
+  expect(await queue.listDue(later)).toEqual([]);
+  const observation = { trackingState: 'delivered' as const, trackingObservedAt: later };
+  expect(await furgonetka.recordTrackingStatus(tenantId, refresh, observation, 'replaced')).toBe(false);
+  expect(await furgonetka.recordTrackingStatus(tenantId, refresh, observation, binding.generation)).toBe(true);
+  expect(await furgonetka.recordTrackingStatus(tenantId, refresh, { trackingState: 'transit', trackingObservedAt: now }, binding.generation)).toBe(false);
+  await queue.enqueue(tenantId, binding, hash, '450', later);
+  await queue.settle(tenantId, job, refresh.token, later, null);
+  await furgonetka.finish(tenantId, refresh);
+  expect(await queue.listDue(afterChargeLease)).toEqual([job]);
+  const final = { ...acquisition(job.orderId, 'final', afterChargeLease), trackingOnly: true };
+  expect(await furgonetka.acquire(tenantId, final)).toMatchObject({ kind: 'acquired' });
+  await queue.settle(tenantId, job, final.token, final.now, null);
+  await furgonetka.finish(tenantId, final);
+  expect(await queue.listDue(afterChargeLease)).toEqual([]);
+  expect(await furgonetka.acquire(tenantId, { ...final, token: 'duplicate' })).toMatchObject({ kind: 'lease_held' });
+  expect(await furgonetka.findByOrder(tenantId, job.orderId)).toMatchObject({ tracking: observation });
+  const [order] = await db.select({ fulfilment: orders.fulfilmentStatus }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, job.orderId)));
+  expect(order?.fulfilment).toBe('to_pack');
 });

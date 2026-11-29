@@ -1,10 +1,11 @@
-import { and, eq, gt, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { furgonetkaCompanyIdSchema } from '#core/domain/furgonetka.js';
-import { furgonetkaChargeIntentSchema, furgonetkaPackageIdSchema, furgonetkaStageIntentSchema } from '#core/domain/furgonetka-fulfilment.js';
+import { furgonetkaChargeIntentSchema, furgonetkaPackageIdSchema, furgonetkaStageIntentSchema, furgonetkaTrackingStateSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { orderShipmentAllowed, orderShippingSchema } from '#core/domain/index.js';
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '#core/server/furgonetka-shipment-ports.js';
 import { orders } from './app-schema.js';
 import type { Db } from './client.js';
+import { furgonetkaSlots } from './furgonetka-schema.js';
 import { orderShipmentEvents, orderShipments } from './shipx-schema.js';
 
 const rows = orderShipments;
@@ -18,6 +19,9 @@ const toShipment = (row: typeof rows.$inferSelect): FurgonetkaShipmentRecord => 
   charge: furgonetkaChargeIntentSchema.nullable().parse(row.furgonetkaCharge),
   token: row.operationToken, stageAttemptedAt: iso(row.createAttemptedAt), boughtAt: iso(row.boughtAt),
   trackingNumber: row.trackingNumber,
+  tracking: row.trackingObservedAt === null ? null : {
+    trackingState: furgonetkaTrackingStateSchema.parse(row.status), trackingObservedAt: new Date(row.trackingObservedAt).toISOString(),
+  },
 });
 
 const byOrder = (tenantId: string, orderId: string) => and(eq(rows.tenantId, tenantId), eq(rows.orderId, orderId));
@@ -66,7 +70,7 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       if (current !== undefined && (current.environment !== input.slot || current.organizationId !== String(input.companyId))) return { kind: 'other_account' };
       const lease = { operationToken: input.token, operationStartedAt: input.now };
       if (current === undefined) {
-        if (!orderShipmentAllowed(order).ok) return { kind: 'order_changed' };
+        if (input.trackingOnly === true || !orderShipmentAllowed(order).ok) return { kind: 'order_changed' };
         const [inserted] = await tx.insert(rows).values({
           id: input.id, tenantId, orderId: input.orderId, provider: 'furgonetka', environment: input.slot,
           organizationId: String(furgonetkaCompanyIdSchema.parse(input.companyId)), status: 'creating', ...lease, createdAt: input.now, updatedAt: input.now,
@@ -75,7 +79,8 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
         await event(tx, inserted, 'attempt_claimed', input, input.token);
         return { kind: 'acquired', shipment: toShipment(inserted) };
       }
-      const [taken] = await tx.update(rows).set(lease).where(and(byProvider(tenantId, input.orderId), leaseFree(input.now))).returning();
+      const due = input.trackingOnly === true ? and(isNotNull(rows.boughtAt), lte(rows.trackingRefreshDueAt, input.now)) : undefined;
+      const [taken] = await tx.update(rows).set(lease).where(and(byProvider(tenantId, input.orderId), leaseFree(input.now), due)).returning();
       if (taken === undefined) return { kind: 'lease_held' };
       await event(tx, taken, current.operationToken === null ? 'attempt_claimed' : 'lease_taken_over', input, input.token);
       return { kind: 'acquired', shipment: toShipment(taken) };
@@ -92,6 +97,12 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       { boughtAt: claim.now, status: 'bought' }, 'offer_bought'),
     recordTracking: (tenantId, claim, trackingNumber) => step(tenantId, claim, and(isNotNull(rows.boughtAt), isNull(rows.trackingNumber)),
       { trackingNumber }, 'status_refreshed'),
+    recordTrackingStatus: (tenantId, claim, observation, generation) => step(tenantId, claim, and(isNotNull(rows.boughtAt),
+      or(isNull(rows.trackingObservedAt), lt(rows.trackingObservedAt, observation.trackingObservedAt)),
+      sql`EXISTS (SELECT 1 FROM ${furgonetkaSlots} WHERE ${furgonetkaSlots.tenantId} = ${tenantId}
+        AND ${furgonetkaSlots.slot} = ${rows.environment} AND ${furgonetkaSlots.generation} = ${generation}
+        AND ${furgonetkaSlots.companyId}::text = ${rows.organizationId})`),
+      { status: observation.trackingState, trackingObservedAt: observation.trackingObservedAt }, 'status_refreshed', observation),
     finish: (tenantId, claim, regulations) => step(tenantId, claim, undefined, { operationToken: null, operationStartedAt: null }, 'operation_finished',
       regulations === undefined ? undefined : { acceptedRegulations: JSON.stringify(regulations) }),
     discard: (tenantId, orderId, audit) => db.transaction(async (tx) => {

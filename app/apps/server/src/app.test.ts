@@ -6292,6 +6292,19 @@ describe('post search route', () => {
   });
 });
 
+describe('Furgonetka webhook ingress', () => {
+  it('rejects oversized notifications and does not reveal the capability in routing errors', async () => {
+    const app = scopedApp('none');
+    const capability = 'a'.repeat(64);
+    const path = API_ROUTES.furgonetkaWebhookReceiver.path.replace(':capability', capability);
+    const payload = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: 'x'.repeat(16384) }) };
+    expect((await app.request(path, payload)).status).toBe(413);
+    const hidden = await app.request(path);
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).not.toContain(capability);
+  });
+});
+
 describe('public route manifest', () => {
   it('records the approved mutating surfaces', () => {
     const mutatingSurfaces = new Set(PUBLIC_ROUTE_MANIFEST
@@ -6302,6 +6315,7 @@ describe('public route manifest', () => {
       'Unsubscribe preference changes',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
+      'Capability-scoped Furgonetka tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',

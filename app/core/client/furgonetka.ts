@@ -25,5 +25,10 @@ export const furgonetkaActions = (api: ApiClient) => ({
   configure: async (input: Parameters<ApiClient['furgonetkaConfigure']>[0]) => unwrap(await api.furgonetkaConfigure(input)),
   start: async (input: Parameters<ApiClient['furgonetkaOAuthStart']>[0]) => unwrap(await api.furgonetkaOAuthStart(input)),
   disconnect: async (input: Parameters<ApiClient['furgonetkaDisconnect']>[0]) => unwrap(await api.furgonetkaDisconnect(input)),
+  webhook: (slot: FurgonetkaSlot) => ({
+    queryKey: ['furgonetka-webhook', slot] as const,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await api.furgonetkaWebhook({ slot }, signal)),
+  }),
+  rotateWebhook: async (slot: FurgonetkaSlot) => unwrap(await api.furgonetkaWebhookRotate({ slot })),
   createMapClient: async (input: Parameters<ApiClient['furgonetkaMapClient']>[0]) => unwrap(await api.furgonetkaMapClient(input)),
 });

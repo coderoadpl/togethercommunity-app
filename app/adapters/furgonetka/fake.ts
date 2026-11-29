@@ -56,6 +56,8 @@ export const createFakeFurgonetkaProvider = (): FurgonetkaProvider & FurgonetkaF
       const row = packages.get(key(slot, account, id));
       return row === undefined ? err('denied') : ok(row);
     },
+    tracking: async (account, slot, id) => packages.get(key(slot, account, id))?.ordered === true
+      ? ok({ trackingState: 'ordered', trackingObservedAt: '2026-01-01T00:00:00.000Z' }) : ok(null),
     regulations: async (account, slot, id) => packages.has(key(slot, account, id))
       ? ok(accepted.has(bucket(slot, account)) ? [] : [structuredClone(terms)]) : err('denied'),
     acceptRegulations: async (account, slot, regulations) => {

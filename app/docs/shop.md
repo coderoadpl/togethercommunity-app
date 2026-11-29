@@ -1100,7 +1100,8 @@ connection and a test-mode order:
 
 **Release status:** the workspace connection and service catalogue are
 implemented. Production checkout, the buyer map and Furgonetka label purchase
-are not enabled. Use InPost ShipX or a manual delivery option for live orders.
+are not enabled. Tracking notifications also use the fake provider only for now.
+Use InPost ShipX or a manual delivery option for live orders.
 The deployment switch `FURGONETKA_HTTP=enabled` enables real connection and
 catalogue requests, not production checkout or label purchase. With
 `PAYMENT_PROVIDER=fake` those requests use local fakes even if the HTTP switch
@@ -1154,7 +1155,39 @@ Choose **Digital label** for sending without a printer, only with a service
 and drop-off point that support it. In **Printed label** mode the choices are
 PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
 
-### Release acceptance before taking real orders
+### Set up tracking notifications
+
+1. After connecting the account, setting parcel defaults and adding delivery
+   rates, open **Studio → Settings → Shipping → Furgonetka → Tracking
+   notifications** on the verified workspace address. Select the matching
+   slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
+   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
+   Treat it as a secret. Do not put it in tickets, chats, or screenshots.
+2. In the matching Furgonetka account, open **Settings → Notifications**.
+   Under **Webhook**, paste the URL, select **JSON**, choose the status groups
+   that should trigger notifications, and save. The MD5 salt is optional and
+   Together does not use it to authenticate the payload. This setting is
+   account-wide. Do not overwrite an existing destination; keep manual
+   refresh or arrange a relay instead.
+3. Use **Test** in Furgonetka. Together returns HTTP 200 with
+   `{"status":"OK"}` for an accepted request, including a sample package that
+   does not belong to the workspace. This confirms receipt, not shipment
+   status. If the URL is exposed, replace it in Studio and update the
+   provider configuration; the old URL stops working immediately.
+
+The webhook only schedules a refresh. It ignores state, tracking number,
+order reference and timestamps from the notification. Without a usable package
+ID, it schedules a bounded batch of recent active packages for that workspace,
+slot and company. The scheduled job reads current status from authenticated
+Furgonetka REST and ignores stale observations. **Refresh tracking** in
+Studio reads the same endpoint on demand. Carrier status appears on the
+order, but does not mark it shipped, notify the buyer, cancel the order or
+issue a refund. **Mark shipped** remains a separate staff action, as with
+ShipX. The endpoint rejects requests over 16 KiB and rate-limits ingress.
+Before live rollout, verify that hosting and proxy access logs redact the
+capability segment as Together's application telemetry does.
+
+### First sandbox run and release acceptance
 
 - Verify the real map with enforcing CSP on both server-forwarded and
   statically served checkout forms. The supplied widget needs `blob:` for its
@@ -1171,17 +1204,20 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
   parcel, service, label choice and price. Reconcile a lost response rather
   than starting another purchase. Studio and CLI purchase, recovery and
   label downloads are available only with the fake provider for now.
-- Once the tracking endpoint exists, install its URL manually in the sandbox
-  provider account, without overwriting an existing integration. Send a test
-  notification, confirm that it only schedules an authenticated tracking
-  refresh, then check an explicit dispatch sends at most one buyer tracking
-  email on live orders and none in test. The Furgonetka webhook and refresh job
-  are not yet exposed. Do not use a production account to run these checks.
+- After the real sandbox adapter is enabled, paste the sandbox webhook URL and
+  send a test notification. On a bought sandbox package, use the tracking
+  simulator (`PUT /packages/tracking/simulate`) to move it to collected and
+  then delivered. Check that the scheduled refresh shows the same state as
+  **Refresh tracking**, and that a repeated or unknown-package notification
+  does not change order data. The sandbox order must stay **To pack** until
+  explicit dispatch; no sandbox step should send buyer mail. Verify
+  at-most-once buyer email separately with simulated infrastructure. Do not
+  use a production account for sandbox checks.
 
 In a fake-provider run, open a Furgonetka order in **Studio → Sales**. Choose
 **Get quote** to see the gross carrier price, then **Buy shipment** to confirm
 it. If terms are required, a verified workspace owner reviews and accepts them
-on the order page. Get a new quote after acceptance. **Refresh shipment**
+on the order page. Get a new quote after acceptance. **Refresh tracking**
 reconciles an existing attempt without charging again. After purchase, download
 the label or show the sending code for a digital shipment. **Mark shipped**
 is separate from purchase; only live, non-simulated orders send a buyer email.

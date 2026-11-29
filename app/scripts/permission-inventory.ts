@@ -413,6 +413,7 @@ const beforeForRoute = (
   if (path === '/api/integrations/telemetry' && method === 'GET') return staff;
   if (path === '/api/orders/:orderId/furgonetka/regulations/accept') return owner;
   if (path === '/api/integrations/shipx' && method === 'GET') return staff;
+  if (path === '/api/integrations/furgonetka/webhook') return owner;
   if (path === '/api/integrations/furgonetka' || path === '/api/integrations/furgonetka/services') return staff;
 
   if (path === '/api/tenant/settings' && method === 'GET') return staff;
@@ -919,6 +920,7 @@ const beforeForUseCase = (
   if (file === 'configure-stripe.ts' || file === 'probe-stripe-permissions.ts') return owner;
   if (file === 'shipx.ts' && name === 'configureShipx') return owner;
   if (file === 'furgonetka-purchase.ts' && name === 'acceptFurgonetkaRegulations') return owner;
+  if (file === 'furgonetka-webhook.ts') return owner;
   if (file === 'furgonetka-settings.ts') return capability === 'tenant:secret:write' ? owner : staff;
 
   if (file === 'stripe-test-session.ts') return staff;

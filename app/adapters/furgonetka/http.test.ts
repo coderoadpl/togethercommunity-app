@@ -182,3 +182,24 @@ describe('Furgonetka shipment wire', () => {
       grossCents: null, ordered: true, trackingNumber: '0000047001', sendingCode: 'CODE123' } });
   });
 });
+
+it('reads the matching v2 parcel and chooses status by event time, not array position', async () => {
+  const account = { tenantId: 'workspace', companyId: 42, accessToken: 'example-access' };
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ parcels: {
+    OTHER: { tracking: [{ state: 'canceled', datetime: '2026-11-28T12:00:00Z' }] },
+    TRACK001: { tracking: [
+      { state: 'delivered', datetime: '2026-11-28T13:00:00+02:00', branch: 'Example branch' },
+      { state: 'transit', datetime: '2026-11-28T10:15:00Z' },
+      { state: 'unexpected-situation', datetime: 'not-a-date' },
+    ] },
+  } }));
+  const provider = createFurgonetkaHttpProvider(fetcher);
+  expect(await provider.tracking(account, 'sandbox', '47001', 'TRACK001')).toEqual({ ok: true, value: {
+    trackingState: 'delivered', trackingObservedAt: '2026-11-28T11:00:00.000Z',
+  } });
+  expect(fetcher).toHaveBeenCalledWith('https://api.sandbox.furgonetka.pl/packages/47001/tracking', expect.objectContaining({
+    redirect: 'error', headers: { authorization: 'Bearer example-access', 'X-Company-Id': '42', accept: 'application/vnd.furgonetka.v2+json' },
+  }));
+  fetcher.mockResolvedValueOnce(Response.json({ parcels: { OTHER: { tracking: [{ state: 'canceled', datetime: '2026-11-28T12:00:00Z' }] } } }));
+  expect(await provider.tracking(account, 'sandbox', '47001', 'TRACK001')).toEqual({ ok: true, value: null });
+});

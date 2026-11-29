@@ -1,3 +1,4 @@
+import { furgonetkaTrackingStateSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { z } from 'zod';
 import { furgonetkaPackageIdSchema, furgonetkaRegulationSchema, furgonetkaSendingCodeSchema } from '#core/domain/furgonetka-fulfilment.js';
 import { trackingNumberSchema } from '#core/domain/index.js';
@@ -68,3 +69,9 @@ export const regulationDocumentsSchema = z.array(z.object({
   url: furgonetkaRegulationSchema.shape.documents.element.shape.url,
   additional_content: furgonetkaRegulationSchema.shape.documents.element.shape.additionalContent.nullish(),
 })).max(30).transform((documents) => documents.map(({ name, url, additional_content }) => ({ name, url, additionalContent: additional_content ?? null })));
+
+export const packageTrackingSchema = z.object({ parcels: z.record(z.string().max(100), z.object({
+  tracking: z.array(z.object({
+    state: furgonetkaTrackingStateSchema, datetime: z.string().datetime({ offset: true }),
+  }).nullable().catch(null)).max(1000),
+})).refine((parcels) => Object.keys(parcels).length <= 100) });

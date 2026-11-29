@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Divider, FormControlLabel, Link, MenuItem, Sta
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { furgonetkaSlotSchema, type FurgonetkaSlot, type FurgonetkaSlotView } from '#core/domain/furgonetka.js';
 import { actions } from '../../../api.js';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { errorCodeOf, localizePanelError, useTranslations } from '../../../i18n/index.js';
 
@@ -20,6 +21,9 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
   const [notice, setNotice] = useState<{ severity: 'error' | 'success' | 'warning'; text: string } | null>(null);
   const origin = new URL(redirectUri).origin;
   const canonical = window.location.origin === origin;
+  const [confirmRotation, setConfirmRotation] = useState(false);
+  const showWebhook = canEdit && canonical && view.status === 'connected';
+  const webhook = useQuery({ ...actions.furgonetka.webhook(slot), enabled: showWebhook, retry: false, gcTime: 0 });
   const rerun = async (action: () => Promise<unknown>, warning?: string) => {
     setBusy(true);
     setNotice(null);
@@ -75,6 +79,23 @@ const SlotSettings = ({ slot, view, canEdit, redirectUri, refresh }: {
           </Stack>
         </form>
         <Divider />
+        {showWebhook && !(webhook.isError && errorCodeOf(webhook.error) === 'integration_not_configured') ? <>
+          <Typography variant="subtitle1">{m.webhookHeading}</Typography>
+          <Typography variant="body2">{m.webhookHelp}</Typography>
+          {webhook.isError ? <Alert severity="error">{localizePanelError(webhook.error, t)}</Alert> : null}
+          {webhook.data?.url == null ? null : <TextField label={m.webhookUrl} value={webhook.data.url} slotProps={{ htmlInput: { readOnly: true } }} />}
+          {webhook.data?.url == null ? null : <Button onClick={() => void navigator.clipboard?.writeText(webhook.data?.url ?? '')}>{m.copyWebhook}</Button>}
+          {webhook.data === undefined ? null : <Button disabled={disabled} onClick={() => {
+            if (webhook.data.url !== null) { setConfirmRotation(true); return; }
+            void rerun(async () => { await actions.furgonetka.rotateWebhook(slot); await webhook.refetch(); });
+          }}>{webhook.data.url === null ? m.generateWebhook : m.rotateWebhook}</Button>}
+          <ConfirmDialog open={confirmRotation} title={m.rotateWebhook} body={m.rotateWebhookWarning} cancelLabel={t.common.cancel} confirmLabel={m.rotateWebhook} pending={busy}
+            onClose={() => setConfirmRotation(false)} onConfirm={() => {
+              setConfirmRotation(false);
+              void rerun(async () => { await actions.furgonetka.rotateWebhook(slot); await webhook.refetch(); });
+            }} />
+          <Divider />
+        </> : null}
         <Typography variant="subtitle1">{m.defaultsHeading}</Typography>
         <form method="post" onSubmit={(event) => submit(event, (form) => {
           const company = text(form, 'company');

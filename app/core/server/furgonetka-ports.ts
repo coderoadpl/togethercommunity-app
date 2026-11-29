@@ -1,7 +1,7 @@
 import type { AppError, FurgonetkaPointType, FurgonetkaShippingSnapshot, PickupPointDetails, Result, TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaApp, FurgonetkaDefaults, FurgonetkaEnvelope, FurgonetkaMap, FurgonetkaService, FurgonetkaSlot, FurgonetkaTokens } from '#core/domain/furgonetka.js';
 
-import type { FurgonetkaLabelFormat, FurgonetkaPackagePayload, FurgonetkaRegulation, FurgonetkaStageIntent } from '#core/domain/furgonetka-fulfilment.js';
+import type { FurgonetkaLabelFormat, FurgonetkaPackagePayload, FurgonetkaRegulation, FurgonetkaStageIntent, FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
 export type FurgonetkaGrant = FurgonetkaTokens & { expiresIn: number };
 export type FurgonetkaAccount = { tenantId: string; accessToken: string; companyId: number };
@@ -90,6 +90,7 @@ export interface FurgonetkaFulfilmentProvider extends FurgonetkaQuoteProvider {
   stage(account: FurgonetkaAccount, slot: FurgonetkaSlot, payload: FurgonetkaPackagePayload, reference: string): Promise<FurgonetkaResponse<FurgonetkaPackage>>;
   recoverPackage(account: FurgonetkaAccount, slot: FurgonetkaSlot, intent: FurgonetkaStageIntent, since: string): Promise<FurgonetkaResponse<FurgonetkaPackage | null>>;
   packageDetails(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string): Promise<FurgonetkaResponse<FurgonetkaPackage>>;
+  tracking(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string, trackingNumber: string | null): Promise<FurgonetkaResponse<FurgonetkaTrackingObservation | null>>;
   regulations(account: FurgonetkaAccount, slot: FurgonetkaSlot, id: string): Promise<FurgonetkaResponse<FurgonetkaRegulation[]>>;
   acceptRegulations(account: FurgonetkaAccount, slot: FurgonetkaSlot, regulations: FurgonetkaRegulation[]): Promise<FurgonetkaResponse<null>>;
   order(account: FurgonetkaAccount, slot: FurgonetkaSlot, uuid: string, id: string, format: FurgonetkaLabelFormat): Promise<FurgonetkaResponse<null>>;

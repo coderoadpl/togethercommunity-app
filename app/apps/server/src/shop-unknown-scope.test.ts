@@ -2,11 +2,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { products, shopManagementKeys, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
+import { products, shopManagementKeyEvents, shopManagementKeys, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import {
   apiKeysShopManagementListOutputSchema,
   apiKeysShopManagementRevokeOutputSchema,
   changeProposalApproveOutputSchema,
+  changeProposalProposedOutputSchema,
   changeProposalRejectOutputSchema,
   changeProposalShowOutputSchema,
   changeProposalsListOutputSchema,
@@ -58,11 +59,11 @@ const insertKey = async (input: { id: string; tenantId?: string; mode?: ShopMana
   await database.db.execute(`update shop_management_keys set scopes = '${JSON.stringify(input.scopes)}'::jsonb where id = '${input.id}'`);
 };
 
-const call = (keyId: string, route: { method: string; path: string }, body?: unknown, tenantId = 'acme') => {
+const call = (keyId: string, route: { method: string; path: string }, body?: unknown, tenantId = 'acme', headers: Record<string, string> = {}) => {
   minute += 1;
   return app.request(`${baseUrl}${route.path}`, {
     method: route.method,
-    headers: { host: `${tenantId}.localhost:48730`, 'x-api-key': `${keyId}-secret`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    headers: { host: `${tenantId}.localhost:48730`, 'x-api-key': `${keyId}-secret`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 };
@@ -101,6 +102,7 @@ beforeAll(async () => {
   });
   await insertKey({ id: 'shop-later', scopes: [LATER_SCOPE] });
   await insertKey({ id: 'shop-mixed', scopes: ['shop:catalog:read', LATER_SCOPE] });
+  await insertKey({ id: 'shop-mixed-revoked', scopes: ['shop:catalog:read', LATER_SCOPE] });
   await insertKey({ id: 'shop-propose-later', mode: 'propose', scopes: [LATER_SCOPE] });
   await insertKey({ id: 'shop-agent', mode: 'propose', scopes: ['shop:catalog:read', 'shop:catalog:write'] });
   await insertKey({ id: 'shop-studio', tenantId: 'studio', scopes: ['shop:catalog:read'] });
@@ -150,6 +152,36 @@ describe('a shop management key with a scope this release does not know', () => 
     expect(changeProposalRejectOutputSchema.parse({ proposal: unwrap(await rejectChangeProposal(ownerOf('acme'), { id: rejectedId }, deps)) }).proposal.status)
       .toBe('rejected');
     expect((await database.db.select({ id: products.id, title: products.title }).from(products)).find((row) => row.id === 'mug')?.title).toBe('Big mug');
+  });
+
+  it('lets another key of the workspace open a group and add an item to it', async () => {
+    const opened = await call('shop-agent', SHOP_PROPOSAL_ROUTES.createGroup, { title: 'Spring launch' });
+    expect(opened.status).toBe(201);
+    const groupId = z.object({ ok: z.literal(true), data: z.object({ group: z.object({ id: z.string() }) }) }).parse(await opened.json()).data.group.id;
+
+    const joined = await call('shop-agent', SHOP_CATALOG_ROUTES.updateProduct, { id: 'mug', title: 'Spring mug' }, 'acme', { 'x-proposal-group': groupId });
+    expect(joined.status).toBe(202);
+    const receipt = changeProposalProposedOutputSchema.parse(z.object({ ok: z.literal(true), data: z.unknown() }).parse(await joined.json()).data);
+    expect(receipt.proposal).toMatchObject({ operation: 'product.update', status: 'pending', groupId });
+    expect(receipt.group?.items.map((item) => item.id)).toEqual([receipt.proposal.id]);
+  });
+
+  it('refuses to create a key with a scope this release does not know at the repository, although the database would store it', async () => {
+    const key = {
+      id: 'shop-issued-later', tenantId: 'acme', name: 'Issued later', keyHash: 'hash-issued-later', scopes: ['shop:catalog:read', LATER_SCOPE],
+      mode: 'direct' as const, issuedByUserId: OWNER, createdAt: CREATED_AT, expiresAt: EXPIRES_AT, revokedAt: null,
+    };
+    await expect(deps.shopManagementKeys.create('acme', key, {
+      id: 'shop-issued-later-created', tenantId: 'acme', apiKeyId: key.id, kind: 'created', actorUserId: OWNER, method: null, route: null, resourceId: null, at: CREATED_AT,
+    })).rejects.toThrow();
+    expect((await database.db.select().from(shopManagementKeys)).filter((row) => row.id === key.id)).toEqual([]);
+    expect((await database.db.select().from(shopManagementKeyEvents)).filter((row) => row.apiKeyId === key.id)).toEqual([]);
+  });
+
+  it('answers both scopes of a key with a known and an unknown scope when the owner revokes it', async () => {
+    const revoked = apiKeysShopManagementRevokeOutputSchema.parse({ apiKey: unwrap(await revokeShopManagementKey(ownerOf('acme'), { id: 'shop-mixed-revoked' }, deps)) });
+    expect(revoked.apiKey).toMatchObject({ id: 'shop-mixed-revoked', scopes: ['shop:catalog:read', LATER_SCOPE] });
+    expect(revoked.apiKey.revokedAt).not.toBeNull();
   });
 
   it('lists such a key to the owner with its scopes as stored, and lets the owner revoke it', async () => {

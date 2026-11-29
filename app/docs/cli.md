@@ -280,18 +280,25 @@ scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 creates a [shop management key](shop-management-keys.md); it requires `shop:*`
 scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
-each catalogue or settings write scope of such a key needs its read scope
-(`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
-`shop:settings:read`), `shop:integrations:write` needs none and cannot be
-combined with `shop:integrations:read`, and `shop:fulfilment:write` is refused;
-`direct` is the default. With `shop:courses:read` among the scopes the command prints,
+each catalogue, settings or course write scope of such a key needs its read
+scope (`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
+`shop:settings:read`, `shop:courses:write` with `shop:courses:read`),
+`shop:integrations:write` needs none and cannot be combined with
+`shop:integrations:read`, and `shop:fulfilment:write` is refused;
+`direct` is the default, and a direct-mode key cannot hold
+`shop:courses:write`. With `shop:courses:read` among the scopes the command prints,
 after the secret, a note on what that scope shows: the names and structure of
 every course, module and lesson of the workspace, including unpublished,
 unattached and archived ones and those of paid courses, the block types of each
 lesson and its ready attachment count; names and titles are shown exactly as
 written, and the scope has no field for lesson content, course descriptions or
 addresses and none about members or buyers; the `--scope` help says the same.
-With `--json` that note goes to standard error and standard output keeps its
+With `shop:courses:write` among the scopes it prints, after that note, a second
+note on what such a key can propose: a new course by its name, created private,
+not archived and without modules, and a new name for an existing course of the
+workspace, archived ones included, with nothing changed until the owner
+approves; the `--scope` help says the same.
+With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
@@ -355,6 +362,12 @@ count. In text output a list prints `next: --cursor <cursor>` when another page
 follows, and stored names and ids are printed with control, direction and line
 separator characters shown as escapes; with `--json` each prints one envelope
 whose field values, `nextCursor` included, are those of the answer, unchanged.
+With a propose-mode key holding `shop:courses:write`,
+`shop courses create --name <name>` proposes a new course and
+`shop courses rename <id> --name <name>` proposes a new name for a course of the
+workspace; both print the proposal receipt, accept `--group <id>`, and in a
+group the course of `rename` may be a `'$proposal:<id>'` of an earlier
+`shop courses create` item ([Course write routes](shop-management-keys.md#course-write-routes)).
 `shop integrations shipx sender show` prints the narrow read a propose-mode key
 with `shop:integrations:write` holds: one line per carrier connection
 (`sandbox: configured` or `sandbox: not configured`, then the same for

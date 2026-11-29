@@ -36,6 +36,7 @@ and no session route accepts it. The shop routes look keys up only in
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
 | The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
+| Course proposals: a new private course without modules and a new course name, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -80,8 +81,14 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived and without modules, and propose a new name for a course of the workspace, archived ones included ([Course write routes](#course-write-routes)). Valid only in propose mode, and only together with `shop:courses:read` |
 
-Write scopes do not include the matching read scope. A direct-mode key with
+Write scopes do not include the matching read scope. `shop:courses:write`
+changes nothing live in any mode: key creation refuses it on a direct-mode key
+(`400`, also when the mode is left at its default), the database refuses such
+a row (`shop_management_keys_direct_courses_write_check`), and both course
+write routes refuse a direct-mode key with `403` before any handler runs.
+A direct-mode key with
 `shop:integrations:write` carries financial and configuration power: keep it
 short-lived and separate from catalog or warehouse keys. On a propose-mode key
 the scope grants only the sender proposal and its narrow read
@@ -196,7 +203,8 @@ A key is created in one of two modes, fixed for its lifetime:
   as described in the rest of this guide.
 - `propose`: the key's writes never change live state. A write to one of the
   eleven catalogue routes, the three sales-link write routes, the settings
-  update or the three product file write routes is dry-run, stored as a
+  update, the three product file write routes or the two course write routes
+  is dry-run, stored as a
   [change proposal](change-proposals.md) with its field-level effect, and
   answered `202` with a receipt; the owner then approves or rejects it in
   their own session. An approval applies the change only when the live state
@@ -229,6 +237,10 @@ refuses such a row. On a propose-mode key `shop:integrations:write` grants only
 sender read and the sender proposal, never a secret read or write. It needs no
 read scope, and it cannot be held together with `shop:integrations:read`:
 creation answers `400` and the database refuses such a row.
+On a propose-mode key `shop:courses:write` grants only
+`proposal:submit:courses` and needs `shop:courses:read`: creation without it
+answers `400` and the database refuses such a row
+(`shop_management_keys_propose_read_scopes_check`).
 `shop:fulfilment:write` is refused at creation with `400`. The key lists, reads and withdraws only its
 own proposals under `/api/m2m/shop/proposals` (CLI `shop proposals
 list|show|withdraw`); a direct-mode key is refused there with `403`. The key
@@ -710,16 +722,70 @@ its one JSON envelope.
   and parses their scopes with a closed list, so it fails on such a key: its
   key authentication, the workspace's key list and revocation fail on that
   row;
-- `6befddc8` and the later releases that predate this one do not know
+- `6befddc8` and the later releases that predate `d5857f06` do not know
   `shop:courses:read`; they read a scope they do not know, keep it as stored
   and grant nothing for it;
-- this release grants `course:catalog:read` for `shop:courses:read`.
+- `d5857f06` and the later releases, this one included, grant
+  `course:catalog:read` for `shop:courses:read`.
 
-This release is therefore merged into the staging branch only after a separate
-promotion that carries `6befddc8` or a later release is deployed to
-production, and once a key with `shop:courses:read` exists, no release before
-`6befddc8`, such as the production release before that promotion, may be a
-rollback target. See [Rollback](#rollback).
+The release that added the scope is therefore merged into the staging branch
+only after a separate promotion that carries `6befddc8` or a later release is
+deployed to production, and once a key with `shop:courses:read` exists, no
+release before `6befddc8`, such as the production release before that
+promotion, may be a rollback target. `shop:courses:write` meets the same
+ranges: releases from `6befddc8` up to `d5857f06` keep it as stored and grant
+nothing for it, and this release grants `proposal:submit:courses` for it on a
+propose-mode key. See [Rollback](#rollback).
+
+## Course write routes
+
+A propose-mode key with `shop:courses:write` and `shop:courses:read` proposes
+a new course or a new name for a course. Both routes only ever store a
+[change proposal](change-proposals.md#courses) and answer `202` with its
+receipt; nothing changes until the workspace owner approves it. A direct-mode
+key never holds the scope and is refused on both routes with `403` before any
+handler runs.
+
+| Method and path | Scope | Body | Operation |
+|---|---|---|---|
+| `POST /api/m2m/shop/courses` | `shop:courses:write` | `{ "name": "…" }` | `course.create` |
+| `POST /api/m2m/shop/courses/:id` | `shop:courses:write` | `{ "name": "…" }` | `course.update` of the course in the path |
+
+The name follows the live course name rules (trimmed, not empty) and must be
+one line without control, bidirectional formatting or line separator
+characters. The body takes `name` and nothing else: a description, an image, a
+sales address, the visibility, the archive state or the modules of a course
+cannot be proposed (`400`). A new course is created private, not archived,
+with no modules, no description, no image and no sales address. A rename
+changes the name only; the course may be archived. A rename to the name the
+course already has answers `400` as a change of nothing, and a course id of
+another workspace answers the same `404 Course not found` as an id that does
+not exist and as the course read route. In a [group](change-proposals.md#groups)
+the path id of a rename may be `$proposal:<id>` of an earlier `course.create`
+item, percent-encoded (`%24proposal%3A…`), and the access items of a
+`product.create` or `product.set-access` item may name such a course in
+`courseId` ([References](change-proposals.md#references)).
+
+```bash
+curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course"}' "$SHOP/courses"
+curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course, second edition"}' "$SHOP/courses/<course-id>"
+```
+
+The typed client calls are `proposeCourse({ name })` and
+`proposeCourseRename(id, { name })`, each taking an optional last argument
+`{ groupId }`; both resolve to `{ outcome: 'proposed', proposal }`. The CLI
+commands are `shop courses create --name <name>` and
+`shop courses rename <id> --name <name>`, with `--group <id>`:
+
+```bash
+pnpm --silent run cli --tenant acme shop courses create --name 'Field course'
+pnpm --silent run cli --tenant acme shop courses rename <course-id> --name 'Field course, second edition' --group <group-id>
+```
+
+The owner's `api-key shop-management create` help names what a key with
+`shop:courses:write` can propose, and its text output repeats it after the
+secret of a key created with the scope; with `--json` the note goes to
+standard error.
 
 ## Product covers, gallery images and sales links
 
@@ -2244,10 +2310,55 @@ This release reads key rows, proposals and proposal images that hold a scope,
 a target kind, an operation or an image kind it does not know, and writes none
 of them; what it does with each is under
 [Unknown scopes](#unknown-scopes) and [Values this release does not
-know](change-proposals.md#rolling-back). Since `6befddc8`, the release this one
-follows, every release reads them this way.
+know](change-proposals.md#rolling-back). Since `6befddc8`, every release reads
+them this way.
 
-A retreat from this release to `6befddc8` needs no data step. Migration
+A retreat from this release to `d5857f06`, the release before it, needs no
+data step. Migration `0178_shop_courses_write_scope` replaces the check
+`shop_management_keys_scopes_check` with one whose list also holds
+`shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
+(a direct-mode row may not hold that scope), replaces
+`shop_management_keys_propose_read_scopes_check` with one that also needs
+`shop:courses:read` beside `shop:courses:write` on a propose-mode row, and
+replaces `change_proposals_target_kind_check` with one that also allows
+`course`. Each check is added `NOT VALID` and then validated in the same
+migration; every row stored before it passes them, because no release before
+it writes the new scope or the new target kind. The migration takes an
+`ACCESS EXCLUSIVE` lock on `shop_management_keys` and on `change_proposals`
+until the migration transaction commits, so key authentication and every
+proposal read and write wait for it, the validation scans included; it waits
+at most 5 seconds for a lock and allows each statement at most 15 seconds, so
+a blocked or slow run fails the deploy and changes nothing. Record the row
+counts of both tables on production before the promotion:
+
+```sql
+select (select count(*) from shop_management_keys) as keys, (select count(*) from change_proposals) as proposals;
+```
+
+The database keeps the widened checks after the retreat, so `d5857f06`
+reports `schemaFingerprintMatch: false`, and the health monitor alerts once
+as the note above describes. `d5857f06` does not know `shop:courses:write`:
+it reads, lists and revokes a key that holds it, keeps the scope as stored and
+grants nothing for it, and its key creation refuses the scope. It knows no
+course operation and no `course` target kind: a pending `course.create` or
+`course.update` proposal stays listed and can be rejected, and its approval
+ends `stale` with the unknown-operation note before any target lock; a group
+that holds one applies none of its items; and a `product.create` or
+`product.set-access` item that names a course created earlier in its group
+ends `stale`, because that release's reference positions do not include the
+`courseId` of an access item.
+`scripts/change-proposal-courses-c2a-rollback-d5857f06.test.ts` holds literal
+copies of the key schema, capability mapping and creation schema, the stored
+proposal schema, the registry lookup, the applicability checks, the reference
+check and the first statements of the approval step of `d5857f06`, and tests
+those statements on keys and proposals this release stored. Before such a
+retreat, count the pending course proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending' and target_kind = 'course';
+```
+
+A retreat from `d5857f06` to `6befddc8` needs no data step. Migration
 `0177_shop_courses_read_scope` only replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:read`; the type and non-empty conditions and every other check
@@ -2260,7 +2371,7 @@ after the retreat, so that release reports `schemaFingerprintMatch: false`,
 and the health monitor alerts once as the note above describes.
 `scripts/change-proposal-courses-c1-rollback-6befddc8.test.ts` holds literal
 copies of the key schema, capability mapping and creation schema of
-`6befddc8`. With them it tests a key this release issued with
+`6befddc8`. With them it tests a key issued with
 `shop:courses:read`: the stored row parses with the scope kept as stored; the
 key list and the revocation of this release's use-cases, which `6befddc8`
 ships unchanged, parse with its public schema and keep each key's id and exact

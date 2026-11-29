@@ -658,11 +658,28 @@ scopes on every shop key.
   is no renewal.
 - **Scopes.** `shop:catalog:read|write`, `shop:orders:read`,
   `shop:fulfilment:write`, `shop:settings:read|write`,
-  `shop:integrations:read|write` and `shop:courses:read` map to a fixed
+  `shop:integrations:read|write` and `shop:courses:read|write` map to a fixed
   capability list. The request
   acts as the issuer's real account with the capabilities of its scopes
   intersected with the owner's, so `authorize()` stays default-deny and a key
   never exceeds its issuer.
+- **Course write scope.** `shop:courses:write` grants nothing live in any
+  mode. Key creation refuses it on a direct-mode key, the default mode
+  included, a database check (`shop_management_keys_direct_courses_write_check`)
+  refuses such a row, and the two course write routes
+  (`POST /api/m2m/shop/courses` and `POST /api/m2m/shop/courses/:id`) refuse a
+  direct-mode key with `403` before any handler runs; the server refuses to
+  start when a route that needs the scope lacks that refusal. On a
+  propose-mode key it grants only `proposal:submit:courses`, needs
+  `shop:courses:read` (creation and a database check), and its proposals are
+  authorized with `course:catalog:read` through the same family function as
+  every other proposal. A key proposes only a new course by its name, created
+  private, not archived and without modules, or a new name for a course of the
+  workspace; the approving owner's session applies it, and a rename of a
+  publicly visible course changes its public page, which the owner view
+  states by carrying whether the course is publicly visible when it is read.
+  A course id of another workspace answers the same `404` as an id that does
+  not exist and is never touched.
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes, and only the five course structure routes under
   `/api/m2m/shop` need it. Their use-cases refuse every caller that is not a
@@ -856,10 +873,12 @@ scopes on every shop key.
   database check on `shop_management_keys` refuse the pair.
   `shop:fulfilment:write` cannot be granted to it. A catalogue or settings
   write scope requires its read scope (`shop:catalog:write` needs
-  `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`): the
+  `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`,
+  `shop:courses:write` needs `shop:courses:read`): the
   creation schema, a database check on `shop_management_keys` and the
   submission use-case, which also authorizes the family's read capability
-  (`product:read`, `tenant:settings:read`, and `integration:settings:read` for
+  (`product:read`, `tenant:settings:read`, `course:catalog:read`, and
+  `integration:settings:read` for
   integration data, which `shop:integrations:write` carries itself) through one
   function for single and grouped proposals, each enforce it. Whether a dry run
   accepts or refuses a proposal depends on live state (a negative stock
@@ -879,9 +898,9 @@ scopes on every shop key.
   [What a product grants](#shop-management-keys), below. Every shop write route declares a propose-mode class in
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
-  routes, the settings update, the three product file write routes and the
-  InPost sender route store a [change proposal](change-proposals.md) instead
-  of running their handler,
+  routes, the settings update, the three product file write routes, the
+  InPost sender route and the two course write routes store a
+  [change proposal](change-proposals.md) instead of running their handler,
   the four product cover and branding image routes and the four download file
   staging routes (class `direct`) run their handler: the image routes upload
   into the key's private quarantine, the upload, completion and copy routes
@@ -1123,9 +1142,11 @@ scopes on every shop key.
   four ranges of releases: one that predates 0159 has no shop keys and reads
   none; one from 0159 on that predates `6befddc8` reads key scopes with a
   closed list and fails on the key; `6befddc8` and the later releases that
-  predate this one read a scope they do not know and do not know
-  `shop:courses:read`, so it grants nothing there; this release grants
-  `course:catalog:read` for it
+  predate `d5857f06` read a scope they do not know and do not know
+  `shop:courses:read`, so it grants nothing there; `d5857f06` and the later
+  releases grant `course:catalog:read` for it. `d5857f06` keeps
+  `shop:courses:write` as stored and grants nothing for it, and it ends a
+  `course.create` or `course.update` proposal `stale` before any target lock
   ([Release order](shop-management-keys.md#course-structure-routes),
   [Rollback](shop-management-keys.md#rollback)).
   Migration 0164 widens the operation check to a shape check and is not

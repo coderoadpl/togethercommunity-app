@@ -224,15 +224,21 @@ for the same address also closes an active `erasure` entry with `lifted_by = rej
 in the member-creation transaction. Creation does not lift an active complaint
 or hard-bounce suppression; marketing signup and consent do not lift any
 suppression. A lift restores neither the erased identity nor withdrawn consent.
-Mail that is still queued can become eligible; permanently skipped messages are
-not requeued.
+Permanently skipped messages are not requeued.
 
-For transactional API enqueue and tenant outbox dispatch, an active `erasure`
-suppression does not block mail if a live member in the same workspace has the
-same normalized address and was created at or before the enqueue timestamp.
-While the suppression remains active, mail queued before that member was created
-is still blocked. This exception does not apply to complaints, hard bounces,
-or marketing sends.
+Before dispatching a transactional message, the outbox finds the latest erasure
+of the workspace's normalized recipient address. It takes the later of the last
+`erased_member_imports.erased_at` and the last creation time of an `erasure`
+suppression, including lifted entries. A message queued at or before that time
+is permanently skipped with `suppressed:erasure`, even if the suppression was
+lifted or the address now belongs to another member. The historical lookup uses
+an index on `suppressions (tenant_id, email_hmac)` that includes lifted entries.
+
+For new transactional API requests and outbox messages queued after the erasure,
+an active `erasure` suppression does not block mail if a live member in the same
+workspace currently has the same normalized address. Member creation dates do
+not affect this exception. It does not apply to complaints, hard bounces, or
+marketing sends.
 
 ### Reconcile historical suppressions
 
@@ -240,10 +246,16 @@ From `app/`, run `pnpm exec tsx scripts/reconcile-erasure-suppressions.ts`
 with the intended `DATABASE_URL` and the same `SECRETS_MASTER_KEY` as the
 running application. The default is a dry run across workspaces;
 `--tenant <tenant-id>` scopes it to one workspace and `--apply` writes the changes.
-The script reports counts only. It uses recorded HMACs from `erased_member_imports`
-and marketing contacts with source `erasure`. It hashes live member addresses
-within each workspace, counts matching candidates as `liveMember`, and leaves
-their suppressions untouched. For other candidates it creates missing
+Before any writes, `--apply` samples up to 20 contacts with a stored address and
+HMAC per selected workspace, excluding erased contacts. If a nonempty sample
+has no HMAC matching the supplied key, the command exits with code 1 and
+`hmac-key-mismatch` without writing changes. A workspace with no eligible
+contacts cannot be checked this way. The script never prints the key or addresses.
+
+The script reports counts. It uses recorded HMACs from `erased_member_imports`
+and marketing contacts with source `erasure`. It hashes a snapshot of live member
+addresses once per workspace, counts matching candidates as `liveMember`, and
+leaves their suppressions untouched. For other candidates it creates missing
 protections, replaces active `manual` or `unsubscribe_global` entries with
 `erasure`, keeps active complaints, hard bounces and erasure suppressions, and
 honors explicit staff and rejoin lifts at or after the latest recorded erasure.

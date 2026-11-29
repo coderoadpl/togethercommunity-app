@@ -1,6 +1,6 @@
 {
-  "hash": "4ec1b588c10f7f18179ab4dd2d0bac33289cb1adc714e5af25ebbf6fe85bfee6",
-  "shortId": "4ec1b588c10f",
+  "hash": "62bdc055a143526966c248c01346327c592d5077d6935a62b79ddf5b0e99f1b9",
+  "shortId": "62bdc055a143",
   "schema": {
     "constraints": [
       {
@@ -1287,6 +1287,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "entity_versions_tenant_id_tenants_id_fk",
         "table": "entity_versions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "erased_contact_addresses_tenant_id_fkey",
+        "table": "erased_contact_addresses"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2629,6 +2634,11 @@
         "table": "tenant_config_sources"
       },
       {
+        "definition": "PRIMARY KEY (tenant_id, contact_id, erased_at)",
+        "name": "erased_contact_addresses_tenant_id_contact_id_erased_at_pk",
+        "table": "erased_contact_addresses"
+      },
+      {
         "definition": "PRIMARY KEY (tenant_id, event_id)",
         "name": "payment_event_rejections_tenant_id_event_id_pk",
         "table": "payment_event_rejections"
@@ -3238,6 +3248,11 @@
         "table": "entity_versions"
       },
       {
+        "definition": "CREATE INDEX erased_contact_addresses_tenant_email_hmac_idx ON erased_contact_addresses USING btree (tenant_id, email_hmac)",
+        "name": "erased_contact_addresses_tenant_email_hmac_idx",
+        "table": "erased_contact_addresses"
+      },
+      {
         "definition": "CREATE INDEX erased_member_imports_tenant_email_hmac_idx ON erased_member_imports USING btree (tenant_id, email_hmac)",
         "name": "erased_member_imports_tenant_email_hmac_idx",
         "table": "erased_member_imports"
@@ -3380,6 +3395,11 @@
       {
         "definition": "CREATE INDEX members_tenant_banned_idx ON members USING btree (tenant_id, banned_at) WHERE (banned_at IS NOT NULL)",
         "name": "members_tenant_banned_idx",
+        "table": "members"
+      },
+      {
+        "definition": "CREATE INDEX members_tenant_live_email_idx ON members USING btree (tenant_id, lower(btrim(email))) WHERE (deleted_at IS NULL)",
+        "name": "members_tenant_live_email_idx",
         "table": "members"
       },
       {
@@ -15504,6 +15524,43 @@
           }
         ],
         "name": "marketing_list_memberships"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "contact_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "email_hmac",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "erased_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "erased_contact_addresses"
       },
       {
         "columns": [

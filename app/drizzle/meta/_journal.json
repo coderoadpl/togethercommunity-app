@@ -1238,7 +1238,7 @@
       "idx": 176,
       "version": "7",
       "when": 1795576526000,
-      "tag": "0176_suppressions_erasure_boundary_index",
+      "tag": "0176_transactional_erasure_boundary",
       "breakpoints": true
     }
   ]

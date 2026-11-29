@@ -9,7 +9,7 @@ import { suppressions } from './schema.js';
 export const preserveErasureSuppressions = async (
   tx: Db,
   tenantId: string,
-  input: { memberId: string | null; emailHmacs: string[]; deletedAt: string },
+  input: { memberId: string; emailHmacs: string[]; deletedAt: string },
 ): Promise<void> => {
   const emailHmacs = [...new Set(input.emailHmacs)].sort();
   if (emailHmacs.length === 0) return;

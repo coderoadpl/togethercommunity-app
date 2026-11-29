@@ -597,6 +597,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   },
   record: async (tenantId, suppression, event) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
+    if (parsed.reason === 'erasure') return false;
     return db.transaction(async (tx) => {
       await lockEmailSuppression(tx, tenantId, parsed.emailHmac);
       if (parsed.reason === 'complaint') {

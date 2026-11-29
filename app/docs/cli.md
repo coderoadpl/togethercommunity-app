@@ -387,15 +387,24 @@ and `proposals group show` print a sender proposal as its review: all eight
 sender fields, each with the value now and after approval and its state
 (unchanged, set, changed, removed, or replaced when the stored sender could not
 be read), in place of the sender fields of its raw effect
-([InPost sender review](change-proposals.md#inpost-sender-review)).
+([InPost sender review](change-proposals.md#inpost-sender-review)). They print
+a new course as `new course: "<name>"` and a new course name as
+`course name (now -> after approval): "<before>" -> "<after>"`, and, while the
+proposal is pending, a line that the course is private, not archived and
+without modules, or that the public page of the course shows the new name, as
+[Course review](change-proposals.md#course-review) describes; a stored name is
+printed with control, direction and line separator characters and backslashes
+as escapes and a double quote as `\"`, in place of the fields of its raw
+effect that the review accounts for.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
 in their own session, read every change proposal of the workspace with its
 before/after effect, approve it or reject it. `proposals show` and
 `proposals group show` print, under `names:`, the title of every course, module
-and lesson of a `product.set-access` proposal, or `no longer exists` for an id
-that no longer names one. `proposals show` also lists the
+and lesson of a `product.set-access` proposal, `no longer exists` for an id
+that no longer names one, or `created by an earlier item of this group` for a
+`$proposal:` reference. `proposals show` also lists the
 staged file a download file proposal attaches, where a copy comes from and,
 while the proposal is pending, whether it still holds the file and the command
 that downloads it: `proposals file <id> <file id> --out <path> [--force]` asks the
@@ -433,7 +442,7 @@ Proposals that depend on each other go into a
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
 `$proposal:<proposal id>` (the receipt prints that form only for an item that
-creates something: a product, a price or a sales link), quoted so the shell
+creates something: a product, a price, a sales link or a course), quoted so the shell
 leaves the `$` alone, for
 example `shop prices add --product '$proposal:<id>' --kind one_time --price 49 --group <group id>`.
 The owner runs `proposals group show <id>` (the items in order with their

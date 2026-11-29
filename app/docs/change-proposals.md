@@ -29,7 +29,7 @@ exactly the effect the owner saw, or applies nothing.
 | What a product grants: one shared check of courses, modules and lessons, proposed replacement of the whole list, course, module and lesson titles in the owner view, rows and confirmation in the owner panel ([Product access](#product-access)) | Available |
 | The InPost sender: a narrow read and the sender proposal `shipx.set-sender` for a key with `shop:integrations:write` ([Integration data](#integration-data)) | Available |
 | A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
-| Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, and the owner view facts of a course proposal ([Courses](#courses)) | Available |
+| Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -727,7 +727,9 @@ download file"); their file rows, download and confirmation are described under
 product grants") shows its two access lists in words; its row and confirmation
 are described under [Product access](#product-access). A change of the InPost
 sender ("InPost sender") has its own review, described under
-[InPost sender review](#inpost-sender-review).
+[InPost sender review](#inpost-sender-review). A new course ("New course") and
+a new course name ("New course name") have their own review, described under
+[Course review](#course-review).
 
 A single proposal has **Approve** and **Reject**; a group has **Approve all N
 changes** ("Approve the change" for a group of one) and **Reject group**.
@@ -749,7 +751,8 @@ longer exists nothing is changed (for a group: none of the changes is applied). 
 item, adds the sentences described under [Download files](#download-files),
 and a product access proposal, alone or as a group item, the sentence described
 under [Product access](#product-access). A sender proposal has its own sentences,
-described under [InPost sender review](#inpost-sender-review).
+described under [InPost sender review](#inpost-sender-review), and so has a
+course proposal ([Course review](#course-review)).
 Reject opens a
 dialog with an optional comment that is shown to the proposer.
 
@@ -860,7 +863,11 @@ change, a removal and a stored sender that could not be read, each in English
 and Polish) and in `Pages/PanelProposalSender` (a group with a settings change,
 a sender change and a publication next to those four single proposals; English
 and Polish, desktop and mobile, and the group's confirmation open in English and
-Polish). These stories have no committed golden.
+Polish). Course proposals are in `Pages/PanelProposalCourses` (a group that
+creates a course and a product that grants it, next to a new course, a rename
+and a rename of a public course; English and Polish, desktop and mobile, and
+the group's confirmation open in English and Polish). These stories have no
+committed golden.
 
 ### InPost sender review
 
@@ -918,6 +925,61 @@ each value stay unambiguous. When the stored sender could not be read, a line
 says so, and while the proposal is pending it adds that approving replaces it. The digest and the
 state of the stored value are not printed; any other field of the effect
 follows as a generic effect line. `--json` prints the stored values unchanged.
+
+### Course review
+
+A `course.create` proposal is titled "New course" on its card, as a group step
+and in history, and its target line reads "Course:" with the proposed name.
+Its card shows the new course as one framed record under "Will be created
+with:", whose first row, "Course name", holds the proposed name. When the
+effect creates the course private (`publiclyVisible` `false`) with an empty
+module order and, where the effect holds them, not archived, with an empty
+description, no image and no sales address, those fields get no row of their
+own, and while the proposal is pending the record adds "It is private and
+empty: nobody can see it until it is made public or a product grants it.".
+Otherwise every field of the effect other than the name is a row of the
+record, and that sentence is not shown. A field outside those is always a row.
+
+A `course.update` proposal is titled "New course name". Its target line names
+the course by its live name or, in a group, a course an earlier item creates
+as "the course from step 1" with that step's proposed name. Its card shows one
+row, "Course name", with the name now and after approval. While the proposal is
+pending, a line under the row says "Everyone who can open this course sees the
+new name.", and a notice says "This course is public, so its public page shows
+the new name." when the owner view says the course is publicly visible
+(`targetCourse.publiclyVisible`), or "If this course is public when you
+approve, its public page shows the new name." when the view carries no
+`targetCourse` for a course of the workspace. A rename of a course an earlier
+item of the group creates has neither notice: that course is private. Any other
+field of the effect follows as a generic row.
+
+Every course name is literal text in its own `<bdi>` element: it is not read as
+a date, a reference or an image. The review is built only from the stored
+proposal and the owner view (`changeProposalCourseSummary` in
+`core/domain/course-proposal.ts`); the page reads no live course to show it.
+
+The confirmation of a new course reads "A new course will be created: “Field
+course”.", followed by the private sentence under the same rule as the record.
+A rename reads "The course “Intro course” will be renamed “Basics course”.
+Everyone who can open this course sees the new name.", followed by the public
+page sentence under the same rule as the card. "Nothing else changes." follows
+under the rule above, so a new course whose effect holds a field the sentences
+do not account for says how many other fields change instead. A group's
+confirmation adds one such sentence per course item, without "Nothing else
+changes.".
+
+`proposals show` and `proposals group show` in the owner CLI print a new course
+as `new course: "<name>"` and, while the proposal is pending and under the same
+rule as the record, the line `private, not archived and without modules:
+nobody sees it until it is made public or a product grants it`. They print a
+rename as `course name (now -> after approval): "<before>" -> "<after>"` and,
+while the proposal is pending, the line `the course is public, so its public
+page shows the new name` or `if the course is public when this is approved, its
+public page shows the new name` under the same rule as the card. A control
+character, a bidirectional formatting character, either Unicode line separator
+and a backslash in a name are printed as visible escapes (`\u001b`, `\u202e`,
+`\\`), and a double quote as `\"`. Any other field of the effect follows as a
+generic effect line. `--json` prints the stored values unchanged.
 
 ## Approval
 
@@ -2930,9 +2992,23 @@ its stale checks and its replay, or nothing applies. For a draft that a later
 `product.delete-draft` of the group deletes, the confirmation makes no claim
 about what the product will grant; it keeps only the warning, without the list,
 when one of its lists does not pass the check.
+
+A `product.create` that grants a list shows it in its framed record as the
+entry "Included access", in the same words as the row, and its confirmation
+adds "Everyone who later gets access to the new product “Starter Pack” will
+get access to: …" after the sentence that creates the product. In a group that
+sentence is given for such an item unless a later `product.set-access` item of
+the group sets the new product's list or a later `product.delete-draft` item
+deletes it. The owner view reads titles only for a `product.set-access`, so a
+live course that a `product.create` grants is shown as its id. A course that
+an earlier `course.create` item of the same group creates is named, in the
+rows and in the confirmation, by its proposed name followed by "(new, from step
+1)", and is never taken for a course that no longer exists.
+
 `proposals show` and `proposals group show` print the titles under `names:`,
-and "no longer exists" for an id that no longer exists; they do not mark an
-archived course.
+"no longer exists" for an id that no longer exists, and "created by an earlier
+item of this group" for a `$proposal:` reference; they do not mark an archived
+course.
 
 **What the key learns.** A key with `shop:courses:read` reads the ids, names
 and structure of the workspace's courses, modules and lessons
@@ -3075,8 +3151,8 @@ view is read: a rename of a publicly visible course changes what visitors of
 its public page see. `changeProposalCourseReview` in `core/domain` reads the
 proposed name of a `course.create`, and the names before and after of a
 `course.update` with that visibility, from an owner view. The owner panel and
-the owner CLI show a course proposal as its effect rows, as for any other
-operation without its own review.
+the owner CLI show a course proposal as its own review
+([Course review](#course-review)).
 
 ## Not yet available
 

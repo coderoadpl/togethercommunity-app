@@ -3170,10 +3170,10 @@ describe('owner change proposal commands', () => {
     expect(printed.slice(start, start + 6)).toEqual([
       'course (now -> after approval):',
       '  archived: no -> yes',
-      'once approved:',
-      String.raw`  the course page closes: it leaves the public course list and visitors can no longer open it; these preview lessons stop being open to anyone on the internet: "Taste \u202e"`,
-      '  members no longer see it in their course lists',
-      '  it is on no course list, neither the public one nor those of members; its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline',
+      'once you approve:',
+      String.raw`  The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson "Taste \u202e" stops being open to anyone on the internet.`,
+      '  Members no longer see it in their course lists.',
+      '  It is on no course list, neither the public one nor those of members. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
     ]);
     expect(printed).not.toContain('effect:');
     expect(printed.join('\n')).not.toContain('previewsOpenElsewhere');

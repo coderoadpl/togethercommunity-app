@@ -206,37 +206,40 @@ const lesson = (id: string, title: string | null) => ({ id, title });
 const address = { address: 'https://b\u00FCcher.example/kurs', host: 'b\u00FCcher.example', asciiHost: 'xn--bcher-kva.example' };
 
 describe('courseReachSentenceText', () => {
+  const check = 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.';
+  const lessonRule = 'Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.';
   it.each([
-    [{ kind: 'renamed', before: 'A', after: 'B', publicPage: true }, 'the course name changes from "A" to "B"; its public page shows the new name'],
-    [{ kind: 'renamed', before: 'A', after: 'B', publicPage: false }, 'the course name changes from "A" to "B"'],
+    [{ kind: 'renamed', before: 'A', after: 'B', publicPage: true }, 'The course name changes from "A" to "B", and its public page shows the new name.'],
+    [{ kind: 'renamed', before: 'A', after: 'B', publicPage: false }, 'The course name changes from "A" to "B".'],
     [{ kind: 'page-opens', modules: [lesson('module-1', 'Basics')], previewLessons: [lesson('lesson-1', 'Taste')] },
-      'the course page becomes open to anyone on the internet: its name, description, cover and outline with these modules: "Basics", and these preview lessons with their content as they are when you approve: "Taste"; if the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check'],
+      `The course page becomes open to anyone on the internet: its name, description, cover and outline with the module "Basics", and the preview lesson "Taste" with its content as it is when you approve. ${check}`],
+    [{ kind: 'page-opens', modules: [lesson('module-1', 'Basics'), lesson('module-2', 'More')], previewLessons: [lesson('lesson-1', 'Taste'), lesson('lesson-2', 'Second')] },
+      `The course page becomes open to anyone on the internet: its name, description, cover and outline with the modules "Basics", "More", and the preview lessons "Taste", "Second" with their content as they are when you approve. ${check}`],
     [{ kind: 'page-opens', modules: [], previewLessons: [] },
-      'the course page becomes open to anyone on the internet: its name, description, cover and outline with no modules yet; no preview lesson opens with it; if the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check'],
-    [{ kind: 'previews-already-open', lessons: [lesson('lesson-1', null)] }, 'these preview lessons are already open to anyone through another public course: lesson-1 (no longer exists)'],
-    [{ kind: 'page-closes', previewLessons: [] }, 'the course page closes: it leaves the public course list and visitors can no longer open it'],
+      `The course page becomes open to anyone on the internet: its name, description, cover and an outline with no modules yet. No preview lesson opens with it. ${check}`],
+    [{ kind: 'previews-already-open', lessons: [lesson('lesson-1', null)] }, 'The preview lesson something that no longer exists (lesson-1) is already open to anyone through another public course.'],
+    [{ kind: 'page-closes', previewLessons: [] }, 'The course page closes: it leaves the public course list and visitors can no longer open it.'],
     [{ kind: 'page-closes', previewLessons: [lesson('lesson-1', 'Taste')] },
-      'the course page closes: it leaves the public course list and visitors can no longer open it; these preview lessons stop being open to anyone on the internet: "Taste"'],
-    [{ kind: 'previews-stay-open', lessons: [lesson('lesson-1', 'Taste')] }, 'these preview lessons stay open to anyone through another public course: "Taste"'],
-    [{ kind: 'no-page', archived: true }, 'visitors see no change: the course is archived, so it has no public page'],
-    [{ kind: 'no-page', archived: false }, 'visitors see no change: the course is not public, so it has no public page'],
-    [{ kind: 'page-when-restored', opens: true }, 'if the course is restored later, its public page opens'],
-    [{ kind: 'page-when-restored', opens: false }, 'if the course is restored later, it stays without a public page'],
+      'The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson "Taste" stops being open to anyone on the internet.'],
+    [{ kind: 'previews-stay-open', lessons: [lesson('lesson-1', 'Taste'), lesson('lesson-2', 'Second')] }, 'The preview lessons "Taste", "Second" stay open to anyone through another public course.'],
+    [{ kind: 'no-page', archived: true }, 'Visitors see no change: the course is archived, so it has no public page.'],
+    [{ kind: 'no-page', archived: false }, 'Visitors see no change: the course is not public, so it has no public page.'],
+    [{ kind: 'page-when-restored', opens: true }, 'If the course is restored later, its public page opens.'],
+    [{ kind: 'page-when-restored', opens: false }, 'If the course is restored later, it stays without a public page.'],
     [{ kind: 'sales-address-active', address },
-      'visitors who press the offer link on its public page are sent to "https://b\u00FCcher.example/kurs" (site b\u00FCcher.example, written in ASCII as xn--bcher-kva.example); the page shows that link only while it offers no product of the shop'],
+      'Visitors who press the offer link on its public page are sent to "https://b\u00FCcher.example/kurs" (site b\u00FCcher.example, written in ASCII as xn--bcher-kva.example); the page shows that link only while it offers no product of the shop.'],
     [{ kind: 'sales-address-unused', address: { address: 'https://acme.example.test/', host: 'acme.example.test', asciiHost: null } },
-      'nobody is sent to "https://acme.example.test/" (site acme.example.test) now: the course has no public page'],
-    [{ kind: 'sales-address-removed', pageShown: true }, 'the offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale'],
-    [{ kind: 'sales-address-removed', pageShown: false }, 'the sales address is removed; visitors see no change now: the course has no public page'],
-    [{ kind: 'member-access-unchanged' }, 'member access does not change'],
-    [{ kind: 'members-without-page', archived: true },
-      'it is on no course list, neither the public one nor those of members; its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline'],
-    [{ kind: 'members-without-page', archived: false },
-      'it is not on the public course list; its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline'],
-    [{ kind: 'members-list-leaves' }, 'members no longer see it in their course lists'],
-    [{ kind: 'members-list-returns' }, 'members who can open one of its lessons through a product they hold see it in their course list again'],
+      'The sales address becomes "https://acme.example.test/" (site acme.example.test), but no page shows its offer link now: the course has no public page.'],
+    [{ kind: 'sales-address-removed', pageShown: true }, 'The offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale.'],
+    [{ kind: 'sales-address-removed', pageShown: false }, 'The sales address is removed; visitors see no change now: the course has no public page.'],
+    [{ kind: 'member-access-unchanged' }, 'Member access does not change.'],
+    [{ kind: 'members-without-page', archived: true }, `It is on no course list, neither the public one nor those of members. ${lessonRule}`],
+    [{ kind: 'members-without-page', archived: false }, `It is not on the public course list. ${lessonRule}`],
+    [{ kind: 'members-list-leaves' }, 'Members no longer see it in their course lists.'],
+    [{ kind: 'members-list-returns' }, 'Members who can open one of its lessons through a product they hold see it in their course list again.'],
   ] satisfies Array<[CourseReachSentence, string]>)('renders %j', (sentence, text) => {
     expect(courseReachSentenceText(sentence)).toBe(text);
+    expect(text).not.toMatch(/nobody|no one/iu);
   });
 
   it('prints control and direction characters of a stored name or address as visible escapes', () => {
@@ -268,12 +271,16 @@ describe('changeProposalCourseReachLines', () => {
       lines: [
         'course (now -> after approval):',
         '  publicly visible: no -> yes',
-        'once approved:',
-        '  the course page becomes open to anyone on the internet: its name, description, cover and outline with these modules: "Basics", and these preview lessons with their content as they are when you approve: "Taste"; if the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check',
-        '  member access does not change',
+        'once you approve:',
+        '  The course page becomes open to anyone on the internet: its name, description, cover and outline with the module "Basics", and the preview lesson "Taste" with its content as it is when you approve. If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.',
+        '  Member access does not change.',
       ],
       rest: {},
     });
+  });
+
+  it('heads the sentences of a decided proposal as what the review stated', () => {
+    expect(changeProposalCourseReachLines({ ...visibility, status: 'applied' })?.lines[2]).toBe('what the review stated:');
   });
 
   it('has no reach review for a name-only rename, which keeps its own lines', () => {
@@ -292,9 +299,15 @@ describe('changeProposalCourseReachLines', () => {
     });
     const summary = changeProposalGroupReachSummary([closing('item-1', 'course-1', 'course-2'), closing('item-2', 'course-2', 'course-1')]);
     expect(changeProposalGroupReachLines(summary)).toEqual([
-      'preview lessons shared by courses this group changes, as they are after the whole group:',
-      '  no longer open to anyone on the internet: "Taste"',
+      'After the whole group, the preview lesson "Taste", shared by courses this group changes, is no longer open to anyone on the internet.',
     ]);
     expect(changeProposalGroupReachLines(changeProposalGroupReachSummary([closing('item-1', 'course-1', 'course-2')]))).toEqual([]);
+    const held = { ...closing('item-2', 'course-2', 'course-1'), effect: { ...closing('item-2', 'course-2', 'course-1').effect, previewsOpenElsewhere: {
+      before: [{ lessonId: 'lesson-1', courseId: 'course-1' }, { lessonId: 'lesson-1', courseId: 'course-3' }],
+      after: [{ lessonId: 'lesson-1', courseId: 'course-1' }, { lessonId: 'lesson-1', courseId: 'course-3' }],
+    } } };
+    expect(changeProposalGroupReachLines(changeProposalGroupReachSummary([closing('item-1', 'course-1', 'course-2'), held]))).toEqual([
+      'After the whole group, the preview lesson "Taste", shared by courses this group changes, stays open to anyone through a public course.',
+    ]);
   });
 });

@@ -30,7 +30,7 @@ exactly the effect the owner saw, or applies nothing.
 | The InPost sender: a narrow read and the sender proposal `shipx.set-sender` for a key with `shop:integrations:write` ([Integration data](#integration-data)) | Available |
 | A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
 | Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
-| Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, the review sentences in the owner CLI and the generic change list in the owner panel ([Course reach](#course-reach)) | Available |
+| Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, and the review sentences in the owner panel and the owner CLI ([Course reach](#course-reach)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -808,8 +808,8 @@ sender ("InPost sender") has its own review, described under
 [InPost sender review](#inpost-sender-review). A new course ("New course") and
 a rename ("Course change") have their own review, described under
 [Course review](#course-review). A reach proposal ("Course change" with a
-visibility or a sales address, "Archive course", "Restore course") shows the
-generic change list of its changed entries ([Course reach](#course-reach)).
+visibility or a sales address, "Archive course", "Restore course") shows its
+changed entries and its review sentences ([Course reach](#course-reach)).
 
 A single proposal has **Approve** and **Reject**; a group has **Approve all N
 changes** ("Approve the change" for a group of one) and **Reject group**.
@@ -832,8 +832,8 @@ item, adds the sentences described under [Download files](#download-files),
 and a product access proposal, alone or as a group item, the sentence described
 under [Product access](#product-access). A sender proposal has its own sentences,
 described under [InPost sender review](#inpost-sender-review), and so have a
-new course and a rename ([Course review](#course-review)); a
-[reach proposal](#course-reach) gets the general sentence.
+new course and a rename ([Course review](#course-review)), and a
+[reach proposal](#course-reach).
 Reject opens a
 dialog with an optional comment that is shown to the proposer.
 
@@ -3454,52 +3454,66 @@ the dry run and the summary after it, and both again under the group lock.
 **Review.** `courseReachSentences` in `core/domain/course-reach.ts` builds the
 review of a reach item from its stored effect alone, as a list of typed
 sentences, per dimension from the transition each kept fact records; module
-and lesson titles come from the owner view's `accessLabels`. The owner CLI's
-`proposals show` and `proposals group show` print `course (now -> after
-approval):` with each changed entry, then `once approved:` (`what the approval
-stated:` once decided) with one line per sentence:
+and lesson titles come from the owner view's `accessLabels`. The owner panel
+renders those sentences in English and Polish, and the owner CLI prints the
+same English sentences with straight double quotes:
 
-- a page that opens names its outline with the modules it places and the
-  preview lessons that become open to anyone with their content as they are at
-  approval, and says that a different set of modules or preview lessons at
-  approval applies nothing, while their text is not part of that check;
+- a page that opens: "The course page becomes open to anyone on the internet:
+  its name, description, cover and outline with the modules …, and the preview
+  lessons … with their content as they are when you approve.", or "No preview
+  lesson opens with it.", followed by "If the modules or preview lessons differ
+  when you approve, nothing is applied; their text is not part of that check.";
   preview lessons another public course keeps open are named as already open;
-- a page that closes says it leaves the public course list, names the preview
-  lessons that stop being open to anyone and those another public course keeps
-  open;
-- without a page before and after, visitors see no change, and for an archived
-  course whose visibility changes, whether a later restore opens its page;
-- a sales address is printed as stored with its site, and also in ASCII when
+- a page that closes says it leaves the public course list and visitors can no
+  longer open it, and names the preview lessons that stop being open to anyone;
+  a preview lesson another public course keeps open is said to stay open;
+- without a page before and after: "Visitors see no change: the course is
+  archived, so it has no public page." (or "is not public"), and for an
+  archived course whose visibility changes, whether a later restore opens its
+  page;
+- a sales address is shown as stored, with its site, and also in ASCII when
   the site holds other characters: on a shown page as the target of its offer
   link, which the page shows only while it offers no product of the shop, and
-  otherwise as an address nobody is sent to now; a removed address takes the
-  offer link off a shown page;
+  otherwise with "no page shows its offer link now: the course has no public
+  page"; a removed address takes the offer link off a shown page;
 - for members: an archive takes the course off their course lists, a restore
   returns it to the course lists of members who can open one of its lessons
-  through a product they hold, a visibility or address change leaves member
-  access unchanged, and a course left without a public page is not on the
-  public course list (archived, on no member's list either) while its lessons
-  still open only through a grant, a preview lesson to every signed-in member,
-  and a signed-in member who has its address can still see its name and
-  outline;
+  through a product they hold, a visibility or address change says "Member
+  access does not change.", and a course left without a public page is not on
+  the public course list (archived, on no member's list either) while its
+  lessons still open only through a grant, a preview lesson to every signed-in
+  member, and a signed-in member who has its address can still see its name
+  and outline;
+- a name the item changes, and that its public page shows the new name when
+  the page is shown after the item;
 - in a group, the state after the whole group of each shared preview lesson
-  the summary covers.
+  the summary covers, once per group, in place of that lesson's sentence on
+  each item it replaces.
 
-A name, a title or an address is printed with control, bidirectional
-formatting and line separator characters as visible escapes. The owner panel
-shows the changed entries of a reach item as the generic change list, without
-its kept entries, and confirms its approval with the general sentence ("This
-change will be applied: …") and the count of changed fields.
+In the owner panel, the card of a reach item shows each changed entry as a row
+("Publicly visible", "Archived", "Sales address", "Course name"), never a kept
+entry, followed by the sentences as a list under "Once you approve" while the
+proposal is pending, or under "What the review stated" otherwise. The approval
+confirmation reads "When you approve, the course “Intro course” changes as
+follows:" with the same sentences, then "Nothing else changes." under the rule
+above; a group's confirmation adds the same paragraph per reach item and the
+group summary once, and the group card shows the group summary above its
+steps. A reach item whose stored effect this release cannot read keeps the
+generic change list and the general sentence. The owner CLI's
+`proposals show` and `proposals group show` print `course (now -> after
+approval):` with each changed entry, then `once you approve:` (`what the review
+stated:` once decided) with one line per sentence, and a group adds the
+summary lines after its items.
+
+In the panel's sentences every name, title and address is literal text in its
+own `<bdi>` element and is shown whole; the CLI prints control, bidirectional
+formatting and line separator characters in them as visible escapes.
 
 ## Not yet available
 
 - **Other course changes.** The description and the image of a course, and
   modules, lesson placements and preview flags cannot be proposed; an owner
   session sets them as before.
-- **Reach sentences in the owner panel.** The owner panel shows a reach
-  proposal as the generic change list of its changed entries; the review
-  sentences are printed by the owner CLI only ([Course reach](#course-reach)).
-
 - **Product gallery images.** The product gallery image upload and completion
   routes refuse a propose-mode key. A `product.create` or `product.update` that
   sets `images` may reorder, remove or re-describe images already in the live

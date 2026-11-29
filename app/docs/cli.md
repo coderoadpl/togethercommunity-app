@@ -415,10 +415,11 @@ printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`, in place of the fields of its raw
 effect that the review accounts for. They print a proposal that changes who
 can see a course as `course (now -> after approval):` with each changed entry,
-then, under `once approved:` (`what the approval stated:` once decided), one
-line per sentence of its review and no kept entry as a change; a group adds
-the state after the whole group of a preview lesson that courses it changes
-share ([Course reach](change-proposals.md#course-reach)).
+then, under `once you approve:` (`what the review stated:` once decided), one
+line per sentence of its review, in the English wording of the owner panel, and
+no kept entry as a change; a group adds the state after the whole group of a
+preview lesson that courses it changes share
+([Course reach](change-proposals.md#course-reach)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

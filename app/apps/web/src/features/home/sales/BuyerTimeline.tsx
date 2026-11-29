@@ -33,40 +33,64 @@ const TimelineEntry = ({ entry }: { entry: BuyerTimelineEntry }) => {
   </Box>;
 };
 
-const TimelinePages = ({ scope, tenantId, scopeId, canWrite, firstRevision }: TimelineProps & { firstRevision: string }) => {
+type TimelinePagesProps = TimelineProps & {
+  revision: string;
+  replaceRevision: (previous: string, next: string) => void;
+  isCurrentRevision: (revision: string) => boolean;
+};
+
+const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, replaceRevision, isCurrentRevision }: TimelinePagesProps) => {
   const t = useTranslations().buyerTimeline;
   const cache = useQueryClient();
-  const [replacement, setReplacement] = useState<string | null>(null);
-  const revision = replacement ?? firstRevision;
+  const [previousRevision, setPreviousRevision] = useState(revision);
+  const [ownerChanged, setOwnerChanged] = useState(false);
   const timeline = useInfiniteQuery(actions.buyerTimeline(scope, tenantId, scopeId, revision));
   const nextRevision = timelineReplacementRevision(timeline.error);
   useEffect(() => {
-    if (nextRevision === null) return;
-    cache.removeQueries(actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, revision));
-    setReplacement(nextRevision);
-  }, [cache, nextRevision, scope, tenantId, scopeId, revision]);
-  if (timeline.isPending || nextRevision !== null) return <Typography role="status">{t.loading}</Typography>;
-  if (timeline.isError) return <Alert severity="error" action={<Button onClick={() => void timeline.refetch()}>{t.retry}</Button>}>{t.error}</Alert>;
-  const entries = timeline.data.pages.flatMap((page) => page.entries);
+    if (previousRevision === revision) return;
+    cache.removeQueries(actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, previousRevision));
+    setPreviousRevision(revision);
+    setOwnerChanged(true);
+  }, [cache, previousRevision, revision, scope, tenantId, scopeId]);
+  useEffect(() => {
+    if (nextRevision !== null) replaceRevision(revision, nextRevision);
+  }, [nextRevision, replaceRevision, revision]);
   return <>
-    {canWrite === true ? <BuyerNoteComposer key={revision} scope={scope} scopeId={scopeId} revision={revision}
-      onSaved={() => { void timeline.refetch(); }} onRevisionChanged={(newRevision) => {
-        cache.removeQueries(actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, revision));
-        setReplacement(newRevision);
-      }} /> : null}
-    {timeline.data.pages[0]?.hasHiddenContactHistory ? <Alert severity="info">{t.hidden}</Alert> : null}
-    {entries.length === 0 ? <Typography color="text.secondary">{t.empty}</Typography>
-      : <Box component="ol" sx={{ listStyle: 'none', m: 0, p: 0 }}>{entries.map((entry) => <TimelineEntry key={JSON.stringify([entry.author === 'automatic', entry.id])} entry={entry} />)}</Box>}
-    {timeline.hasNextPage ? <Button disabled={timeline.isFetching} onClick={() => void timeline.fetchNextPage()}>{t.loadMore}</Button> : null}
+    {ownerChanged ? <Alert severity="warning">{t.ownerChanged}</Alert> : null}
+    {nextRevision !== null || timeline.isPending ? <Typography role="status">{t.loading}</Typography>
+      : timeline.isError ? <Alert severity="error" action={<Button onClick={() => void timeline.refetch()}>{t.retry}</Button>}>{t.error}</Alert>
+        : <>
+          {canWrite === true ? <BuyerNoteComposer key={revision} scope={scope} scopeId={scopeId} revision={revision}
+            onSaved={() => {
+              if (!isCurrentRevision(revision)) return;
+              setOwnerChanged(false);
+              void timeline.refetch();
+            }} onRevisionChanged={(next) => replaceRevision(revision, next)} /> : null}
+          {timeline.data.pages[0]?.hasHiddenContactHistory ? <Alert severity="info">{t.hidden}</Alert> : null}
+          {timeline.data.pages.every((page) => page.entries.length === 0) ? <Typography color="text.secondary">{t.empty}</Typography>
+            : <Box component="ol" sx={{ listStyle: 'none', m: 0, p: 0 }}>
+              {timeline.data.pages.flatMap((page) => page.entries).map((entry) => <TimelineEntry key={JSON.stringify([entry.author === 'automatic', entry.id])} entry={entry} />)}
+            </Box>}
+          {timeline.hasNextPage ? <Button disabled={timeline.isFetching} onClick={() => void timeline.fetchNextPage()}>{t.loadMore}</Button> : null}
+        </>}
   </>;
 };
 
 export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false }: TimelineProps) => {
   const t = useTranslations().buyerTimeline;
-  const initial = useQuery(actions.initialBuyerTimeline(scope, tenantId, scopeId));
+  const cache = useQueryClient();
+  const options = actions.initialBuyerTimeline(scope, tenantId, scopeId);
+  const initial = useQuery(options);
+  const isCurrentRevision = (revision: string) => cache.getQueryData(options.queryKey) === revision;
+  const replaceRevision = (previous: string, next: string) => {
+    if (next === previous || !isCurrentRevision(previous)) return;
+    void cache.cancelQueries(actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null));
+    cache.setQueryData(options.queryKey, next);
+  };
   return <SectionCard title={t.title}>
-    {initial.isPending || initial.isFetching ? <Typography role="status">{t.loading}</Typography>
-      : initial.isError ? <Alert severity="error" action={<Button onClick={() => void initial.refetch()}>{t.retry}</Button>}>{t.error}</Alert>
-        : <TimelinePages key={initial.data} firstRevision={initial.data} canWrite={canWrite} scope={scope} tenantId={tenantId} scopeId={scopeId} />}
+    {initial.isPending ? <Typography role="status">{t.loading}</Typography>
+      : initial.data === undefined ? <Alert severity="error" action={<Button onClick={() => void initial.refetch()}>{t.retry}</Button>}>{t.error}</Alert>
+        : <TimelinePages key={JSON.stringify([scope, tenantId, scopeId])} revision={initial.data} canWrite={canWrite}
+          replaceRevision={replaceRevision} isCurrentRevision={isCurrentRevision} scope={scope} tenantId={tenantId} scopeId={scopeId} />}
   </SectionCard>;
 };

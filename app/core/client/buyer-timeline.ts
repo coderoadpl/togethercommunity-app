@@ -32,12 +32,13 @@ export const buyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineScope, te
     return page;
   },
   refetchOnMount: false,
+  refetchOnWindowFocus: false,
   initialPageParam: undefined,
   getNextPageParam: ({ nextCursor }: { nextCursor: string | null }) => nextCursor ?? undefined,
   retry: false,
 });
 
-export const buyerTimelineRevisionFilter = (scope: BuyerTimelineScope, tenantId: string, scopeId: string, ownerRevision: string) => ({
+export const buyerTimelineRevisionFilter = (scope: BuyerTimelineScope, tenantId: string, scopeId: string, ownerRevision: string | null) => ({
   queryKey: timelineKey(scope, tenantId, scopeId, ownerRevision), exact: true,
 });
 
@@ -48,7 +49,9 @@ export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineSc
   queryFn: async ({ client, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>>) => {
     const page = unwrap(await readTimeline(api, scope, scopeId, undefined, signal));
     const queryKey = timelineKey(scope, tenantId, scopeId, page.ownerRevision);
-    await client.fetchQuery({ queryKey, queryFn: () => ({ pages: [page], pageParams: [undefined] }), gcTime: 60_000, staleTime: 0 });
+    if (!signal.aborted && client.getQueryData(queryKey) === undefined) {
+      await client.fetchQuery({ queryKey, queryFn: () => ({ pages: [page], pageParams: [undefined] }), gcTime: 60_000 });
+    }
     return page.ownerRevision;
   },
   retry: false,

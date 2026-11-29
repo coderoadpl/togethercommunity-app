@@ -1,4 +1,5 @@
-import { screen, waitFor } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { expect, it } from 'vitest';
@@ -56,12 +57,12 @@ it('saves internal notes under the current revision, but never retries a draft a
   } })));
   server.use(http.post('*/api/orders/order/timeline/notes', async ({ request }) => {
     posted.push(await request.json());
-    if (saved) {
+    if (saved && !changed) {
       changed = true;
       return HttpResponse.json({ ok: false, error: { code: 'owner_revision_stale', message: 'Owner changed', details: { ownerRevision: secondRevision } } }, { status: 409 });
     }
     saved = true;
-    return HttpResponse.json({ ok: true, data: { entry: entry('saved', 'First note'), ownerRevision: firstRevision } }, { status: 201 });
+    return HttpResponse.json({ ok: true, data: { entry: entry('saved', 'First note'), ownerRevision: changed ? secondRevision : firstRevision } }, { status: 201 });
   }));
   renderWithProviders(<LanguageProvider><BuyerTimeline scope="order" tenantId="tenant" scopeId="order" canWrite /></LanguageProvider>);
   const user = userEvent.setup();
@@ -73,5 +74,52 @@ it('saves internal notes under the current revision, but never retries a draft a
   expect(await screen.findByText(en.buyerTimeline.empty)).toBeInTheDocument();
   expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toHaveValue('');
   expect(screen.queryByText('First note')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(en.buyerTimeline.ownerChanged);
   expect(posted).toEqual([{ body: 'First note', ownerRevision: firstRevision }, { body: 'Stale draft', ownerRevision: firstRevision }]);
+  await user.type(screen.getByLabelText(en.buyerTimeline.noteBody), 'New note');
+  await user.click(screen.getByRole('button', { name: en.buyerTimeline.addNote }));
+  await waitFor(() => expect(screen.queryByText(en.buyerTimeline.ownerChanged)).not.toBeInTheDocument());
+  expect(posted.at(-1)).toEqual({ body: 'New note', ownerRevision: secondRevision });
+});
+
+it('preserves loaded pages and the draft on a same-owner refresh, but replaces both when the owner changes', async () => {
+  let revision = firstRevision;
+  let firstPageReads = 0;
+  server.use(http.get('*/api/marketing/contacts/contact/timeline', ({ request }) => {
+    const cursor = new URL(request.url).searchParams.get('cursor');
+    if (cursor === null) firstPageReads += 1;
+    const page = revision === secondRevision
+      ? { entries: [entry('new', 'Current owner')], nextCursor: null }
+      : cursor === 'next' ? { entries: [entry('old-2', 'Earlier entry')], nextCursor: null }
+        : { entries: [entry('old-1', 'Latest entry')], nextCursor: 'next' };
+    return HttpResponse.json({ ok: true, data: { ...page, ownerRevision: revision } });
+  }));
+  const { queryClient } = renderWithProviders(<LanguageProvider><BuyerTimeline scope="contact" tenantId="tenant" scopeId="contact" canWrite /></LanguageProvider>);
+  const user = userEvent.setup();
+  const key = ['buyer-timeline', 'contact', 'tenant', 'contact', null];
+  const draft = await screen.findByLabelText(en.buyerTimeline.noteBody);
+  await user.type(draft, 'Unsent draft');
+  await user.click(screen.getByRole('button', { name: en.buyerTimeline.loadMore }));
+  expect(await screen.findByText('Earlier entry')).toBeInTheDocument();
+  const refresh = async () => {
+    const previousReads = firstPageReads;
+    act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+    await waitFor(() => expect(firstPageReads).toBeGreaterThan(previousReads));
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: key, exact: true })).toBe(0));
+  };
+  try {
+    await refresh();
+    expect(screen.getByText('Latest entry')).toBeInTheDocument();
+    expect(screen.getByText('Earlier entry')).toBeInTheDocument();
+    expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toHaveValue('Unsent draft');
+    revision = secondRevision;
+    await refresh();
+    expect(await screen.findByText('Current owner')).toBeInTheDocument();
+    expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toHaveValue('');
+    expect(screen.queryByText('Earlier entry')).not.toBeInTheDocument();
+    expect(screen.getByText(en.buyerTimeline.ownerChanged)).toBeInTheDocument();
+    expect(queryClient.getQueryData(['buyer-timeline', 'contact', 'tenant', 'contact', firstRevision])).toBeUndefined();
+  } finally {
+    act(() => focusManager.setFocused(undefined));
+  }
 });

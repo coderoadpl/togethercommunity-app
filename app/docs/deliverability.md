@@ -8,9 +8,9 @@ feedback depends on the selected transport.
 Magic links, password-reset links and verification links always use the platform transport. When
 the recipient is already a member of the tenant that initiated the request, the tenant send log
 stores a projection before sending and settles it after the transport responds. The durable row
-contains only the normalized recipient, auth-message kind, lifecycle timestamps and status,
-platform transport marker, and returned provider message id. It never contains the rendered
-subject, template variables, body, URL or bearer value. Its lifecycle events follow the same
+stores the normalized recipient, auth-message kind and delivery metadata, plus the ownership
+timestamp and tenant member resolved from the auth user, if available. It never assigns a
+contact owner. Erasure can set `redacted_at`. The row never contains the rendered subject, template variables, body, URL or bearer value. Its lifecycle events follow the same
 redaction rule, and member and contact histories resolve the localized kind label at read time.
 
 The platform transport currently has no tenant-bound feedback configuration set, so these rows
@@ -213,45 +213,49 @@ The separate queued and unresolved acceptance counters come from indexed
 send/outbox aggregates.
 
 The contact card uses `GET /api/marketing/sends` with `contactId`. Send rows
-record the intended member or contact when they are queued. A contact-owned
-send stays on the contact card after relinking, but if the recorded member no
-longer matches, the row shows a campaign name or neutral message label, an
-empty recipient and no detail link. Studio member history follows the recorded
-member even when the member changes address. Recorded address-only sends stay
-out of person views.
+record the intended member or contact when queued. A send stays visible to its
+recorded contact after relinking, but is masked if its recorded member no longer
+matches. Studio member history follows the recorded member even after an address
+change. Recorded address-only sends stay out of person views.
 
-Owner-unknown rows appear on a person view only at the person's current address
-and only if the campaign member or order buyer is unassigned or matches that
-person. Both views keep delivery metadata and use a neutral label with
-`subjectRedacted` and no detail link or failure text. The contact list also
-returns an empty recipient for masked rows. Contact-scoped detail returns
-`not_found` for any masked row. Member-scoped detail can return a masked row;
-workspace detail applies workspace erasure rules, not person-scoped masking.
-The member timeline masks legacy copied subjects and excludes events for
-recorded sends that do not name the requested member as owner.
+An owner-unknown row can appear on a person view only at the person's current
+address, and only if its campaign member or order buyer is unassigned or matches
+that person. It is always masked, even without erasure evidence. Masked list
+and member detail responses replace the recipient with `redacted@anonymized.invalid`.
+Contact-scoped detail returns `not_found` for any masked row. The member timeline
+never carries a recipient; it masks legacy copied subjects and excludes events
+for recorded sends that do not name the requested member as owner.
 
-The workspace delivery log and CSV export are records by delivery address.
-They use the same rule as machine reads: mask a send when its redaction marker
-is set, its recorded owner is erased, or it has no recorded owner and durable
-erasure evidence. Owner-less sends include owner-unknown and recorded
-address-only rows. Evidence can be a tombstone delivery address, an erased
-legacy order buyer, campaign member or campaign contact, a marketing consent
-linked to an erased member, or the address HMAC in `erased_member_imports` or an
-erasure suppression. The HMAC can also mask owner-less operational mail or
-mail to a reused address; it never assigns ownership or overrides a live
-recorded owner. Machine marketing address filters exclude masked rows before
-pagination.
+A redaction marker or an erased recorded owner masks a send. For owner-less
+sends, including rows with unknown ownership and recorded address-only rows,
+evidence includes a tombstone delivery address or a tenant address HMAC in
+`erased_member_imports` or an erasure suppression. Transactional sends also
+check for an erased order buyer. Marketing sends also check for an erased
+legacy campaign member, a legacy campaign contact marked erased or holding a
+tombstone address, or consent linked to an erased member. HMAC evidence can mask
+owner-less operational mail or mail to a reused address. It never assigns
+ownership or overrides a live recorded owner; a marker still takes precedence.
 
-A redacted entry uses the campaign name or a neutral message label. Detail
-events omit personal fields such as headers and recipient addresses while
-retaining event types, timestamps and provider IDs. The workspace log retains
-the delivery address, which can be a tombstone address. The CSV leaves redacted
-auth subjects empty. A masked machine marketing response sets
-`subjectRedacted`, uses a neutral subject and the placeholder address
-`redacted@anonymized.invalid`, and sets `memberId`, `contactId`,
-`audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and
-`idempotencySource` to null. Masked machine transactional responses use the
-same placeholder as the recipient and set `failureMessage` to null.
+Masked Studio JSON sends set `subjectRedacted` and return `failureMessage: null`.
+They show a fixed message-kind label and omit the campaign name: API marketing
+sends use `api-campaign` (shown as “API campaign” in English Studio). The workspace
+delivery log, its unscoped detail, and workspace CSV are records by delivery
+address: they retain the stored recipient, which may be a tombstone. Contact CSV
+uses the placeholder instead. CSV leaves redacted auth subjects empty and omits
+redaction flags and failure text columns. Detail events omit personal fields like
+headers and recipients while retaining types, timestamps and provider IDs.
+
+`GET /api/m2m/marketing/messages/:id` and `GET /api/m2m/marketing/messages`
+without `email` return a masked DTO with `subjectRedacted`, the fixed kind as its
+subject, `redacted@anonymized.invalid` as its email and null `memberId`,
+`contactId`, `audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and
+`idempotencySource`. Only detail includes scrubbed events. The list with `email`
+excludes masked sends before pagination. Masked M2M transactional detail uses
+the same recipient placeholder and null `failureMessage`.
+
+Late provider feedback for a masked send omits personal fields in the receipt
+and events. A complaint or permanent bounce can still block delivery by address
+HMAC; the suppression record omits plaintext email and raw metadata.
 
 ### Backfill older send ownership
 
@@ -271,9 +275,15 @@ member, never a contact. A notification links only when the outbox kind
 matches the rendered email kind and the member already existed when the
 notification was created. The mapping is `dm-message` → `direct-message`,
 `dm-report` → `thread-reply`; the other supported kinds keep their names.
-Marketing rows use existing campaign member or contact IDs. An erased owner,
-an address HMAC, or an owner-less marketing send's link to an erased member's
-consent can set a marker; erasure evidence alone never assigns ownership.
+Only rows with `owner_recorded_at IS NULL` can receive owner IDs; marketing
+links use existing campaign member or contact IDs. An unmarked legacy row can
+receive a marker from a linked erased owner, address HMAC, or (for marketing)
+consent linked to an erased member. A legacy row can be linked and marked in
+the same run. The sole additional candidates are unmarked marketing rows with
+a recorded timestamp, both owner IDs null and erased-member consent. The
+command marks them without changing ownership. Recorded address-only
+transactional rows are not backfill candidates; their read-time proofs still
+apply.
 `--apply` takes the tenant erasure lock before reading each batch; a dry run
 does not. An unknown tenant ID fails without writing or
 printing a result. The command changes only the ownership and redaction

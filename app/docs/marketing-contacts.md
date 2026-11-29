@@ -234,10 +234,14 @@ includes sends recorded for the linked member without a recorded contact.
 A former linkage or erasure masks the send. Owner-unknown rows can appear only
 at the contact's current address and only when the campaign member or order
 buyer is unassigned or matches the contact's linked member. A legacy
-`contact_id` pointing to another contact does not exclude the row. Masked
-entries show a campaign name or message type, status, and date. They set
-`subjectRedacted`, return an empty recipient and null failure text, and have
-no delivery timeline link. Contact-scoped detail returns `not_found`.
+`contact_id` pointing to another contact does not exclude the row. An admitted
+owner-unknown row is always masked, even without erasure evidence. Recorded
+address-only rows are excluded. Masked JSON lists show the fixed message-kind
+label, status and date; they set `subjectRedacted`, replace the recipient with
+`redacted@anonymized.invalid` and return null failure text. Contact CSV uses the
+same placeholder and neutral subject but has no `subjectRedacted` or failure
+column. The contact card does not link to masked detail, and the contact-scoped
+detail response is `not_found`.
 
 ## Public signup forms
 

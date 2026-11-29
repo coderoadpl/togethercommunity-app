@@ -1,4 +1,4 @@
-import { and, eq, exists, gt, gte, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, gte, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import { isTransactionalSuppressionReason } from '#core/domain/index.js';
@@ -10,6 +10,24 @@ import { preserveErasureSuppressions } from './email-suppression-erasure.js';
 import { erasedMemberImports, marketingContacts, members, suppressions, tenants } from './schema.js';
 
 const PAGE_SIZE = 500;
+const HMAC_SAMPLE_SIZE = 20;
+
+export class ErasureReconcileHmacMismatch extends Error {
+  constructor() {
+    super('hmac-key-mismatch');
+  }
+}
+
+const verifyHmacKeyForTenant = async (db: Db, tenantId: string, hmac: EmailHmac) => {
+  const sample = await db.select({ email: marketingContacts.email, emailHmac: marketingContacts.emailHmac })
+    .from(marketingContacts).where(and(
+      eq(marketingContacts.tenantId, tenantId), ne(marketingContacts.source, 'erasure'),
+      ne(marketingContacts.email, ''), ne(marketingContacts.emailHmac, ''),
+    )).orderBy(marketingContacts.emailHmac).limit(HMAC_SAMPLE_SIZE);
+  if (sample.length > 0 && !sample.some(({ email, emailHmac }) => hmac.compute(tenantId, email) === emailHmac)) {
+    throw new ErasureReconcileHmacMismatch();
+  }
+};
 
 const selectErasedAddresses = (db: Db, tenantId: string, after: string) => {
   const erased = db.$with('erased_addresses').as(
@@ -36,8 +54,15 @@ export const reconcileErasureSuppressions = async (db: Db, options: { tenantId?:
   const scope = await db.select({ id: tenants.id }).from(tenants)
     .where(options.tenantId === undefined ? undefined : eq(tenants.id, options.tenantId)).orderBy(tenants.id);
   if (options.tenantId !== undefined && scope.length === 0) throw new Error('Tenant id was not found');
+  if (options.apply) {
+    for (const { id: tenantId } of scope) await verifyHmacKeyForTenant(db, tenantId, options.hmac);
+  }
   const counts = { tenants: scope.length, candidates: 0, liveMember: 0, protected: 0, liftsHonored: 0, toCreate: 0, toReplace: 0, written: 0 };
   for (const { id: tenantId } of scope) {
+    const liveRows = await db.select({ email: members.email }).from(members).where(and(
+      eq(members.tenantId, tenantId), isNull(members.deletedAt),
+    ));
+    const liveHmacs = new Set(liveRows.map(({ email }) => options.hmac.compute(tenantId, email)));
     let after = '';
     for (;;) {
       const cursor = after;
@@ -45,11 +70,6 @@ export const reconcileErasureSuppressions = async (db: Db, options: { tenantId?:
         if (options.apply) await lockEmailEventErasure(tx, tenantId);
         const candidates = await selectErasedAddresses(tx, tenantId, cursor);
         if (candidates.length === 0) return undefined;
-        const liveMembers = tx.select({ email: members.email }).from(members).where(and(
-          eq(members.tenantId, tenantId), isNull(members.deletedAt),
-        ));
-        const liveRows = await (options.apply ? liveMembers.for('share') : liveMembers);
-        const liveHmacs = new Set(liveRows.map(({ email }) => options.hmac.compute(tenantId, email)));
         const changes: string[] = [];
         for (const { emailHmac, activeReason, lifted } of candidates) {
           counts.candidates += 1;

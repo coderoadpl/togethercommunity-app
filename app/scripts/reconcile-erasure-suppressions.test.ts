@@ -1,13 +1,15 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
+import { reconcileErasureSuppressions } from '#adapters/db/reconcile-erasure-suppressions.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { erasedMemberImports, marketingContacts, members, suppressions, tenants } from '#adapters/db/schema.js';
 
 const execute = promisify(execFile);
+const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const before = '2026-10-31T12:00:00.000Z';
 const erasedAt = '2026-11-01T12:00:00.000Z';
 const after = '2026-11-02T12:00:00.000Z';
@@ -26,7 +28,7 @@ const liveAddresses = [...liveSuppressions.map(({ id }) => id), 'without-suppres
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 beforeAll(async () => {
-  database = await createTestDatabase('together_reconcile_erasure', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+  database = await createTestDatabase('together_reconcile_erasure', baseDatabaseUrl);
   const { db } = database;
   await db.insert(tenants).values([tenantId, otherTenant].map((id) => ({ id, slug: id, name: 'Example', createdAt: before })));
   await db.insert(erasedMemberImports).values([
@@ -54,13 +56,30 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await database?.close(); });
 
+const runWithKey = (secret: string, ...args: string[]) => execute(process.execPath, ['--import', 'tsx', 'scripts/reconcile-erasure-suppressions.ts', ...args], {
+  env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: secret },
+});
+
 const run = async (...args: string[]) => {
-  const result = await execute(process.execPath, ['--import', 'tsx', 'scripts/reconcile-erasure-suppressions.ts', ...args], {
-    env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: masterKey },
-  });
+  const result = await runWithKey(masterKey, ...args);
   expect(result.stderr).toBe('');
   return z.object({ tenants: z.number(), candidates: z.number(), protected: z.number(), liveMember: z.number(), liftsHonored: z.number(), toCreate: z.number(), toReplace: z.number(), written: z.number() }).strict().parse(JSON.parse(result.stdout));
 };
+
+it('refuses to apply with a mismatched key before writing any tenant and still allows dry runs', async () => {
+  const wrongKey = Buffer.alloc(32, 8).toString('base64');
+  const snapshot = () => database.db.select().from(suppressions).orderBy(suppressions.id);
+  const before = await snapshot();
+  const dryRun = await runWithKey(wrongKey);
+  expect(dryRun.stderr).toBe('');
+  expect(JSON.parse(dryRun.stdout)).toMatchObject({ tenants: 2, liveMember: 0, written: 0 });
+  await expect(runWithKey(wrongKey, '--apply')).rejects.toMatchObject({
+    code: 1,
+    stdout: '',
+    stderr: 'Could not reconcile erasure suppressions. Check DATABASE_URL, SECRETS_MASTER_KEY, and tenant selection.\nReason: hmac-key-mismatch\n',
+  });
+  expect(await snapshot()).toEqual(before);
+}, 60_000);
 
 it('defaults to dry run, honors explicit later lifts, and applies missing protections idempotently', async () => {
   const selected = ['--tenant', tenantId];
@@ -87,4 +106,20 @@ it('defaults to dry run, honors explicit later lifts, and applies missing protec
   expect(await run(...selected, '--apply')).toEqual({ ...counts, protected: 8, toCreate: 0, toReplace: 0, written: 0 });
   expect(await run('--apply')).toEqual({ ...counts, tenants: 2, candidates: 15, protected: 8, toCreate: 1, toReplace: 0, written: 1 });
   expect((await snapshot()).find((row) => row.tenantId === otherTenant)).toMatchObject({ reason: 'erasure', email: null });
+}, 60_000);
+
+it('hashes live addresses once even when the tenant has more than one page of erasures', async () => {
+  const { db, close } = await createTestDatabase('together_reconcile_pages', baseDatabaseUrl);
+  try {
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Example', createdAt: before });
+    await db.insert(members).values({ id: 'live', tenantId, userId: 'live', email: 'live@example.test', createdAt: after });
+    const ids = Array.from({ length: 501 }, (_, i) => `erasure-${String(i)}`);
+    await db.insert(erasedMemberImports).values([...ids, 'live'].map((id) => ({ memberId: id, tenantId, emailHmac: key(id), erasedAt })));
+    const compute = vi.fn(hmac.compute);
+    expect(await reconcileErasureSuppressions(db, { tenantId, apply: false, hmac: { compute } }))
+      .toMatchObject({ tenants: 1, candidates: 502, liveMember: 1, toCreate: 501, written: 0 });
+    expect(compute).toHaveBeenCalledExactlyOnceWith(tenantId, 'live@example.test');
+  } finally {
+    await close();
+  }
 }, 60_000);

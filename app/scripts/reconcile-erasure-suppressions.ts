@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { closeDb, createDb } from '#adapters/db/client.js';
-import { reconcileErasureSuppressions } from '#adapters/db/reconcile-erasure-suppressions.js';
+import { ErasureReconcileHmacMismatch, reconcileErasureSuppressions } from '#adapters/db/reconcile-erasure-suppressions.js';
 
 const run = async () => {
   const { values } = parseArgs({ options: { tenant: { type: 'string' }, apply: { type: 'boolean', default: false } } });
@@ -21,7 +21,8 @@ const run = async () => {
   }
 };
 
-await run().catch(() => {
+await run().catch((cause: unknown) => {
   console.error('Could not reconcile erasure suppressions. Check DATABASE_URL, SECRETS_MASTER_KEY, and tenant selection.');
+  if (cause instanceof ErasureReconcileHmacMismatch) console.error('Reason: hmac-key-mismatch');
   process.exitCode = 1;
 });

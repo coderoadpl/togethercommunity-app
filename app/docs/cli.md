@@ -630,8 +630,10 @@ owners may, and not while the organization is suspended. The workspace is named
 by its slug among the organization's workspaces. `tenant config-source set`
 switches a mode of the active workspace back to its own configuration; only a
 direct owner of the workspace may, also while the organization is suspended,
-and `--source` accepts only `workspace`. Both print `{ "changed": true }` when
-they switched and `{ "changed": false }` when the source was already in force.
+and `--source` accepts only `workspace`. With `--json`, both return
+`{ "changed": true }` in `data` after a switch and `{ "changed": false }` when
+the source was already in force. In human output they print
+`payment source switched` or `payment source already in force`.
 Both require a session, never a key, and take no credential.
 
 A switch is refused with `conflict` and one of these reasons, printed on stderr

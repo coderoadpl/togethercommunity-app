@@ -910,7 +910,7 @@ refused, and the direct grant is checked again inside the transaction. This way
 back stays open while the organization is suspended. The workspace side cannot
 choose the organization.
 
-Both answer `{ "changed": true }` when they wrote the row and
+Both answer `{ "changed": true }` when they insert or delete the source row and
 `{ "changed": false }` when the requested source was already in force; a repeated
 request writes nothing. Other groups (invoicing, e-mail transport, telemetry,
 shipping) are refused with `validation`. No body carries a key, an id of the
@@ -947,18 +947,19 @@ of the payment source reader). Otherwise the answer is `conflict` with
 
 - **Fresh workspace**: the workspace holds no own credential of that mode at
   all (no key, signing secret or endpoint id row) and no payment object of that
-  mode. Rows that store no mode count for both modes. A checkout snapshot of
-  that mode, or without a mode, counts whether or not a provider session is
-  attached, also when a simulated purchase created it. Counted: Stripe orders
-  and Stripe subscriptions of that mode in any status, prices with a provider
-  price id, coupons with a provider coupon or promotion code, coupon checkout
-  sessions with a provider session, claimed provider customers, members with a
-  stored Stripe customer id, checkout snapshots, processed payment events of that
-  mode (test events are stored with a `test:` prefix), consent captures of a
-  provider checkout session, and for the live mode recorded paid-event refusals
-  and adopted-subscription member events. Any of them answers `conflict` with
-  `provider_objects_present`. Local simulated history does not count: simulated
-  orders and subscriptions, processed events whose id carries the simulator's
+  mode. References that the count does not assign to a mode block both modes.
+  A checkout snapshot of that mode, or without a mode, counts whether or not a
+  provider session is attached, also when a simulated purchase created it.
+  Counted: Stripe orders and Stripe subscriptions of that mode in any status,
+  prices with a provider price id, coupons with a provider coupon or promotion
+  code, coupon checkout sessions with a provider session, claimed provider
+  customers, members with a stored Stripe customer id, checkout snapshots,
+  processed payment events of that mode (test events are stored with a `test:`
+  prefix), consent captures of a provider checkout session, and for the live
+  mode recorded paid-event refusals and adopted-subscription member events.
+  Any of them answers `conflict` with `provider_objects_present`. Local
+  simulated history does not count: simulated orders and subscriptions,
+  processed events whose id carries the simulator's
   `sim_evt_` prefix or whose object is the checkout session of a simulated order
   of the workspace, and coupon checkout sessions whose session id carries the
   simulator's `simulated_` prefix or is the checkout session of a simulated
@@ -1114,12 +1115,14 @@ outstanding, do not retreat.
 - Deleting the workspace's own endpoint after a switch back stops the delivery
   of events for objects created while the workspace inherited, as for any
   workspace that removes its payment configuration.
-- The payment object count is conservative: rows without a stored mode block
-  both modes, and every checkout snapshot blocks its mode, including abandoned
-  and simulated checkouts.
-- In human output, `stripe configure` adds the line `saved; the organization's
-  configuration stays in force` when the configured mode is inherited, read
-  from `GET /api/tenant/config-sources`; its JSON output is unchanged.
+- The payment object count is conservative: every checkout snapshot, including
+  abandoned and simulated checkouts, blocks its stored mode or both modes if it
+  has none. Processed events are split by the `test:` prefix; paid-event
+  refusals and adopted-subscription events block live only.
+- In human output, `stripe configure` and `stripe test-mode configure` add the
+  line `saved; the organization's configuration stays in force` when
+  `GET /api/tenant/config-sources` reports that the configured mode is inherited.
+  Their JSON output is unchanged.
 
 ## Payments that could not be recorded
 
@@ -1364,11 +1367,13 @@ subscription lifecycle and the tenant's configured Stripe customer portal.
    normal renewal and grace-period policy; failures and cancellations follow the
    existing subscription lifecycle.
 
-Only `active` and `past_due` subscriptions are eligible. The subscription must be
-retrievable with this tenant's restricted key. Adoption currently supports a
-single fixed recurring price, including daily, weekly, monthly and yearly prices
-and their interval counts. Multi-item or tiered subscriptions are refused rather
-than represented with incomplete price information.
+Listing and claiming are refused with `config_inherited` while the workspace
+inherits live payments. Otherwise the subscription must be retrievable with the
+workspace's live restricted key; a new claim accepts only `active` and `past_due`
+subscriptions. Adoption supports a single fixed recurring price, including
+daily, weekly, monthly and yearly prices and their interval counts. Multi-item
+or tiered subscriptions are refused rather than represented with incomplete
+price information.
 
 An absent or mismatched Stripe customer email is refused by default. After
 independently verifying the customer/member mapping, an operator can explicitly

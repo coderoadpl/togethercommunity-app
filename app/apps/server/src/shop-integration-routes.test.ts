@@ -669,6 +669,37 @@ describe('the InPost sender routes', () => {
     expect(JSON.stringify(await database.db.select().from(changeProposals))).not.toContain(canary);
   });
 
+  it('records no resource id from a refused propose-mode body on the id-less integration writes, and a direct-mode key still configures them', async () => {
+    const { apiKey, secret } = await createProposeKey([WRITE]);
+    const canary = 'canary-idless-4c2a9e71';
+    const idless = [
+      SHOP_INTEGRATION_ROUTES.stripeConfigure,
+      SHOP_INTEGRATION_ROUTES.stripeProbe,
+      SHOP_INTEGRATION_ROUTES.storageConfigure,
+      SHOP_INTEGRATION_ROUTES.shipxConfigure,
+    ];
+    for (const route of idless) {
+      const response = await keyed(secret, route.method, route.path, { id: canary, productId: canary });
+      expect(response.status, route.path).toBe(403);
+      expect(await response.text(), route.path).not.toContain(canary);
+    }
+    const rows = await requests(apiKey.id);
+    expect(rows.map((row) => row.route).toSorted()).toEqual(idless.map((route) => route.path).toSorted());
+    expect(rows.map((row) => row.resourceId)).toEqual([null, null, null, null]);
+    expect(JSON.stringify(await database.db.select().from(shopManagementKeyEvents))).not.toContain(canary);
+
+    const direct = await createShopKey([READ, WRITE]);
+    for (const [route, body] of [
+      [SHOP_INTEGRATION_ROUTES.stripeConfigure, { mode: 'test', restrictedKey: 'rk_test_idless_direct' }],
+      [SHOP_INTEGRATION_ROUTES.stripeProbe, { mode: 'test' }],
+      [SHOP_INTEGRATION_ROUTES.storageConfigure, storage],
+      [SHOP_INTEGRATION_ROUTES.shipxConfigure, { production: { organizationId: '777' } }],
+    ] as const) {
+      expect((await keyed(direct.secret, route.method, route.path, body)).status, route.path).toBe(200);
+    }
+    expect((await requests(direct.apiKey.id)).map((row) => row.resourceId)).toEqual([null, null, null, null]);
+  });
+
   it('answers that InPost ShipX is unavailable on both routes in both modes when the deployment has no ShipX integration', async () => {
     const withoutShipx: AppDeps = { ...deps };
     delete withoutShipx.shipxIntegration;

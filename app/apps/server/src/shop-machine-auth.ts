@@ -72,7 +72,6 @@ type ShopMachineMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 interface ShopMachineRouteFields {
   path: string;
-  /** False for a route whose body holds no resource id, so the key history never copies a value from it. */
   recordsResourceId?: false;
   resourceIdField?: string;
   resourceIdSchema?: z.ZodType<string>;

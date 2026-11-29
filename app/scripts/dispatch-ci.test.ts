@@ -12,6 +12,7 @@ import {
   loadManifest,
   parseManifest,
   parsePlan,
+  parseRunJobs,
   planDispatch,
   planOutputs,
   readRunDetails,
@@ -351,6 +352,33 @@ describe('dispatch-ci gate', () => {
       'dispatch-ci: RED — failed: check (step "pnpm run depcruise"), e2e (coupon) (step "Run E2E suite"); cancelled: none; skipped but required: none',
     );
     expect(verdict.notes).toEqual([]);
+  });
+
+  it.each(['success', 'failure'] as const)('ignores a failed warm-up step in a successful plan when check reports %s', (check) => {
+    const jobs = parseRunJobs({
+      jobs: [
+        {
+          name: 'plan', conclusion: 'success',
+          steps: [{ name: 'Warm image cache: postgres', conclusion: 'failure' }],
+        },
+        {
+          name: 'check', conclusion: check,
+          steps: [{ name: 'Start service container: postgres', conclusion: check }],
+        },
+      ],
+    });
+    const input = {
+      planJob: 'plan', needsRaw: needs({ check }), planRaw: JSON.stringify(plan),
+      serviceContainerStepPrefix: loadManifest().serviceContainerStepPrefix,
+    };
+
+    const verdict = decideGate({ ...input, details: { available: true, jobs } });
+
+    expect(verdict.green).toBe(check === 'success');
+    expect(verdict).toEqual(decideGate({
+      ...input, details: { available: true, jobs: jobs.filter((entry) => entry.name !== 'plan') },
+    }));
+    expect(verdict.headline).not.toContain('Warm image cache');
   });
 
   it('labels a failing service container step without changing the verdict', () => {

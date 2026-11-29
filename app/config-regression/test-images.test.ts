@@ -27,7 +27,7 @@ const serviceAction = './.github/actions/service-container';
 const ciServiceImages = Object.values(ci.jobs)
   .flatMap((job) => job.steps)
   .filter((step) => step.uses === serviceAction)
-  .map((step) => String(step.with?.['image']));
+  .flatMap((step) => step.with?.['image'] === undefined ? [] : [String(step.with['image'])]);
 
 describe('test container images', () => {
   it('pins the in-repository MinIO image inputs', () => {
@@ -55,7 +55,7 @@ describe('test container images', () => {
       'public.ecr.aws/docker/library/mongo:8.0.32@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c',
       'public.ecr.aws/docker/library/postgres:16@sha256:33f923b05f64ca54ac4401c01126a6b92afe839a0aa0a52bc5aeb5cc958e5f20',
     ]);
-    expect(ciServiceImages).toHaveLength(4);
+    expect(ciServiceImages).toHaveLength(6);
     expect(ciServiceImages.every((image) => /@sha256:[0-9a-f]{64}$/.test(image))).toBe(true);
   });
 

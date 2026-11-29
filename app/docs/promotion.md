@@ -148,7 +148,16 @@ raise the affected generation in both its restore and save keys in
 A successful save writes to the run's own cache scope; a pull request looks in
 its scope before its base branch's.
 
-Both paths reuse accepted IDs already in Docker. Otherwise, they read and load
+After writing its outputs, `plan` checks the cache keys for Postgres, MongoDB
+and the `check` job's images without downloading archives or starting containers.
+On a miss it pulls and verifies the image before saving it. On the first run in
+an empty cache scope, successful warm-up moves the registry pulls into `plan`,
+with one pull per image instead of parallel pulls by the consuming jobs. The
+warm-up steps do not fail `plan`. A `Service container cache` warning in `plan`
+means an entry could not be warmed and the jobs will fall back to their own
+pinned pulls if needed.
+
+In consuming jobs, both paths reuse accepted IDs already in Docker. Otherwise, they read and load
 only regular-file archives from exact cache hits, with a real index directory
 for each job image. The archive must have valid member paths, one manifest
 describing one untagged image, and no image names in its optional OCI index.
@@ -161,11 +170,12 @@ Docker image inspection, listing, removal or re-tag command has a 30-second
 limit; `docker load` and `docker save` each have a 60-second limit. Job image
 planning is limited to 20 seconds; the job image load command budgets 110
 seconds inside its two-minute limit and skips loads, pulls or saves that cannot
-fit. The service path budgets 110 seconds for cache work before falling back to
-a pinned pull; saving after health is outside that budget.
-Cache restore and save failures are non-fatal, but a restore that stalls despite
-the downloader's socket timeout and retries still fails the job at the calling
-step's six-minute limit.
+fit. A service warm-up budgets three minutes for its script. The service start
+path budgets 110 seconds for cache work before falling back to a pinned pull;
+saving after health is outside that budget. Parallel fallback pulls are still
+possible if warm-up did not fill an entry. Restore and save failures are
+non-fatal, but a restore that stalls despite the downloader's socket timeout and
+retries still fails a consuming job at the calling step's six-minute limit.
 
 The service path accepts the pinned digest as well as the IDs listed for the
 reference and runner architecture in `app/ci/service-images.json`. An unusable

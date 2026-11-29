@@ -146,7 +146,6 @@ const referencedProposalId = (value: string): string | null => {
   return referenceIdPattern.test(id) ? id : null;
 };
 
-/** `*` stands for every index of an array. */
 export interface ChangeProposalReferencePath {
   path: readonly string[];
   kind: ChangeProposalReferenceKind;
@@ -194,7 +193,6 @@ export const changeProposalCreatedKind = (operation: string): ChangeProposalRefe
   return known === null ? null : CREATED_KIND[known] ?? null;
 };
 
-/** Where the stored snapshots of an operation's target hold an id that an earlier item of a group may have created. */
 export const CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS = {
   product: [ACCESS_ITEM_COURSES],
   productDeletion: [ACCESS_ITEM_COURSES, at('price', 'prices', '*', 'id')],
@@ -234,19 +232,27 @@ const typedPaths = (positions: readonly ChangeProposalReferencePath[], value: un
   return paths;
 };
 
-const referenceLikeStrings = (value: unknown, path: InputPath, found: Array<{ path: InputPath; value: string }>): void => {
+const stringsStartingWith = (
+  prefix: string,
+  value: unknown,
+  path: InputPath,
+  found: Array<{ path: InputPath; value: string }>,
+): void => {
   if (typeof value === 'string') {
-    if (value.startsWith(REFERENCE_LIKE_PREFIX)) found.push({ path, value });
+    if (value.startsWith(prefix)) found.push({ path, value });
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((entry, index) => referenceLikeStrings(entry, [...path, index], found));
+    value.forEach((entry, index) => stringsStartingWith(prefix, entry, [...path, index], found));
     return;
   }
   if (isRecord(value)) {
-    for (const [key, entry] of Object.entries(value)) referenceLikeStrings(entry, [...path, key], found);
+    for (const [key, entry] of Object.entries(value)) stringsStartingWith(prefix, entry, [...path, key], found);
   }
 };
+
+const referenceLikeStrings = (value: unknown, path: InputPath, found: Array<{ path: InputPath; value: string }>): void =>
+  stringsStartingWith(REFERENCE_LIKE_PREFIX, value, path, found);
 
 const referenceRefused = (message: string): Result<never, AppError> => err(validation(message));
 
@@ -268,6 +274,18 @@ const referenceUses = (operation: RegisteredChangeProposalOperation, input: unkn
   return ok(uses);
 };
 
+const createdCourseGrantRefusal = (operation: RegisteredChangeProposalOperation, input: unknown): Result<void, AppError> => {
+  if (!REFERENCE_POSITIONS[operation].includes(ACCESS_ITEM_COURSES) || !isRecord(input) || !Array.isArray(input['accessItems'])) return ok(undefined);
+  for (const [index, item] of input['accessItems'].entries()) {
+    if (!isRecord(item) || typeof item['courseId'] !== 'string' || !isChangeProposalReference(item['courseId'])) continue;
+    const excluded = item['excludedModuleIds'];
+    if (item['level'] !== 'course' || (Array.isArray(excluded) && excluded.length > 0)) {
+      return referenceRefused(`"accessItems.${String(index)}" names a course an earlier item of this group creates, which has no modules or lessons yet, so it may only grant the whole course, without modules, lessons or excluded modules`);
+    }
+  }
+  return ok(undefined);
+};
+
 export const checkChangeProposalReferences = (
   operation: RegisteredChangeProposalOperation,
   input: unknown,
@@ -275,6 +293,8 @@ export const checkChangeProposalReferences = (
 ): Result<void, AppError> => {
   const uses = referenceUses(operation, input);
   if (!uses.ok) return uses;
+  const grants = createdCourseGrantRefusal(operation, input);
+  if (!grants.ok) return grants;
   for (const use of uses.value) {
     const earlier = earlierItems.find((item) => item.id === use.proposalId);
     if (earlier === undefined) {
@@ -288,38 +308,39 @@ export const checkChangeProposalReferences = (
   return ok(undefined);
 };
 
-/** A proposal outside a group has no earlier item to name, so a value that looks like a reference is never stored there. */
 export const checkUngroupedChangeProposalReferences = (input: unknown): Result<void, AppError> => {
   const found: Array<{ path: InputPath; value: string }> = [];
-  referenceLikeStrings(input, [], found);
+  stringsStartingWith(CHANGE_PROPOSAL_REFERENCE_PREFIX, input, [], found);
   const [first] = found;
   return first === undefined
     ? ok(undefined)
-    : referenceRefused(`"${pathLabel(first.path)}" starts with ${REFERENCE_LIKE_PREFIX}: a proposal reference stands only in an item of a group, and no value of a proposal outside a group may look like one`);
+    : referenceRefused(`"${pathLabel(first.path)}" starts with ${CHANGE_PROPOSAL_REFERENCE_PREFIX}: a proposal reference stands only in an item of a group, and no value of a proposal outside a group may start like one`);
 };
 
 type JsonValue = ChangeProposalInput[string];
 
-const replaceAt = (value: JsonValue, path: InputPath, replace: (text: string) => string): JsonValue => {
-  const [head, ...rest] = path;
+const mapAtPattern = (value: JsonValue, pattern: readonly string[], replace: (text: string) => string): JsonValue => {
+  const [head, ...rest] = pattern;
   if (head === undefined) return typeof value === 'string' ? replace(value) : value;
-  if (Array.isArray(value) && typeof head === 'number') {
-    return value.map((entry, index) => index === head ? replaceAt(entry, rest, replace) : entry);
+  if (head === '*') {
+    if (!Array.isArray(value)) return value;
+    let changed = false;
+    const mapped = value.map((entry) => {
+      const next = mapAtPattern(entry, rest, replace);
+      if (next !== entry) changed = true;
+      return next;
+    });
+    return changed ? mapped : value;
   }
-  if (value !== null && typeof value === 'object' && !Array.isArray(value) && typeof head === 'string' && Object.hasOwn(value, head)) {
-    const entry = value[head];
-    return entry === undefined ? value : { ...value, [head]: replaceAt(entry, rest, replace) };
-  }
-  return value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, head)) return value;
+  const entry = value[head];
+  if (entry === undefined) return value;
+  const next = mapAtPattern(entry, rest, replace);
+  return next === entry ? value : { ...value, [head]: next };
 };
 
-const replaceInInput = (input: ChangeProposalInput, path: InputPath, replace: (text: string) => string): ChangeProposalInput => {
-  const [head, ...rest] = path;
-  if (typeof head !== 'string') return input;
-  const entry = input[head];
-  return entry === undefined ? input : { ...input, [head]: replaceAt(entry, rest, replace) };
-};
-
+// Only the typed positions map: authored text that happens to equal a created id must stay as written, or the stored
+// effect and its comparison at approval would hold a reference the proposal never wrote.
 export const mapChangeProposalReferencePaths = (
   value: ChangeProposalInput,
   positions: readonly ChangeProposalReferencePath[],
@@ -327,7 +348,12 @@ export const mapChangeProposalReferencePaths = (
 ): ChangeProposalInput => {
   let mapped = value;
   for (const position of positions) {
-    for (const path of concretePaths(mapped, position.path)) mapped = replaceInInput(mapped, path, (text) => replace(text, position.kind));
+    const [head, ...rest] = position.path;
+    if (head === undefined || head === '*') continue;
+    const entry = mapped[head];
+    if (entry === undefined) continue;
+    const next = mapAtPattern(entry, rest, (text) => replace(text, position.kind));
+    if (next !== entry) mapped = { ...mapped, [head]: next };
   }
   return mapped;
 };

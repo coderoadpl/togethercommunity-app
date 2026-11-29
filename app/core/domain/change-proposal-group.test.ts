@@ -41,7 +41,9 @@ describe('proposal references', () => {
     ['sales-link.update', { id: '$proposal:item-link', productIds: ['live', '$proposal:item-product'] }],
     ['stock.enable', { productId: 'live-product' }],
     ['product.create', { title: 'Guide', accessItems: [{ level: 'course', courseId: 'live' }, { level: 'course', courseId: '$proposal:item-course' }] }],
-    ['product.set-access', { id: '$proposal:item-product', accessItems: [{ level: 'modules', courseId: '$proposal:item-course', moduleIds: ['m'] }] }],
+    ['product.set-access', { id: '$proposal:item-product', accessItems: [{ level: 'course', courseId: '$proposal:item-course' }] }],
+    ['product.set-access', { id: 'live', accessItems: [{ level: 'course', courseId: '$proposal:item-course', excludedModuleIds: [] }] }],
+    ['product.create', { accessItems: [{ level: 'modules', courseId: 'live', moduleIds: ['m'] }, { level: 'course', courseId: '$proposal:item-course' }] }],
     ['course.update', { id: '$proposal:item-course', name: 'Basics' }],
   ] as const)('accepts %s with references in its id positions only', (operation, input) => {
     expect(checkChangeProposalReferences(operation, input, earlier)).toEqual({ ok: true, value: undefined });
@@ -65,6 +67,9 @@ describe('proposal references', () => {
     ['a reference in a renamed course name', 'course.update', { id: 'live', name: '$proposal:item-course' }, /"name" cannot hold/u],
     ['a course reference in a module list', 'product.create', { accessItems: [{ level: 'modules', courseId: 'live', moduleIds: ['$proposal:item-course'] }] }, /"accessItems.0.moduleIds.0" cannot hold/u],
     ['a course reference outside the group', 'course.update', { id: '$proposal:item-elsewhere', name: 'Basics' }, /names no earlier proposal/u],
+    ['modules of a course created in the group', 'product.create', { accessItems: [{ level: 'modules', courseId: '$proposal:item-course', moduleIds: ['m'] }] }, /"accessItems.0" names a course an earlier item of this group creates.*only grant the whole course/u],
+    ['lessons of a course created in the group', 'product.set-access', { id: 'live', accessItems: [{ level: 'course', courseId: 'live' }, { level: 'lessons', courseId: '$proposal:item-course', lessonIds: ['l'] }] }, /"accessItems.1" names a course an earlier item of this group creates/u],
+    ['excluded modules of a course created in the group', 'product.set-access', { id: 'live', accessItems: [{ level: 'course', courseId: '$proposal:item-course', excludedModuleIds: ['m'] }] }, /only grant the whole course, without modules, lessons or excluded modules/u],
   ] as const)('refuses %s', (_label, operation, input, message) => {
     const checked = checkChangeProposalReferences(operation, input, earlier);
     expect(checked).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -114,15 +119,43 @@ describe('proposal references', () => {
     expect(mapChangeProposalReferencePaths({ exists: false }, CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product, replace)).toEqual({ exists: false });
   });
 
-  it('refuses any value that looks like a reference in a proposal outside a group', () => {
-    expect(checkUngroupedChangeProposalReferences({ id: 'live', name: 'Basics' })).toEqual({ ok: true, value: undefined });
+  it('refuses a value in the reference namespace, well-formed or not, in a proposal outside a group, and nothing else', () => {
+    for (const input of [{ id: 'live', name: 'Basics' }, { title: '$proposal-based pricing' }, { name: '$proposal' }, { title: 'see $proposal:item-course' }]) {
+      expect(checkUngroupedChangeProposalReferences(input), JSON.stringify(input)).toEqual({ ok: true, value: undefined });
+    }
     for (const input of [
       { id: '$proposal:item-course', name: 'Basics' },
-      { name: '$proposal' },
+      { name: '$proposal:' },
+      { title: '$proposal:not a valid id' },
       { accessItems: [{ level: 'course', courseId: '$proposal:item-course' }] },
     ]) {
-      expect(checkUngroupedChangeProposalReferences(input)).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(checkUngroupedChangeProposalReferences(input), JSON.stringify(input)).toMatchObject({ ok: false, error: { code: 'validation' } });
     }
+  });
+
+  it('maps a long access list in one pass and keeps an unchanged snapshot as it is', () => {
+    let copies = 0;
+    class CountedArray<T> extends Array<T> {
+      override map<U>(callback: (value: T, index: number, array: T[]) => U, thisArg?: unknown): U[] {
+        copies += 1;
+        return super.map(callback, thisArg);
+      }
+    }
+    const accessItems = new CountedArray<{ level: string; courseId: string }>();
+    for (let index = 0; index < 2000; index += 1) accessItems.push({ level: 'course', courseId: index % 2 === 0 ? 'course-9' : `live-${String(index)}` });
+    const replace = (text: string) => text === 'course-9' ? '$proposal:item-course' : text;
+    const mapped = mapChangeProposalReferencePaths({ title: 'course-9', accessItems }, CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product, replace);
+    expect(copies).toBe(1);
+    expect(mapped['title']).toBe('course-9');
+    const mappedItems = mapped['accessItems'];
+    expect(Array.isArray(mappedItems) ? [...mappedItems] : mappedItems).toEqual(Array.from({ length: 2000 }, (_entry, index) => ({
+      level: 'course',
+      courseId: index % 2 === 0 ? '$proposal:item-course' : `live-${String(index)}`,
+    })));
+    copies = 0;
+    const unchanged = { title: 'Guide', accessItems };
+    expect(mapChangeProposalReferencePaths(unchanged, CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product, (text) => text)).toBe(unchanged);
+    expect(copies).toBe(1);
   });
 });
 

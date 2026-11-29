@@ -1590,7 +1590,7 @@ describe('activity report CLI parsing', () => {
     expect(h.createApiKey).toHaveBeenCalledWith({ name: 'Reporting', scopes: ['report:read'] });
   });
   it('creates a shop management key under the shop-management group with scopes and expiry', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Shop' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Shop', scopes: ['shop:catalog:read', 'shop:orders:read'] }, secret: 'shop-secret' }));
     await run(
       'api-keys', 'shop-management', 'create', 'Shop', '--scope', 'shop:catalog:read', 'shop:orders:read',
       '--expires-at', '1998-08-08T00:00:00.000Z', '--json',

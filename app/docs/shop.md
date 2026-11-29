@@ -1096,6 +1096,93 @@ connection and a test-mode order:
 - a transaction `failure` (for example an empty sandbox balance) is reported
   with the ShipX reason.
 
+## Furgonetka
+
+**Release status:** the workspace connection and service catalogue are
+implemented. Production checkout, the buyer map and Furgonetka label purchase
+are not enabled. Use InPost ShipX or a manual delivery option for live orders.
+The deployment switch `FURGONETKA_HTTP=enabled` enables real connection and
+catalogue requests, not production checkout or label purchase. With
+`PAYMENT_PROVIDER=fake` those requests use local fakes even if the HTTP switch
+is set; they never contact Furgonetka.
+
+### Connect the workspace
+
+1. Open **Studio → Settings → Shipping → Furgonetka** on the verified
+   workspace address, as a workspace owner with a verified email. Copy the
+   **OAuth redirect URI for both apps** exactly; it ends in
+   `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
+   not an alias or an address built from a preview URL.
+2. Register separate OAuth apps in the Furgonetka sandbox and production
+   accounts. Enter the copied redirect URI in each registration. Save each
+   app's client ID and secret in its own slot in Studio, and use **Connect to
+   Furgonetka** in the same signed-in browser session. The grant binds to the
+   provider's active company. Changing one app does not reconnect the other.
+   Replacing the company requires explicit selection; old shipments must not
+   be operated under a different company.
+3. Under **Checkout map key** in the production slot, use **Create map key**
+   for the verified HTTPS checkout origin, or paste an existing key registered
+   for that exact origin. If key creation returns a recovery state, find the
+   client in Furgonetka and paste its key rather than creating more clients.
+   If the checkout domain changes, register the new origin explicitly. A
+   saved map key does not enable the currently gated buyer map.
+
+### Delivery options and parcel defaults
+
+In **Delivery options**, add a Furgonetka rate and select the carrier and an
+account service from the connected catalogue. Select its sandbox and production
+services independently. Choose door delivery or pickup at a parcel locker, a
+staffed point or either. A rate with no service in a mode is not eligible there.
+An InPost locker sold through Furgonetka is a Furgonetka rate; direct InPost
+rates still use ShipX. The existing five-rate cap applies across all carriers.
+
+Set the buyer's gross shipping fee, VAT rate and optional delivery estimate on
+each rate. The [Furgonetka public retail tariff](https://shop.furgonetka.pl/cennik/furgonetka)
+is the pricing reference, not the charge for a given shipment. The checkout
+fee you set is independent of the carrier's current quote for your company,
+service, parcel and label choice. Editing a rate does not change past orders.
+
+Save **Sender and parcel defaults** per connection: the sender's contact and
+Polish street address, actual parcel measurements in cm/kg and contents when
+required. Set drop-off separately for each carrier. For a DPD Pickup Station,
+enter the exact station code on the `dpd` line, or use `any_apm` if the chosen
+service supports it. `any_parcel_shop` means any supported staffed point; a
+blank code omits the drop-off point and does not arrange a courier pickup.
+Choose **Digital label** for sending without a printer, only with a service
+and drop-off point that support it. In **Printed label** mode the choices are
+PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
+
+### Release acceptance before taking real orders
+
+- Verify the real map with enforcing CSP on both server-forwarded and
+  statically served checkout forms. The supplied widget needs `blob:` for its
+  bootstrap script and workers; do not enable point delivery with typed input
+  in place of the map. Verify that the widget only loads after a buyer on an
+  eligible live point option opens it, never for workspace staff,
+  impersonation, test mode, success or ordinary offer pages, and that leaving
+  a document after injection performs a full navigation.
+- In sandbox, verify both point and door deliveries, address and phone
+  validation, carrier-specific drop-off, and digital versus printed labels.
+  Check the current gross PLN quote before confirming any purchase. If the
+  provider requires terms, the verified owner must accept the current versions;
+  a shop key cannot accept them. A confirmation must be bound to the same
+  parcel, service, label choice and price. Reconcile a lost response rather
+  than starting another purchase. These purchase, recovery and label surfaces
+  are not yet available in Studio or the CLI.
+- Once the tracking endpoint exists, install its URL manually in the sandbox
+  provider account, without overwriting an existing integration. Send a test
+  notification, confirm that it only schedules an authenticated tracking
+  refresh, then check an explicit dispatch sends at most one buyer tracking
+  email on live orders and none in test. The Furgonetka webhook and refresh job
+  are not yet exposed. Do not use a production account to run these checks.
+
+CI smoke uses fake providers to check both OAuth slots, point and door
+checkout, immutable order data and explicit manual dispatch. The browser E2E
+serves a fake widget with CSP disabled in its isolated browser context; it
+checks gating and document navigation, not the vendor's CSP or wire contract.
+InPost label purchase and dispatch keep their own fake regression in the PoC
+E2E suite.
+
 ## Product safety information (GPSR)
 
 Products have an optional `compliance` object with the manufacturer and safety

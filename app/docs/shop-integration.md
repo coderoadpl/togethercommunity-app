@@ -72,7 +72,7 @@ Equivalent configuration reads include:
 | Request | Successful `data` |
 | --- | --- |
 | `GET /api/tenant/settings` with a staff bearer session | `settings` and `personalisationMaxBytes` |
-| Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields |
+| Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields; a Furgonetka map key is reserved for eligible hosted checkout only and is currently gated |
 | Anonymous `GET /api/public/offer` | `tenant`, `contentVersion`, `products`, `salesLinks`, `previewLessons`, `shippingRates`, `inpostGeowidgetToken` |
 
 For a live paid checkout, `stripeConfigured` checks for the workspace's live
@@ -132,15 +132,24 @@ settings are `invoiceVatMode`, `invoiceExemptionBasisKind` and
 merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
-`amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Only active rates are public; the public
-projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
+`amountCents`, `vatRatePercent`, `carrier`, `pickupPoint` and `active`. The
+existing `other` and `inpost` carriers support `none` or, for InPost only,
+`inpost_locker`. Only active, eligible rates are public; the public projection
+omits `vatRatePercent` and Furgonetka service and company IDs. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
 selected locker code; a typed code works without the optional map. A pickup
 product needs no shipping selection: publish practical pickup instructions in
 the product or storefront.
+
+A Furgonetka rate uses `carrier: "furgonetka"` and a `furgonetka` object with
+`carrierCode`, `carrierLabel` and `services`. Each configured slot (`sandbox`
+or `production`) has its own `serviceId` and `companyId` from that connection's
+catalogue. For `pickupPoint: "furgonetka_point"` add `pointType` (`any`,
+`parcel_machine` or `service_point`) to `furgonetka`; door rates use
+`pickupPoint: "none"` and omit `pointType`. Furgonetka checkout is currently
+fake-only. See the [setup and release gate](shop.md#furgonetka).
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -491,12 +500,20 @@ Spaces and dashes are accepted. Missing or invalid numbers return
 `locker_phone_invalid` (HTTP 400, CLI exit 33); a value longer than 40
 characters after trimming is a `validation` error (400). Together stores the number as
 `+48XXXXXXXXX` and uses it on the order. Stripe collects the shipping address
-and still asks for a phone for one release to support rollback; for other
-carriers the order still uses Stripe's number and no `shipping.phone` is
-required. Do not send a delivery address in the session request. Optional
+and still asks for a phone for one release to support rollback. Manual
+rates (`carrier: "other"`) use Stripe's number and do not require
+`shipping.phone`. Do not send a delivery address in the session request. Optional
 `email`, `billing`, `couponCode` and `marketingConsentDefinitionIds` must follow
 `checkoutSessionRequestSchema`.
 Display the returned consent wording and never preselect marketing consent.
+
+For a Furgonetka rate, send the Polish phone number in `shipping.phone`.
+For point delivery also send `shipping.pickupPoint` with
+`provider: "furgonetka"`, the exact point `code` and, if the provider returned
+one, `pointId`. Do not uppercase the code or send a carrier, point type, name
+or address with the selection; Together derives the carrier and filter from
+`rateId` and verifies the point. Door delivery omits `pickupPoint`. Do not
+expose production Furgonetka checkout before the release gate is cleared.
 
 For example, if the buyer selects an InPost locker rate, send the
 following `shipping` object in either request form. Use the actual rate ID,

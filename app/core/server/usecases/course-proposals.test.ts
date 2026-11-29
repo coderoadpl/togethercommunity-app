@@ -202,7 +202,11 @@ describe('proposing a course rename', () => {
     const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', name: 'Intro to tea' }));
 
     expect(receipt).toMatchObject({ operation: 'course.update', target: { kind: 'course', id: 'course-intro' }, input: { id: 'course-intro', name: 'Intro to tea' } });
-    expect(h.store.proposals[0]?.effect).toEqual({ name: { before: 'Intro course', after: 'Intro to tea' } });
+    expect(h.store.proposals[0]?.effect).toEqual({
+      name: { before: 'Intro course', after: 'Intro to tea' },
+      publiclyVisible: { before: false, after: false },
+      archived: { before: false, after: false },
+    });
     expect(h.state).toEqual(before);
     expect(h.transaction.courseLocks).toEqual([{ courseIds: ['course-intro'], targetLocksBefore: 0 }]);
     expect(h.transaction.locks).toEqual([{ kind: 'course', id: 'course-intro' }]);
@@ -222,6 +226,26 @@ describe('proposing a course rename', () => {
     expect(h.state.contentVersionBumps).toBe(0);
     expect(unwrap(await approveChangeProposal(ownerSession, { id: moved.id }, h.deps))).toMatchObject({ status: 'stale' });
     expect(liveCourse(h, 'course-archived')?.name).toBe('Renamed live');
+  });
+
+  it.each([
+    ['the course became public', 'course-intro', (live: Course) => { live.publiclyVisible = true; }],
+    ['the course was archived', 'course-public', (live: Course) => { live.archivedAt = NOW; }],
+    ['the course was made private', 'course-public', (live: Course) => { live.publiclyVisible = false; }],
+    ['the course was restored', 'course-archived', (live: Course) => { live.archivedAt = null; }],
+  ] as const)('ends stale, renaming nothing, when %s after submission', async (_label, id, move) => {
+    const h = harness();
+    const receipt = unwrap(await h.propose('course.update', { id, name: 'Renamed course' }));
+    const live = liveCourse(h, id);
+    if (live === undefined) throw new Error(`No course ${id}`);
+    const name = live.name;
+    move(live);
+    const bumps = h.state.contentVersionBumps;
+
+    expect(unwrap(await approveChangeProposal(ownerSession, { id: receipt.id }, h.deps))).toMatchObject({ status: 'stale' });
+    expect(liveCourse(h, id)?.name).toBe(name);
+    expect(h.state.entityVersionAuthors).toEqual([]);
+    expect(h.state.contentVersionBumps).toBe(bumps);
   });
 
   it('renames an archived course, which changes nothing a member sees', async () => {
@@ -361,12 +385,18 @@ describe('course references inside a group', () => {
     await h.lastItem(groupId, 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: 'course-public' }] });
     const created = await h.lastItem(groupId, 'course.create', { name: 'Field course' });
     await h.lastItem(groupId, 'course.update', { id: 'course-intro', name: 'Intro to tea' });
+    const atSubmission = h.transaction.courseLocks.length;
+    await h.lastItem(groupId, 'course.update', { id: changeProposalReference(created), name: 'Field course, renamed' });
+    await h.lastItem(groupId, 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: changeProposalReference(created) }] });
+    const submissionLocks = h.transaction.courseLocks.slice(atSubmission).map((record) => record.courseIds);
+    expect(submissionLocks).toContainEqual(['course-intro', 'course-public']);
+    expect(submissionLocks.flat().filter((id) => id.startsWith('$proposal:'))).toEqual([]);
     const marks = { courseLocks: h.transaction.courseLocks.length, locks: h.transaction.locks.length };
 
     unwrap(await h.approveGroup(groupId));
 
     const [preLock] = h.transaction.courseLocks.slice(marks.courseLocks);
     expect(preLock).toEqual({ courseIds: ['course-intro', 'course-public'], targetLocksBefore: marks.locks });
-    expect(h.transaction.courseLocks.slice(marks.courseLocks).flatMap((record) => record.courseIds)).not.toContain(changeProposalReference(created));
+    expect(h.transaction.courseLocks.slice(atSubmission).flatMap((record) => record.courseIds)).not.toContain(changeProposalReference(created));
   });
 });

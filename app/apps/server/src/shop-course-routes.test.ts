@@ -475,7 +475,11 @@ describe('course write routes for a shop management key', () => {
     const { proposal } = proposedSchema.parse(await response.json()).data;
     expect(proposal).toMatchObject({ operation: 'course.update', target: { kind: 'course', id: 'course-private' }, input: { id: 'course-private', name: 'Renamed private course' } });
     const stored = (await database.db.select().from(changeProposals)).find((row) => row.id === proposal.id);
-    expect(stored?.effect).toEqual({ name: { before: 'Private course', after: 'Renamed private course' } });
+    expect(stored?.effect).toEqual({
+      name: { before: 'Private course', after: 'Renamed private course' },
+      publiclyVisible: { before: false, after: false },
+      archived: { before: true, after: true },
+    });
     const recorded = (await database.db.select().from(shopManagementKeyEvents)).slice(history);
     expect(recorded.map(({ kind, method, route, resourceId }) => ({ kind, method, route, resourceId })))
       .toEqual([{ kind: 'request', method: 'POST', route: SHOP_COURSE_ROUTES.renameCourse.path, resourceId: 'course-private' }]);

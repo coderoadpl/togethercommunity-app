@@ -8,6 +8,7 @@ import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resol
 import {
   appError,
   changeProposalExpiresAt,
+  changeProposalReference,
   err,
   ok,
   type ChangeProposalOperation,
@@ -542,6 +543,116 @@ describe('approving course proposals over the database', () => {
 
     expect(await approve(shown)).toMatchObject({ ok: true, value: { status: 'applied', targetCourse: { publiclyVisible: true, archived: false } } });
     expect(await contentVersion()).toBe((versionBefore ?? 0) + 1);
+  });
+
+  const otherColumns = async (id: string) => {
+    const client = await connectedClient();
+    try {
+      const found = await client.query<{ rest: string }>("select (to_jsonb(c) - 'name')::text as rest from courses c where tenant_id = $1 and id = $2", [TENANT, id]);
+      return found.rows[0]?.rest;
+    } finally {
+      await client.end();
+    }
+  };
+
+  it('writes only the name of a renamed course, keeping every other column byte for byte, with the previous version of the approving owner', async () => {
+    await database.db.insert(courses).values({
+      id: 'course-spaced', tenantId: TENANT, name: 'Spaced course', description: 'Kept as written ', imageUrl: '/covers/spaced.png',
+      salesUrl: '  https://acme.example.test/spaced  ', moduleOrder: ['module-basics'], publiclyVisible: false, legacyId: 'legacy-spaced', createdAt: NOW,
+    });
+    const columnsBefore = await otherColumns('course-spaced');
+    const id = await submit('course.update', { id: 'course-spaced', name: 'Spaced course, renamed' });
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'course-spaced' } });
+
+    expect(await courseRow('course-spaced')).toMatchObject({ name: 'Spaced course, renamed', salesUrl: '  https://acme.example.test/spaced  ' });
+    expect(await otherColumns('course-spaced')).toBe(columnsBefore);
+    const versions = await database.db.select({ createdBy: entityVersions.createdBy, payload: entityVersions.payload }).from(entityVersions)
+      .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, 'course-spaced')));
+    expect(versions).toEqual([{ createdBy: OWNER, payload: expect.objectContaining({ name: 'Spaced course', description: 'Kept as written ', moduleOrder: ['module-basics'] }) }]);
+  });
+
+  it('ends a rename stale, writing nothing, once the course was made public after submission', async () => {
+    await database.db.insert(courses).values({ id: 'course-opened', tenantId: TENANT, name: 'Opened course', description: '', createdAt: NOW });
+    const id = await submit('course.update', { id: 'course-opened', name: 'Opened course, renamed' });
+    await database.db.update(courses).set({ publiclyVisible: true }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'course-opened')));
+    const versionBefore = await contentVersion();
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await courseRow('course-opened')).toMatchObject({ name: 'Opened course', publiclyVisible: true });
+    expect(await courseVersionAuthors('course-opened')).toEqual([]);
+    expect(await contentVersion()).toBe(versionBefore);
+  });
+
+  const productInput = (slug: string, courseId: string) => ({
+    title: `Pack ${slug}`, slug, type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems: [{ level: 'course', courseId }],
+  });
+
+  const groupOf = async (items: ReadonlyArray<readonly [ChangeProposalOperation, (created: string) => unknown]>) => {
+    const proposer = deps();
+    const group = await createChangeProposalGroup(keyCtx, { title: 'Course launch' }, proposer);
+    if (!group.ok) throw new Error(group.error.message);
+    let created = '';
+    for (const [operation, input] of items) {
+      const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation, input: input(changeProposalReference(created)) }, proposer);
+      if (!joined.ok) throw new Error(`${operation}: ${joined.error.message}`);
+      if (operation === 'course.create') created = joined.value.items.at(-1)?.id ?? '';
+    }
+    const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
+    if (!shown.ok) throw new Error(shown.error.message);
+    return shown.value;
+  };
+
+  const approveWhole = (group: { id: string; items: ReadonlyArray<{ id: string }> }) =>
+    approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, deps());
+
+  const coursesNamed = async (name: string) => database.db.select().from(courses).where(and(eq(courses.tenantId, TENANT), eq(courses.name, name)));
+
+  it('commits a new course and the new product that grants it together, the product naming the committed course', async () => {
+    const group = await groupOf([
+      ['course.create', () => ({ name: 'Committed course' })],
+      ['product.create', (reference) => productInput('committed-pack', reference)],
+    ]);
+    expect(await coursesNamed('Committed course')).toEqual([]);
+    expect((await database.db.select().from(products).where(eq(products.slug, 'committed-pack')))).toEqual([]);
+
+    const approved = await approveWhole(group);
+
+    expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+    const [course] = await coursesNamed('Committed course');
+    const [pack] = await database.db.select().from(products).where(and(eq(products.tenantId, TENANT), eq(products.slug, 'committed-pack')));
+    expect(course).toMatchObject({ publiclyVisible: false, moduleOrder: [] });
+    expect(pack?.accessItems).toEqual([{ level: 'course', courseId: course?.id }]);
+  });
+
+  it('leaves no course row and no applied course when the product that grants it fails at approval', async () => {
+    const group = await groupOf([
+      ['course.create', () => ({ name: 'Rolled back course' })],
+      ['product.create', (reference) => productInput('taken-pack', reference)],
+    ]);
+    await insertProduct('taken-pack');
+
+    const approved = await approveWhole(group);
+
+    expect(approved).toMatchObject({ ok: true, value: { status: 'failed' } });
+    expect(await coursesNamed('Rolled back course')).toEqual([]);
+    const items = await database.db.select({ operation: changeProposals.operation, appliedResourceId: changeProposals.appliedResourceId }).from(changeProposals)
+      .where(eq(changeProposals.groupId, group.id));
+    expect(items.map((item) => item.appliedResourceId)).toEqual([null, null]);
+  });
+
+  it('grants a course created earlier in the group to an existing product with product.set-access', async () => {
+    const group = await groupOf([
+      ['course.create', () => ({ name: 'Granted course' })],
+      ['product.set-access', (reference) => ({ id: 'draft', accessItems: [{ level: 'course', courseId: reference }] })],
+    ]);
+    const [, grant] = group.items;
+    expect(grant?.effect['accessItems']).toEqual({ before: [], after: [{ level: 'course', courseId: changeProposalReference(group.items[0]?.id ?? '') }] });
+
+    expect(await approveWhole(group)).toMatchObject({ ok: true, value: { status: 'applied' } });
+
+    const [course] = await coursesNamed('Granted course');
+    expect((await productRow('draft'))?.accessItems).toEqual([{ level: 'course', courseId: course?.id }]);
   });
 
   it('takes every live course of a group, the renamed one included, before any product, so a live access write holding that course never waits on the group in a cycle', async () => {

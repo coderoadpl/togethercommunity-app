@@ -337,15 +337,15 @@ const catalogRepositoriesOver = (
       create: async (tenantId, created) => {
         state.courses.push({ ...created, tenantId });
       },
-      update: async (tenantId, updated, version) => {
-        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === updated.id);
-        if (index < 0) return null;
-        state.courses[index] = { ...updated, tenantId };
-        if (version !== undefined) {
-          state.entityVersions += 1;
-          state.entityVersionAuthors.push(version.createdBy);
-        }
-        return { ...updated, tenantId };
+      rename: async (tenantId, courseId, name, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return null;
+        const renamed = { ...found, name };
+        state.courses[index] = renamed;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { ...renamed };
       },
     },
     modules: {

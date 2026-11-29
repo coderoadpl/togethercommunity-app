@@ -36,7 +36,7 @@ import type {
   IdGenerator,
   StorageProvider,
 } from '../ports.js';
-import { createCourse, updateCourse, updateProductAccessItems } from './course-management.js';
+import { createCourse, renameCourse, updateProductAccessItems } from './course-management.js';
 import { attachStagedProductDownload, removeProductDownloadFile } from './product-download-files.js';
 import { createProductPrice, deactivateProductPrice } from './product-prices.js';
 import { deleteProductDraft } from './product-drafts.js';
@@ -351,13 +351,21 @@ const courseSnapshot = async (
   });
 };
 
+// A rename shows on a public page only while the course is public and not archived, so the effect records both as they
+// were at submission, and an approval after either moved ends stale instead of renaming a page the review did not name.
+const courseRenameEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
+  const effect = changeProposalFieldDiff(before, after);
+  if (Object.keys(effect).length === 0) return effect;
+  const kept = (field: string) => ({ before: before[field] ?? null, after: after[field] ?? null });
+  return { ...effect, publiclyVisible: kept('publiclyVisible'), archived: kept('archived') };
+};
+
 // The key reads every course of its workspace, so a missing one answers the same refusal the course read does.
 const courseMissingForKey = <T>(result: Result<T, AppError>): Result<T, AppError> =>
   !result.ok && result.error.code === 'not_found' ? err(notFound('Course not found')) : result;
 
 const courseDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps) => ({
   courses: scope.repositories.courses,
-  modules: scope.repositories.modules,
   products: scope.repositories.products,
   ids: deps.ids,
   clock: deps.clock,
@@ -650,7 +658,8 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     lockedCourseIds: (input) => [input.id],
     snapshot: (repositories, tenantId, input) => courseSnapshot(repositories, tenantId, input.id),
     refusesEmptyEffect: true,
+    effect: courseRenameEffect,
     run: async (ctx, input, scope, deps) =>
-      courseMissingForKey(resourceIdOf(await updateCourse(ctx, { id: input.id, name: input.name }, courseDeps(scope, deps)))),
+      courseMissingForKey(resourceIdOf(await renameCourse(ctx, { id: input.id, name: input.name }, courseDeps(scope, deps)))),
   }),
 };

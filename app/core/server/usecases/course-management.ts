@@ -44,6 +44,7 @@ import type {
   CourseModuleRepository,
   CourseRepository,
   CourseArchiveRepository,
+  CourseRenameRepository,
   EntityVersionRecord,
   IdGenerator,
   LessonAttachmentRepository,
@@ -317,6 +318,28 @@ export const updateCourse = async (
   if (saved.publiclyVisible !== existing.publiclyVisible || (saved.publiclyVisible && offerChanged)) {
     await deps.products.bumpContentVersion(tenant.value);
   }
+  return ok(saved);
+};
+
+const courseRenameInputSchema = updateCourseInputSchema.pick({ id: true, name: true }).required({ name: true }).strict();
+
+export const renameCourse = async (
+  ctx: Ctx,
+  input: unknown,
+  deps: CourseWriteDeps & { courses: Pick<CourseRepository, 'findById'> & CourseRenameRepository },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const parsed = courseRenameInputSchema.safeParse(input);
+  if (!parsed.success) return err(validation('Invalid course rename', parsed.error.flatten()));
+
+  const existing = await deps.courses.findById(tenant.value, parsed.data.id);
+  if (!existing) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const saved = await deps.courses.rename(tenant.value, existing.id, parsed.data.name, snapshot.value);
+  if (!saved) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
+  if (saved.publiclyVisible && saved.name !== existing.name) await deps.products.bumpContentVersion(tenant.value);
   return ok(saved);
 };
 

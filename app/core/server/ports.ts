@@ -326,6 +326,10 @@ export interface CourseRepository {
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
+export interface CourseRenameRepository {
+  rename(tenantId: string, courseId: string, name: string, version: EntityVersionRecord): Promise<Course | null>;
+}
+
 export interface CourseArchiveRepository {
   setArchived(
     tenantId: string,
@@ -3521,7 +3525,7 @@ export interface ChangeProposalRepositories {
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
   spaces: Pick<SpaceRepository, 'list' | 'findById'>;
-  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create' | 'update'>;
+  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
   lessons: CourseLessonIdLookup;
   stock: StockRepository;

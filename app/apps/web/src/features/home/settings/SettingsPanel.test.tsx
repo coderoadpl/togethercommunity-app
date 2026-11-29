@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1715,23 +1715,19 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(label).toHaveValue('Parcel locker'));
     expect(screen.getByRole('textbox', { name: `${en.shipping.ratePrice} 1` })).toHaveValue('14.99');
     await userEvent.click(screen.getByRole('button', { name: en.shipping.addRate }));
-    const id = screen.getByRole('textbox', { name: `${en.shipping.rateId} 2` });
-    await userEvent.clear(id);
-    await userEvent.type(id, 'Courier');
-    await userEvent.type(screen.getByRole('textbox', { name: `${en.shipping.rateLabel} 2` }), 'Courier');
-    const price = screen.getByRole('textbox', { name: `${en.shipping.ratePrice} 2` });
-    await userEvent.clear(price);
-    await userEvent.type(price, '19,99');
+    fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.rateId} 2` }), { target: { value: 'Courier' } });
+    fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.rateLabel} 2` }), { target: { value: 'Courier' } });
+    fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.ratePrice} 2` }), { target: { value: '19,99' } });
     const threshold = screen.getByRole('textbox', { name: `${en.shipping.rateFreeFrom} 2` });
     expect(threshold).toHaveAccessibleDescription(en.shipping.rateFreeFromHint);
-    await userEvent.type(threshold, '99,50');
-    await userEvent.type(screen.getByRole('textbox', { name: `${en.shipping.rateEstimateMin} 2` }), '1');
-    await userEvent.type(screen.getByRole('textbox', { name: `${en.shipping.rateEstimateMax} 2` }), '3');
+    fireEvent.change(threshold, { target: { value: '99,50' } });
+    fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.rateEstimateMin} 2` }), { target: { value: '1' } });
+    fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.rateEstimateMax} 2` }), { target: { value: '3' } });
     await userEvent.click(screen.getByRole('switch', { name: `${en.shipping.rateActive} 1` }));
     expect(screen.getByRole('textbox', { name: en.shipping.geowidgetToken })).toHaveAccessibleDescription(
       expect.stringContaining('Owners and admins see the typed locker code instead of the map on their own checkout.'),
     );
-    await userEvent.type(screen.getByRole('textbox', { name: en.shipping.geowidgetToken }), 'public-map-token');
+    fireEvent.change(screen.getByRole('textbox', { name: en.shipping.geowidgetToken }), { target: { value: 'public-map-token' } });
     await userEvent.click(screen.getByRole('button', { name: en.common.save }));
     await waitFor(() => expect(updates).toContainEqual({
       shippingRates: [
@@ -1779,12 +1775,11 @@ describe('SettingsPanel shipping', () => {
     const origins = await screen.findByRole('textbox', { name: en.shipping.returnOriginsLabel });
     await waitFor(() => expect(origins).toHaveValue('https://shop.example.test'));
     expect(origins).toHaveAccessibleDescription(en.shipping.returnOriginsHint);
-    await userEvent.type(origins, '\nhttps://shop.example.test/cart');
+    fireEvent.change(origins, { target: { value: 'https://shop.example.test\nhttps://shop.example.test/cart' } });
     await userEvent.click(screen.getByRole('button', { name: en.shipping.returnOriginsSave }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en.shipping.returnOriginsInvalid);
     expect(updates).toEqual([]);
-    await userEvent.clear(origins);
-    await userEvent.type(origins, ' https://Shop.Example.Test \n\nhttps://www.shop.example.test:8443');
+    fireEvent.change(origins, { target: { value: ' https://Shop.Example.Test \n\nhttps://www.shop.example.test:8443' } });
     await userEvent.click(screen.getByRole('button', { name: en.shipping.returnOriginsSave }));
     await waitFor(() => expect(updates).toContainEqual({ checkoutReturnOrigins: ['https://shop.example.test', 'https://www.shop.example.test:8443'] }));
   });

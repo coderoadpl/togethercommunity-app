@@ -669,6 +669,9 @@ export interface Messages {
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
+    unknownOperationNotApprovableInGroup: string;
+    unknownTargetKind: (params: { kind: string }) => string;
+    unknownTargetKindName: (params: { kind: string }) => string;
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
@@ -693,6 +696,7 @@ export interface Messages {
     columnRemoved: string;
     newRecordCaption: string;
     imageNotShown: string;
+    imageUnavailableInThisVersion: string;
     proposedImageAlt: string;
     proposedImageLoading: string;
     proposedImageFailed: string;
@@ -816,6 +820,8 @@ export interface Messages {
     outcomeStale: string;
     outcomeImageUnavailable: string;
     outcomeStaleUnconfirmed: string;
+    outcomeStaleNotApplicable: string;
+    outcomeStaleUndetermined: string;
     outcomeFileUnavailable: string;
     outcomeFailed: (params: { reason: string }) => string;
     refusal: Record<ChangeProposalRefusal, string>;
@@ -839,6 +845,10 @@ export interface Messages {
     eventStaleImageUnavailable: string;
     statusStaleFileUnavailable: string;
     eventStaleFileUnavailable: string;
+    statusStaleNotApplicable: string;
+    eventStaleNotApplicable: string;
+    statusStaleUndetermined: string;
+    eventStaleUndetermined: string;
     fields: {
       type: string;
       slug: string;

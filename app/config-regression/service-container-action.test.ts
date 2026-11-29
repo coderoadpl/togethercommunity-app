@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -146,7 +148,7 @@ describe('service-container composite action', () => {
     expect(plan).toEqual({
       id: 'job-images',
       shell: 'bash',
-      run: 'if ! node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then\n'
+      run: 'if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then\n'
         + "  printf '%s\\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true\n"
         + `  printf 'count=0\\n' >> "$GITHUB_OUTPUT" || true\nfi\n`,
     });
@@ -165,7 +167,7 @@ describe('service-container composite action', () => {
         SERVICE_CONTAINER_JOB_IMAGES_DIR: path,
         SERVICE_CONTAINER_JOB_IMAGES_HIT: '${{ steps.job-images-restore.outputs.cache-hit }}',
       },
-      run: 'node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || '
+      run: 'timeout --signal=KILL 120 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || '
         + "printf '%s\\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true\n",
     });
     expect(save).toEqual({
@@ -176,6 +178,31 @@ describe('service-container composite action', () => {
     });
     expect(save?.with?.['key']).toBe(restore?.with?.['key']);
     expect(action.runs.steps.filter((step) => step['continue-on-error'] !== undefined)).toEqual([restore, save]);
+  });
+
+  it.each([
+    { id: 'job-images', warning: 'Planning failed', output: 'count=0\n' },
+    { id: 'job-images-load', warning: 'Loading failed', output: '' },
+  ])('keeps the $id shell step successful after a timeout', ({ id, warning, output }) => {
+    const script = action.runs.steps.find((step) => step.id === id)?.run;
+    if (script === undefined) throw new Error(`Missing shell script for ${id}`);
+    const directory = mkdtempSync(join(tmpdir(), 'job-images-step-'));
+    try {
+      const outputFile = join(directory, 'output');
+      writeFileSync(outputFile, '');
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `timeout() { return 137; }\n${script}`], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: { ...process.env, GITHUB_WORKSPACE: directory, GITHUB_OUTPUT: outputFile },
+      });
+      if (result.error !== undefined) throw result.error;
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`::warning title=Job image cache::${warning}; the job will pull its images itself.\n`);
+      expect(readFileSync(outputFile, 'utf8')).toBe(output);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('does not set a segment timeout on the cache restore', () => {

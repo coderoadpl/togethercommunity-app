@@ -229,6 +229,15 @@ const earlierItemNoLongerApplies = (item: ChangeProposal): AppError => appError(
   { changeProposalGroupItem: item.id },
 );
 
+const earlierItemCannotBeApplied = (item: ChangeProposal): AppError => appError(
+  'conflict',
+  `Item ${String(item.groupPosition ?? 0)} of this group cannot be applied by this release, so the group can no longer be applied as recorded; nothing was stored`,
+  { changeProposalGroupItem: item.id },
+);
+
+const firstInapplicable = (items: readonly ChangeProposal[]): ChangeProposal | undefined =>
+  items.find((item) => !changeProposalApplicable(item));
+
 const GROUP_CHANGED_MESSAGE = 'Another proposal joined this group meanwhile; nothing was stored, submit again';
 
 const groupChanged = (): AppError => appError('conflict', GROUP_CHANGED_MESSAGE);
@@ -261,6 +270,8 @@ export const submitGroupedChangeProposal = async (
   const earlier = current.items;
   const startedAt = deps.clock.nowIso();
   if (!changeProposalGroupOpen(current.group, earlier, startedAt)) return err(changeProposalGroupConflict(current.group, earlier, startedAt));
+  const inapplicable = firstInapplicable(earlier);
+  if (inapplicable !== undefined) return err(earlierItemCannotBeApplied(inapplicable));
   if (earlier.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return err(changeProposalGroupCapExceeded('group_items'));
   const referencesChecked = checkChangeProposalReferences(operationName, parsedRequest.data.input, earlier);
   if (!referencesChecked.ok) return referencesChecked;
@@ -280,6 +291,8 @@ export const submitGroupedChangeProposal = async (
     const readAt = deps.clock.nowIso();
     if (!changeProposalGroupOpen(inside.group, inside.items, readAt)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt));
     if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
+    const inapplicableInside = firstInapplicable(inside.items);
+    if (inapplicableInside !== undefined) return err(earlierItemCannotBeApplied(inapplicableInside));
     const references = changeProposalGroupReferences();
     await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target }], scope);
     for (const [index, item] of earlier.entries()) {
@@ -527,10 +540,13 @@ export const approveChangeProposalGroup = async (
     const afterLock = deps.clock.nowIso();
     if (locked.items.some((item) => item.status !== 'pending')) return err(changeProposalGroupConflict(locked.group, locked.items, afterLock));
     if (shownItemsDiffer(locked.items, itemIds)) return err(itemsChangedSinceShown(locked.items));
+    if (locked.items.some((item) => changeProposalExpired(item, afterLock))) {
+      const recorded = await groups.recordExpiry(tenantId, id, expiryEvent(deps.ids, afterLock, { actorUserId: owner, apiKeyId: null }));
+      if (recorded.kind === 'busy') return err(changeProposalsBusy());
+      return ok({ kind: 'expired', at: afterLock });
+    }
     const halt: { current: GroupHalt | null } = { current: null };
-    const notApplicable = locked.items.some((item) => changeProposalExpired(item, afterLock))
-      ? undefined
-      : locked.items.find((item) => !changeProposalApplicable(item));
+    const notApplicable = firstInapplicable(locked.items);
     if (notApplicable === undefined) await lockGroupCourses(tenantId, locked.items, scope);
     else halt.current = { item: notApplicable, outcome: { status: 'stale', note: changeProposalNotApplicableNote(notApplicable), at: afterLock } };
     const references = changeProposalGroupReferences();

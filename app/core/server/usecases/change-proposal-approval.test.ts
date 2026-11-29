@@ -444,6 +444,70 @@ describe('approveChangeProposal applies exactly what the owner saw', () => {
     });
   });
 
+  it.each<[string, Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>]>([
+    ['a file operation with a staged file', {
+      id: 'proposal-file', operation: 'download.add', input: { productId: 'product-draft', stagedFileId: 'staged-1', fileName: 'guide.pdf' },
+      effect: { files: { before: [], after: ['guide.pdf'] } }, target: { kind: 'price', id: 'price-mug' },
+    }],
+    ['a product update with a quarantined cover', {
+      id: 'proposal-cover', operation: 'product.update', input: { id: 'product-mug', coverUrl: `/api/public/assets/product-cover/${'ab'.repeat(32)}.png` },
+      effect: { coverUrl: { before: null, after: `/api/public/assets/product-cover/${'ab'.repeat(32)}.png` } }, target: { kind: 'course', id: 'product-mug' },
+    }],
+  ])('checks no file, records no publication and prepares nothing for %s stored with another target kind', async (_label, fields) => {
+    const h = harness();
+    h.store.seed(storedProposal(fields));
+    const calls: string[] = [];
+    const transaction: ChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        repositories: {
+          ...scope.repositories,
+          quarantinedImages: {
+            ...scope.repositories.quarantinedImages,
+            lockForPublication: async (...args) => {
+              calls.push('lockForPublication');
+              return scope.repositories.quarantinedImages.lockForPublication(...args);
+            },
+          },
+          productFiles: {
+            ...scope.repositories.productFiles,
+            lockStaged: async (...args) => {
+              calls.push('lockStaged');
+              return scope.repositories.productFiles.lockStaged(...args);
+            },
+          },
+        },
+      })),
+    };
+    const deps: HarnessDeps = {
+      ...h.deps,
+      changeProposalTransaction: transaction,
+      keyDownloadFiles: {
+        ...h.deps.keyDownloadFiles,
+        findStaged: async (...args) => {
+          calls.push('findStaged');
+          return h.deps.keyDownloadFiles.findStaged(...args);
+        },
+      },
+      quarantinedImages: {
+        ...h.deps.quarantinedImages,
+        recordPublications: async (...args) => {
+          calls.push('recordPublications');
+          return h.deps.quarantinedImages.recordPublications(...args);
+        },
+      },
+    };
+    const before = structuredClone(h.state);
+
+    expect(await approveChangeProposal(ownerSession, { id: fields.id }, deps)).toMatchObject({ ok: true, value: { status: 'stale', appliedResourceId: null } });
+
+    expect(calls).toEqual([]);
+    expect(h.transaction.locks).toEqual([]);
+    expect(h.state).toEqual(before);
+    expect(h.store.eventRows.at(-1)?.note).toContain(`This release applies the operation "${fields.operation}" only to a product target`);
+  });
+
   it('applies a product creation and records the new product as the applied resource', async () => {
     const h = harness();
     const id = await h.submit('product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0 });

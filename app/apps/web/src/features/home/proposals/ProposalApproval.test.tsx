@@ -889,8 +889,8 @@ describe('the approval confirmation of a course proposal', () => {
   });
 
   it('makes no claim about what a new product grants when a later step of the group deletes that product', () => {
-    const deletion: ApprovalFacts = {
-      ...samples['product.delete-draft'], id: 'item-delete', groupPosition: 3, target: { kind: 'product', id: '$proposal:item-pack' }, targetLabel: null,
+    const deletion = {
+      ...samples['product.delete-draft'], id: 'item-delete', groupPosition: 3, target: { kind: 'product' as const, id: '$proposal:item-pack' }, targetLabel: null,
       input: { productId: '$proposal:item-pack' },
     };
     const items = [...courseGroup, deletion];

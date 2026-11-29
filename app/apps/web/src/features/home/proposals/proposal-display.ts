@@ -32,7 +32,7 @@ export type DisplayValue =
   | { kind: 'date'; iso: string }
   | { kind: 'image'; path: string; awaitingApproval: ImageAwaitingApproval | null }
   | { kind: 'unavailable-image'; path: string }
-  | { kind: 'reference'; thing: ChangeProposalReferenceKind | 'item'; position: number; label: string | null }
+  | { kind: 'reference'; thing: ChangeProposalReferenceKind | 'item'; position: number; label: string | null; finalLabel: string | null }
   | { kind: 'file'; fileName: string; sizeBytes: number | null }
   | { kind: 'list'; items: DisplayValue[] }
   | { kind: 'record'; entries: DisplayEntry[] };

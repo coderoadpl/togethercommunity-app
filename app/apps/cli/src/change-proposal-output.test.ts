@@ -150,7 +150,7 @@ describe('changeProposalCourseReviewLines', () => {
 
   it('names the public page from the reach the rename recorded, only for a course public and not archived, and leaves no audience line to an earlier rename of a group', () => {
     const recorded = (publiclyVisible: boolean, archived: boolean) => ({
-      operation: 'course.update', status: 'pending', input: { id: 'course-1', name: 'B' },
+      operation: 'course.update', status: 'pending' as const, input: { id: 'course-1', name: 'B' },
       effect: { name: { before: 'A', after: 'B' }, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } },
     });
     expect(changeProposalCourseReviewLines(recorded(true, false))).toEqual({

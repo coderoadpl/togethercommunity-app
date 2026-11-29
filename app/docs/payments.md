@@ -457,7 +457,7 @@ and by recorded billing data (`billing=requested|company|private|none`;
 requested means any recorded billing data, company means data with a NIP, and private means
 data without one), and sort by
 `sortBy=createdAt|amountCents` with `sortDirection=asc|desc` (default: newest first).
-The CLI flags are `--invoice`, `--billing`, `--sort-by` and `--sort-direction`. On rollback to a
+The CLI flags are `--invoice`, `--billing`, `--invoice-requested`, `--sort-by` and `--sort-direction`. On rollback to a
 server that predates these flags, session-authenticated routes ignore the new parameters.
 Shop-key routes validate the query strictly and reject the unknown parameters; omit
 these flags when using a shop key against the older server.
@@ -469,6 +469,32 @@ capture and storage in their privacy policies. The success page sets Meta's
 `_fbc` only after the configured consent rule passes, as described above. GA4's
 purchase event does not send UTM fields; GA4 uses its shared `_ga` session for
 attribution.
+
+## Invoice requested at checkout
+
+The hosted checkout sends `invoiceRequested: true` when the buyer opens
+**I need an invoice**, and `false` otherwise. API checkouts can send the same
+flag. If the flag is omitted, a request with `billing` counts as yes and one
+without it is unknown. Sending `false` with `billing` returns a `validation`
+error.
+
+Orders from before recording began, Stripe-hosted direct sales-link checkouts,
+and staff or integration orders that did not record a choice are unknown. A
+paid or failed renewal inherits the value from the latest order of the same
+Stripe subscription. Recorded billing data alone on an order is not proof the
+buyer asked for an invoice, and the choice does not control invoice issuance.
+
+Order lists, details and JSON exports, including the shop-key API, carry
+`invoiceRequested` (`true`, `false` or `null`). Filter lists and exports with
+`invoiceRequested=yes|no|unknown` or the CLI flag `--invoice-requested`.
+Studio shows an **Invoice requested** column (a caption under the invoice
+state below the widest screens), an **Invoice requested** quick filter, and
+the choice beside the invoice status on the order page.
+
+On rollback, older session-authenticated routes ignore the filter and older
+shop-key routes reject it; omit the flag when using a shop key against an
+older server. Orders written by the previous release keep the new column empty
+(unknown).
 
 ## Checkout appearance
 

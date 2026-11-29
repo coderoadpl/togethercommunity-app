@@ -961,18 +961,24 @@ session. Shop-key responses, including JSON exports, omit `shipping.corrections`
 | `POST /api/m2m/shop/orders/:orderId/shipx/discard` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/discard` |
 | `POST /api/m2m/shop/orders/:orderId/shipx/label` | `shop:fulfilment:write` | `POST /api/orders/:orderId/shipx/label` |
 
-The order list accepts the session filters (`status`, `productId`, `kind`,
-`couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`) and paging
-(`page` from 1, `pageSize` up to 100, default 20), and additionally `mode=live`
-or `mode=test`; any other mode answers `400 validation`. Without `mode` the
-list returns both live and test orders, as the session list does. The export
-and the packing list answer the session JSON envelope with `filename`,
-`mimeType` and `content`; the label answers the PDF bytes with the session
+The order list and export accept the session filters (`status`, `productId`,
+`kind`, `couponId`, `fulfilmentStatus`, `source`, `sourceMatch`, `search`,
+`invoice`, `billing`, and `invoiceRequested=yes|no|unknown`) and sorting
+(`sortBy`, `sortDirection`). Older servers reject `invoiceRequested` with
+`400 validation` because the shop-key queries are strict. Omit the filter
+when calling an older server. Both routes accept `mode=live` or `mode=test`
+and answer `400 validation` for any other mode, but only the list applies it:
+without `mode` the list returns both live and test orders, as the session list
+does, while the export always contains live orders only. The list accepts paging (`page`
+from 1, `pageSize` up to 100, default 20). The export and the packing list
+answer the session JSON envelope with `filename`, `mimeType` and `content`;
+the label answers the PDF bytes with the session
 route's `content-type`, `content-disposition: attachment` and
 `cache-control: private, no-store` headers. The export carries the session
-export's columns, including the trailing `refunded_amount` (CSV, minor units)
-and `refundedCents` (JSON): the platform-recorded staff and sold-out refunds,
-or the paid amount for a `refunded` order (see
+export's columns, including `refunded_amount` (CSV, minor units) followed by
+the trailing `invoice_requested` (`yes`, `no` or `unknown`). `refunded_amount`
+and `refundedCents` (JSON) report the platform-recorded staff and sold-out
+refunds that reached the provider, not the paid amount of a `refunded` order (see
 [Staff refunds](shop.md#staff-refunds)).
 
 Each order line in the list, detail and verify responses carries `quantity`

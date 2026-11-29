@@ -122,6 +122,32 @@ or autoplay settings, the sign-in notice, the team, domains, redirects or the
 telemetry store; those stay with the owner's session, which keeps every
 settings write it has.
 
+### Unknown scopes
+
+Creation accepts only the scopes in the table above (`400` otherwise; the
+CLI's `--scope` option refuses any other value before calling the server), and
+the database refuses any other scope on a write. A key row read with a scope
+this release does not know, as a release that writes such a scope would leave
+it after rolling back, is still read, listed and revoked like any other: the
+scope is kept as stored and returned as it is in the key list and the
+revocation answer, and `api-key shop-management list` prints it
+followed by `(unknown to this version, grants nothing)`. Such a scope grants
+no capability in either mode and never stands for a known one, and a route's
+scope check compares exact known scope names, so:
+
+- a key whose scopes are all unknown answers `403 <scope> is not permitted` on
+  every shop route that needs a scope; a propose-mode one keeps the routes that
+  manage its own proposals;
+- a key with known and unknown scopes keeps exactly what its known scopes
+  grant.
+
+Such a row does not affect the other keys of the workspace, their proposals
+or the owner's proposal views. A CLI or typed client built from a release
+before this one fails to parse the key list and the revocation answer once
+such a key exists; update them before deploying a release that writes such a
+scope ([Values this release does not
+know](change-proposals.md#rolling-back)).
+
 ## Who can create one
 
 Only the workspace owner, signed in with a verified e-mail address, in their
@@ -1971,6 +1997,12 @@ SMS when the previous run was green, and every following run fails with the
 same failing set and sends none. Expect that one alert and do not treat it as a
 new incident. When this release returns and the fingerprint matches again, the
 next green run sends one `RECOVERED` SMS.
+
+This release reads key rows, proposals and proposal images that hold a scope,
+a target kind, an operation or an image kind it does not know, and writes none
+of them; what it does with each is under
+[Unknown scopes](#unknown-scopes) and [Values this release does not
+know](change-proposals.md#rolling-back).
 
 Keep the schema and the migration when rolling back the binary. The shop
 management keys, their buckets and their history stay in place, unused by the

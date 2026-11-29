@@ -187,6 +187,32 @@ When it is `0`, the rollback is safe; otherwise roll forward again to read
 them. This release itself reads a row of an operation it does not know and
 treats it as described under [Unknown operation](#approval).
 
+**Values this release does not know.** This release also reads rows that hold
+a value it does not know, as they would be found after rolling back from a
+release that writes such a value. It writes none of them itself: key creation
+accepts only the scopes it knows, it stores only the operations of its
+registry with their own target kinds, and the database checks on
+`shop_management_keys.scopes`, `change_proposals.target_kind` and the `kind`
+of `change_proposal_images` and `change_proposal_image_publications` still
+allow only the values it knows. What it does with such a row:
+
+- a key scope: the key stays listed and revocable and the scope grants nothing
+  ([Unknown scopes](shop-management-keys.md#unknown-scopes));
+- a target kind, or a known operation stored with a target kind other than the
+  one that operation changes: the proposal is treated like a proposal of an
+  unknown operation ([Unknown operation](#approval));
+- an image kind of a quarantined image or a publication record: the row is
+  never selected by the sweep, a release or the publication sweep, so it and
+  its object stay as they are, and the image is never published, signed or
+  served ([Images](#images), Cleanup).
+
+A CLI or a typed client built from a release before this one parses the
+answers with closed lists of scopes and target kinds, so with such a row it
+fails to parse the key list, every proposal list page, proposal, group and key
+receipt that holds the row; a panel tab loaded from such a release does the
+same. Update the CLI and the typed client, and reload open panel tabs, before
+deploying a release that writes such a value.
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
@@ -488,7 +514,13 @@ step 1" with that step's title. A field the page does not know is shown with
 its raw name and its value as text, and a proposal of an operation the page
 does not know is shown with the notice "This version of the app cannot apply
 this kind of change, so it can only be rejected here." and cannot be approved
-from the page. Every operation the server can store and apply has its own
+from the page; so is a proposal whose target kind the page does not know or is
+not the one its operation changes, under the title "Change of an unknown kind"
+and with its target kind as stored ("Technical item kind: …"); a target kind
+the page does not know takes the place of the target's name as "Unknown kind
+of item: …". A content-addressed image address whose kind this version does not
+know is shown as text with the note "This image is not available in this
+version of the app." Every operation the server can store and apply has its own
 title and is approved from the page, the three download file operations
 included ("New download file", "New version of a download file", "Remove a
 download file"); their file rows, download and confirmation are described under
@@ -624,11 +656,13 @@ transaction:
    `expired`. Each image the proposal attaches is then taken and verified (see
    [Images](#images)), and so is each staged file it attaches (see
    [Download files](#download-files)): one that is no longer available makes
-   the proposal `stale` without running anything;
+   the proposal `stale` without running anything. A proposal of an operation
+   or target kind this release cannot apply (step 2) takes neither;
 2. validate the stored command again, strictly: an operation this release does
-   not know, or an input with a key the current validator does not know at any
-   depth (a field retired since the proposal, a settings field outside the
-   key's allow-list), makes the proposal `stale` without running anything;
+   not know, a stored target kind other than the one the operation changes, or
+   an input with a key the current validator does not know at any depth (a
+   field retired since the proposal, a settings field outside the key's
+   allow-list), makes the proposal `stale` without running anything;
 3. lock the target row (for a draft deletion: the product, its prices,
    downloads and stock, exclusively; for a product access change: first the
    courses its new list names, then the product, see
@@ -711,6 +745,18 @@ shown to the owner and to its key, with its operation name, input and effect.
 It cannot be approved: approval marks it `stale` with the note "This release
 does not know the operation …" on its `stale` event, and changes nothing. The
 owner may also reject it, and its key may withdraw it.
+
+A row whose target kind this release does not know, or whose known operation
+is stored with a target kind other than the one that operation changes, is
+treated the same way: it is listed and counted like any other, shown with its
+operation and target kind as stored, and may be rejected and withdrawn; its
+approval marks it `stale` with the note "This release applies the operation …
+only to a … target, not to a "…" target, so the proposal cannot be applied;
+nothing was changed". Such an approval, like the approval of an unknown
+operation, takes no image and no staged file and locks no course and no target.
+In a group that has not expired, such an item ends the approval before any item
+runs: that item is `stale` with its note, every other item `stale` with the
+note naming it, and nothing is applied.
 
 Only the owner decides (`proposal:decide` is owner-only): the approval runs
 the command with the approving owner's session, never with the proposing
@@ -1454,7 +1500,13 @@ attaches, and every image of a revoked or deleted key, 50 workspaces and 200
 images per workspace at a time. Images a pending proposal attaches are left
 out in the database query itself, so they never fill a batch and an image
 behind them is never starved; the query reads the image fields of each
-operation from the stored input exactly as the application does. The same
+operation from the stored input exactly as the application does. Rows and
+publication records of an image kind this release does not know are left out
+the same way in every selection that releases, removes or withdraws (the
+sweep and its choice of workspaces, a release after a decision, on revocation
+and on purge, the publication sweep), before any limit and any update, so they
+stay exactly as they are and never fill a batch; they still count toward their
+key's image limits. The same
 sweep removes expired upload candidates (see Upload) and unfinished publication
 records (see above). Workspaces, images, upload candidates and publication
 records are each taken longest waiting first, by the time of their last failed

@@ -138,30 +138,30 @@ declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
 `localhost` port and waits for its health check. The Actions cache is keyed by
 its generation, runner platform, Docker storage driver and pinned reference.
-The script reuses an accepted ID already in Docker. Otherwise, the restored
-archive must be a regular file, and each tar read has a 30-second deadline.
-Member paths must be valid, one `manifest.json` must describe one untagged
-image, and an optional `index.json` must contain no image names. The script
-compares Docker's image list before and after loading. If either listing fails
-or the load registers names, the entry is unusable and the script tries to
-remove each new name it found. A clean load must yield an accepted ID: the
-pinned digest or an ID listed for the reference and runner architecture in
-`app/ci/service-images.json`. When changing a reference digest, add its platform
-manifest and image config digests there.
+The script reuses an accepted ID already in Docker. Otherwise, it loads an
+archive only on an exact cache hit and only if it is a regular file. Each tar
+read has a 30-second deadline. Member paths must be valid, one `manifest.json`
+must describe one untagged image, and an optional `index.json` must contain no
+image names. The script compares Docker's image list before and after loading.
+If either listing fails or the load registers names, the entry is unusable. The
+script tries to remove new names and restore moved tags. A clean load must yield
+an accepted ID: the pinned digest or an ID listed for the reference and runner
+architecture in `app/ci/service-images.json`. When changing a reference digest,
+add its platform manifest and image config digests there.
 
 An unusable entry, including an exact hit with no archive, warns and falls back
 to a pinned pull. The pull path logs the reported ID when metadata is usable.
-If verification fails, the script warns and runs the pinned reference. It saves
-only on a miss, by verified ID, and checks the new archive before upload.
-Raise the generation in both cache keys in
-`.github/actions/service-container/action.yml` to retire a bad entry.
-Non-zero cache restore or save exits do not fail the job. Restore, image start
-and save all run within the calling step's six-minute limit. The cache downloader
-has its own socket timeout and retries; a restore that still stalls hits the
-calling step's six-minute limit. Pulls use the error patterns and bounded
-backoff of `app/scripts/docker-pull.ts` (six attempts, about a minute of waiting
-at most). A pull request can read its base branch's cache, and `main` writes its
-own entry on a successful save.
+If verification fails, the script warns and runs the pinned reference. A save
+starts from an empty directory, runs only on a miss and uses the verified ID.
+The script checks the new archive before upload. Raise the generation in both
+cache keys in `.github/actions/service-container/action.yml` to retire an entry.
+Non-zero cache restore or save exits do not fail the job. The cache downloader
+has its own socket timeout and retries. Restore, image start and save share the
+calling step's six-minute limit; a stalled restore hits that limit and fails the
+job. Pulls use the error patterns and bounded backoff of
+`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most).
+A pull request can read its base branch's cache, and `main` writes its own entry
+on a successful save.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the

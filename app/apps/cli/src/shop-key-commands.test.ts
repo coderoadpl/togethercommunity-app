@@ -819,6 +819,15 @@ describe('shop integrations CLI', () => {
     expect(soleJson()).toEqual({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
   });
 
+  it('prints stored sender values with control, bidirectional and line separator characters as visible escapes in the full ShipX settings too', async () => {
+    const stored = { ...shipxView.sender, name: 'Ware\u001b[2J\u0085house', street: 'Garden\u2028Street', city: 'War\u202esaw' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { ...shipxView, sender: stored } });
+    await runPlain('shop', 'integrations', 'shipx', 'show');
+    const printed = printedOutput();
+    expect(printed).toContain('sender: Ware\\u{1b}[2J\\u{85}house, Garden\\u{2028}Street 5, 00-950 War\\u{202e}saw');
+    expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+  });
+
   it('shows a neutral line when the narrow read has no sender to show', async () => {
     h.fetchImpl = async () => Response.json({ ok: true, data: { sender: null, connections: { sandbox: { configured: false }, production: { configured: false } } } });
     await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');

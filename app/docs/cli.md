@@ -158,7 +158,7 @@ has never set these methods uses `parcel_locker` (locker drop-off) for lockers
 and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
 has to be selected. Neither flag needs `--slot`. Use them with
 `tenant shipx-set` or `shop integrations shipx configure` (scope
-`shop:integrations:write`).
+`shop:integrations:write` on a direct-mode key).
 For a single new shipment, pass `--sending-method` to either create
 command. The allowed values depend on the order's service, as above. A retry
 that finishes or reconciles an existing attempt rejects `--sending-method`
@@ -331,9 +331,17 @@ mixes these forms is refused before any request. With a propose-mode key it
 prints the proposal receipt and accepts `--group <id>`, and the product may be
 a `'$proposal:<id>'`; a direct-mode key gets `forbidden` from the server and
 changes nothing ([What a product grants](shop-management-keys.md#what-a-product-grants)).
-`shop integrations shipx sender show` prints whether each carrier connection is
-configured and the InPost sender, the narrow read a propose-mode key with
-`shop:integrations:write` holds; `shop integrations shipx sender set
+`shop integrations shipx sender show` prints the narrow read a propose-mode key
+with `shop:integrations:write` holds: one line per carrier connection
+(`sandbox: configured` or `sandbox: not configured`, then the same for
+`production`) and the line
+`sender: <name>, <street> <building number>, <post code> <city>`, or
+`sender: (no sender to show)`; the company, e-mail and phone are not printed. `tenant shipx` and `shop integrations shipx show` print the same
+sender line after the sending methods, or `sender: (not set; InPost uses the
+organization data)`. In each of these lines a control character, a
+bidirectional formatting character, either Unicode line separator and a
+backslash in a sender value are printed as visible escapes (`\u{1b}`, `\\`);
+`--json` prints the values unchanged. `shop integrations shipx sender set
 --json-file <path>` (or `-` for stdin) replaces the whole sender and `--clear`
 removes it. A direct-mode key saves the sender alone, live; a propose-mode key
 prints the proposal receipt and accepts `--group <id>`

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// Literal copies from the previous release 0.49.0 (883a763a1); they must not follow this release's schemas.
+// Literal copies from the previous release 0.50.0 (def74c6b0); they must not follow this release's schemas.
 export const previousReleaseEmailSchemas = (() => {
   const ERROR_CODES = [
     'unauthorized',
@@ -156,6 +156,7 @@ export const previousReleaseEmailSchemas = (() => {
     kind: emailEventMailKindSchema,
     recipient: z.string().transform(normalizeEmail),
     subject: z.string().min(1),
+    subjectRedacted: z.literal(true).optional(),
     sourceKind: emailSendSourceKindSchema,
     source: z.string().min(1),
     sourceApp: z.string().min(1).nullable(),

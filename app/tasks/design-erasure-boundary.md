@@ -46,7 +46,7 @@ when lifting it to record the bounce. Complaints remain permanent.
 including pre-release member evidence, a lifted erasure suppression, multiple
 erasures, re-enqueue and reclaim. `email-event-erasure.integration.test.ts`
 uses signed SES receipts to check both hard-bounce branches and redaction.
-`erasure-suppression-rollback.integration.test.ts` exercises the 0.49.0 read
+`erasure-suppression-rollback.integration.test.ts` exercises the 0.50.0 (`def74c6b0`) read
 schemas and queue claims for terminal skips. The release uses the same outbox
 and suppression data shapes: rollbacks do not require removing the index.
 

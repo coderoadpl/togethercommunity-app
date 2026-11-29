@@ -3,7 +3,7 @@ import { bigserial, boolean, index, integer, jsonb, pgTable, text, timestamp, un
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, memberSchema, memberTombstone, ok, renderEmailOutboxPayload,
+  capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, emailOutboxPayloadSchema, memberSchema, memberTombstone, ok, renderEmailOutboxPayload,
   type EmailEventMailKind, type EmailEventType, type TenantApiKey,
 } from '#core/domain/index.js';
 import { previousReleaseEmailSchemas, type PreviousReleaseSuppressionInput } from '#core/domain/testing/previous-release-email-schemas.js';
@@ -201,22 +201,35 @@ const previousSuppressionRepository = (() => {
   });
 })();
 
-const previousTransactionalProjection = (tenantId: string, row: typeof previousEmailOutbox.$inferSelect) => {
-  const rendered = renderEmailOutboxPayload(row.payload);
-  if (!rendered.success) return null;
+const previousTransactionalSubject = (payload: unknown, subjectRedacted: boolean) => {
+  if (subjectRedacted) {
+    const parsed = emailOutboxPayloadSchema.safeParse(payload);
+    return parsed.success ? { subject: parsed.data.kind, sourceKind: parsed.data.kind } : null;
+  }
+  const rendered = renderEmailOutboxPayload(payload);
+  return rendered.success ? { subject: rendered.data.subject, sourceKind: rendered.payload.kind } : null;
+};
+
+const previousTransactionalProjection = (
+  tenantId: string,
+  row: typeof previousEmailOutbox.$inferSelect,
+  subjectRedacted = false,
+) => {
+  const content = previousTransactionalSubject(row.payload, subjectRedacted);
+  if (content === null) return null;
   return previousReleaseEmailSchemas.emailSendProjectionSchema.parse({
     id: row.id,
     tenantId,
     kind: 'transactional',
     recipient: row.to,
-    subject: rendered.data.subject,
-    sourceKind: rendered.payload.kind,
+    ...content,
+    ...(subjectRedacted ? { subjectRedacted } : {}),
     source: row.kind,
     sourceApp: row.sourceApp,
     status: row.status,
     skipReason: null,
     failureCode: row.lastErrorCode,
-    failureMessage: row.lastError,
+    failureMessage: subjectRedacted ? null : row.lastError,
     deliveryStatus: row.deliveryStatus,
     deliveryOccurredAt: row.deliveryOccurredAt === null ? null : new Date(row.deliveryOccurredAt).toISOString(),
     campaignId: null,
@@ -293,7 +306,7 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 beforeEach(async () => { await db.delete(emailOutbox); });
 
-describe('erasure suppression and skipped outbox rows read by the previous release 0.49.0 (883a763a1)', () => {
+describe('erasure suppression and skipped outbox rows read by the previous release 0.50.0 (def74c6b0)', () => {
   it('never claims a row this release skipped at erasure or at dispatch, at the configured cap or the int4 maximum', async () => {
     const erased = 'a-erased@example.test';
     const complained = 'a-complained@example.test';
@@ -317,7 +330,7 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
     for (const id of skipped) expect(await outboxRow(id)).toMatchObject(terminal);
   });
 
-  it('applies a late write only to a row 0.49.0 still holds, because the erasure sweep leaves sending rows alone', async () => {
+  it('applies a late write only to a row 0.50.0 still holds, because the erasure sweep leaves sending rows alone', async () => {
     const erased = 'b-in-flight@example.test';
     await queue('b-in-flight-sent', erased);
     await queue('b-in-flight-failed', erased);
@@ -342,7 +355,7 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
     expect(await previouslyClaimable('b-in-flight-failed', at(60))).toBe(false);
   });
 
-  it('matches a late 0.49.0 write by id, so a lease older than the stale window can overwrite a row skipped after its sweep', async () => {
+  it('matches a late 0.50.0 write by id, so a lease older than the stale window can overwrite a row skipped after its sweep', async () => {
     const erased = 'b-stale@example.test';
     await queue('b-stale-sent', erased);
     await queue('b-stale-failed', erased);
@@ -362,8 +375,9 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
     expect(await previousDispatcher.markFailed(db, { id: 'b-stale-failed', attempts: 1, nextAttemptAt: at(17), error: 'unavailable', errorCode: 'unavailable' }))
       .toEqual([{ id: 'b-stale-failed' }]);
     expect(await outboxRow('b-stale-failed')).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
-    expect(await previouslyClaimable('b-stale-failed', at(18))).toBe(true);
-    const { send, result } = dispatchCurrent(at(18));
+    expect((await previousDispatcher.claimBatch(db, { now: at(18), limit: 10, attemptsCap: ATTEMPTS_CAP })).map(({ id }) => id))
+      .toEqual(['b-stale-failed']);
+    const { send, result } = dispatchCurrent(at(34));
     expect(await result).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
     expect(send).not.toHaveBeenCalled();
     expect(await outboxRow('b-stale-failed')).toMatchObject(terminal);
@@ -420,7 +434,7 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
     expect(await previous.lift(tenantId, { ...activeComplaint, liftedAt: at(3), liftedBy: 'staff' })).toMatchObject({ reason: 'complaint', liftedBy: 'staff' });
   });
 
-  it('parses a skipped row, its skipped events and this release\'s Studio and M2M responses with the 0.49.0 read schemas', async () => {
+  it('parses a skipped row, its skipped events and this release\'s Studio and M2M responses with the 0.50.0 read schemas', async () => {
     const erased = 'd-erased@example.test';
     await queue('d-skipped', erased);
     await eraseMember('d-erased-member', erased);
@@ -431,6 +445,8 @@ describe('erasure suppression and skipped outbox rows read by the previous relea
 
     const previousSend = previousTransactionalProjection(tenantId, await outboxRow('d-skipped'));
     expect(previousSend).toMatchObject({ status: 'failed', skipReason: null, failureCode: 'suppressed', failureMessage: 'suppressed' });
+    expect(previousTransactionalProjection(tenantId, await outboxRow('d-skipped'), true))
+      .toMatchObject({ status: 'failed', subject: 'm2m-transactional', subjectRedacted: true, failureMessage: null });
     const previousEvents = async (refId: string) => (await db.select().from(previousEmailEvents)
       .where(and(eq(previousEmailEvents.tenantId, tenantId), eq(previousEmailEvents.mailKind, 'transactional'), eq(previousEmailEvents.refId, refId)))
       .orderBy(previousEmailEvents.occurredAt, previousEmailEvents.sequence)).map(previousParseEvent);

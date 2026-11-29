@@ -192,6 +192,49 @@ describe('i18n dictionaries', () => {
     for (const key of ['courseRenameMaybePublic', 'courseRenameReachChanged'] as const) expect(polish[key]).not.toBe(english[key]);
   });
 
+  it('words every course reach sentence in every language with its names in place, never says nobody, and keeps Polish neutral', () => {
+    const texts = (t: Messages['changeProposals']): string[] => [
+      t.courseReachOnceApproved, t.courseReachStated,
+      t.courseReachRenamed({ before: 'BEFORE', after: 'AFTER' }), t.courseReachRenamedPublic({ before: 'BEFORE', after: 'AFTER' }),
+      ...[0, 1, 2].flatMap((moduleCount) => [0, 1, 2].map((lessonCount) => t.courseReachPageOpens({ modules: 'MODULES', moduleCount, lessons: 'LESSONS', lessonCount }))),
+      t.courseReachPageCheck,
+      ...[1, 2].flatMap((count) => [
+        t.courseReachPreviewsAlreadyOpen({ names: 'NAMES', count }), t.courseReachPreviewsStayOpen({ names: 'NAMES', count }),
+        t.courseReachGroupStayOpen({ names: 'NAMES', count }), t.courseReachGroupClosed({ names: 'NAMES', count }),
+      ]),
+      ...[0, 1, 2].map((count) => t.courseReachPageCloses({ names: 'NAMES', count })),
+      t.courseReachNoPageArchived, t.courseReachNoPagePrivate, t.courseReachOpensWhenRestored, t.courseReachClosedWhenRestored,
+      t.courseReachSalesAddressActive({ address: 'ADDRESS', site: null, ascii: null }),
+      t.courseReachSalesAddressActive({ address: 'ADDRESS', site: 'SITE', ascii: 'ASCII-FORM' }),
+      t.courseReachSalesAddressUnused({ address: 'ADDRESS', site: 'SITE', ascii: null }),
+      t.courseReachSalesAddressRemovedShown, t.courseReachSalesAddressRemovedHidden, t.courseReachMemberAccessUnchanged,
+      t.courseReachMembersArchived, t.courseReachMembersPrivate, t.courseReachMembersListLeaves, t.courseReachMembersListReturns,
+      t.approveCourseReach({ course: 'COURSE' }), t.approveCourseReachUnnamed,
+    ];
+    for (const messages of Object.values(dictionaries)) {
+      const t = messages.changeProposals;
+      for (const text of texts(t)) {
+        expect(text).not.toMatch(/\{\w+\}/u);
+        expect(text).not.toMatch(/nobody|no one|\bnikt/iu);
+      }
+      expect(t.courseReachRenamed({ before: 'BEFORE', after: 'AFTER' })).toMatch(/BEFORE.*AFTER/u);
+      expect(t.courseReachPageOpens({ modules: 'MODULES', moduleCount: 2, lessons: 'LESSONS', lessonCount: 2 })).toMatch(/MODULES.*LESSONS/u);
+      expect(t.courseReachPageOpens({ modules: 'MODULES', moduleCount: 0, lessons: 'LESSONS', lessonCount: 0 })).not.toMatch(/MODULES|LESSONS/u);
+      expect(t.courseReachPageCloses({ names: 'NAMES', count: 0 })).not.toContain('NAMES');
+      expect(t.courseReachPageCloses({ names: 'NAMES', count: 1 })).toContain('NAMES');
+      expect(t.courseReachSalesAddressActive({ address: 'ADDRESS', site: 'SITE', ascii: 'ASCII-FORM' })).toMatch(/ADDRESS.*SITE.*ASCII-FORM/u);
+      expect(t.courseReachSalesAddressActive({ address: 'ADDRESS', site: null, ascii: null })).not.toMatch(/SITE|ASCII-FORM|\(\)/u);
+      expect(t.courseReachSalesAddressUnused({ address: 'ADDRESS', site: 'SITE', ascii: null })).not.toContain('ASCII');
+      expect(t.approveCourseReach({ course: 'COURSE' })).toContain('COURSE');
+      expect(new Set(texts(t)).size).toBe(texts(t).length);
+    }
+    const polish = texts(pl.changeProposals);
+    expect(polish.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+    const english = texts(en.changeProposals);
+    expect(polish.filter((text, index) => text === english[index])).toEqual([]);
+    expect(en.changeProposals.courseReachMemberAccessUnchanged).toBe('Member access does not change.');
+  });
+
   it('share an identical key structure across every language', () => {
     expect(keyShape(dictionaries.en)).toEqual(keyShape(dictionaries.pl));
   });

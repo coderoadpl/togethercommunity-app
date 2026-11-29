@@ -147,10 +147,6 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
   },
 };
 
-// The owner review of these operations is the generic change list until their own sentences are rendered; it counts
-// only the changed entry, never an entry the operation recorded unchanged.
-const GENERIC_REVIEW: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['course.archive', 'course.restore']);
-
 const summaryOf = (proposal: ApprovalFacts): string => {
   const { unmount } = render(<ApprovalSummary proposal={proposal} />);
   const text = normalized(screen.getByTestId('proposal-approve-summary').textContent ?? '');
@@ -171,10 +167,6 @@ describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(23);
     for (const operation of registeredChangeProposalOperationSchema.options) {
-      if (GENERIC_REVIEW.has(operation)) {
-        expect(summaryOf(samples[operation]), operation).toBe(`${t.approveFallback({ operation: t.operation[operation] })} ${t.approveFieldCount({ count: 1 })}`);
-        continue;
-      }
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
       expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
     }
@@ -221,10 +213,6 @@ describe('the approval confirmation', () => {
   it('never claims nothing else changes while an effect row is left unnamed', () => {
     for (const operation of registeredChangeProposalOperationSchema.options) {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
-      if (GENERIC_REVIEW.has(operation)) {
-        expect(summary, operation).toBe(`${t.approveFallback({ operation: t.operation[operation] })} ${t.approveFieldCount({ count: 2 })}`);
-        continue;
-      }
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
       } else {

@@ -24,6 +24,17 @@ import type {
 
 export type MessageParams = Record<string, string | number>;
 
+interface CourseReachNamesParams {
+  names: string;
+  count: number;
+}
+
+interface CourseReachAddressParams {
+  address: string;
+  site: string | null;
+  ascii: string | null;
+}
+
 interface SenderSentenceParams {
   name: string;
   company: string | null;
@@ -842,6 +853,32 @@ export interface Messages {
     courseRenameReachChanged: string;
     approveCourseCreate: (params: { name: string }) => string;
     approveCourseRename: (params: { before: string; after: string }) => string;
+    courseReachOnceApproved: string;
+    courseReachStated: string;
+    courseReachRenamed: (params: { before: string; after: string }) => string;
+    courseReachRenamedPublic: (params: { before: string; after: string }) => string;
+    courseReachPageOpens: (params: { modules: string; moduleCount: number; lessons: string; lessonCount: number }) => string;
+    courseReachPageCheck: string;
+    courseReachPreviewsAlreadyOpen: (params: CourseReachNamesParams) => string;
+    courseReachPageCloses: (params: CourseReachNamesParams) => string;
+    courseReachPreviewsStayOpen: (params: CourseReachNamesParams) => string;
+    courseReachNoPageArchived: string;
+    courseReachNoPagePrivate: string;
+    courseReachOpensWhenRestored: string;
+    courseReachClosedWhenRestored: string;
+    courseReachSalesAddressActive: (params: CourseReachAddressParams) => string;
+    courseReachSalesAddressUnused: (params: CourseReachAddressParams) => string;
+    courseReachSalesAddressRemovedShown: string;
+    courseReachSalesAddressRemovedHidden: string;
+    courseReachMemberAccessUnchanged: string;
+    courseReachMembersArchived: string;
+    courseReachMembersPrivate: string;
+    courseReachMembersListLeaves: string;
+    courseReachMembersListReturns: string;
+    courseReachGroupStayOpen: (params: CourseReachNamesParams) => string;
+    courseReachGroupClosed: (params: CourseReachNamesParams) => string;
+    approveCourseReach: (params: { course: string }) => string;
+    approveCourseReachUnnamed: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;
@@ -923,6 +960,7 @@ export interface Messages {
       courseName: string;
       publiclyVisible: string;
       archived: string;
+      salesUrl: string;
       moduleOrder: string;
       productId: string;
       tracked: string;

@@ -8,6 +8,11 @@ const plural = (count: number, one: string, few: string, many: string): string =
   return many;
 };
 
+const courseSiteText = (site: string | null, ascii: string | null): string => {
+  if (site === null) return '';
+  return ascii === null ? ' (witryna {site})' : ' (witryna {site}, w zapisie ASCII {ascii})';
+};
+
 const checkStaffRefundInDashboard = (amount: string): string => format(
   'Sprawdź ten zwrot {amount} w panelu Stripe. Jeśli ma status Succeeded, nic więcej nie trzeba robić. Jeśli ma status Pending, nie zlecaj go ponownie: nie jest już sprawdzany automatycznie, więc śledź go tam, aż będzie miał status Succeeded lub Failed. Jeśli ma status Requires action, dokończ go tam. Jeśli ma status Failed lub Canceled albo go tam nie ma, zwróć tam tylko niewypłaconą część kwoty {amount} zleconej tutaj i nigdy więcej, niż Stripe pokazuje jako pozostałe do zwrotu z tej płatności; zamówienie zaktualizuje się, gdy Stripe zgłosi zwrot.',
   { amount },
@@ -1011,6 +1016,63 @@ export const pl: Messages = {
     courseRenameReachChanged: 'Ten kurs ma teraz inną widoczność albo inny stan archiwum niż w chwili zgłoszenia tej zmiany, więc zatwierdzenie niczego nie zmieni.',
     approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),
+    courseReachOnceApproved: 'Po zatwierdzeniu',
+    courseReachStated: 'Skutki opisane w propozycji',
+    courseReachRenamed: ({ before, after }) => format('Nazwa kursu zmieni się z „{before}” na „{after}”.', { before, after }),
+    courseReachRenamedPublic: ({ before, after }) =>
+      format('Nazwa kursu zmieni się z „{before}” na „{after}”, a jego strona publiczna pokaże nową nazwę.', { before, after }),
+    courseReachPageOpens: ({ modules, moduleCount, lessons, lessonCount }) => {
+      const outline = moduleCount === 0
+        ? 'nazwa, opis, okładka i program, na razie bez modułów'
+        : moduleCount === 1 ? 'nazwa, opis, okładka i program z modułem {modules}' : 'nazwa, opis, okładka i program z modułami {modules}';
+      const previews = lessonCount === 0
+        ? '. Żadna lekcja próbna nie otworzy się razem z nią.'
+        : lessonCount === 1
+          ? ', a także lekcja próbna {lessons} z treścią w takiej postaci, jaką ma w chwili zatwierdzenia.'
+          : ', a także lekcje próbne {lessons} z treścią w takiej postaci, jaką mają w chwili zatwierdzenia.';
+      return format(`Strona kursu stanie się dostępna dla każdego w internecie: ${outline}${previews}`, { modules, lessons });
+    },
+    courseReachPageCheck: 'Jeśli w chwili zatwierdzenia moduły lub lekcje próbne będą inne, nic nie zostanie zmienione; ich treść nie jest przy tym sprawdzana.',
+    courseReachPreviewsAlreadyOpen: ({ names, count }) => format(count === 1
+      ? 'Lekcja próbna {names} jest już dostępna dla każdego przez inny kurs publiczny.'
+      : 'Lekcje próbne {names} są już dostępne dla każdego przez inny kurs publiczny.', { names }),
+    courseReachPageCloses: ({ names, count }) => {
+      const closes = 'Strona kursu zostanie zamknięta: zniknie z publicznej listy kursów, a osoby odwiedzające nie będą mogły jej otworzyć.';
+      if (count === 0) return closes;
+      return format(count === 1
+        ? `${closes} Lekcja próbna {names} przestanie być dostępna dla każdego w internecie.`
+        : `${closes} Lekcje próbne {names} przestaną być dostępne dla każdego w internecie.`, { names });
+    },
+    courseReachPreviewsStayOpen: ({ names, count }) => format(count === 1
+      ? 'Lekcja próbna {names} pozostanie dostępna dla każdego przez inny kurs publiczny.'
+      : 'Lekcje próbne {names} pozostaną dostępne dla każdego przez inny kurs publiczny.', { names }),
+    courseReachNoPageArchived: 'Osoby odwiedzające nie zobaczą zmiany: kurs jest w archiwum, więc nie ma strony publicznej.',
+    courseReachNoPagePrivate: 'Osoby odwiedzające nie zobaczą zmiany: kurs nie jest publiczny, więc nie ma strony publicznej.',
+    courseReachOpensWhenRestored: 'Jeśli kurs zostanie później przywrócony z archiwum, jego strona publiczna się otworzy.',
+    courseReachClosedWhenRestored: 'Jeśli kurs zostanie później przywrócony z archiwum, nadal nie będzie miał strony publicznej.',
+    courseReachSalesAddressActive: ({ address, site, ascii }) => format(
+      `Osoby, które klikną link oferty na stronie publicznej kursu, trafią pod adres „{address}”${courseSiteText(site, ascii)}; strona pokazuje ten link tylko wtedy, gdy nie oferuje żadnego produktu sklepu.`,
+      { address, site: site ?? '', ascii: ascii ?? '' },
+    ),
+    courseReachSalesAddressUnused: ({ address, site, ascii }) => format(
+      `Adres strony oferty zmieni się na „{address}”${courseSiteText(site, ascii)}, ale teraz żadna strona nie pokazuje linku do niego: kurs nie ma strony publicznej.`,
+      { address, site: site ?? '', ascii: ascii ?? '' },
+    ),
+    courseReachSalesAddressRemovedShown: 'Link oferty zniknie ze strony publicznej; dopóki strona nie oferuje żadnego produktu sklepu, informuje, że kurs nie jest w sprzedaży.',
+    courseReachSalesAddressRemovedHidden: 'Adres strony oferty zostanie usunięty; osoby odwiedzające nie zobaczą teraz zmiany: kurs nie ma strony publicznej.',
+    courseReachMemberAccessUnchanged: 'Dostęp uczestników się nie zmieni.',
+    courseReachMembersArchived: 'Kurs nie jest na żadnej liście kursów: ani na publicznej, ani na listach uczestników. Jego lekcje otwierają się tylko dzięki przyznanemu dostępowi (lekcja próbna otwiera się każdej zalogowanej osobie), a osoba zalogowana w tej przestrzeni, która zna jego adres, nadal może zobaczyć jego nazwę i program.',
+    courseReachMembersPrivate: 'Kurs nie jest na publicznej liście kursów. Jego lekcje otwierają się tylko dzięki przyznanemu dostępowi (lekcja próbna otwiera się każdej zalogowanej osobie), a osoba zalogowana w tej przestrzeni, która zna jego adres, nadal może zobaczyć jego nazwę i program.',
+    courseReachMembersListLeaves: 'Uczestnicy przestaną widzieć ten kurs na swoich listach kursów.',
+    courseReachMembersListReturns: 'Uczestnicy, którzy mogą otworzyć którąś z jego lekcji dzięki posiadanemu produktowi, znowu zobaczą ten kurs na swojej liście kursów.',
+    courseReachGroupStayOpen: ({ names, count }) => format(count === 1
+      ? 'Po zatwierdzeniu całej grupy lekcja próbna {names}, wspólna dla kursów zmienianych w tej grupie, pozostanie dostępna dla każdego przez kurs publiczny.'
+      : 'Po zatwierdzeniu całej grupy lekcje próbne {names}, wspólne dla kursów zmienianych w tej grupie, pozostaną dostępne dla każdego przez kurs publiczny.', { names }),
+    courseReachGroupClosed: ({ names, count }) => format(count === 1
+      ? 'Po zatwierdzeniu całej grupy lekcja próbna {names}, wspólna dla kursów zmienianych w tej grupie, przestanie być dostępna dla każdego w internecie.'
+      : 'Po zatwierdzeniu całej grupy lekcje próbne {names}, wspólne dla kursów zmienianych w tej grupie, przestaną być dostępne dla każdego w internecie.', { names }),
+    approveCourseReach: ({ course }) => format('Po zatwierdzeniu kurs „{course}” zmieni się tak:', { course }),
+    approveCourseReachUnnamed: 'Po zatwierdzeniu kurs zmieni się tak:',
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',
     rejectGroupTitle: 'Odrzucić całą grupę?',
@@ -1120,6 +1182,7 @@ export const pl: Messages = {
       courseName: 'Nazwa kursu',
       publiclyVisible: 'Widoczność publiczna',
       archived: 'W archiwum',
+      salesUrl: 'Adres strony oferty',
       moduleOrder: 'Moduły',
       productId: 'Produkt',
       tracked: 'Liczenie stanu magazynu',

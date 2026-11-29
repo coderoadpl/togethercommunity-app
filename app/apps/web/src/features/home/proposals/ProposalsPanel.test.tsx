@@ -65,6 +65,10 @@ import {
   LIVE_RENAME_GROUP_ID,
   liveRenameChangeProposalGroup,
   liveRenameGroupProposals,
+  REACH_GROUP_ID,
+  reachChangeProposalGroup,
+  reachGroupProposals,
+  reachMakePublicProposal,
   RENAMED_COURSE_GROUP_ID,
   renamedCourseChangeProposalGroup,
   renamedCourseGroupProposals,
@@ -1748,4 +1752,51 @@ describe('ProposalsPanel course proposals', () => {
     expect(screen.getByTestId('proposal-course-public')).toHaveTextContent(polish.courseRenamePublic);
     expect(screen.getByTestId('proposal-course-name')).toHaveTextContent(polish.columnNow);
   });
+});
+
+describe('ProposalsPanel course reach proposals', () => {
+  const lessonName = (words: typeof t, name: string) => words.accessName({ name });
+
+  it('shows the reach sentences on the card and repeats them in the confirmation of a single proposal', async () => {
+    usePending([reachMakePublicProposal]);
+
+    renderPanel();
+
+    const card = await screen.findByTestId(`proposal-card-${reachMakePublicProposal.id}`);
+    expect(within(card).getByText(t.operation['course.update'])).toBeInTheDocument();
+    const opens = within(card).getByTestId('proposal-course-reach-page-opens');
+    await userEvent.click(within(card).getByTestId('proposal-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    const summary = normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? '');
+    expect(summary.startsWith(t.approveCourseReach({ course: 'Ink drafts' }))).toBe(true);
+    expect(summary).toContain(normalized(opens.textContent ?? ''));
+    expect(summary).toContain(t.courseReachMemberAccessUnchanged);
+    expect(summary.endsWith(t.approveNothingElse)).toBe(true);
+  });
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'shows the group summary of a shared preview once on the card and in the confirmation, never the item sentence it replaces (%s)',
+    async (language, words) => {
+      languagePreference.save(language);
+      usePending(reachGroupProposals, reachChangeProposalGroup);
+
+      renderPanel('owner', {}, true);
+
+      const group = await screen.findByTestId(`proposal-group-card-${REACH_GROUP_ID}`);
+      await within(group).findByTestId('proposal-group-item-proposal-reach-group-archive');
+      const closed = normalized(words.courseReachGroupClosed({ names: lessonName(words, 'A first wash'), count: 1 }));
+      expect(normalized(within(group).getByTestId('proposal-group-course-reach-summary-closed').textContent ?? '')).toBe(closed);
+      expect(within(group).queryByTestId('proposal-course-reach-previews-stay-open')).toBeNull();
+      const archive = within(group).getByTestId('proposal-group-item-proposal-reach-group-archive');
+      expect(normalized(within(archive).getByTestId('proposal-course-reach-page-closes').textContent ?? '')).toBe(normalized(words.courseReachPageCloses({ names: '', count: 0 })));
+
+      await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      expect(within(dialog).getAllByTestId('proposal-approve-course-reach-summary-closed')).toHaveLength(1);
+      expect(normalized(within(dialog).getByTestId('proposal-approve-course-proposal-reach-group-private').textContent ?? ''))
+        .toContain(normalized(words.courseReachPageCloses({ names: lessonName(words, 'Warm-up drills'), count: 1 })));
+      expect(normalized(dialog.textContent ?? '')).not.toContain(normalized(words.courseReachPreviewsStayOpen({ names: lessonName(words, 'A first wash'), count: 1 })));
+      languagePreference.save('en');
+    },
+  );
 });

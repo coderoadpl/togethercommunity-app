@@ -318,6 +318,19 @@ export type TargetDisplay =
   | { kind: 'pending'; label: string | null }
   | { kind: 'gone' };
 
+export const targetName = (target: TargetDisplay): string | null => {
+  switch (target.kind) {
+    case 'label':
+      return target.label;
+    case 'pending':
+      return target.label;
+    case 'reference':
+      return target.reference.label;
+    case 'gone':
+      return null;
+  }
+};
+
 export type TargetFacts = Pick<ChangeProposalOwnerView, 'target' | 'targetLabel' | 'input' | 'appliedResourceId'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>;
 
 export const proposalTarget = (proposal: TargetFacts, references: GroupReferences = NO_REFERENCES): TargetDisplay => {

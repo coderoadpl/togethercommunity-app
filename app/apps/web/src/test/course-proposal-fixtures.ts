@@ -286,3 +286,203 @@ export const courseRenameMovedProposal = single('proposal-course-rename-moved', 
   effect: renameEffect('Sketching from life', 'Sketching from life, archived', true),
   targetCourse: { publiclyVisible: true, archived: true },
 });
+
+const keep = <T>(value: T) => ({ before: value, after: value });
+
+const flag = (before: boolean, after: boolean) => ({ before, after });
+
+const reachLabels = {
+  courses: [],
+  modules: [
+    { id: 'module-studio-lines', title: 'First lines' },
+    { id: 'module-studio-wash', title: 'Washes' },
+  ],
+  lessons: [
+    { id: 'lesson-studio-first-lines', title: 'Holding the pen' },
+    { id: 'lesson-studio-wash-taster', title: 'A first wash' },
+    { id: 'lesson-studio-warm-up', title: 'Warm-up drills' },
+  ],
+};
+
+const placementOf = (modules: string[], previews: string[], elsewhere: Array<{ lessonId: string; courseId: string }> = []) => ({
+  placedModuleIds: keep(modules),
+  previewLessonIds: keep(previews),
+  previewsOpenElsewhere: keep(elsewhere),
+});
+
+const reachSingle = <F extends object>(id: string, minute: number, fields: F) =>
+  single(id, `2026-11-29T09:${String(minute).padStart(2, '0')}:00.000Z`, { accessLabels: reachLabels, ...fields });
+
+const drafts = { target: { kind: 'course' as const, id: 'course-studio-drafts' }, targetLabel: 'Ink drafts' };
+
+const sketching = { target: { kind: 'course' as const, id: 'course-studio-sketching' }, targetLabel: 'Sketching from life' };
+
+export const reachMakePublicProposal = reachSingle('proposal-reach-public', 0, {
+  ...drafts,
+  operation: 'course.update',
+  input: { id: 'course-studio-drafts', publiclyVisible: true },
+  effect: {
+    publiclyVisible: flag(false, true),
+    archived: keep(false),
+    salesUrl: keep(null),
+    ...placementOf(
+      ['module-studio-lines', 'module-studio-wash'],
+      ['lesson-studio-first-lines', 'lesson-studio-wash-taster'],
+      [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-sketching' }],
+    ),
+  },
+});
+
+export const reachMakePublicNoPreviewsProposal = reachSingle('proposal-reach-public-plain', 1, {
+  ...drafts,
+  operation: 'course.update',
+  input: { id: 'course-studio-drafts', publiclyVisible: true },
+  effect: { publiclyVisible: flag(false, true), archived: keep(false), salesUrl: keep(null), ...placementOf(['module-studio-lines'], []) },
+});
+
+export const reachMakePrivateProposal = reachSingle('proposal-reach-private', 2, {
+  ...sketching,
+  operation: 'course.update',
+  input: { id: 'course-studio-sketching', publiclyVisible: false },
+  effect: {
+    publiclyVisible: flag(true, false),
+    archived: keep(false),
+    salesUrl: keep('https://studio.example.test/offer/sketching'),
+    ...placementOf(
+      ['module-studio-lines'],
+      ['lesson-studio-warm-up', 'lesson-studio-wash-taster'],
+      [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-colour' }],
+    ),
+  },
+});
+
+export const SALES_ADDRESS = 'https://studio.example.test/offer/sketching';
+
+export const reachSalesSetProposal = reachSingle('proposal-reach-sales-set', 3, {
+  ...sketching,
+  operation: 'course.update',
+  input: { id: 'course-studio-sketching', salesUrl: SALES_ADDRESS },
+  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: null, after: SALES_ADDRESS } },
+});
+
+export const reachSalesChangedProposal = reachSingle('proposal-reach-sales-changed', 4, {
+  ...sketching,
+  operation: 'course.update',
+  input: { id: 'course-studio-sketching', salesUrl: `${SALES_ADDRESS}-2027` },
+  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: `${SALES_ADDRESS}-2027` } },
+});
+
+export const reachSalesClearedProposal = reachSingle('proposal-reach-sales-cleared', 5, {
+  ...sketching,
+  operation: 'course.update',
+  input: { id: 'course-studio-sketching', salesUrl: null },
+  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: null } },
+});
+
+export const NON_ASCII_ADDRESS = 'https://bücher.example/kurs/skizzen';
+
+export const reachSalesNonAsciiProposal = reachSingle('proposal-reach-sales-idn', 6, {
+  ...drafts,
+  operation: 'course.update',
+  input: { id: 'course-studio-drafts', salesUrl: NON_ASCII_ADDRESS },
+  effect: { publiclyVisible: keep(false), archived: keep(false), salesUrl: { before: null, after: NON_ASCII_ADDRESS } },
+});
+
+export const reachArchiveProposal = reachSingle('proposal-reach-archive', 7, {
+  ...sketching,
+  operation: 'course.archive',
+  input: { courseId: 'course-studio-sketching' },
+  effect: { archived: flag(false, true), publiclyVisible: keep(true), previewLessonIds: keep(['lesson-studio-warm-up']), previewsOpenElsewhere: keep([]) },
+});
+
+export const reachRestorePublicProposal = reachSingle('proposal-reach-restore-public', 8, {
+  ...sketching,
+  operation: 'course.restore',
+  input: { courseId: 'course-studio-sketching' },
+  effect: { archived: flag(true, false), publiclyVisible: keep(true), salesUrl: keep(SALES_ADDRESS), ...placementOf(['module-studio-lines'], ['lesson-studio-warm-up']) },
+});
+
+export const reachRestorePrivateProposal = reachSingle('proposal-reach-restore-private', 9, {
+  ...drafts,
+  operation: 'course.restore',
+  input: { courseId: 'course-studio-drafts' },
+  effect: { archived: flag(true, false), publiclyVisible: keep(false), salesUrl: keep(null), ...placementOf(['module-studio-lines'], []) },
+});
+
+export const reachArchivedVisibilityProposal = reachSingle('proposal-reach-archived-public', 10, {
+  ...drafts,
+  operation: 'course.update',
+  input: { id: 'course-studio-drafts', publiclyVisible: true },
+  effect: { publiclyVisible: flag(false, true), archived: keep(true), salesUrl: keep(null), ...placementOf(['module-studio-lines'], ['lesson-studio-first-lines']) },
+});
+
+export const reachUnknownShapeProposal = reachSingle('proposal-reach-unknown', 11, {
+  ...sketching,
+  operation: 'course.archive',
+  input: { courseId: 'course-studio-sketching' },
+  effect: { archived: flag(false, true) },
+});
+
+export const REACH_GROUP_ID = 'proposal-group-close-sketching';
+
+const reachGroupItem = <F extends object>(position: number, id: string, fields: F) => ({
+  ...groupItem(position, id, `2026-11-29T10:00:0${String(position)}.000Z`, fields),
+  groupId: REACH_GROUP_ID,
+  groupTitle: 'Close the sketching courses',
+  accessLabels: reachLabels,
+});
+
+export const reachGroupProposals = [
+  reachGroupItem(1, 'proposal-reach-group-private', {
+    ...sketching,
+    operation: 'course.update',
+    input: { id: 'course-studio-sketching', publiclyVisible: false },
+    effect: {
+      publiclyVisible: flag(true, false),
+      archived: keep(false),
+      salesUrl: keep(null),
+      ...placementOf(['module-studio-lines'], ['lesson-studio-warm-up', 'lesson-studio-wash-taster'], [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-colour' }]),
+    },
+  }),
+  reachGroupItem(2, 'proposal-reach-group-archive', {
+    target: { kind: 'course' as const, id: 'course-studio-colour' },
+    targetLabel: 'Colour basics',
+    operation: 'course.archive',
+    input: { courseId: 'course-studio-colour' },
+    effect: {
+      archived: flag(false, true),
+      publiclyVisible: keep(true),
+      previewLessonIds: keep(['lesson-studio-wash-taster']),
+      previewsOpenElsewhere: keep([{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-sketching' }]),
+    },
+  }),
+];
+
+export const reachChangeProposalGroup = {
+  id: REACH_GROUP_ID,
+  title: 'Close the sketching courses',
+  status: 'open' as const,
+  proposedBy: proposer,
+  createdAt: '2026-11-29T09:59:00.000Z',
+  expiresAt: '2026-12-28T10:00:00.000Z',
+  items: reachGroupProposals.map((item) => ({
+    ...item,
+    events: [{ sequence: 1, kind: 'proposed' as const, actorUserId: null, apiKeyId: proposer.keyId, note: null, at: item.createdAt }],
+  })),
+};
+
+export const pendingReachProposals = [
+  ...reachGroupProposals.toReversed(),
+  reachMakePublicProposal,
+  reachMakePublicNoPreviewsProposal,
+  reachMakePrivateProposal,
+  reachSalesSetProposal,
+  reachSalesChangedProposal,
+  reachSalesClearedProposal,
+  reachSalesNonAsciiProposal,
+  reachArchiveProposal,
+  reachRestorePublicProposal,
+  reachRestorePrivateProposal,
+  reachArchivedVisibilityProposal,
+  reachUnknownShapeProposal,
+];

@@ -2,6 +2,11 @@ import { format, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
 
+const courseSiteText = (site: string | null, ascii: string | null): string => {
+  if (site === null) return '';
+  return ascii === null ? ' (site {site})' : ' (site {site}, written in ASCII as {ascii})';
+};
+
 const checkStaffRefundInDashboard = (amount: string): string => format(
   'Check this refund of {amount} in the Stripe Dashboard. If it is Succeeded, nothing more is needed. If it is Pending, do not refund it again: it is no longer checked automatically, so follow it there until it is Succeeded or Failed. If it is Requires action, complete it there. If it is Failed or Canceled, or not listed, refund there only the unpaid part of the {amount} requested here, and never more than Stripe shows as left to refund on the payment; the order is updated once Stripe reports the refund.',
   { amount },
@@ -965,6 +970,69 @@ export const en: Messages = {
     courseRenameReachChanged: 'This course was made public or private, or archived or restored, after this change was proposed, so approving it changes nothing.',
     approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),
+    courseReachOnceApproved: 'Once you approve',
+    courseReachStated: 'What the review stated',
+    courseReachRenamed: ({ before, after }) => format('The course name changes from “{before}” to “{after}”.', { before, after }),
+    courseReachRenamedPublic: ({ before, after }) =>
+      format('The course name changes from “{before}” to “{after}”, and its public page shows the new name.', { before, after }),
+    courseReachPageOpens: ({ modules, moduleCount, lessons, lessonCount }) => {
+      const outline = moduleCount === 0
+        ? 'its name, description, cover and an outline with no modules yet'
+        : plural(moduleCount, 'its name, description, cover and outline with the module {modules}', 'its name, description, cover and outline with the modules {modules}');
+      const previews = lessonCount === 0
+        ? '. No preview lesson opens with it.'
+        : plural(lessonCount, ', and the preview lesson {lessons} with its content as it is when you approve.', ', and the preview lessons {lessons} with their content as they are when you approve.');
+      return format(`The course page becomes open to anyone on the internet: ${outline}${previews}`, { modules, lessons });
+    },
+    courseReachPageCheck: 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.',
+    courseReachPreviewsAlreadyOpen: ({ names, count }) => format(plural(
+      count,
+      'The preview lesson {names} is already open to anyone through another public course.',
+      'The preview lessons {names} are already open to anyone through another public course.',
+    ), { names }),
+    courseReachPageCloses: ({ names, count }) => format(count === 0
+      ? 'The course page closes: it leaves the public course list and visitors can no longer open it.'
+      : plural(
+        count,
+        'The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson {names} stops being open to anyone on the internet.',
+        'The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lessons {names} stop being open to anyone on the internet.',
+      ), { names }),
+    courseReachPreviewsStayOpen: ({ names, count }) => format(plural(
+      count,
+      'The preview lesson {names} stays open to anyone through another public course.',
+      'The preview lessons {names} stay open to anyone through another public course.',
+    ), { names }),
+    courseReachNoPageArchived: 'Visitors see no change: the course is archived, so it has no public page.',
+    courseReachNoPagePrivate: 'Visitors see no change: the course is not public, so it has no public page.',
+    courseReachOpensWhenRestored: 'If the course is restored later, its public page opens.',
+    courseReachClosedWhenRestored: 'If the course is restored later, it stays without a public page.',
+    courseReachSalesAddressActive: ({ address, site, ascii }) => format(
+      `Visitors who press the offer link on its public page are sent to “{address}”${courseSiteText(site, ascii)}; the page shows that link only while it offers no product of the shop.`,
+      { address, site: site ?? '', ascii: ascii ?? '' },
+    ),
+    courseReachSalesAddressUnused: ({ address, site, ascii }) => format(
+      `The sales address becomes “{address}”${courseSiteText(site, ascii)}, but no page shows its offer link now: the course has no public page.`,
+      { address, site: site ?? '', ascii: ascii ?? '' },
+    ),
+    courseReachSalesAddressRemovedShown: 'The offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale.',
+    courseReachSalesAddressRemovedHidden: 'The sales address is removed; visitors see no change now: the course has no public page.',
+    courseReachMemberAccessUnchanged: 'Member access does not change.',
+    courseReachMembersArchived: 'It is on no course list, neither the public one nor those of members. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
+    courseReachMembersPrivate: 'It is not on the public course list. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
+    courseReachMembersListLeaves: 'Members no longer see it in their course lists.',
+    courseReachMembersListReturns: 'Members who can open one of its lessons through a product they hold see it in their course list again.',
+    courseReachGroupStayOpen: ({ names, count }) => format(plural(
+      count,
+      'After the whole group, the preview lesson {names}, shared by courses this group changes, stays open to anyone through a public course.',
+      'After the whole group, the preview lessons {names}, shared by courses this group changes, stay open to anyone through a public course.',
+    ), { names }),
+    courseReachGroupClosed: ({ names, count }) => format(plural(
+      count,
+      'After the whole group, the preview lesson {names}, shared by courses this group changes, is no longer open to anyone on the internet.',
+      'After the whole group, the preview lessons {names}, shared by courses this group changes, are no longer open to anyone on the internet.',
+    ), { names }),
+    approveCourseReach: ({ course }) => format('When you approve, the course “{course}” changes as follows:', { course }),
+    approveCourseReachUnnamed: 'When you approve, the course changes as follows:',
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',
     rejectGroupTitle: 'Reject the whole group?',
@@ -1074,6 +1142,7 @@ export const en: Messages = {
       courseName: 'Course name',
       publiclyVisible: 'Publicly visible',
       archived: 'Archived',
+      salesUrl: 'Sales address',
       moduleOrder: 'Modules',
       productId: 'Product',
       tracked: 'Stock tracked',

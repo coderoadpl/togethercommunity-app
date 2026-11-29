@@ -4,6 +4,7 @@ import { Typography } from '@mui/material';
 import { SHIPX_SENDER_EFFECT_FIELDS } from '#core/client/index.js';
 import {
   changeProposalAccessChange,
+  changeProposalChangesCourseReach,
   changeProposalCreatedProductAccess,
   changeProposalReference,
   changeProposalStagedFileIds,
@@ -26,14 +27,14 @@ import {
   proposalRows,
   proposalTarget,
   proposedImagePaths,
+  targetName,
   type DisplayRow,
   type FileChange,
   type GroupReferences,
   type ProposalFile,
-  type TargetDisplay,
 } from './proposal-display.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
-import { CourseApprovalText, courseSummaryOf } from './ProposedCourse.js';
+import { COURSE_REACH_REVIEWED_FIELDS, CourseApprovalText, CourseReachApprovalText, courseReachSentencesOf, courseSummaryOf } from './ProposedCourse.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
 import { fileTypeLabel, Isolated, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
@@ -54,19 +55,6 @@ interface ApprovalSentence {
   names: Coverage;
   closing?: false;
 }
-
-const targetName = (target: TargetDisplay): string | null => {
-  switch (target.kind) {
-    case 'label':
-      return target.label;
-    case 'pending':
-      return target.label;
-    case 'reference':
-      return target.reference.label;
-    case 'gone':
-      return null;
-  }
-};
 
 const numberAfter = (rows: readonly DisplayRow[], field: string): number | null => {
   const row = rows.find((candidate) => candidate.field === field);
@@ -220,6 +208,12 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   if (operation === 'shipx.set-sender') {
     const review = senderReviewOf(proposal);
     return review === null ? fallback : { text: <SenderApprovalText review={review} />, names: SHIPX_SENDER_EFFECT_FIELDS };
+  }
+  if (changeProposalChangesCourseReach(proposal)) {
+    const sentences = courseReachSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : { text: <CourseReachApprovalText sentences={sentences} course={targetName(proposalTarget(proposal))} />, names: COURSE_REACH_REVIEWED_FIELDS };
   }
   if (operation === 'course.create' || operation === 'course.update') {
     const course = courseSummaryOf(proposal);

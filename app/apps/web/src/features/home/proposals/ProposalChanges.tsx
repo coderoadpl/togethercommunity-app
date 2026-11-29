@@ -28,7 +28,7 @@ import {
 } from './proposal-display.js';
 import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-text.js';
 import { AccessChangeRow, AccessList } from './ProposedAccess.js';
-import { CourseName, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
+import { CourseName, CourseReachRows, courseReachSentencesOf, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
 import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
@@ -284,6 +284,7 @@ export const ProposalFieldRows = ({
   labelComponent = 'h3',
   pendingProposalId = null,
   audience = true,
+  reachSummarized,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
@@ -292,6 +293,7 @@ export const ProposalFieldRows = ({
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
   audience?: boolean;
+  reachSummarized?: ReadonlySet<string> | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -299,6 +301,7 @@ export const ProposalFieldRows = ({
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal);
+  const reach = courseReachSentencesOf(proposal, reachSummarized);
   const creates = proposalCreatesRecord(proposal) || course?.operation === 'course.create';
   const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)
@@ -309,7 +312,7 @@ export const ProposalFieldRows = ({
   if (newPrice !== null) {
     return <NewRecord entries={[{ field: 'price', label: t.fields.priceCents, value: <FieldDiffText breakAnywhere>{priceTerms(t, newPrice, language)}</FieldDiffText> }]} />;
   }
-  if (rows.length === 0 && files === null && access === null && sender === null && course === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
+  if (rows.length === 0 && files === null && access === null && sender === null && course === null && reach === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
   if (creates) {
     const entries = [
       ...rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
@@ -375,6 +378,7 @@ export const ProposalFieldRows = ({
           />
         );
       })}
+      {reach === null ? null : <CourseReachRows sentences={reach} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
     </Stack>
   );
 };

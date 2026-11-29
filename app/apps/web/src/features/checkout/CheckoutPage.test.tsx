@@ -274,6 +274,7 @@ describe('CheckoutPage', () => {
 
     expect(await screen.findByRole('heading', { name: en.checkout.accessGrantedTitle })).toBeInTheDocument();
     expect(requests).toEqual([{
+      invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
       language: 'en',
@@ -415,7 +416,7 @@ describe('CheckoutPage', () => {
     expect(screen.getByTestId('checkout-coupon-error')).toBeInTheDocument();
   });
 
-  it('requires accepting configured documents and sends the consent with the purchase', async () => {
+  it.each([false, true])('sends the purchase consent and invoice choice (%s)', async (invoiceRequested) => {
     const requests: unknown[] = [];
     server.use(
       http.get('/api/public/offer', () =>
@@ -466,11 +467,20 @@ describe('CheckoutPage', () => {
     );
 
     await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@together.dev');
+    if (invoiceRequested) {
+      await userEvent.click(screen.getByRole('button', { name: en.checkout.invoiceReveal }));
+      await userEvent.type(screen.getByLabelText(en.checkout.companyNameLabel), 'Buyer Ltd');
+      await userEvent.type(screen.getByLabelText(en.checkout.addressLabel), 'Main Street 2');
+      await userEvent.type(screen.getByLabelText(en.checkout.postalCodeLabel), '00-001');
+      await userEvent.type(screen.getByLabelText(en.checkout.cityLabel), 'Warsaw');
+    }
     await userEvent.click(checkbox);
     await userEvent.click(screen.getByRole('button', { name: textPattern(en.checkout.payIdle({ price: pln(4900) })) }));
 
     expect(await screen.findByRole('heading', { name: en.checkout.accessGrantedTitle })).toBeInTheDocument();
     expect(requests).toEqual([{
+      invoiceRequested,
+      ...(invoiceRequested ? { billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' } } : {}),
       email: 'buyer@together.dev',
       productId: 'course-1',
       language: 'en',
@@ -547,6 +557,7 @@ describe('CheckoutPage', () => {
 
     expect(await screen.findByRole('heading', { name: en.checkout.accessGrantedTitle })).toBeInTheDocument();
     expect(requests).toEqual([{
+      invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
       language: 'en',
@@ -649,6 +660,7 @@ describe('CheckoutPage', () => {
     await userEvent.click(screen.getByRole('button', { name: textPattern(en.checkout.payIdle({ price: pln(3900) })) }));
 
     expect(requests).toEqual([{
+      invoiceRequested: false,
       email: 'buyer@together.dev',
       productId: 'course-1',
       priceId: 'price-monthly',

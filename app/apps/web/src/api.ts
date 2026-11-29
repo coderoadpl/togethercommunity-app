@@ -336,6 +336,7 @@ import {
   verifyTotpMutation,
   verifyBackupCodeMutation,
 } from '#core/client/index.js';
+import type { EmailSendPersonContext } from '#core/domain/index.js';
 import type {
   DiscussionGetInput,
   DiscussionThreadGetInput,
@@ -726,7 +727,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   testMarketingSesSimulator: testMarketingSesSimulatorMutation(apiClient),
   marketingReputation: marketingReputationQuery(apiClient),
   emailSends: (input: EmailSendsQueryInput) => emailSendsQuery(apiClient, input),
-  emailSend: (kind: 'transactional' | 'marketing', id: string) => emailSendQuery(apiClient, kind, id),
+  emailSend: (kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) => emailSendQuery(apiClient, kind, id, context),
   emailSendsExport: (input: EmailSendsExportQueryInput) => emailSendsExportQuery(apiClient, input),
   memberEmailSends: (memberId: string) => memberEmailSendsQuery(apiClient, memberId),
   schedulerRuns: (input: SchedulerRunsQueryInput) => schedulerRunsQuery(apiClient, input),

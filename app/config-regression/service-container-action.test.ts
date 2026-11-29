@@ -37,7 +37,7 @@ const actionSchema = z.object({
       id: z.string().optional(),
       shell: z.string().optional(),
       'continue-on-error': z.boolean().optional(),
-    })),
+    }).strict()),
   }),
 });
 
@@ -114,7 +114,8 @@ describe('service containers in ci.yml', () => {
 
 describe('service-container composite action', () => {
   const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
-  const [store, restore, start, save] = action.runs.steps;
+  const serviceSteps = action.runs.steps.slice(0, 4);
+  const [store, restore, start, save] = serviceSteps;
 
   it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
@@ -123,17 +124,87 @@ describe('service-container composite action', () => {
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
-    expect(action.runs.steps).toHaveLength(4);
+    expect(serviceSteps).toHaveLength(4);
     expect(store).toMatchObject({ id: 'store', shell: 'bash' });
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
-    expect(restore?.with).toEqual(cache);
+    expect(restore).toEqual({ id: 'restore', uses: `actions/cache/restore@${restorePin ?? ''}`, 'continue-on-error': true, with: cache });
     expect(start?.run).toBeDefined();
-    expect(save?.uses).toBe(`actions/cache/save@${restorePin ?? ''}`);
-    expect(save?.with).toEqual(cache);
+    expect(save).toEqual({
+      if: `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`,
+      uses: `actions/cache/save@${restorePin ?? ''}`,
+      'continue-on-error': true,
+      with: cache,
+    });
     expect(save?.with?.['key']).toBe(restore?.with?.['key']);
-    expect(restore?.id).toBeTruthy();
-    expect(start?.id).toBeTruthy();
-    expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
+  });
+
+  it('adds a best-effort job-image plan, restore, load and save after the service steps', () => {
+    const path = '${{ runner.temp }}/service-container-job-images';
+    const key = 'job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}';
+    const count = "steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != ''";
+    const condition = `\${{ ${count} }}`;
+    const pin = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+    const [plan, jobRestore, load, jobSave] = action.runs.steps.slice(serviceSteps.length);
+
+    expect(action.runs.steps).toHaveLength(8);
+    expect(plan).toEqual({
+      id: 'job-images',
+      shell: 'bash',
+      run: 'if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then\n'
+        + "  printf '%s\\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true\n"
+        + `  printf 'count=0\\n' >> "$GITHUB_OUTPUT" || true\nfi\n`,
+    });
+    expect(jobRestore).toEqual({
+      id: 'job-images-restore',
+      if: condition,
+      uses: `actions/cache/restore@${pin}`,
+      'continue-on-error': true,
+      with: { path, key },
+    });
+    expect(load).toEqual({
+      id: 'job-images-load',
+      if: condition,
+      shell: 'bash',
+      env: {
+        SERVICE_CONTAINER_JOB_IMAGES_DIR: path,
+        SERVICE_CONTAINER_JOB_IMAGES_HIT: '${{ steps.job-images-restore.outputs.cache-hit }}',
+      },
+      run: 'timeout --signal=KILL 120 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || '
+        + "printf '%s\\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true\n",
+    });
+    expect(jobSave).toEqual({
+      if: `\${{ ${count} && steps.job-images-restore.outputs.cache-hit != 'true' && steps.job-images-load.outputs.saved == 'true' }}`,
+      uses: `actions/cache/save@${pin}`,
+      'continue-on-error': true,
+      with: { path, key },
+    });
+    expect(jobSave?.with?.['key']).toBe(jobRestore?.with?.['key']);
+    expect(action.runs.steps.filter((step) => step['continue-on-error'] !== undefined)).toEqual([restore, save, jobRestore, jobSave]);
+  });
+
+  it.each([
+    { id: 'job-images', warning: 'Planning failed', output: 'count=0\n' },
+    { id: 'job-images-load', warning: 'Loading failed', output: '' },
+  ])('keeps the $id shell step successful after a timeout', ({ id, warning, output }) => {
+    const script = action.runs.steps.find((step) => step.id === id)?.run;
+    if (script === undefined) throw new Error(`Missing shell script for ${id}`);
+    const directory = mkdtempSync(join(tmpdir(), 'job-images-step-'));
+    try {
+      const outputFile = join(directory, 'output');
+      writeFileSync(outputFile, '');
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `timeout() { return 137; }\n${script}`], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: { ...process.env, GITHUB_WORKSPACE: directory, GITHUB_OUTPUT: outputFile },
+      });
+      if (result.error !== undefined) throw result.error;
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`::warning title=Job image cache::${warning}; the job will pull its images itself.\n`);
+      expect(readFileSync(outputFile, 'utf8')).toBe(output);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -186,12 +257,27 @@ describe('service-container composite action', () => {
   });
 
   it('passes every input to the script through the environment, never through shell text', () => {
-    expect(action.runs.steps.filter((entry) => entry.run !== undefined)).toEqual([store, start]);
+    expect(serviceSteps.filter((entry) => entry.run !== undefined)).toEqual([store, start]);
     expect(store?.run).not.toContain('${{');
     expect(start?.uses).toBeUndefined();
-    expect(start?.run).toBe('node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"');
+    expect(start).toEqual({
+      id: 'start',
+      shell: 'bash',
+      run: 'node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"',
+      env: {
+        SERVICE_CONTAINER_CACHE_DIR: cachePath,
+        SERVICE_CONTAINER_CACHE_HIT: `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
+        SERVICE_CONTAINER_NAME: '${{ inputs.name }}',
+        SERVICE_CONTAINER_IMAGE: '${{ inputs.image }}',
+        SERVICE_CONTAINER_PORT: '${{ inputs.port }}',
+        SERVICE_CONTAINER_ENV: '${{ inputs.container-env }}',
+        SERVICE_CONTAINER_HEALTH_CMD: '${{ inputs.health-cmd }}',
+        SERVICE_CONTAINER_HEALTH_INTERVAL: '${{ inputs.health-interval }}',
+        SERVICE_CONTAINER_HEALTH_TIMEOUT: '${{ inputs.health-timeout }}',
+        SERVICE_CONTAINER_HEALTH_RETRIES: '${{ inputs.health-retries }}',
+      },
+    });
     expect(start?.run).not.toContain('${{');
-    expect(start?.env?.['SERVICE_CONTAINER_CACHE_DIR']).toBe(cachePath);
     expect(Object.values(start?.env ?? {}).sort()).toEqual([
       ...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath,
       `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,

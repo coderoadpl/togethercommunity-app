@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -483,41 +484,51 @@ describe('service container entry point', () => {
     '',
   ].join('\n');
 
+  type JobCacheFixture = 'stray-entries' | 'blocked-parent';
+  type JobCommand = { command: 'job-images-plan' | 'job-images-load'; manifest: string | null; missingDocker?: boolean; fixture?: JobCacheFixture };
+
   const runEntry = (
     extra: Record<string, string | undefined>,
     cache?: 'empty' | 'restored' | 'directory' | 'symbolic link' | 'blocked parent',
     imageIds?: string | null,
     dockerCacheTimeoutMs?: number,
-    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean } = {},
+    options: { arch?: NodeJS.Architecture; outputIsDirectory?: boolean; job?: JobCommand } = {},
   ) => {
+    const { job } = options;
     const directory = mkdtempSync(join(tmpdir(), 'service-container-'));
     try {
-      writeFileSync(join(directory, 'docker'), dockerStub, { mode: 0o755 });
+      if (job?.missingDocker !== true) writeFileSync(join(directory, 'docker'), dockerStub, { mode: 0o755 });
       writeFileSync(join(directory, 'tar'), tarStub, { mode: 0o755 });
       const originalEntry = join(import.meta.dirname, 'service-container.ts');
       let entry = originalEntry;
-      if (imageIds !== undefined) {
+      if (imageIds !== undefined || job !== undefined) {
         const scriptsDir = join(directory, 'scripts');
         mkdirSync(scriptsDir);
         entry = join(scriptsDir, 'service-container.ts');
         copyFileSync(originalEntry, entry);
+        const ciDir = join(directory, 'ci');
+        mkdirSync(ciDir);
         if (imageIds !== null) {
-          const ciDir = join(directory, 'ci');
-          mkdirSync(ciDir);
-          writeFileSync(join(ciDir, 'service-images.json'), imageIds);
+          const target = join(ciDir, 'service-images.json');
+          if (imageIds === undefined) copyFileSync(join(import.meta.dirname, '../ci/service-images.json'), target);
+          else writeFileSync(target, imageIds);
         }
+        if (job?.manifest != null) writeFileSync(join(ciDir, 'job-images.json'), job.manifest);
       }
       const log = join(directory, 'calls.log');
       const output = join(directory, 'output');
-      const cacheParent = join(directory, 'cache-parent');
-      const cacheDir = cache === 'blocked parent' ? join(cacheParent, 'cache') : join(directory, 'cache');
-      const imageFile = join(cacheDir, 'image.tar');
+      const blockedParent = cache === 'blocked parent' || job?.fixture === 'blocked-parent';
+      const cacheParent = blockedParent ? join(directory, 'cache-parent') : directory;
+      const cacheDir = join(cacheParent, 'cache');
+      const outsideDir = join(directory, 'outside');
+      const strayFile = join(cacheDir, 'stray');
+      const imageFile = job === undefined ? join(cacheDir, 'image.tar') : join(cacheDir, '0', 'image.tar');
       writeFileSync(log, '');
       if (options.outputIsDirectory === true) mkdirSync(output);
       else writeFileSync(output, '');
-      if (cache === 'blocked parent') writeFileSync(cacheParent, 'not a directory');
+      if (blockedParent) writeFileSync(cacheParent, 'not a directory');
       if (cache === 'restored') {
-        mkdirSync(cacheDir);
+        mkdirSync(job === undefined ? cacheDir : join(cacheDir, '0'), { recursive: true });
         writeFileSync(imageFile, 'restored image');
         writeFileSync(join(cacheDir, 'stray'), 'restored file');
       } else if (cache === 'directory') {
@@ -528,6 +539,12 @@ describe('service container entry point', () => {
         writeFileSync(target, 'restored image');
         symlinkSync(target, imageFile);
       }
+      if (job?.fixture === 'stray-entries') {
+        mkdirSync(outsideDir);
+        mkdirSync(cacheDir);
+        writeFileSync(strayFile, 'stray file');
+        symlinkSync(outsideDir, join(cacheDir, '0'), 'dir');
+      }
       const args = dockerCacheTimeoutMs === undefined ? [entry] : [
         '--input-type=module', '--eval',
         `import { main } from ${JSON.stringify(pathToFileURL(entry).href)};
@@ -537,7 +554,8 @@ describe('service container entry point', () => {
         '--import',
         `data:text/javascript,Object.defineProperty(process,'arch',{value:${JSON.stringify(options.arch)}})`,
       ];
-      const result = spawnSync(process.execPath, [...architecture, ...args], {
+      const command = job === undefined ? [] : [job.command];
+      const result = spawnSync(process.execPath, [...architecture, ...args, ...command], {
         encoding: 'utf8',
         timeout: dockerCacheTimeoutMs === undefined ? 20_000 : 5_000,
         env: {
@@ -549,10 +567,11 @@ describe('service container entry point', () => {
           STUB_SAVED_ARCHIVE_LIST: 'manifest.json',
           STUB_SAVED_ARCHIVE_MANIFEST: JSON.stringify([{ RepoTags: null }]),
           ...extra,
-          PATH: `${directory}:${process.env['PATH'] ?? ''}`,
+          PATH: job?.missingDocker === true ? directory : `${directory}:${process.env['PATH'] ?? ''}`,
           STUB_LOG: log,
           GITHUB_OUTPUT: output,
-          ...(cache === undefined ? {} : { SERVICE_CONTAINER_CACHE_DIR: cacheDir }),
+          ...(cache === undefined || job !== undefined ? {} : { SERVICE_CONTAINER_CACHE_DIR: cacheDir }),
+          ...(job === undefined ? {} : { GITHUB_JOB: extra['GITHUB_JOB'] ?? 'check', SERVICE_CONTAINER_JOB_IMAGES_DIR: cacheDir }),
         },
       });
       if (result.error !== undefined) throw result.error;
@@ -566,6 +585,7 @@ describe('service container entry point', () => {
         image: existsSync(cacheDir) && lstatSync(imageFile, { throwIfNoEntry: false })?.isFile() === true
           ? readFileSync(imageFile, 'utf8') : undefined,
         cacheEntries: existsSync(cacheDir) ? readdirSync(cacheDir) : [],
+        ...(job?.fixture === 'stray-entries' ? { outsideEntries: readdirSync(outsideDir), strayExists: existsSync(strayFile) } : {}),
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -1464,5 +1484,177 @@ describe('service container entry point', () => {
     expect(result.stdout.indexOf("See 'docker run --help'.")).toBeLessThan(annotationAt);
     expect(result.stdout.slice(annotationAt)).toContain(`Last message: ${conflict}`);
     expect(result.stdout.slice(annotationAt)).not.toContain('--help');
+  });
+  describe('job image commands', () => {
+    const jobWarning = '::warning title=Job image cache::';
+    const warnings = (stdout: string) => stdout.split('\n').filter((line) => line.startsWith('::warning'));
+    const manifest = (images: string[]) => JSON.stringify({ check: images });
+    const plan = (value: string | null, extra: Record<string, string> = {}) =>
+      runEntry(extra, undefined, undefined, undefined, { job: { command: 'job-images-plan', manifest: value } });
+    const load = (extra: Record<string, string> = {}, options: {
+      hit?: boolean; restored?: boolean; images?: string[]; imageIds?: string | null; missingDocker?: boolean; fixture?: JobCacheFixture;
+    } = {}) => runEntry({ SERVICE_CONTAINER_JOB_IMAGES_HIT: String(options.hit === true), ...extra },
+      options.restored === true ? 'restored' : 'empty', options.imageIds, undefined, {
+        job: {
+          command: 'job-images-load',
+          manifest: manifest(options.images ?? [spec.image]),
+          ...(options.missingDocker === true ? { missingDocker: true } : {}),
+          ...(options.fixture === undefined ? {} : { fixture: options.fixture }),
+        },
+      });
+    const keyFor = (images: string[]) => createHash('sha256').update(images.join('\n')).digest('hex').slice(0, 16);
+    const platformIds = process.arch === 'x64' || process.arch === 'arm64' ? [platformDigest, imageId] : [pinnedDigest];
+    const jobInspections = platformIds.map(inspectImage);
+
+    it('plans a nonempty list and keys it by the references in file order', () => {
+      const first = [spec.image, unlistedReference];
+      const second = [unlistedReference, spec.image];
+      const count = plan(manifest(first));
+      const changed = plan(manifest(second));
+
+      expect(count.result.status).toBe(0);
+      expect(count.output).toMatch(/^count=2\nkey=[a-f0-9]{16}\n$/);
+      expect(count.output).toBe(`count=2\nkey=${keyFor(first)}\n`);
+      expect(changed.result.status).toBe(0);
+      expect(changed.output).toBe(`count=2\nkey=${keyFor(second)}\n`);
+      expect(changed.output).not.toBe(count.output);
+      expect(count.calls).toEqual([]);
+    });
+
+    it('plans a zero count without warning for a job without a list', () => {
+      const { result, calls, output } = plan(manifest([spec.image]), { GITHUB_JOB: 'smoke' });
+
+      expect(result.status).toBe(0);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('count=0\n');
+      expect(calls).toEqual([]);
+    });
+
+    it.each([null, '{', '[]', '{"check": 1}', manifest([spec.image, 'caddy:latest'])])(
+      'plans a zero count and warns once when the job manifest is %j', (value) => {
+        const { result, calls, output } = plan(value);
+
+        expect(result.status).toBe(0);
+        expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${jobWarning}Cannot use app/ci/job-images.json`)]);
+        expect(output).toBe('count=0\n');
+        expect(calls).toEqual([]);
+      },
+    );
+
+    it('uses an already present id without tar, load or pull', () => {
+      const { result, calls, output } = load({ STUB_PRESENT_ID: imageId }, { hit: true, restored: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual(jobInspections);
+      expect(result.stdout).toContain(`job-image: ${spec.image} already present`);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('');
+    });
+
+    it('checks and loads an exact cache hit and verifies the id without pulling or saving', () => {
+      const { result, calls, output, imageFile } = load({}, { hit: true, restored: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, ...archiveCheck(imageFile), ...loadCheckedArchive(imageFile), ...jobInspections]);
+      expect(result.stdout).toContain(`job-image: ${spec.image} from cache`);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(output).toBe('');
+    });
+
+    it('warns and pulls on an unusable exact hit without replacing the cache', () => {
+      const tarError = '::error::invalid archive';
+      const { result, calls, output, imageFile } = load({ STUB_TAR_ERROR: tarError }, { hit: true, restored: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, ...archiveCheck(imageFile), `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${jobWarning}The cached image for ${spec.image} was unusable`)]);
+      expect(result.stdout).toMatch(/::stop-commands::([a-f0-9]{32})\ntar exited with 1:\n::error::invalid archive\n::\1::/);
+      expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
+      expect(output).toBe('');
+    });
+
+    it('ignores a nonexact restore, then pulls, verifies, saves by id and checks the archive', () => {
+      const { result, calls, output, imageFile, image } = load({}, { restored: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([
+        ...jobInspections, `pull ${spec.image}`, inspectImage(spec.image), `save --output ${imageFile} ${imageId}`,
+        ...archiveCheck(imageFile),
+      ]);
+      expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(image).toBe('fresh image');
+      expect(output).toBe('saved=true\n');
+    });
+
+    it('removes stray entries and replaces a linked index directory on a miss', () => {
+      const { result, output, image, outsideEntries, strayExists } = load({}, { fixture: 'stray-entries' });
+
+      expect(result.status).toBe(0);
+      expect(warnings(result.stdout)).toEqual([]);
+      expect(strayExists).toBe(false);
+      expect(outsideEntries).toEqual([]);
+      expect(image).toBe('fresh image');
+      expect(output).toBe('saved=true\n');
+    });
+
+    it('still pulls and verifies without saving when the cache parent is a file', () => {
+      const { result, calls, output, image } = load({}, { fixture: 'blocked-parent' });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(result.stdout).toContain(`job-image: ${spec.image} pulled`);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${jobWarning}Could not reset the job images directory`)]);
+      expect(image).toBeUndefined();
+      expect(output).toBe('');
+    });
+
+    it('gives up after exactly two throttled pulls and leaves the job to pull the image itself', () => {
+      const { result, calls, output } = load({ STUB_PULL_ERROR: 'toomanyrequests: Rate exceeded' });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, `pull ${spec.image}`]);
+      expect(warnings(result.stdout)).toEqual([expect.stringMatching(new RegExp(`^${jobWarning}.*will pull it itself\\.`))]);
+      expect(warnings(result.stdout)[0]).toContain(spec.image);
+      expect(output).toBe('');
+    });
+
+    it('does not save when the pulled id is not accepted', () => {
+      const { result, calls, output, image } = load({ STUB_PULLED_ID: unlistedId });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([...jobInspections, `pull ${spec.image}`, inspectImage(spec.image)]);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(`${jobWarning}${spec.image} reported image id ${unlistedId}`)]);
+      expect(image).toBeUndefined();
+      expect(output).toBe('');
+    });
+
+    it.each([null, '{}', '{'])('skips the reference if its ids are unavailable in %j', (imageIds) => {
+      const { result, calls, output } = load({}, { imageIds });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([]);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(jobWarning)]);
+      expect(warnings(result.stdout)[0]).toContain(spec.image);
+      expect(output).toBe('');
+    });
+
+    it('does not mark a partial archive set for upload', () => {
+      const { result, calls, output, imageFile } = load({}, { images: [spec.image, unlistedReference] });
+
+      expect(result.status).toBe(0);
+      expect(calls).toContain(`save --output ${imageFile} ${imageId}`);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(unlistedReference)]);
+      expect(output).toBe('');
+    });
+
+    it('warns and exits zero if Docker is missing', () => {
+      const { result, calls, output } = load({}, { missingDocker: true });
+
+      expect(result.status).toBe(0);
+      expect(calls).toEqual([]);
+      expect(warnings(result.stdout)).toEqual([expect.stringContaining(jobWarning)]);
+      expect(output).toBe('');
+    });
   });
 });

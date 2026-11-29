@@ -1,4 +1,4 @@
-import type { CheckoutConsentCapture, OrderLine } from '#core/domain/index.js';
+import type { CheckoutConsentCapture, CheckoutSnapshot, OrderLine } from '#core/domain/index.js';
 import { m2mAdoptStripeSubscription } from './stripe-subscription-adoption.js';
 import { memberSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -3206,6 +3206,50 @@ const bundlePayment = () => {
   return { ...h, event, lines };
 };
 
+it.each(['missing', 'for a different product'] as const)('rejects a checkout price that is %s', async (kind) => {
+  const price = monthlyPrice(tenantA.id);
+  const h = harness({ prices: kind === 'missing' ? [] : [{ ...price, productId: 'product-2' }] });
+  const event = completedEvent({ priceId: price.id });
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Stripe checkout metadata references an unknown price')));
+  expect(h.orders).toHaveLength(0);
+});
+
+it('rejects a checkout without either buyer email source', async () => {
+  const h = harness();
+  const event = completedEvent();
+  if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  event.checkoutSession.email = null;
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Stripe checkout session is missing the member email')));
+  expect(h.orders).toHaveLength(0);
+});
+
+it('rolls back an applied checkout when its purchased member cannot be loaded', async () => {
+  const h = harness();
+  const createOrder = vi.spyOn(h.deps.orders, 'create');
+  vi.spyOn(h.deps.members, 'findById').mockResolvedValue(null);
+  expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(err(internal('Purchased order member is missing')));
+  expect(createOrder).toHaveBeenCalledTimes(1);
+  expect(h.orders).toHaveLength(0);
+  expect(h.grants.size).toBe(0);
+  expect(h.enrollmentEmails).toHaveLength(0);
+});
+
+it('rejects a checkout whose snapshot starts with a different product', async () => {
+  const h = bundlePayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.metadata.productId = 'product-2';
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout snapshot product does not match')));
+  expect(h.orders).toHaveLength(0);
+});
+
+it('rejects a checkout whose snapshot belongs to a different sales link', async () => {
+  const h = bundlePayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.metadata.salesLinkId = 'different-link';
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Sales link checkout snapshot does not match')));
+  expect(h.orders).toHaveLength(0);
+});
+
 it.each([
   [{ kind: 'all' as const }, 'coupon-1'],
   [{ kind: 'products' as const, productIds: ['product-1'] }, null],
@@ -3492,6 +3536,24 @@ it('rejects direct checkout without accepted consent and rolls back fulfillment'
   expect(h.orders).toHaveLength(0);
   expect(h.grants.size).toBe(0);
   expect(h.consents).toHaveLength(0);
+});
+
+it('rejects a direct checkout when the snapshot recorded a different provider session', async () => {
+  const h = await directBundlePayment();
+  h.event.objectId = 'different-session';
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Direct checkout does not match its recorded session')));
+  expect(h.orders).toHaveLength(0);
+  expect(h.captures.size).toBe(0);
+});
+
+it.each(['termsUrl', 'privacyUrl'] as const)('rejects direct consent evidence without %s before creating the order', async (field) => {
+  const h = await directBundlePayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.metadata[field] = null;
+  const createOrder = vi.spyOn(h.deps.orders, 'create');
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Direct checkout consent evidence is missing')));
+  expect(createOrder).not.toHaveBeenCalled();
+  expect(h.captures.size).toBe(0);
 });
 
 const stripeTermsPayment = async () => {
@@ -3798,7 +3860,7 @@ const collectedShipping = {
 const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (lines) => lines) => {
   const bundle = bundlePayment();
   const lines = [...productLinesFor(bundle.lines), shippingLine];
-  const snapshot = { id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: 'link-1', lines, shipping: lockerShipping, currency: 'PLN', createdAt: now };
+  const snapshot: CheckoutSnapshot = { id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: 'link-1', lines, shipping: lockerShipping, currency: 'PLN', createdAt: now };
   bundle.deps.checkoutSnapshots = {
     findByProviderSession: async () => null,
     create: async () => undefined,
@@ -3865,19 +3927,40 @@ describe('shipped checkout fulfilment', () => {
   });
 
   it.each([
-    ['a shipping cost that differs from the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = 999; }],
     ['no shipping cost and no total to check it against', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = null; }],
     ['no shipping cost and a total that leaves out the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = 12400; }],
     ['no shipping cost and a total above the lines', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = 13900; }],
     ['a missing address', (session: ReturnType<typeof shippedPayment>['session']) => { session.shipping = null; }],
     ['an address outside the allowed countries', (session: ReturnType<typeof shippedPayment>['session']) => { session.shipping = { ...collectedShipping, address: { ...collectedShipping.address, country: 'DE' } }; }],
-    ['a total that leaves out the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.amountTotalCents = 12400; }],
   ])('rejects a shipped payment with %s before fulfilment', async (_case, mutate) => {
     const h = shippedPayment();
     mutate(h.session);
     expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(false);
     expect(h.orders).toHaveLength(0);
     expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a shipping cost that differs from its shipping line', async () => {
+    const h = shippedPayment();
+    h.session.shippingCostCents = 999;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout shipping cost does not match its shipping line')));
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a total that differs from the checkout lines', async () => {
+    const h = shippedPayment();
+    h.session.amountTotalCents = 12400;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout total does not match its lines')));
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a shipping line with no shipping selection in its snapshot', async () => {
+    const h = shippedPayment();
+    h.snapshot.shipping = null;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout snapshot is missing its shipping selection')));
+    expect(h.orders).toHaveLength(0);
   });
 
   it('rejects a shipped payment that reports neither a shipping cost nor a session total', async () => {

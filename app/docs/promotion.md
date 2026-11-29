@@ -137,41 +137,39 @@ stands and the gate says the step names are unavailable.
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
-`localhost` port and waits for its health check. The Actions cache is keyed by
-its generation, runner platform, Docker storage driver and pinned reference.
-The driver lookup defaults to a 20-second deadline and leaves the driver empty
-on failure. The script reuses an accepted ID already in Docker. Otherwise, it
-loads an archive only on an exact cache hit and only if it is a regular file.
-Each tar read and Docker image inspection, listing, removal or re-tag command
-has a 30-second deadline; `docker load` and `docker save` each have a one-minute
-limit. Member paths must be valid, one `manifest.json` must describe one untagged
-image, and an optional `index.json` must contain no image names. The script
-compares Docker's image list before and after every attempted load. A failed or
-malformed listing before loading prevents the load; the same problem afterward
-prevents checking or removing new names. Either makes the entry unusable, as
-does a failed load or one that registers new names. The script tries to
-remove only addressable names (`repository:tag` or `repository@digest`) and
-restore moved tags to their original images. A clean load must yield an accepted
-ID: the pinned digest or an ID listed for the reference and runner architecture
-in `app/ci/service-images.json`. When changing a reference digest, add its
-platform manifest and image config digests there.
+`localhost` port and waits for its health check. Service image keys
+(`service-image-v3-…`) include runner OS and architecture, the Docker storage
+driver and the pinned reference. Job image keys (`job-images-v2-…`) include
+runner OS and architecture, the same driver, the job name and a hash of its
+ordered image list from `app/ci/job-images.json`. The driver lookup has a
+20-second deadline and leaves the driver empty on failure. To retire an entry,
+raise the affected generation in both its restore and save keys in
+`.github/actions/service-container/action.yml`. Each family has its own generation.
+A successful save writes to the run's own cache scope; a pull request looks in
+its scope before its base branch's.
 
-An unusable entry, including an exact hit with no archive, warns and falls back
-to a pinned pull. The pull path logs the reported ID when metadata is usable.
-If verification fails, the script warns and runs the pinned reference. On a
-cache miss, the script saves the verified ID to an empty directory only after
-reporting the container healthy. It checks the new archive before upload.
-Raise the generation in both cache keys in
-`.github/actions/service-container/action.yml` to retire an entry.
-Non-zero cache restore or save exits do not fail the job. The cache downloader
-has its own socket timeout and retries. Restore, image start and save share the
-calling step's six-minute limit; a stalled restore hits that limit and fails the
-job. The script copies the pull error patterns and bounded backoff from
-`app/scripts/docker-pull.ts` (six attempts, about a minute of waiting at most).
-Tests compare the transient error classification, attempt count and backoff in
-both scripts. A successful save on a miss writes to the run's own cache scope,
-so `staging` and `main` each have their own entries. A pull request looks in its
-own scope before its base branch's.
+Both paths reuse accepted IDs already in Docker. Otherwise, they read and load
+only regular-file archives from exact cache hits. The archive must have valid
+member paths, one manifest describing one untagged image, and no image names in
+its optional OCI index. The script compares named references and IDs from
+Docker's stdout before and after an attempted load. A failed or malformed
+listing, failed load or new or moved name makes the entry unusable. The script
+tries to remove new names and restore moved tags. Both paths save by verified
+ID on a miss and check the resulting archives before upload. Each tar read and
+Docker image inspection, listing, removal or re-tag command has a 30-second
+limit; `docker load` and `docker save` each have a 60-second limit. Job image
+planning is limited to 20 seconds and the job image load step to 120 seconds.
+Cache restore and save failures are non-fatal, but a restore that stalls despite
+the downloader's socket timeout and retries still fails the job at the calling
+step's six-minute limit.
+
+The service path accepts the pinned digest as well as the IDs listed for the
+reference and runner architecture in `app/ci/service-images.json`. An unusable
+entry warns and falls back to a pinned pull. The script logs the reported ID and
+runs the pinned reference if verification fails. On a miss it saves the verified
+ID to an empty directory only after the container is healthy. Service pulls use
+the error patterns and bounded backoff of `app/scripts/docker-pull.ts` (six
+attempts, about a minute of waiting). Tests compare these rules in both scripts.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the
@@ -185,6 +183,17 @@ environment and the health command if the pull request changed them. The gate
 shows any failure of that step as
 `failed: check (service container: step "Start service container: postgres")`;
 the verdict stays red.
+
+The job image path accepts only the platform manifest and image config IDs
+listed for the reference and runner architecture in `app/ci/service-images.json`,
+not the reference digest itself. It tries at most two pulls per image and
+uploads on a miss only if the directory reset and every checked save succeeded.
+Job image preparation is best-effort: the Caddyfile test runs a verified local
+image when present and otherwise pulls the pinned reference with its own
+retries. To change the Caddy pin, update
+`app/docker-compose.yml`. Add the new reference and both IDs for each
+architecture to `app/ci/service-images.json`, then replace the reference in
+`app/ci/job-images.json`.
 
 The `check` job runs each sub-gate of `pnpm run check` as its own step named
 after the command, so the gate can name the failing one. `pnpm run check`

@@ -1,6 +1,6 @@
-// Literal copies of schemas and steps of release 883a763a, the release on production when the sender proposal was
-// added. They prove what that release does with the keys and proposals this release stores, so they must stay as that
-// release shipped them and never follow the live schema.
+// Release 883a763a, the release on production when the sender proposal was added. The declarations below are copied
+// from that release as it shipped (leaving out `export`, comments and unused type aliases), so they must never follow
+// the live schema; the approval step copies its first statements and stops where that release locks a target.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -17,7 +17,7 @@ import { createTenantSecretRepository } from '#adapters/db/repositories.js';
 import { changeProposals, products, shopManagementKeys, tenants } from '#adapters/db/schema.js';
 import { createShopManagementKeyRepository } from '#adapters/db/shop-management-keys.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import type { Identity, ShopManagementKey } from '#core/domain/index.js';
+import type { Capability, Identity, ShopManagementKey as LiveShopManagementKey } from '#core/domain/index.js';
 import {
   approveChangeProposal,
   createChangeProposalGroup,
@@ -101,7 +101,18 @@ const createShopManagementKeyInputSchema = z.object({
   });
 });
 
-const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, readonly string[]> = {
+const capabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Capability[]> = {
+  'shop:catalog:read': ['product:read', 'product:price:read'],
+  'shop:catalog:write': ['product:write', 'product:price:write', 'product:publish'],
+  'shop:orders:read': ['order:read', 'order:export'],
+  'shop:fulfilment:write': ['order:write'],
+  'shop:settings:read': ['tenant:settings:read'],
+  'shop:settings:write': ['tenant:settings:write'],
+  'shop:integrations:read': ['tenant:secret:read'],
+  'shop:integrations:write': ['tenant:secret:write'],
+};
+
+const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Capability[]> = {
   'shop:catalog:read': ['product:read', 'product:price:read'],
   'shop:catalog:write': ['proposal:submit:catalog', 'proposal:asset:upload'],
   'shop:orders:read': ['order:read', 'order:export'],
@@ -112,18 +123,40 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:integrations:write': [],
 };
 
-const scopeIndependentCapabilitiesByMode: Record<ShopManagementKeyMode, readonly string[]> = {
+const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {
+  direct: capabilitiesByShopManagementScope,
+  propose: proposeModeCapabilitiesByShopManagementScope,
+};
+
+const scopeIndependentCapabilitiesByMode: Record<ShopManagementKeyMode, readonly Capability[]> = {
   direct: [],
   propose: ['proposal:own:manage'],
 };
 
-const proposeModeCapabilities = (scopes: readonly ShopManagementScope[]): readonly string[] =>
+const shopManagementCapabilities = (
+  scopes: readonly ShopManagementScope[],
+  mode: ShopManagementKeyMode,
+): readonly Capability[] =>
   [...new Set([
-    ...scopes.flatMap((scope) => proposeModeCapabilitiesByShopManagementScope[scope]),
-    ...scopeIndependentCapabilitiesByMode.propose,
+    ...scopes.flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
+    ...scopeIndependentCapabilitiesByMode[mode],
   ])];
 
+const priceKindSchema = z.enum(['one_time', 'recurring']);
+
+const priceIntervalSchema = z.enum(['day', 'week', 'month', 'year']);
+
 const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings']);
+
+type ChangeProposalTargetKind = z.output<typeof changeProposalTargetKindSchema>;
+
+type ChangeProposalFamily = 'catalog' | 'settings';
+
+interface ChangeProposalOperationDefinition {
+  operation: string;
+  family: ChangeProposalFamily;
+  targetKind: ChangeProposalTargetKind;
+}
 
 const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'product.create', family: 'catalog', targetKind: 'product' },
@@ -141,17 +174,22 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'sales-link.delete', family: 'catalog', targetKind: 'sales-link' },
   { operation: 'settings.update', family: 'settings', targetKind: 'settings' },
   { operation: 'product.set-access', family: 'catalog', targetKind: 'product' },
-] as const;
+] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
   { operation: 'download.add', family: 'catalog', targetKind: 'product' },
   { operation: 'download.replace', family: 'catalog', targetKind: 'product' },
   { operation: 'download.remove', family: 'catalog', targetKind: 'product' },
-] as const;
+] as const satisfies readonly ChangeProposalOperationDefinition[];
 
-const REGISTERED_OPERATION_DEFINITIONS = [...CHANGE_PROPOSAL_OPERATION_DEFINITIONS, ...CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS];
+const REGISTERED_OPERATION_DEFINITIONS: readonly ChangeProposalOperationDefinition[] = [
+  ...CHANGE_PROPOSAL_OPERATION_DEFINITIONS,
+  ...CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS,
+];
 
-type RegisteredOperation = (typeof REGISTERED_OPERATION_DEFINITIONS)[number]['operation'];
+type ChangeProposalOperationName = (typeof CHANGE_PROPOSAL_OPERATION_DEFINITIONS)[number]['operation'];
+
+type ChangeProposalFileOperationName = (typeof CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS)[number]['operation'];
 
 const nonEmpty = <T extends string>(values: readonly T[]): [T, ...T[]] => {
   const [first, ...rest] = values;
@@ -159,9 +197,28 @@ const nonEmpty = <T extends string>(values: readonly T[]): [T, ...T[]] => {
   return [first, ...rest];
 };
 
-const registeredChangeProposalOperationSchema = z.enum(nonEmpty<RegisteredOperation>(REGISTERED_OPERATION_DEFINITIONS.map((definition) => definition.operation)));
+const changeProposalOperationSchema = z.enum(
+  nonEmpty<ChangeProposalOperationName>(CHANGE_PROPOSAL_OPERATION_DEFINITIONS.map((definition) => definition.operation)),
+);
 
-const registeredChangeProposalOperation = (operation: string): RegisteredOperation | null => {
+const changeProposalFileOperationSchema = z.enum(
+  nonEmpty<ChangeProposalFileOperationName>(CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS.map((definition) => definition.operation)),
+);
+
+const registeredChangeProposalOperationSchema = z.enum([
+  ...changeProposalOperationSchema.options,
+  ...changeProposalFileOperationSchema.options,
+]);
+
+type RegisteredChangeProposalOperation = z.output<typeof registeredChangeProposalOperationSchema>;
+
+const CHANGE_PROPOSAL_STORED_OPERATION_MAX_LENGTH = 64;
+
+const changeProposalStoredOperationSchema = z.string()
+  .max(CHANGE_PROPOSAL_STORED_OPERATION_MAX_LENGTH)
+  .regex(/^[a-z]+(-[a-z]+)*[.][a-z]+(-[a-z]+)*$/);
+
+const registeredChangeProposalOperation = (operation: string): RegisteredChangeProposalOperation | null => {
   const known = registeredChangeProposalOperationSchema.safeParse(operation);
   return known.success ? known.data : null;
 };
@@ -169,15 +226,34 @@ const registeredChangeProposalOperation = (operation: string): RegisteredOperati
 const unknownChangeProposalOperationNote = (operation: string): string =>
   `This release does not know the operation "${operation}", so the proposal cannot be applied; nothing was changed`;
 
-const changeProposalStoredOperationSchema = z.string()
-  .max(64)
-  .regex(/^[a-z]+(-[a-z]+)*[.][a-z]+(-[a-z]+)*$/);
-
 const changeProposalStatusSchema = z.enum(['pending', 'applied', 'rejected', 'stale', 'withdrawn', 'failed']);
 
 const changeProposalDisplayStatusSchema = z.enum([...changeProposalStatusSchema.options, 'expired']);
 
-const changeProposalEventKindSchema = z.enum(['proposed', 'applied', 'rejected', 'stale', 'withdrawn', 'expired', 'apply_failed']);
+const changeProposalEventKindSchema = z.enum([
+  'proposed',
+  'applied',
+  'rejected',
+  'stale',
+  'withdrawn',
+  'expired',
+  'apply_failed',
+]);
+
+const CHANGE_PROPOSAL_LIMITS = {
+  pendingPerKey: 200,
+  pendingPerWorkspace: 1_000,
+  createdPerKeyPerWindow: 500,
+  creationWindowMs: 24 * 60 * 60 * 1000,
+  effectMaxBytes: 1_280 * 1024,
+  decisionNoteMaxLength: 500,
+  groupTitleMaxLength: 500,
+  eventNoteMaxLength: 500,
+  keyNameMaxLength: 120,
+  identifierMaxLength: 200,
+  failureCodeMaxLength: 64,
+  failureMessageMaxLength: 2_000,
+} as const;
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -192,16 +268,23 @@ const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
 
 const changeProposalInputSchema = z.record(z.string(), jsonValueSchema);
 
+const changeProposalFieldChangeSchema = z.object({ before: jsonValueSchema, after: jsonValueSchema }).strict();
+
+const changeProposalDeltaChangeSchema = z.object({ delta: z.number().int() }).strict();
+
 const changeProposalEffectSchema = z.record(
   z.string().min(1),
-  z.union([z.object({ before: jsonValueSchema, after: jsonValueSchema }).strict(), z.object({ delta: z.number().int() }).strict()]),
+  z.union([changeProposalFieldChangeSchema, changeProposalDeltaChangeSchema]),
 );
 
 const changeProposalTimestampSchema = z.string().datetime({ precision: 3 });
 
-const changeProposalIdentifierSchema = z.string().min(1).max(200);
+const changeProposalIdentifierSchema = z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.identifierMaxLength);
 
-const changeProposalTargetSchema = z.object({ kind: changeProposalTargetKindSchema, id: changeProposalIdentifierSchema.nullable() }).strict();
+const changeProposalTargetSchema = z.object({
+  kind: changeProposalTargetKindSchema,
+  id: changeProposalIdentifierSchema.nullable(),
+}).strict();
 
 const changeProposalSchema = z.object({
   id: changeProposalIdentifierSchema,
@@ -214,16 +297,16 @@ const changeProposalSchema = z.object({
   target: changeProposalTargetSchema,
   status: changeProposalStatusSchema,
   proposedByKeyId: changeProposalIdentifierSchema,
-  proposedByKeyName: z.string().min(1).max(120),
+  proposedByKeyName: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.keyNameMaxLength),
   proposedByIssuerUserId: z.string().min(1),
   createdAt: changeProposalTimestampSchema,
   expiresAt: changeProposalTimestampSchema,
   decidedByUserId: z.string().min(1).nullable(),
   decidedAt: changeProposalTimestampSchema.nullable(),
-  decisionNote: z.string().max(500).nullable(),
+  decisionNote: z.string().max(CHANGE_PROPOSAL_LIMITS.decisionNoteMaxLength).nullable(),
   appliedResourceId: changeProposalIdentifierSchema.nullable(),
-  failureCode: z.string().min(1).max(64).nullable(),
-  failureMessage: z.string().max(2_000).nullable(),
+  failureCode: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.failureCodeMaxLength).nullable(),
+  failureMessage: z.string().max(CHANGE_PROPOSAL_LIMITS.failureMessageMaxLength).nullable(),
 }).strict().superRefine((proposal, context) => {
   if ((proposal.groupId === null) !== (proposal.groupPosition === null)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['groupPosition'], message: 'A group position needs a group and a group needs a position' });
@@ -239,19 +322,50 @@ type ChangeProposal = z.output<typeof changeProposalSchema>;
 const changeProposalExpired = (proposal: Pick<ChangeProposal, 'status' | 'expiresAt'>, now: string): boolean =>
   proposal.status === 'pending' && Date.parse(proposal.expiresAt) <= Date.parse(now);
 
-const changeProposalGroupItemNote = (offending: Pick<ChangeProposal, 'id' | 'groupPosition'>): string =>
-  `Not applied: item ${String(offending.groupPosition ?? 0)} (${offending.id}) of this group could not be applied, so nothing in the group was changed`;
-
-type ApprovalOutcome = { status: 'expired'; at: string } | { status: 'stale'; note: string | null; at: string } | { status: 'runs' };
-
-const applyLockedProposal = (proposal: ChangeProposal, afterProposalLock: string, lockTarget: () => ApprovalOutcome): ApprovalOutcome => {
-  if (changeProposalExpired(proposal, afterProposalLock)) return { status: 'expired', at: afterProposalLock };
-  const known = registeredChangeProposalOperation(proposal.operation);
-  if (known === null) return { status: 'stale', note: unknownChangeProposalOperationNote(proposal.operation), at: afterProposalLock };
-  return lockTarget();
-};
-
 const changeProposalKeyStateSchema = z.enum(['active', 'expired', 'revoked', 'purged']);
+
+const changeProposalEventViewSchema = z.object({
+  sequence: z.number().int().min(1),
+  kind: changeProposalEventKindSchema,
+  actorUserId: z.string().nullable(),
+  apiKeyId: z.string().nullable(),
+  note: z.string().nullable(),
+  at: z.string(),
+}).strict();
+
+const changeProposalIssuerSchema = z.object({
+  issuerUserId: z.string(),
+  issuerEmail: z.string().nullable(),
+  issuerIsVerifiedOwner: z.boolean(),
+  issuerIsFormerTeamMember: z.boolean(),
+}).strict();
+
+const changeProposalTargetPriceSchema = z.object({
+  kind: priceKindSchema,
+  interval: priceIntervalSchema.nullable(),
+  intervalCount: z.number().int().min(1),
+  amountCents: z.number().int().min(0),
+  currency: z.string(),
+}).strict();
+
+const changeProposalProposedFileSchema = z.object({
+  id: z.string(),
+  available: z.boolean(),
+  copiedFrom: z.object({
+    productId: z.string(),
+    productTitle: z.string().nullable(),
+    versionNumber: z.number().int(),
+  }).strict().nullable(),
+}).strict();
+
+const changeProposalAccessLabelSchema = z.object({ id: z.string(), title: z.string().nullable() }).strict();
+
+const changeProposalAccessLabelsSchema = z.object({
+  courses: z.array(changeProposalAccessLabelSchema),
+  modules: z.array(changeProposalAccessLabelSchema),
+  lessons: z.array(changeProposalAccessLabelSchema),
+  archivedCourses: z.array(z.string()).optional(),
+}).strict();
 
 const changeProposalOwnerViewSchema = z.object({
   id: z.string(),
@@ -261,13 +375,7 @@ const changeProposalOwnerViewSchema = z.object({
   operation: changeProposalStoredOperationSchema,
   target: changeProposalTargetSchema,
   targetLabel: z.string().nullable(),
-  targetPrice: z.object({
-    kind: z.enum(['one_time', 'recurring']),
-    interval: z.enum(['day', 'week', 'month', 'year']).nullable(),
-    intervalCount: z.number().int().min(1),
-    amountCents: z.number().int().min(0),
-    currency: z.string(),
-  }).strict().nullable(),
+  targetPrice: changeProposalTargetPriceSchema.nullable(),
   input: changeProposalInputSchema,
   effect: changeProposalEffectSchema,
   status: changeProposalDisplayStatusSchema,
@@ -275,11 +383,7 @@ const changeProposalOwnerViewSchema = z.object({
     keyId: z.string(),
     keyName: z.string(),
     keyState: changeProposalKeyStateSchema,
-    issuerUserId: z.string(),
-    issuerEmail: z.string().nullable(),
-    issuerIsVerifiedOwner: z.boolean(),
-    issuerIsFormerTeamMember: z.boolean(),
-  }).strict(),
+  }).merge(changeProposalIssuerSchema).strict(),
   createdAt: z.string(),
   expiresAt: z.string(),
   decidedByUserId: z.string().nullable(),
@@ -290,29 +394,29 @@ const changeProposalOwnerViewSchema = z.object({
   appliedResourceId: z.string().nullable(),
   failureCode: z.string().nullable(),
   failureMessage: z.string().nullable(),
-  proposedFiles: z.array(z.object({
-    id: z.string(),
-    available: z.boolean(),
-    copiedFrom: z.object({ productId: z.string(), productTitle: z.string().nullable(), versionNumber: z.number().int() }).strict().nullable(),
-  }).strict()).optional(),
-  accessLabels: z.object({
-    courses: z.array(z.object({ id: z.string(), title: z.string().nullable() }).strict()),
-    modules: z.array(z.object({ id: z.string(), title: z.string().nullable() }).strict()),
-    lessons: z.array(z.object({ id: z.string(), title: z.string().nullable() }).strict()),
-    archivedCourses: z.array(z.string()).optional(),
-  }).strict().optional(),
+  proposedFiles: z.array(changeProposalProposedFileSchema).optional(),
+  accessLabels: changeProposalAccessLabelsSchema.optional(),
 }).strict();
 
 const changeProposalOwnerDetailSchema = changeProposalOwnerViewSchema.extend({
-  events: z.array(z.object({
-    sequence: z.number().int().min(1),
-    kind: changeProposalEventKindSchema,
-    actorUserId: z.string().nullable(),
-    apiKeyId: z.string().nullable(),
-    note: z.string().nullable(),
-    at: z.string(),
-  }).strict()),
+  events: z.array(changeProposalEventViewSchema),
 }).strict();
+
+const changeProposalGroupItemNote = (offending: Pick<ChangeProposal, 'id' | 'groupPosition'>): string =>
+  `Not applied: item ${String(offending.groupPosition ?? 0)} (${offending.id}) of this group could not be applied, so nothing in the group was changed`;
+
+type ApprovalOutcome = { status: 'expired'; at: string } | { status: 'stale'; note: string | null; at: string } | { status: 'runs' };
+
+const applyLockedProposalUntilTheTargetLock = (
+  proposal: ChangeProposal,
+  afterProposalLock: string,
+  lockTarget: (known: RegisteredChangeProposalOperation) => ApprovalOutcome,
+): ApprovalOutcome => {
+  if (changeProposalExpired(proposal, afterProposalLock)) return { status: 'expired', at: afterProposalLock };
+  const known = registeredChangeProposalOperation(proposal.operation);
+  if (known === null) return { status: 'stale', note: unknownChangeProposalOperationNote(proposal.operation), at: afterProposalLock };
+  return lockTarget(known);
+};
 
 const panelCanApprove = (proposal: Pick<ChangeProposal, 'operation'>): boolean => registeredChangeProposalOperation(proposal.operation) !== null;
 
@@ -345,7 +449,7 @@ const TENANT = 't-change-proposal-sender-rollback';
 const NOW = '2026-03-01T10:00:00.000Z';
 const PROPOSER = 'key-sender-rollback';
 
-const proposerKey: ShopManagementKey = {
+const proposerKey: LiveShopManagementKey = {
   id: PROPOSER, tenantId: TENANT, name: 'Rollback shipping agent', keyHash: `hash-${PROPOSER}`,
   scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'],
   mode: 'propose', issuedByUserId: 'user-issuer', createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-04-20T00:00:00.000Z', revokedAt: null,
@@ -424,45 +528,52 @@ const proposeSender = async (city = 'Warsaw'): Promise<string> => {
   return submitted.value.id;
 };
 
+const pendingSenderCount = async (now = NOW): Promise<number> => {
+  const result = await database.db.execute(`select count(*)::int as count from change_proposals where status = 'pending' and operation = 'shipx.set-sender' and expires_at > '${now}'`);
+  return z.object({ count: z.number() }).parse(result.rows[0]).count;
+};
+
 const neverLocks = (): ApprovalOutcome => { throw new Error('release 883a763a locked a target of an operation it does not know'); };
 
-describe('release 883a763a reading a propose-mode key that holds shop:integrations:write', () => {
-  it('parses the stored key row and gives the scope no capability, while its own creation schema still refuses such a key', async () => {
+describe('the copied key schema and propose-mode mapping of release 883a763a over a propose-mode key that holds shop:integrations:write', () => {
+  it('parse the stored key row and give the scope no capability, while the copied creation schema refuses such a key', async () => {
     const row = (await database.db.select().from(shopManagementKeys)).find((candidate) => candidate.id === PROPOSER);
     const previous = shopManagementKeySchema.parse({ ...row });
     expect(previous).toMatchObject({ mode: 'propose', scopes: proposerKey.scopes });
-    expect(proposeModeCapabilities(['shop:integrations:write'])).toEqual(['proposal:own:manage']);
-    expect(proposeModeCapabilities(previous.scopes)).not.toEqual(expect.arrayContaining(['proposal:submit:integrations']));
-    expect(proposeModeCapabilities(previous.scopes).filter((capability) => capability.startsWith('tenant:secret') || capability.startsWith('integration:'))).toEqual([]);
+    expect(shopManagementCapabilities(['shop:integrations:write'], 'propose')).toEqual(['proposal:own:manage']);
+    expect(shopManagementCapabilities(previous.scopes, 'propose')).not.toEqual(expect.arrayContaining(['proposal:submit:integrations']));
+    expect(shopManagementCapabilities(previous.scopes, 'propose').filter((capability) => capability.startsWith('tenant:secret') || capability.startsWith('integration:'))).toEqual([]);
     const created = createShopManagementKeyInputSchema.safeParse({ name: 'Sender agent', scopes: ['shop:integrations:write'], expiresAt: '2026-04-20T00:00:00.000Z', mode: 'propose' });
     expect(created.success).toBe(false);
     expect(created.error?.issues.map((issue) => issue.message)).toEqual(['shop:integrations:write cannot be granted to a propose-mode key']);
   });
 });
 
-describe('release 883a763a reading what a sender proposal stores', () => {
-  it('lists a stored sender proposal, shows it as an unknown operation that cannot be approved, and ends its approval stale before any target lock', async () => {
+describe('the copied stored proposal schema, registry lookup and approval step of release 883a763a over what a sender proposal stores', () => {
+  it('parse a stored sender proposal and its owner detail, find no registered operation, so the panel offers no approval, and end its approval stale before any target lock', async () => {
     const id = await proposeSender();
     const previous = parseProposal(await storedRow(id));
     expect(previous).toMatchObject({ id, operation: 'shipx.set-sender', status: 'pending', target: { kind: 'settings', id: null } });
     expect(registeredChangeProposalOperation(previous.operation)).toBeNull();
     expect(panelCanApprove(previous)).toBe(false);
-    expect(applyLockedProposal(previous, NOW, neverLocks)).toEqual({ status: 'stale', note: unknownChangeProposalOperationNote('shipx.set-sender'), at: NOW });
+    expect(applyLockedProposalUntilTheTargetLock(previous, NOW, neverLocks)).toEqual({ status: 'stale', note: unknownChangeProposalOperationNote('shipx.set-sender'), at: NOW });
     const view = await getChangeProposal(ownerSession, { id }, deps());
     if (!view.ok) throw new Error(view.error.message);
     expect(changeProposalOwnerDetailSchema.parse(view.value).operation).toBe('shipx.set-sender');
   });
 
-  it('can reject a stored sender proposal and counts a pending one in the summary like any other', async () => {
+  it('leave the summary and the rejection to this release, which counts a pending sender proposal like any other, as the count query before a rollback does, and rejects it', async () => {
     const before = await getChangeProposalSummary(ownerSession, deps());
     if (!before.ok) throw new Error(before.error.message);
+    const countBefore = await pendingSenderCount();
     const id = await proposeSender('Gdansk');
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { ...before.value, pending: before.value.pending + 1, hasProposals: true } });
+    expect(await pendingSenderCount()).toBe(countBefore + 1);
     expect(await rejectChangeProposal(ownerSession, { id, note: null }, deps())).toMatchObject({ ok: true, value: { status: 'rejected' } });
     expect(parseProposal(await storedRow(id)).status).toBe('rejected');
   });
 
-  it('runs a mixed group in order and halts at the sender item, so no item of the group applies, while a proposal beside it stays usable', async () => {
+  it('stop a mixed group at the sender item when the approval step runs over its stored items in order, write no target of the group, and run a proposal beside it', async () => {
     const group = await createChangeProposalGroup(keyCtx, { title: 'Shipping setup' }, deps());
     if (!group.ok) throw new Error(group.error.message);
     for (const [operation, input] of [
@@ -482,7 +593,7 @@ describe('release 883a763a reading what a sender proposal stores', () => {
 
     const outcomes: ApprovalOutcome[] = [];
     for (const item of items) {
-      const outcome = applyLockedProposal(item, NOW, () => ({ status: 'runs' }));
+      const outcome = applyLockedProposalUntilTheTargetLock(item, NOW, () => ({ status: 'runs' }));
       outcomes.push(outcome);
       if (outcome.status !== 'runs') break;
     }
@@ -490,11 +601,15 @@ describe('release 883a763a reading what a sender proposal stores', () => {
     const offending = items[1];
     if (offending === undefined) throw new Error('No sender item');
     expect(changeProposalGroupItemNote(offending)).toBe(`Not applied: item 2 (${offending.id}) of this group could not be applied, so nothing in the group was changed`);
+    const workspace = (await database.db.select({ id: tenants.id, name: tenants.name }).from(tenants)).find((row) => row.id === TENANT);
+    expect(workspace?.name).toBe('Rollback');
+    const mug = (await database.db.select({ id: products.id, title: products.title }).from(products)).find((row) => row.id === 'mug');
+    expect(mug?.title).toBe('Mug');
 
     const beside = await submitChangeProposal(keyCtx, { operation: 'product.update', input: { id: 'mug', title: 'Beside the group' } }, deps());
     if (!beside.ok) throw new Error(beside.error.message);
     const known = parseProposal(await storedRow(beside.value.id));
-    expect(applyLockedProposal(known, NOW, () => ({ status: 'runs' }))).toEqual({ status: 'runs' });
+    expect(applyLockedProposalUntilTheTargetLock(known, NOW, () => ({ status: 'runs' }))).toEqual({ status: 'runs' });
     expect(await approveChangeProposal(ownerSession, { id: beside.value.id }, deps())).toMatchObject({ ok: true, value: { status: 'applied' } });
   });
 });

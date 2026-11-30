@@ -49,8 +49,12 @@ const validWindow = (value: { validFrom: string | null; validTo: string | null }
 export const salesLinkInputSchema = z.object({ ...fields, ...optionalPresentationFields }).strict()
   .refine(validWindow, 'Validity end must follow its start').refine(pairedVariant, pairedVariantMessage);
 export const salesLinkUpdateSchema = z.object({ ...fields, ...optionalPresentationFields, id: z.string().min(1), expectedRevision: z.number().int().positive() }).strict()
-  .refine(validWindow, 'Validity end must follow its start')
-  .refine(({ variantGroup, variantLabel }) => variantGroup === undefined || variantLabel === undefined || pairedVariant({ variantGroup, variantLabel }), pairedVariantMessage);
+  .superRefine((value, ctx) => {
+    if (!validWindow(value)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Validity end must follow its start' });
+    if (value.variantGroup !== undefined && value.variantLabel !== undefined && !pairedVariant(value)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: pairedVariantMessage });
+    }
+  });
 export const salesLinkDeleteInputSchema = z.object({ id: z.string().min(1), expectedRevision: z.number().int().positive().optional() }).strict();
 export const salesLinkSchema = z.object({ ...fields, ...salesLinkPresentationFieldsSchema.shape, id: z.string(), tenantId: z.string(), revision: z.number().int().positive(), createdAt: z.string().datetime(), updatedAt: z.string().datetime() })
   .refine(validWindow, 'Validity end must follow its start').refine(pairedVariant, pairedVariantMessage);

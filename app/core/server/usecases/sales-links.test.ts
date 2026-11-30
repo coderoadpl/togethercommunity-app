@@ -3,7 +3,7 @@ import { ok, productSchema, salesLinkOfferSchema, salesLinkSchema, type Product 
 import type { Ctx } from '../context.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
-import { createSalesLink, deleteSalesLink, getPublicSalesLink, getSalesLink, listSalesLinks, updateSalesLink } from './sales-links.js';
+import { createSalesLink, deleteSalesLink, getPublicSalesLink, getSalesLink, listPublicSalesLinks, listSalesLinks, updateSalesLink } from './sales-links.js';
 
 const now = '2026-10-08T12:00:00.000Z';
 const link = salesLinkSchema.parse({ id: 'link', tenantId: 'workspace', slug: 'collection', title: 'Collection offer', heading: 'Your collection', productIds: ['print', 'digital'], active: true, revision: 1, createdAt: now, updatedAt: now });
@@ -104,6 +104,17 @@ it.each(['missing', 'ambiguous', 'imported', 'inactive', 'currency'])('rejects a
   const current = { ...deps, prices: { listActiveByProducts: async () => invalid } };
   expect(await createSalesLink(ctx, input, current)).toMatchObject({ ok: false });
   expect(await getPublicSalesLink('workspace', link.slug, current)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+});
+
+it('returns each eligible sales-link variant without grouping or changing eligibility', async () => {
+  const first = { ...link, ...presentation, listed: true };
+  const second = { ...first, id: 'volume-2', slug: 'volume-2', variantLabel: 'Volume 2', coverUrl: null };
+  const hidden = { ...first, id: 'hidden', listed: false };
+  const expired = { ...first, id: 'expired', validTo: now };
+  expect(await listPublicSalesLinks('workspace', deps, [first, second, hidden, expired])).toMatchObject([
+    { id: first.id, slug: first.slug, ...presentation, totalCents: 2130 },
+    { id: second.id, slug: second.slug, variantGroup: presentation.variantGroup, variantLabel: 'Volume 2', coverUrl: null, totalCents: 2130 },
+  ]);
 });
 
 it('exposes only public sales-link fields', async () => {

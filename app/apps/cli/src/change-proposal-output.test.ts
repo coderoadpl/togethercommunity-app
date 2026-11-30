@@ -456,7 +456,7 @@ describe('changeProposalCourseRenameLines', () => {
         '  The lesson\'s name changes from "Glaze" to "Kiln".',
         "  The new name is shown wherever the lesson's name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer.",
         '  Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there.',
-        '  Copies stored earlier keep their text: saved editions, chapter entry labels and notifications already created.',
+        '  Copies stored earlier keep their text: saved editions, chapter entry labels, and notifications and e-mails already created.',
         '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current.',
         "  No member's grants change.",
       ],

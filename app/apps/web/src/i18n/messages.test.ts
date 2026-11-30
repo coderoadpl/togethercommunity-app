@@ -399,7 +399,7 @@ describe('i18n dictionaries', () => {
       ['a loaded public page can keep the earlier lesson name', (t) => t.courseRenameLessonPublicPageKept,
         /^Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there\.$/u, polishClaims.lessonPublicPageKept],
       ['stored copies keep their text', (t) => t.courseRenameLessonCopiesKept,
-        /^Copies stored earlier keep their text: saved editions, chapter entry labels and notifications already created\.$/u, polishClaims.lessonCopiesKept],
+        /^Copies stored earlier keep their text: saved editions, chapter entry labels, and notifications and e-mails already created\.$/u, polishClaims.lessonCopiesKept],
       ['the current edition follows the live lesson', (t) => t.courseRenameLessonCurrentEdition,
         /^A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current\.$/u, polishClaims.lessonCurrentEdition],
       ['a module title changes', (t) => t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }),

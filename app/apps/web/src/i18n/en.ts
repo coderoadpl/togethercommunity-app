@@ -1109,7 +1109,7 @@ export const en: Messages = {
     courseRenameLessonRenamed: ({ before, after }) => format('The lesson\'s name changes from “{before}” to “{after}”.', { before, after }),
     courseRenameLessonShown: 'The new name is shown wherever the lesson\'s name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer.',
     courseRenameLessonPublicPageKept: 'Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there.',
-    courseRenameLessonCopiesKept: 'Copies stored earlier keep their text: saved editions, chapter entry labels and notifications already created.',
+    courseRenameLessonCopiesKept: 'Copies stored earlier keep their text: saved editions, chapter entry labels, and notifications and e-mails already created.',
     courseRenameLessonCurrentEdition: 'A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current.',
     courseRenameModuleTitle: ({ before, after }) => format('The module\'s title changes from “{before}” to “{after}”.', { before, after }),
     courseRenameModulePrefixSet: ({ prefix }) => format('The module gets the prefix “{prefix}”.', { prefix }),

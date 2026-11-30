@@ -4110,8 +4110,8 @@ when the lesson row is gone, and the player shows the name stored with a saved
 edition when that edition is selected. Chapter entries keep their own labels,
 which staff edit in the module editor; that editor shows the label and,
 beside it, the live lesson name when the two differ. A saved edition of the
-lesson keeps the name it was saved with, and a notification keeps the lesson
-name it was created with. A public course page answers a conditional read
+lesson keeps the name it was saved with, and a notification or an e-mail
+keeps the lesson name it was created with. A public course page answers a conditional read
 with `304` while its validator is unchanged; a rename moves that validator
 only for a preview lesson, through the content version, so after a module
 rename or a rename of a lesson that is not a preview lesson a browser that
@@ -4163,7 +4163,7 @@ such as course outlines for members, public course pages and the preview
 lessons of the public offer.`, `Unless the lesson is a preview lesson, a
 browser that already loaded a public course page can keep showing the earlier
 name there.`, `Copies stored earlier keep their text: saved editions, chapter
-entry labels and notifications already created.`, `A saved edition is marked
+entry labels, and notifications and e-mails already created.`, `A saved edition is marked
 as current only while its saved name, content and duration match the lesson,
 so after this rename another edition, or none, can be marked as current.` and
 `No member's grants change.`. For a module, one sentence for each changed

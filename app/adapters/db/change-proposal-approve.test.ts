@@ -64,6 +64,7 @@ import {
 import { closeDb, createDb, type Db } from './client.js';
 import { createCourseStructureRepository } from './course-structure.js';
 import { createCourseWriteTransaction } from './course-writes.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from './lesson-editions.js';
 import {
@@ -87,6 +88,7 @@ import {
   courseLessons,
   courseModules,
   courses,
+  emailOutbox,
   entityVersions,
   members,
   productDownloadAssets,
@@ -1674,7 +1676,7 @@ describe('approving course reach proposals over the database', () => {
 
       const placed = (moduleId: string) => and(eq(courseModules.tenantId, TENANT), eq(courseModules.id, moduleId));
 
-      it('shows a renamed lesson by its new name in the outlines of a member, of staff and of the public page, a lesson whose row is gone by its stored entry name, and keeps saved editions and notifications created before', async () => {
+      it('shows a renamed lesson by its new name in the outlines of a member, of staff and of the public page, a lesson whose row is gone by its stored entry name, and keeps saved editions, notifications and e-mails created before', async () => {
         await seedReachCourse('names-lesson', { publiclyVisible: true });
         await database.db.update(courseModules).set({ chapters: [{ id: 'names-lesson-chapter', name: 'Chapter', contents: [
           { id: 'names-lesson-content-paid', lessonId: 'names-lesson-paid', name: 'Paid lesson of names-lesson' },
@@ -1704,6 +1706,10 @@ describe('approving course reach proposals over the database', () => {
             lessonName: 'Paid lesson of names-lesson', authorDisplay: null, authorAvatarUrl: null, snippet: 'Question',
           },
         });
+        expect(await createEmailOutboxRepository(database.db).enqueue({
+          id: 'names-lesson-email', tenantId: TENANT, to: 'reader@example.test', now: NOW,
+          payload: { kind: 'lesson-question', language: 'en', tenantName: 'Acme', lessonName: 'Paid lesson of names-lesson', authorDisplay: '', snippet: 'Question', url: 'https://acme.example.test/lessons/names-lesson-paid' },
+        })).toMatchObject({ ok: true });
 
         expect(await approve(await submit('lesson.update', { id: 'names-lesson-paid', name: 'Glaze' }))).toMatchObject({ ok: true, value: { status: 'applied' } });
 
@@ -1713,6 +1719,8 @@ describe('approving course reach proposals over the database', () => {
         expect(await getLessonEdition(ownerSession, 'names-lesson-paid', '2', readers())).toMatchObject({ ok: true, value: { name: 'Paid lesson of names-lesson' } });
         expect((await notifications.listForRecipient(TENANT, { recipientUserId: 'user-name-reader', limit: 10 })).notifications.map(({ payload }) => payload.lessonName))
           .toEqual(['Paid lesson of names-lesson']);
+        expect((await database.db.select({ payload: emailOutbox.payload }).from(emailOutbox).where(eq(emailOutbox.id, 'names-lesson-email')))[0]?.payload)
+          .toMatchObject({ lessonName: 'Paid lesson of names-lesson' });
       });
 
       it('lists a renamed preview lesson by its new name among the preview lessons of the public offer', async () => {

@@ -391,12 +391,12 @@ show` of an item of a group, a line that who can see the course can depend on
 later items of its group, with the `proposals group show` command that prints
 them, as
 [Course review](change-proposals.md#course-review) describes, in place of the
-fields of its raw effect that the review accounts for. A new course name is
-printed with control, direction and line separator characters and backslashes
-as escapes and a double quote as `\"`; the earlier and the new name of a
-course rename show the characters that
+fields of its raw effect that the review accounts for. A new course name, the
+earlier and the new name of a course rename, and the module and lesson titles
+a sentence names show the characters that
 [Lesson and module renames](change-proposals.md#lesson-and-module-renames)
-lists as `[U+XXXX]` labels, and then backslashes as escapes and a double quote as `\"`. They print a proposal that changes who
+lists as `[U+XXXX]` labels, then backslashes as escapes and a double quote as
+`\"`. They print a proposal that changes who
 can see a course as `course (now -> after approval):` with each changed entry,
 then, under `once you approve:` (`what the review stated:` once decided), one
 line per sentence of its review, in the English wording of the owner panel, and
@@ -612,7 +612,12 @@ scopes of `api-keys shop-management list`, a stored operation, target kind,
 target id, event note, decision note or key scope shows any control, direction
 or line separator character and any backslash as an escape (`\u001b`, `\\`);
 so do the stored operation, target kind and target id in the key's proposal
-lists, receipts and group receipts. `--json` prints the stored values.
+lists, receipts and group receipts. The target id of a lesson or module
+rename in the owner's `proposals list` and target line and on every `applied:`
+line, and the target kind on the owner's target line, first show the
+characters that
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)
+lists as `[U+XXXX]` labels. `--json` prints the stored values.
 
 Supply the secret through an environment variable, using the same
 `--api-key-env <name>` mechanism as marketing commands. Reports default to

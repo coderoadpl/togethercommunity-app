@@ -3822,11 +3822,13 @@ kind of sentence with the CLI and with the formatter the panel's sentences use,
 in English, and compares the two texts.
 
 In the panel's sentences every name, title and address is text in its own
-`<bdi>` element and is shown whole. The earlier and the new course name of a
-rename show their hidden characters as the visible labels of
-[Lesson and module renames](#lesson-and-module-renames), such as `[U+202E]`,
-in the panel and in the CLI; in the other values the CLI prints control,
-bidirectional formatting and line separator characters as `\uXXXX` escapes.
+`<bdi>` element and is shown whole. A new course name, the earlier and the
+new course name of a rename, and the module and lesson titles a sentence names
+show the characters that [Lesson and module renames](#lesson-and-module-renames)
+lists as visible labels, such as `[U+202E]`, in the panel and in the CLI. The
+CLI prints a sales address, its site and written host, and the id of a row
+that no longer exists with control, bidirectional formatting and line
+separator characters as `\uXXXX` escapes.
 
 ## Lessons and modules
 
@@ -4205,7 +4207,8 @@ and its id, so two rows of one name differ; a lesson or module that no longer
 exists shows "No longer exists" with its id. An item the review cannot read
 as a rename says so and lists its stored fields literally, as for
 [new lessons and modules](#lessons-and-modules), and its single confirmation
-uses the generic approval sentence.
+says `This change cannot be applied as it was recorded. Approving it only marks
+it as not applied, and nothing will be changed in your shop.`
 
 ## Not yet available
 

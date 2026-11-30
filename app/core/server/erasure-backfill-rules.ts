@@ -46,9 +46,12 @@ export const historicDeliveryRefs = (candidates: BackfillDeliveryCandidates, rec
   };
   const marketing = candidates.marketing.filter((row) => attributedToErased(row, row.contactId));
   const transactional = candidates.transactional.filter((row) => attributedToErased(row, null));
+  const byMessage = (rows: BackfillDeliveryCandidate[]) => new Map<string, string>(rows.flatMap(({ id, sesMessageId }) => sesMessageId === null ? [] : [[sesMessageId, id]]));
+  const marketingByMessage = byMessage(marketing);
+  const transactionalByMessage = byMessage(transactional);
   return {
     marketing: new Set(marketing.map((row) => row.id)),
     transactional: new Set(transactional.map((row) => row.id)),
-    messageIds: new Set([...marketing, ...transactional].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId])),
+    marketingByMessage, transactionalByMessage,
   };
 };

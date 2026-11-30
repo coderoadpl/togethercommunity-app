@@ -27,22 +27,30 @@ export const scrubStoredEmailEvent = async (db: Db, tenantId: string, row: typeo
 };
 
 const INBOX_PAGE_SIZE = 500;
+type MatchesCorrelation = (event: MarketingSesCorrelation) => boolean;
+type MatchInboxPage = (correlations: MarketingSesCorrelation[]) => MatchesCorrelation | Promise<MatchesCorrelation>;
 
 export const scrubInboxPage = async (
-  db: Db, tenantId: string, matches: (event: MarketingSesCorrelation) => boolean, apply: boolean, hmac: EmailHmac, cursor: string | undefined,
+  db: Db, tenantId: string, matchPage: MatchInboxPage, apply: boolean, hmac: EmailHmac, cursor: string | undefined,
 ) => {
   const rows = await db.select({ id: marketingSnsInbox.id, rawBody: marketingSnsInbox.rawBody, bodySha256: marketingSnsInbox.bodySha256,
     messageType: marketingSnsInbox.messageType, topicArn: marketingSnsInbox.topicArn,
   }).from(marketingSnsInbox).where(and(eq(marketingSnsInbox.tenantId, tenantId), isNotNull(marketingSnsInbox.rawBody),
     cursor === undefined ? undefined : gt(marketingSnsInbox.id, cursor))).orderBy(asc(marketingSnsInbox.id)).limit(INBOX_PAGE_SIZE);
-  const totals = { matched: 0, changed: 0 };
-  for (const row of rows) {
-    if (row.rawBody === null) continue;
+  const page = rows.flatMap((row) => {
+    if (row.rawBody === null) return [];
     const canonical = storedCanonicalSnsEnvelopeSchema.safeParse(marketingSnsJsonValue(row.rawBody));
     const canonicalBody = canonical.success ? JSON.stringify(canonical.data) : row.rawBody;
-    const recipientErased = row.messageType === 'Notification' && readStoredMarketingSesCorrelations(canonicalBody, row.topicArn).some(matches);
+    const correlations = row.messageType === 'Notification' ? readStoredMarketingSesCorrelations(canonicalBody, row.topicArn) : [];
     const bodySha256 = canonical.success ? createContentHash().sha256(canonicalBody) : row.bodySha256;
-    const rawBody = recipientErased ? scrubErasedMarketingSnsBody(canonicalBody, row.topicArn, (email) => hmac.compute(tenantId, email)) : canonicalBody;
+    return [{ ...row, rawBody: row.rawBody, canonicalBody, correlations, canonicalSha256: bodySha256 }];
+  });
+  const matches = await matchPage(page.flatMap(({ correlations }) => correlations));
+  const totals = { matched: 0, changed: 0 };
+  for (const row of page) {
+    const recipientErased = row.correlations.some(matches);
+    const bodySha256 = row.canonicalSha256;
+    const rawBody = recipientErased ? scrubErasedMarketingSnsBody(row.canonicalBody, row.topicArn, (email) => hmac.compute(tenantId, email)) : row.canonicalBody;
     const changed = rawBody !== row.rawBody || bodySha256 !== row.bodySha256;
     if (recipientErased || changed) totals.matched += 1;
     if (!changed) continue;
@@ -62,7 +70,7 @@ const scrubStoredEmailInbox = async (
   const totals = { matched: 0, changed: 0 };
   let cursor: string | undefined;
   do {
-    const result = await scrubInboxPage(db, tenantId, matches, apply, hmac, cursor);
+    const result = await scrubInboxPage(db, tenantId, () => matches, apply, hmac, cursor);
     totals.matched += result.matched;
     totals.changed += result.changed;
     cursor = result.next;

@@ -21,7 +21,7 @@ it('lets a live owner override erasure evidence from the contact, placeholder an
   const refs = historicDeliveryRefs({ marketing: [row, { ...row, id: 'live', sesMessageId: 'live-ses', ownerId: 'live-owner' },
     { ...row, id: 'live-earlier', email: 'former@example.test', createdAt: erasedAt, ownerId: 'live-owner' }], transactional: [] }, evidence.value);
   expect([...refs.marketing]).toEqual(['unattributed']);
-  expect([...refs.messageIds]).toEqual(['old-ses']);
+  expect([...refs.marketingByMessage]).toEqual([['old-ses', 'unattributed']]);
 });
 
 it('requires key confirmation for substitution evidence but retains independent evidence', () => {

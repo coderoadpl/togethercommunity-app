@@ -1,6 +1,7 @@
 import { and, eq, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
-import type { BackfillPageMode, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
+import type { MarketingSesCorrelation } from '#core/domain/marketing-sns-erasure.js';
+import type { BackfillInboxMatcher, BackfillPageMode, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure, scrubInboxPage, scrubStoredEmailEvent } from './email-event-erasure.js';
@@ -74,12 +75,50 @@ const readDeliveryCandidates = async (db: Db, tenantId: string) => ({
   transactional: await transactionalOwners(db, tenantId).where(eq(emailOutbox.tenantId, tenantId)),
 });
 
-const currentLiveOwnerRefs = async (db: Db, tenantId: string, kind: 'marketing' | 'transactional', refIds: string[]) => {
+const currentLiveOwners = async (db: Db, tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], messageIds: string[] = []) => {
+  if (refIds.length === 0 && messageIds.length === 0) return [];
   const live = and(isNotNull(members.id), isNull(members.deletedAt));
-  const rows = kind === 'marketing'
-    ? await marketingOwners(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), inArray(campaignSends.id, refIds), live))
-    : await transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, refIds), live));
-  return new Set(rows.map(({ id }) => id));
+  if (kind === 'marketing') {
+    const sends = await db.select({ id: campaignSends.id, contactId: campaignSends.contactId }).from(campaignSends)
+      .where(and(eq(campaignSends.tenantId, tenantId), or(inArray(campaignSends.id, refIds), inArray(campaignSends.sesMessageId, messageIds))))
+      .orderBy(campaignSends.id).for('no key update');
+    if (sends.length === 0) return [];
+    const contactIds = [...new Set(sends.flatMap(({ contactId }) => contactId === null ? [] : [contactId]))];
+    if (contactIds.length > 0) await db.select({ id: marketingContacts.id }).from(marketingContacts)
+      .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contactIds)))
+      .orderBy(marketingContacts.id).for('no key update');
+    return marketingOwners(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), inArray(campaignSends.id, sends.map(({ id }) => id)), live));
+  }
+  const outbox = await db.select({ id: emailOutbox.id }).from(emailOutbox)
+    .where(and(eq(emailOutbox.tenantId, tenantId), or(inArray(emailOutbox.id, refIds), inArray(emailOutbox.sesMessageId, messageIds))))
+    .orderBy(emailOutbox.id).for('no key update');
+  if (outbox.length === 0) return [];
+  return transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, outbox.map(({ id }) => id)), live));
+};
+
+const matchInboxPage = async (db: Db, tenantId: string, matcher: BackfillInboxMatcher, correlations: MarketingSesCorrelation[]) => {
+  const candidates = new Map(correlations.filter(matcher.matches).map((event) => [event, matcher.refsForMessage(event.messageId)]));
+  const messageIds = new Set<string>();
+  const marketingIds = new Set<string>();
+  const transactionalIds = new Set<string>();
+  for (const [event, refs] of candidates) {
+    messageIds.add(event.messageId);
+    if (event.campaignSendId !== undefined) marketingIds.add(event.campaignSendId);
+    if (refs.marketing !== undefined) marketingIds.add(refs.marketing);
+    if (refs.transactional !== undefined) transactionalIds.add(refs.transactional);
+  }
+  const marketing = await currentLiveOwners(db, tenantId, 'marketing', [...marketingIds], [...messageIds]);
+  const transactional = await currentLiveOwners(db, tenantId, 'transactional', [...transactionalIds], [...messageIds]);
+  const liveMarketingIds = new Set(marketing.map(({ id }) => id));
+  const liveTransactionalIds = new Set(transactional.map(({ id }) => id));
+  const liveMessageIds = new Set([...marketing, ...transactional].map(({ sesMessageId }) => sesMessageId));
+  return (event: MarketingSesCorrelation) => {
+    const refs = candidates.get(event);
+    return refs !== undefined && !liveMessageIds.has(event.messageId)
+      && (event.campaignSendId === undefined || !liveMarketingIds.has(event.campaignSendId))
+      && (refs.marketing === undefined || !liveMarketingIds.has(refs.marketing))
+      && (refs.transactional === undefined || !liveTransactionalIds.has(refs.transactional));
+  };
 };
 
 const DELIVERY_PAGE_SIZE = 500;
@@ -104,7 +143,7 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
   }), { isolationLevel: 'repeatable read', accessMode: 'read only' }),
   scrubInboxPage: (tenantId, matcher, mode, afterId) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
-    const { changed, next } = await scrubInboxPage(tx, tenantId, matcher.matches, mode.apply, matcher.hmac, afterId ?? undefined);
+    const { changed, next } = await scrubInboxPage(tx, tenantId, (events) => matchInboxPage(tx, tenantId, matcher, events), mode.apply, matcher.hmac, afterId ?? undefined);
     await auditChangedPage(tx, mode, changed);
     return { changed, next: next ?? null };
   }),
@@ -115,7 +154,7 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
       gt(ref, after.refId),
       after.eventId === null ? undefined : and(eq(ref, after.refId), gt(emailEvents.id, after.eventId)),
     );
-    const liveRefs = await currentLiveOwnerRefs(tx, tenantId, kind, refIds);
+    const liveRefs = new Set((await currentLiveOwners(tx, tenantId, kind, refIds)).map(({ id }) => id));
     const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
       inArray(emailEvents.refId, refIds.filter((id) => !liveRefs.has(id))), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
     let changed = 0;

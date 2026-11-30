@@ -6,9 +6,11 @@ import { afterEach, expect, it } from 'vitest';
 import { runErasureBackfillChunk, type BackfillPageMode } from '#core/server/index.js';
 import { operatorCtx } from '#core/server/testing/operator-tenant-fakes.js';
 
+import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createErasedAddressBackfillRepository } from './backfill-erased-addresses.js';
 import { backfillAllChunks, backfillChunk, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
+import { createMarketingContactRepository } from './marketing-contact-repositories.js';
 import { createDeliveryFixture, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import * as schema from './schema.js';
 import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, members, tenants } from './schema.js';
@@ -52,7 +54,7 @@ it('reads one sends and evidence snapshot in an inbox chunk', async () => {
     await pool.end();
   }
   for (const table of ['campaign_sends', 'email_outbox', 'marketing_sns_inbox']) {
-    expect(queries.filter((query) => query.includes(`from "${table}"`))).toHaveLength(1);
+    expect(queries.filter((query) => query.includes(`from "${table}"`) && !query.includes('for no key update'))).toHaveLength(1);
   }
 }, 60000);
 
@@ -136,27 +138,78 @@ it('excludes a backdated workspace committed on another connection after the ver
   }
 }, 60000);
 
-it('does not scrub an event if its contact gained a live member after the candidate snapshot', async () => {
+const linkedRecipient = 'former@example.test';
+const linkedSendId = 'late-linked-send';
+const linkedContactId = 'late-link';
+const linkedMessageId = 'late-linked-ses';
+const linkedMeta = { rawProviderPayload: { delivery: { recipients: [linkedRecipient] } } };
+const complaintReceipt = (id: string, messageId: string, email: string, campaignSendId?: string): typeof marketingSnsInbox.$inferInsert => {
+  const Message = JSON.stringify({ eventType: 'Complaint', mail: { messageId, destination: [email],
+    ...(campaignSendId === undefined ? {} : { tags: { 'together-send-id': [campaignSendId] } }) },
+  complaint: { timestamp: DELIVERY_NOW, complaintFeedbackType: 'abuse', complainedRecipients: [{ emailAddress: email }] } });
+  const rawBody = JSON.stringify({ Message });
+  return { id, tenantId, topicArn: 'topic-a', snsMessageId: id, messageType: 'Notification', rawBody,
+    bodySha256: createContentHash().sha256(rawBody), verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, status: 'pending', nextAttemptAt: DELIVERY_NOW };
+};
+
+it.each([
+  { phase: 'events', link: 'before-page' },
+  { phase: 'events', link: 'during-page' },
+  { phase: 'inbox-by-message', link: 'before-page' },
+  { phase: 'inbox-by-message', link: 'during-page' },
+  { phase: 'inbox-by-tag', link: 'before-page' },
+] as const)('serializes a contact upsert $link for $phase', async ({ phase, link }) => {
   fixture = await createDeliveryFixture();
-  const { db, deps } = fixture;
-  const email = 'former@example.test';
-  const emailHmac = deps.hmac.compute(tenantId, email);
-  const meta = { rawProviderPayload: { delivery: { recipients: [email] } } };
-  await db.insert(members).values({ id: 'live-member', tenantId, userId: 'live-user', email: 'live@example.test', createdAt: DELIVERY_NOW });
+  const { db, deps, url } = fixture;
+  const emailHmac = deps.hmac.compute(tenantId, linkedRecipient);
+  await db.insert(members).values({ id: 'live-member', tenantId, userId: 'live-user', email: linkedRecipient, createdAt: DELIVERY_NOW });
   await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased-member', emailHmac, erasedAt: DELIVERY_NOW });
-  await db.insert(marketingContacts).values({ id: 'late-link', tenantId, email, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
-  await db.insert(campaignSends).values({ id: 'late-linked-send', tenantId, contactId: 'late-link', email, source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
-  await db.insert(emailEvents).values({ id: 'late-linked-event', tenantId, mailKind: 'marketing', refId: 'late-linked-send', type: 'delivered', meta,
-    occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  await db.insert(marketingContacts).values({ id: linkedContactId, tenantId, email: linkedRecipient, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values({ id: linkedSendId, tenantId, contactId: linkedContactId, email: linkedRecipient, sesMessageId: linkedMessageId,
+    source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
+  const receipt = complaintReceipt('late-linked-receipt', phase === 'inbox-by-tag' ? 'unattributed-ses' : linkedMessageId, linkedRecipient,
+    phase === 'inbox-by-tag' ? linkedSendId : undefined);
+  if (phase === 'events') {
+    await db.insert(emailEvents).values({ id: 'late-linked-event', tenantId, mailKind: 'marketing', refId: linkedSendId, type: 'delivered',
+      meta: linkedMeta, occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  } else {
+    await db.insert(marketingSnsInbox).values(receipt);
+  }
+  const readBody = () => phase === 'events'
+    ? db.query.emailEvents.findFirst({ where: eq(emailEvents.id, 'late-linked-event') }).then((row) => row?.meta)
+    : db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, receipt.id) }).then((row) => row?.rawBody);
+  const original = phase === 'events' ? linkedMeta : receipt.rawBody;
   const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
-  const scrubPage = backfill.repository.scrubEventPage;
-  backfill.repository.scrubEventPage = async (...args) => {
-    expect(args[2]).toEqual(['late-linked-send']);
-    await db.update(marketingContacts).set({ memberId: 'live-member' }).where(eq(marketingContacts.id, 'late-link'));
-    return scrubPage(...args);
-  };
-  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ eventsToScrub: 0 });
-  expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, 'late-linked-event') })).toMatchObject({ meta });
+  const { cursor: inboxCursor } = await backfillChunk(backfill, true, tenantId);
+  if (inboxCursor === null) throw new Error('Expected inbox cursor');
+  const cursor = phase === 'events' ? (await backfillChunk(backfill, true, tenantId, inboxCursor)).cursor : inboxCursor;
+  if (cursor === null) throw new Error('Expected page cursor');
+  const writer = new pg.Client({ connectionString: url });
+  await writer.connect();
+  try {
+    const contacts = createMarketingContactRepository(drizzle(writer, { schema }), { ...deps, contentHash: deps.hash });
+    const upsert = () => contacts.upsertByEmail(tenantId, { email: linkedRecipient });
+    if (link === 'before-page') {
+      const read = backfill.repository.readSnapshot;
+      backfill.repository.readSnapshot = async (...[id, snapshot]) => {
+        const result = await read(id, snapshot);
+        expect(await upsert()).toMatchObject({ contact: { memberId: 'live-member' } });
+        return result;
+      };
+      expect(await backfillChunk(backfill, true, tenantId, cursor)).toMatchObject({ written: 0 });
+      expect(await readBody()).toEqual(original);
+      return;
+    }
+    await writer.query("set lock_timeout = '150ms'");
+    await db.transaction(async (tx) => {
+      expect(await backfillChunk(backfillDeps(tx, deps.hmac, DELIVERY_NOW), true, tenantId, cursor)).toMatchObject({ written: 1 });
+      await expect(upsert()).rejects.toMatchObject({ cause: { code: '55P03' } });
+    });
+    expect(await upsert()).toMatchObject({ contact: { memberId: 'live-member' } });
+    expect(await readBody()).not.toEqual(original);
+  } finally {
+    await writer.end();
+  }
 }, 60000);
 
 const wrongKey = createEmailHmac(Buffer.alloc(32, 8).toString('base64'));

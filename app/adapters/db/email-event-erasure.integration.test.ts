@@ -21,7 +21,7 @@ import { createMemberErasureRepository } from './repositories.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
-import { createAutomationIdempotencyRepository, createCampaignSendRepository, createConsentDefinitionRepository, createSuppressionRepository } from './marketing-repositories.js';
+import { createAutomationIdempotencyRepository, createCampaignSendRepository, createConsentDefinitionRepository, createMarketingConsentRepository, createSuppressionRepository } from './marketing-repositories.js';
 import { createMarketingImportTransaction, createMarketingImportTransactionRepos } from './marketing-contact-transactions.js';
 import { directoryCtx, directoryValue } from './marketing-contact-test-fixture.js';
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
@@ -397,6 +397,58 @@ it('scrubs the old address from a live send complaint after staff edits an erase
     eventType: 'Complaint', mail: { messageId }, complaint: { timestamp: now, complaintFeedbackType: 'abuse' },
   } }]);
   expect(await repository.findActive(tenantId, emailHmac)).toMatchObject({ emailHmac, reason: 'complaint', email: null, meta: null, sourceRef: sendId });
+});
+
+it('scrubs a contact-only send delivery event and receipt using the erased member consent', async () => {
+  const tenantId = 'consent-delivery';
+  const memberId = `${tenantId}-member`;
+  const contactId = `${tenantId}-contact`;
+  const consentId = `${tenantId}-evidence`;
+  const definitionId = `${tenantId}-definition`;
+  const sendId = `${tenantId}-contact-send`;
+  const messageId = `${tenantId}-provider`;
+  const { db } = database;
+  await seed(tenantId);
+  await db.insert(marketingContacts).values({ id: contactId, tenantId, email: address, emailHmac: hmac.compute(tenantId, address), createdAt: now, updatedAt: now });
+  const documentRef = { mode: 'url' as const, url: 'https://example.test/terms' };
+  await createConsentDefinitionRepository(db).create(tenantId,
+    { id: definitionId, tenantId, key: 'newsletter', channel: 'email', kind: 'optional_marketing', doubleOptIn: false, documentRef, status: 'active', createdAt: now, updatedAt: now },
+    { id: `${definitionId}-v1`, tenantId, definitionId, version: 1, label: 'Newsletter consent', documentVersionRef: documentRef, createdAt: now, createdBy: 'owner' });
+  await createMarketingConsentRepository(db).record(tenantId, {
+    id: consentId, tenantId, memberId, email: address, definitionId, definitionVersion: 1, wordingSnapshot: 'Newsletter consent',
+    documentRefSnapshot: documentRef, status: 'granted', previousId: null, source: 'api', evidence: { collectedAt: now }, occurredAt: now,
+  });
+  const deps = inboxDeps();
+  const ctx = deliveryWebhookCtx(tenantId);
+  expect(await deps.sends.claimRecipient(tenantId, {
+    id: sendId, tenantId, email: address, subject: 'Contact topic', source: 'broadcast', status: 'sent', createdAt: now, sentAt: now,
+    memberId: null, contactId, consentRowId: consentId, campaignId: null, unsubscribeTokenId: null, skipReason: null,
+    sesMessageId: messageId, deliveryStatus: null, deliveryOccurredAt: null, idempotencySource: null, renderedBodyPurgedAt: null,
+  }, [], hmac)).toBe(true);
+  const { envelope } = receipt(tenantId, 'marketing', 'delivery');
+  const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId, destination: [address], commonHeaders: { to: ['Private Person'] } },
+    delivery: { timestamp: now, recipients: [address] },
+  });
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, {
+    rawBody: JSON.stringify({ Message: message }), envelope: { ...envelope, message }, bodySha256: deps.hash.sha256(message),
+  }, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
+  expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  const events = async () => (await rows(tenantId)).filter((row) => row.refId === sendId && row.type === 'delivered');
+  expect(JSON.stringify(await events())).toContain(address);
+  expect((await inboxRows(tenantId))[0]?.rawBody).toContain(address);
+  await db.update(members).set({ email: 'new@example.test' }).where(eq(members.id, memberId));
+  const successorId = `${tenantId}-successor`;
+  await db.insert(members).values({ id: successorId, tenantId, userId: successorId, email: address, createdAt: now });
+  await db.update(marketingContacts).set({ memberId: successorId }).where(eq(marketingContacts.id, contactId));
+  await erase(tenantId);
+  expect(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, sendId) })).toMatchObject({
+    ownerMemberId: null, ownerContactId: contactId, redactedAt: expect.any(String),
+  });
+  assertScrubbed(await events());
+  await assertInboxScrubbed(tenantId);
+  expect((await events()).map((event) => event.meta)).toEqual([{ rawProviderPayload: {
+    eventType: 'Delivery', mail: { messageId }, delivery: { timestamp: now },
+  } }]);
 });
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {

@@ -61,7 +61,7 @@ export const markSendsByAddressOrConsent = async (
   db: Db,
   tenantId: string,
   input: { memberId: string; email: string; at: string },
-): Promise<void> => {
+): Promise<{ id: string; sesMessageId: string | null }[]> => {
   const address = normalizeEmail(input.email);
   const campaignEligible = and(
     eq(campaignSends.tenantId, tenantId), isNull(campaignSends.redactedAt), campaignSendMayUseIndirectErasure(db, input.memberId),
@@ -72,9 +72,9 @@ export const markSendsByAddressOrConsent = async (
   await db.update(emailOutbox).set(redactedOutboxValues(input.at)).where(and(
     eq(emailOutbox.tenantId, tenantId), isNull(emailOutbox.redactedAt), isOwnerlessSend(emailOutbox), sql`lower(btrim(${emailOutbox.to})) = ${address}`,
   ));
-  await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
+  return db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
     campaignEligible, or(eq(campaignSends.email, address), inArray(campaignSends.consentRowId, memberConsents)),
-  ));
+  )).returning({ id: campaignSends.id, sesMessageId: campaignSends.sesMessageId });
 };
 
 export const persistErasedConsentSendRedactions = async (db: Db, tenantId: string, consentIds: string[], at: string): Promise<void> => {

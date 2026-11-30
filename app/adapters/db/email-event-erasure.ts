@@ -50,7 +50,7 @@ const scrubInbox = async (
 export const scrubMemberEmailEvents = async (
   db: Db,
   tenantId: string,
-  input: { memberId: string; email: string; emailHmac: string },
+  input: { memberId: string; email: string; emailHmac: string; markedCampaignSends: { id: string; sesMessageId: string | null }[] },
   hmac: EmailHmac,
 ): Promise<void> => {
   const address = normalizeEmail(input.email);
@@ -62,8 +62,9 @@ export const scrubMemberEmailEvents = async (
   )));
   const outbox = await db.select({ id: emailOutbox.id, sesMessageId: emailOutbox.sesMessageId }).from(emailOutbox)
     .where(and(eq(emailOutbox.tenantId, tenantId), sql`lower(btrim(${emailOutbox.to})) = ${address}`));
-  const sendIds = new Set(sends.map((row) => row.id));
-  const messageIds = new Set([...sends, ...outbox].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
+  const campaignLinks = [...sends, ...input.markedCampaignSends];
+  const sendIds = new Set(campaignLinks.map((row) => row.id));
+  const messageIds = new Set([...campaignLinks, ...outbox].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
   await scrubInbox(db, tenantId, (event) => messageIds.has(event.messageId)
     || (event.campaignSendId !== undefined && sendIds.has(event.campaignSendId))
     || event.recipients.some((email) => normalizeEmail(email) === address), true, hmac);

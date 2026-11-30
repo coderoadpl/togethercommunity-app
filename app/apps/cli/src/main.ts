@@ -94,6 +94,7 @@ import {
   changeProposalCourseStructureLines,
   changeProposalCreatedProductCourseLines,
   changeProposalGroupCourseNames,
+  changeProposalIdText,
   changeProposalLiteralEffectLines,
   changeProposalNoteText,
   changeProposalRenameTargetText,
@@ -4406,7 +4407,7 @@ const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'ta
   `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
 
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${proposal.target.id === null ? '(new)' : changeProposalIdText(proposal.operation, proposal.target.id)}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
 
 const changeProposalFileState = (pending: boolean, available: boolean): string => {
   if (!pending) return '';

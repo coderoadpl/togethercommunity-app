@@ -8,6 +8,7 @@ import {
   changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
   changeProposalCourseStructureLines,
+  changeProposalRenameTargetText,
   changeProposalSenderLines,
   courseReachSentenceText,
   courseStructureSentenceText,
@@ -34,10 +35,12 @@ describe('changeProposalAppliedLine', () => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });
 
-  it('prints control, direction and backslash characters of an applied id as visible escapes', () => {
+  it('prints control, direction and backslash characters of an applied id as visible escapes, and those of a renamed row as labels', () => {
     expect(changeProposalAppliedLine('course.create', 'course\u001b[2J\u202e\\1')).toBe(String.raw`applied: course course\u001b[2J\u202e\\1`);
     expect(changeProposalAppliedLine('course.update', 'course-\\u202e')).toBe(String.raw`applied: course course-\\u202e`);
     expect(changeProposalAppliedLine('image.attach', 'image\u2028-1')).toBe(String.raw`applied: image\u2028-1`);
+    expect(changeProposalAppliedLine('lesson.update', 'lesson\u200B-1')).toBe('applied: lesson lesson[U+200B]-1');
+    expect(changeProposalAppliedLine('module.update', 'module\u001b-1')).toBe('applied: module module[U+001B]-1');
   });
 });
 
@@ -496,5 +499,10 @@ describe('changeProposalCourseRenameLines', () => {
       rest: unreadable.effect,
     });
     expect(changeProposalCourseRenameLines({ ...lesson, operation: 'course.update' })).toBeNull();
+  });
+
+  it('names the stored target kind, also when it is not the kind the operation renames', () => {
+    expect(changeProposalRenameTargetText({ ...lesson, targetLabel: 'Glaze' })).toBe('lesson "Glaze", id lesson-1');
+    expect(changeProposalRenameTargetText({ ...lesson, target: { kind: 'module', id: 'module-1' }, targetLabel: 'Firing' })).toBe('module "Firing", id module-1');
   });
 });

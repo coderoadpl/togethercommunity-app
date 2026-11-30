@@ -66,12 +66,15 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'module.update': 'module',
 };
 
+export const changeProposalIdText = (operation: string, id: string): string =>
+  terminalSafeText(changeProposalRenamesCourseStructure({ operation }) ? visibleUntrustedText(id) : id);
+
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
   const known = registeredChangeProposalOperation(operation);
   if (known !== null && APPLIED_RESOURCE_LABEL[known] === null) return 'applied: settings';
   if (appliedResourceId === null) return 'applied';
   const label = known === null ? null : APPLIED_RESOURCE_LABEL[known];
-  const resource = terminalSafeText(appliedResourceId);
+  const resource = changeProposalIdText(operation, appliedResourceId);
   return label === null ? `applied: ${resource}` : `applied: ${label} ${resource}`;
 };
 
@@ -462,7 +465,7 @@ export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwne
   const { id } = proposal.target;
   if (!changeProposalRenamesCourseStructure(proposal) || id === null) return null;
   const label = proposal.targetLabel === null ? 'no longer exists' : quoted(visibleUntrustedText(proposal.targetLabel));
-  return `${proposal.operation === 'lesson.update' ? 'lesson' : 'module'} ${label}, id ${terminalSafeText(visibleUntrustedText(id))}`;
+  return `${terminalSafeText(visibleUntrustedText(proposal.target.kind))} ${label}, id ${changeProposalIdText(proposal.operation, id)}`;
 };
 
 type JsonValue = Extract<ChangeProposalEffect[string], { before: unknown }>['before'];

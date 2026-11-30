@@ -4012,11 +4012,30 @@ describe('owner review of a grouped lesson rename', () => {
   });
 
   it('tells two same-named lessons apart by an id whose hidden character it labels', async () => {
-    const twin = renameOf('Glaze', { id: 'proposal-3', groupPosition: 3, target: { kind: 'lesson', id: 'lesson-clay\u200B' }, input: { id: 'lesson-clay\u200B', name: 'Glaze' } });
+    const twinFields = { id: 'proposal-3', groupPosition: 3, target: { kind: 'lesson', id: 'lesson-clay\u200B' }, input: { id: 'lesson-clay\u200B', name: 'Glaze' } };
+    const twin = renameOf('Glaze', twinFields);
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [renameOf('Glaze'), twin]) }));
     expect((await printedLines('proposals', 'group', 'show', 'group-1')).filter((line) => line.startsWith('item '))).toEqual([
       'item 2: lesson.update [pending] lesson "Clay", id lesson-clay (proposal-2)',
       'item 3: lesson.update [pending] lesson "Clay", id lesson-clay[U+200B] (proposal-3)',
+    ]);
+
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [twin], nextCursor: null }));
+    expect(await printedLines('proposals', 'list')).toEqual([
+      '1998-08-01T00:00:00.000Z\tpending\tlesson.update\tlesson:lesson-clay[U+200B]\tCatalogue agent\tgroup Spring launch #3 (group-1)\t(proposal-3)',
+    ]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'list');
+    expect(soleJson()).toEqual({ ok: true, data: { proposals: [twin], nextCursor: null } });
+
+    const applied = renameOf('Glaze', { ...twinFields, status: 'applied', appliedResourceId: 'lesson-clay\u200B' });
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...applied, groupId: null, groupTitle: null, groupPosition: null } }));
+    expect((await printedLines('proposals', 'approve', 'proposal-3'))[0]).toBe('applied: lesson lesson-clay[U+200B]');
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('applied', [applied]) }));
+    const history = await printedLines('proposals', 'group', 'show', 'group-1');
+    expect(history.filter((line) => line.startsWith('item ') || line.startsWith('  applied'))).toEqual([
+      'item 3: lesson.update [applied] lesson "Clay", id lesson-clay[U+200B] (proposal-3)',
+      '  applied: lesson lesson-clay[U+200B]',
     ]);
   });
 

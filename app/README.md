@@ -231,11 +231,12 @@ Set `PREVIOUS_RELEASE_TAG` explicitly when the deployed release tag is not in
 the branch history, and `PREVIOUS_RELEASE_CHECKOUT_ROOT` to place the checkout
 outside the system temporary directory. This script is not part of Vitest or CI.
 
-ECR Public allows one unauthenticated pull per second, so the quickstart smoke
-probe, Caddyfile test, and browser suites pull images one at a time with retries
-for throttling and transient network failures.
+CI signs in to Amazon ECR Public when configured. Self-hosted installs and local
+runs pull anonymously, so the quickstart smoke probe, Caddyfile test, and browser
+suites still pull images one at a time and retry on throttling and transient
+network failures.
 
-The Vitest projects currently discover <!--count:test-files-->845<!--/count-->
+The Vitest projects currently discover <!--count:test-files-->857<!--/count-->
 test files across the Node and browser suites. The separate `poc` end-to-end
 leg checks workspace isolation for staff sessions, member sessions, and shop
 keys, shop key scopes and revocation, staff refunds, and automatic sold-out refunds.

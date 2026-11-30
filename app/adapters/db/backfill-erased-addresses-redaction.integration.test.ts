@@ -154,7 +154,7 @@ const snapshot = async () => ({
 it('previews and applies the same tenant-scoped redactions without removing a live block or touching a live send', async () => {
   const seeded = await snapshot();
   const preview = await run(false, tenantId);
-  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, unverifiedTenantIds: [], addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 6, written: 0 });
+  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, unverifiedTenantIds: [], addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 6, written: 0, receiptsDeferred: 0 });
   expect(await snapshot()).toEqual(seeded);
   expect(await database.db.select().from(platformAuditEvents)).toEqual([]);
   expect(await run(true, tenantId)).toEqual({ ...preview, mode: 'apply', written: 17 });

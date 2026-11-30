@@ -249,10 +249,10 @@ it.each([
   { description: 'erased send by message ID and live send by tag', messageId: 'former-ses', tag: 'holder-send', changed: 1 },
   { description: 'live send by message ID and erased send by tag', messageId: 'holder-ses', tag: 'former-send', changed: 0 },
   { description: 'live send by message ID matched only by address', messageId: 'holder-ses', tag: undefined, changed: 0 },
-  { description: 'unassigned message ID with no tag', messageId: 'unassigned-ses', tag: undefined, changed: 0 },
+  { description: 'unassigned message ID with no tag', messageId: 'unassigned-ses', tag: undefined, changed: 0, deferred: 1 },
   { description: 'unassigned message ID with a valid erased send tag', messageId: 'unassigned-ses', tag: 'pending-send', changed: 1 },
   { description: 'unassigned message ID with a conflicting erased send tag', messageId: 'unassigned-ses', tag: 'former-send', changed: 0 },
-])('scrubs $changed receipts for $description', async ({ messageId, tag, changed }) => {
+])('scrubs $changed receipts for $description', async ({ messageId, tag, changed, deferred = 0 }) => {
   fixture = await createDeliveryFixture();
   const { db, deps } = fixture;
   const email = 'reused@example.test';
@@ -274,13 +274,36 @@ it.each([
   const readReceipt = () => db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, receipt.id) });
   const original = await readReceipt();
   const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
-  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: changed, written: changed });
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: changed, written: changed, receiptsDeferred: deferred });
   if (changed === 0) expect(await readReceipt()).toEqual(original);
   else expect(readStoredMarketingSesEvents((await readReceipt())?.rawBody ?? null, receipt.topicArn)).toMatchObject([{ kind: 'complaint', recipientHmac: emailHmac }]);
 
   if (messageId === 'unassigned-ses' && tag === undefined) {
     await db.update(campaignSends).set({ sesMessageId: messageId }).where(eq(campaignSends.id, 'pending-send'));
-    expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: 1, written: 1 });
+    expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: 1, written: 1, receiptsDeferred: 0 });
+  }
+}, 60000);
+
+it('counts and preserves a dead-letter complaint naming an erased address without a send', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'erased@example.test';
+  const sample = 'key-sample@example.test';
+  await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample, emailHmac: deps.hmac.compute(tenantId, sample),
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased', emailHmac: deps.hmac.compute(tenantId, email), erasedAt: DELIVERY_NOW });
+  const id = 'dead-letter-complaint';
+  const Message = JSON.stringify({ eventType: 'Complaint', mail: { messageId: 'unmatched-ses' },
+    complaint: { timestamp: DELIVERY_NOW, complainedRecipients: [{ emailAddress: email }] } });
+  const rawBody = JSON.stringify({ Type: 'Notification', MessageId: id, TopicArn: 'topic-a', Timestamp: DELIVERY_NOW, Message }, null, 2);
+  const bodySha256 = deps.hash.sha256(rawBody);
+  await db.insert(marketingSnsInbox).values({ id, tenantId, topicArn: 'topic-a', snsMessageId: id, messageType: 'Notification',
+    rawBody, bodySha256, verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, status: 'dead_letter', nextAttemptAt: DELIVERY_NOW });
+
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  for (const apply of [false, true]) {
+    expect(await backfillAllChunks(backfill, apply, tenantId)).toMatchObject({ receiptsDeferred: 1, receiptsToScrub: 0, written: 0 });
+    expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, id) })).toMatchObject({ rawBody, bodySha256, status: 'dead_letter' });
   }
 }, 60000);
 

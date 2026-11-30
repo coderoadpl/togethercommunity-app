@@ -194,6 +194,9 @@ workspaces checked; `addressKeys` is the number of address keys with erasure
 evidence; `suppressionsToScrub`, `receiptsToScrub` and `eventsToScrub` are the
 rows `--apply` would change; `written` is always `0` in a dry run. With
 `--apply`, `mode` is `apply` and `written` is the sum of the three counts.
+A non-zero `receiptsDeferred` means stored delivery feedback is waiting for
+processing or for a staff replay; process or replay it, then run the command
+again.
 Do not add `--apply` while every selected workspace appears in
 `unverifiedTenantIds` and the key has not been confirmed independently, or
 when the command stopped on a key mismatch.

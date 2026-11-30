@@ -42,7 +42,7 @@ it('verifies every workspace before scrubbing and runs each phase in workspace o
         expect(write.apply).toBe(apply);
         expect(matcher.matches({ messageId: 'ses', recipients: ['hidden-address@example.test'] })).toBe(true);
         phases.push(`inbox:${id}`);
-        return { changed: 2, next: null };
+        return { changed: 2, deferred: 1, next: null };
       },
       scrubEventPage: async (id, kind, refs, _after, write) => {
         expect(write.apply).toBe(apply);
@@ -59,7 +59,8 @@ it('verifies every workspace before scrubbing and runs each phase in workspace o
     expect(chunks.at(-1)?.cursor).toBeNull();
     for (const data of chunks) expect(data.written).toBe(apply ? data.eventsToScrub + data.receiptsToScrub + data.suppressionsToScrub : 0);
     expect(f.audits).toHaveLength(apply ? chunks.length : 0);
-    return chunks.map(({ addressKeys, suppressionsToScrub, receiptsToScrub, eventsToScrub }) => ({ addressKeys, suppressionsToScrub, receiptsToScrub, eventsToScrub }));
+    return chunks.map(({ addressKeys, suppressionsToScrub, receiptsToScrub, eventsToScrub, receiptsDeferred }) =>
+      ({ addressKeys, suppressionsToScrub, receiptsToScrub, eventsToScrub, receiptsDeferred }));
   };
   expect(await run(false)).toEqual(await run(true));
 });
@@ -81,7 +82,7 @@ it.each([false, true])('does not touch scrub ports even if a later verify chunk 
 });
 
 it.each([250, 251])('verifies the workspace limit before any scrub page (%s workspaces)', async (count) => {
-  const f = makeErasureBackfillFixture({ scrubInboxPage: async () => ({ changed: 1, next: null }) });
+  const f = makeErasureBackfillFixture({ scrubInboxPage: async () => ({ changed: 1, deferred: 0, next: null }) });
   f.workspaceIds.splice(0, 2, ...Array.from({ length: count }, (_, index) => `workspace-${String(index).padStart(3, '0')}`));
   const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');
   const scrubPorts = [vi.spyOn(f.deps.repository, 'scrubInboxPage'), vi.spyOn(f.deps.repository, 'scrubEventPage'),
@@ -169,7 +170,7 @@ it('stops at a page boundary after 20 seconds and resumes after the last id', as
   let now = Date.parse(BACKFILL_NOW);
   const scrubInboxPage = vi.fn<ErasedAddressBackfillRepository['scrubInboxPage']>(async (_id, _matcher, _apply, after) => {
     now += 10_000;
-    return { changed: 1, next: after === null ? 'page-1' : after === 'page-1' ? 'page-2' : null };
+    return { changed: 1, deferred: 2, next: after === null ? 'page-1' : after === 'page-1' ? 'page-2' : null };
   });
   const f = makeErasureBackfillFixture({ scrubInboxPage });
   f.deps.clock.nowIso = () => new Date(now).toISOString();
@@ -177,31 +178,31 @@ it('stops at a page boundary after 20 seconds and resumes after the last id', as
   const first = await chunk(f.deps, input);
   if (first.cursor === null) throw new Error('Expected inbox continuation');
   const inbox = await chunk(f.deps, { ...input, cursor: first.cursor });
-  expect(inbox).toMatchObject({ receiptsToScrub: 2, addressKeys: 1 });
+  expect(inbox).toMatchObject({ receiptsToScrub: 2, receiptsDeferred: 4, addressKeys: 1 });
   if (inbox.cursor === null) throw new Error('Expected page continuation');
   expect(f.cursors.get(inbox.cursor)).toMatchObject({ phase: 'inbox', position: 'page-2' });
-  expect(await chunk(f.deps, { ...input, cursor: inbox.cursor })).toMatchObject({ receiptsToScrub: 1, addressKeys: 0 });
+  expect(await chunk(f.deps, { ...input, cursor: inbox.cursor })).toMatchObject({ receiptsToScrub: 1, receiptsDeferred: 2, addressKeys: 0 });
   expect(scrubInboxPage.mock.calls.map((args) => args[3])).toEqual([null, 'page-1', 'page-2']);
 });
 
 it('preserves completed page counts and resumes at the same position when the next page is busy', async () => {
   let busy = true;
   const scrubInboxPage = vi.fn<ErasedAddressBackfillRepository['scrubInboxPage']>(async (_id, _matcher, _mode, after) => {
-    if (after === null) return { changed: 1, next: 'page-1' };
-    return busy ? { changed: 0, next: after, busy: true } : { changed: 2, next: null };
+    if (after === null) return { changed: 1, deferred: 3, next: 'page-1' };
+    return busy ? { changed: 0, next: after, busy: true } : { changed: 2, deferred: 4, next: null };
   });
   const f = makeErasureBackfillFixture({ scrubInboxPage });
   const input = { apply: true, tenantId: 'workspace-a' };
   const verified = await chunk(f.deps, input);
   if (verified.cursor === null) throw new Error('Expected inbox continuation');
   const first = await chunk(f.deps, { ...input, cursor: verified.cursor });
-  expect(first).toMatchObject({ written: 1, receiptsToScrub: 1 });
+  expect(first).toMatchObject({ written: 1, receiptsToScrub: 1, receiptsDeferred: 3 });
   if (first.cursor === null) throw new Error('Expected busy page continuation');
   expect(f.cursors.get(first.cursor)).toMatchObject({ phase: 'inbox', position: 'page-1' });
   const retry = { ...input, cursor: first.cursor };
   await expect(call(f.deps, retry)).resolves.toMatchObject({ ok: false, error: { code: 'unavailable' } });
   busy = false;
-  expect(await chunk(f.deps, retry)).toMatchObject({ written: 2, receiptsToScrub: 2 });
+  expect(await chunk(f.deps, retry)).toMatchObject({ written: 2, receiptsToScrub: 2, receiptsDeferred: 4 });
   expect(scrubInboxPage.mock.calls.map((args) => args[3])).toEqual([null, 'page-1', 'page-1', 'page-1']);
 });
 

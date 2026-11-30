@@ -77,7 +77,7 @@ it('caps receipt work at 20 pages, repeats the same chunk idempotently and recor
       if (changed > 0) await h.deps.platformAudit.record(mode.audit(changed));
       scrubbed.add(page);
     }
-    return { changed, next: page < 21 ? String(page) : null };
+    return { changed, deferred: 1, next: page < 21 ? String(page) : null };
   });
   for (const apply of [false, true]) {
     const input = { apply, tenantId: 'workspace-a' };
@@ -85,10 +85,10 @@ it('caps receipt work at 20 pages, repeats the same chunk idempotently and recor
     if (cursor === null) throw new Error('Expected continuation');
     const first = await h.read({ ...input, cursor });
     const replay = await h.read({ ...input, cursor });
-    expect(first).toMatchObject({ receiptsToScrub: 10_000, written: apply ? 10_000 : 0, addressKeys: 1 });
-    expect(replay).toMatchObject({ receiptsToScrub: apply ? 0 : 10_000, written: 0 });
+    expect(first).toMatchObject({ receiptsToScrub: 10_000, receiptsDeferred: 20, written: apply ? 10_000 : 0, addressKeys: 1 });
+    expect(replay).toMatchObject({ receiptsToScrub: apply ? 0 : 10_000, receiptsDeferred: 20, written: 0 });
     if (first.cursor === null) throw new Error('Expected page continuation');
-    expect(await h.read({ ...input, cursor: first.cursor })).toMatchObject({ receiptsToScrub: 500, addressKeys: 0 });
+    expect(await h.read({ ...input, cursor: first.cursor })).toMatchObject({ receiptsToScrub: 500, receiptsDeferred: 1, addressKeys: 0 });
     const diagnostic = JSON.stringify([first, replay, h.audits, h.logger.error.mock.calls]);
     expect(diagnostic).not.toMatch(/hidden-address|hidden-member|backfill-test-secret/);
     if (!apply) expect(h.audits).toEqual([]);

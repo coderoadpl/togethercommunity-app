@@ -3609,7 +3609,7 @@ export interface BackfillDeliveryCandidates {
 
 export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number): PlatformAuditEvent };
 
-export type BackfillPageResult<Position> = { changed: number; next: Position | null; busy?: never }
+export type BackfillPageResult<Position, Counts = unknown> = ({ changed: number; next: Position | null; busy?: never } & Counts)
   | { changed: 0; next: Position | null; busy: true };
 
 export interface ErasedAddressBackfillRepository {
@@ -3621,9 +3621,10 @@ export interface ErasedAddressBackfillRepository {
   }) => Promise<T>): Promise<T>;
   scrubInboxPage(tenantId: string, matcher: {
     matches(event: MarketingSesCorrelation, delivery?: { kind: 'marketing' | 'transactional'; id: string }): boolean;
+    matchesAddress(email: string): boolean;
     hmac: EmailHmac;
   }, mode: BackfillPageMode, afterId: string | null):
-    Promise<BackfillPageResult<string>>;
+    Promise<BackfillPageResult<string, { deferred: number }>>;
   scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode):
     Promise<BackfillPageResult<ErasureBackfillEventPosition>>;
   scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;

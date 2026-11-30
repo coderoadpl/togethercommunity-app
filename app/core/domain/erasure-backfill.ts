@@ -23,6 +23,7 @@ export const erasureBackfillSummarySchema = z.object({
   receiptsToScrub: count,
   eventsToScrub: count,
   written: count,
+  receiptsDeferred: count,
 }).strict();
 
 export const erasureBackfillChunkSchema = erasureBackfillSummarySchema.extend({

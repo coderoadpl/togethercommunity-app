@@ -117,14 +117,16 @@ const matchInboxPage = async (db: Db, tenantId: string, matcher: BackfillInboxMa
     ?? (event.campaignSendId === undefined ? undefined : byTag.get(event.campaignSendId));
   const unresolved = new Set(candidates.filter((event) => marketingSend(event) === undefined).map(({ messageId }) => messageId));
   const transactionalByMessage = byMessageId(await lockTransactionalOwners(db, tenantId, [], [...unresolved]));
-  const matched = new Set(candidates.filter((event) => {
+  const classify = (event: MarketingSesCorrelation): 'scrub' | 'defer' | 'skip' => {
     const send = marketingSend(event);
     if (send !== undefined) return (send.sesMessageId === null || send.sesMessageId === event.messageId)
-      && !isLiveOwner(send) && matcher.matches(event, { kind: 'marketing', id: send.id });
+      && !isLiveOwner(send) && matcher.matches(event, { kind: 'marketing', id: send.id }) ? 'scrub' : 'skip';
     const outbox = transactionalByMessage.get(event.messageId);
-    return outbox !== undefined && !isLiveOwner(outbox) && matcher.matches(event, { kind: 'transactional', id: outbox.id });
-  }));
-  return (event: MarketingSesCorrelation) => matched.has(event);
+    if (outbox !== undefined) return !isLiveOwner(outbox) && matcher.matches(event, { kind: 'transactional', id: outbox.id }) ? 'scrub' : 'skip';
+    return event.recipients.some(matcher.matchesAddress) ? 'defer' : 'skip';
+  };
+  const matches = new Map(candidates.map((event) => [event, classify(event)]));
+  return (event: MarketingSesCorrelation) => matches.get(event) ?? 'skip';
 };
 
 const DELIVERY_PAGE_SIZE = 500;
@@ -133,9 +135,9 @@ const auditChangedPage = async (tx: Db, mode: BackfillPageMode, changed: number)
   if (mode.apply && changed > 0) await createPlatformAuditRepository(tx).record(mode.audit(changed));
 };
 
-const runDeliveryPage = async <Position>(db: Db, tenantId: string, after: Position | null,
-  scrub: (tx: Db) => Promise<{ changed: number; next: Position | null }>,
-): Promise<BackfillPageResult<Position>> => {
+const runDeliveryPage = async <Position, Page extends { changed: number; next: Position | null }>(db: Db, tenantId: string, after: Position | null,
+  scrub: (tx: Db) => Promise<Page>,
+): Promise<Page | Extract<BackfillPageResult<Position>, { busy: true }>> => {
   try {
     return await db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
@@ -162,9 +164,9 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     readDeliveryCandidates: () => readDeliveryCandidates(tx, tenantId),
   }), { isolationLevel: 'repeatable read', accessMode: 'read only' }),
   scrubInboxPage: (tenantId, matcher, mode, afterId) => runDeliveryPage(db, tenantId, afterId, async (tx) => {
-    const { changed, next } = await scrubInboxPage(tx, tenantId, (events) => matchInboxPage(tx, tenantId, matcher, events), mode.apply, matcher.hmac, afterId ?? undefined);
+    const { changed, deferred, next } = await scrubInboxPage(tx, tenantId, (events) => matchInboxPage(tx, tenantId, matcher, events), mode.apply, matcher.hmac, afterId ?? undefined);
     await auditChangedPage(tx, mode, changed);
-    return { changed, next: next ?? null };
+    return { changed, deferred, next: next ?? null };
   }),
   scrubEventPage: (tenantId, kind, refIds, after, mode) => runDeliveryPage(db, tenantId, after, async (tx) => {
     const ref = sql<string>`${emailEvents.refId} collate "C"`;

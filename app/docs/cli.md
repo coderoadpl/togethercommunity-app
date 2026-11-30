@@ -449,6 +449,9 @@ workspace; pass an ID matching `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, not a slug.
 The global `--tenant`, `TOGETHER_CLI_TENANT`, and profile workspace are ignored.
 Without `--tenant-id`, `--apply` writes redactions across all workspaces. The CLI
 follows all chunks and prints one JSON summary line without `--json`.
+A non-zero `receiptsDeferred` means stored delivery feedback is waiting for
+processing or for a staff replay; process or replay it, then run the command
+again.
 With `--json`, stdout contains exactly one line: the standard success envelope
 or an error envelope with only `code` and `message`. A failed run prints no
 partial summary. `--help` works without API or credential configuration.

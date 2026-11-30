@@ -132,6 +132,7 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
       case 'inbox': {
         const result = await deps.repository.scrubInboxPage(tenantId, {
           hmac: deps.hmac,
+          matchesAddress: recipients.address,
           matches: (event, delivery) => (delivery === undefined
             ? refs.marketingByMessage.has(event.messageId) || refs.transactionalByMessage.has(event.messageId)
               || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId))
@@ -139,6 +140,7 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
         }, mode, page.position);
         if (result.busy) return 'busy';
         summary.receiptsToScrub += result.changed;
+        summary.receiptsDeferred += result.deferred;
         return result.next === null ? { ...page, phase: 'events-marketing', position: null } : { ...page, position: result.next };
       }
       case 'events-marketing':
@@ -197,7 +199,7 @@ export const runErasureBackfillChunk = async (
     ? 'error=erasure_key_mismatch' : `${location} error=${code}`).catch(() => undefined);
   const summary: ErasureBackfillSummary = {
     mode: input.apply ? 'apply' : 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
-    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0,
+    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, receiptsDeferred: 0,
   };
   const execute = async (): Promise<Result<ErasureBackfillChunk, AppError>> => {
     if (state === null) return err(validation('Invalid backfill cursor'));

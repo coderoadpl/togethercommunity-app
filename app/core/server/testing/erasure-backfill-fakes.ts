@@ -19,7 +19,7 @@ export const makeErasureBackfillFixture = (overrides: Partial<ErasedAddressBackf
         memberId: 'hidden-member', contactId: null, placeholder: null }],
       readDeliveryCandidates: async () => ({ marketing: [], transactional: [] }),
     }),
-    scrubInboxPage: async () => ({ changed: 0, next: null }),
+    scrubInboxPage: async () => ({ changed: 0, deferred: 0, next: null }),
     scrubEventPage: async () => ({ changed: 0, next: null }),
     scrubSuppressionKeys: async () => 0,
     ...overrides,

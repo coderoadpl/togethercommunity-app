@@ -13,7 +13,7 @@ const command = ['operator', 'erasure', 'backfill-erased-addresses'];
 const secret = 'operator-test-fixture';
 const totals = {
   mode: 'apply', tenants: 1, unverifiedTenantIds: [], addressKeys: 2,
-  suppressionsToScrub: 1, receiptsToScrub: 1, eventsToScrub: 2, written: 4,
+  suppressionsToScrub: 1, receiptsToScrub: 1, eventsToScrub: 2, written: 4, receiptsDeferred: 5,
 };
 
 const launch = (
@@ -78,7 +78,7 @@ describe('operator backfill CLI process', () => {
     expect(output.stdout).toContain('--tenant-id <id>');
   }, 15_000);
 
-  it('runs the root package script against TOGETHER_CLI_API_URL, emitting one envelope across chunks', async () => {
+  it.each([false, true])('runs the root package script and emits one line across chunks (json=%s)', async (json) => {
     const requests: { path: string | undefined; method: string | undefined; authorized: boolean; body: unknown }[] = [];
     const source = await listen(createServer((request, response) => {
       let body = '';
@@ -88,18 +88,22 @@ describe('operator backfill CLI process', () => {
         requests.push({ path: request.url, method: request.method,
           authorized: request.headers[SCHEDULER_OPERATOR_SECRET_HEADER] === secret, body: JSON.parse(body) });
         const page = requests.length === 1
-          ? { ...totals, addressKeys: 0, suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, cursor: 'next-page' }
-          : { ...totals, tenants: 0, cursor: null };
+          ? { ...totals, addressKeys: 0, suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, receiptsDeferred: 2, cursor: 'next-page' }
+          : { ...totals, tenants: 0, receiptsDeferred: 3, cursor: null };
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ ok: true, data: page }));
       });
     }));
     try {
-      const output = await run(['--tenant-id', 'Workspace_9', '--apply'], { OPERATOR_SECRET: secret, TOGETHER_CLI_API_URL: source.baseUrl });
+      const output = await launch('pnpm', [...(json ? ['--json'] : []), ...command, '--tenant-id', 'Workspace_9', '--apply'],
+        { ...emptyEnvironment(), OPERATOR_SECRET: secret, TOGETHER_CLI_API_URL: source.baseUrl });
       const expected = { path: API_PATHS.operatorErasureBackfill, method: 'POST', authorized: true };
       const body = { tenantId: 'Workspace_9', apply: true };
       expect(requests).toEqual([{ ...expected, body }, { ...expected, body: { ...body, cursor: 'next-page' } }]);
-      expectSingleEnvelope(output, 0, { ok: true, data: totals });
+      if (json) expectSingleEnvelope(output, 0, { ok: true, data: totals });
+      else {
+        expect(output).toEqual({ code: 0, stdout: JSON.stringify(totals) + '\n', stderr: '' });
+      }
     } finally {
       await source.close();
     }

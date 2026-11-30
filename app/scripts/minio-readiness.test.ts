@@ -8,17 +8,21 @@ import {
   MINIO_READINESS_DEADLINE_MS,
   MINIO_READINESS_PATH,
   MINIO_READINESS_POLL_MS,
+  MINIO_READINESS_PROBE_TIMEOUT_MS,
   pollUntilReady,
   probeMinioReadiness,
   type ReadinessClock,
   type ReadinessProbe,
 } from './minio-readiness.js';
 
-const fakeClock = (): ReadinessClock & { sleeps: number[] } => {
+const fakeClock = (): ReadinessClock & { sleeps: number[]; advance: (milliseconds: number) => void } => {
   let current = 0;
   const sleeps: number[] = [];
   return {
     sleeps,
+    advance: (milliseconds) => {
+      current += milliseconds;
+    },
     now: () => current,
     sleep: async (milliseconds) => {
       sleeps.push(milliseconds);
@@ -79,6 +83,25 @@ describe('pollUntilReady', () => {
     expect(plain).toEqual({ ready: false, lastError: 'HTTP 404' });
   });
 
+  it('gives each probe no more than the time left and ends at the deadline', async () => {
+    const clock = fakeClock();
+    const budgets: number[] = [];
+    const result = await pollUntilReady(
+      async (timeoutMs) => {
+        budgets.push(timeoutMs);
+        clock.advance(timeoutMs);
+        throw new Error(`no answer within ${String(timeoutMs)} ms`);
+      },
+      MINIO_READINESS_PROBE_TIMEOUT_MS + 1000,
+      clock,
+    );
+
+    expect(result).toEqual({ ready: false, lastError: 'Error: no answer within 750 ms' });
+    expect(budgets).toEqual([MINIO_READINESS_PROBE_TIMEOUT_MS, 750]);
+    expect(clock.sleeps).toEqual([MINIO_READINESS_POLL_MS, 0]);
+    expect(clock.now()).toBe(MINIO_READINESS_PROBE_TIMEOUT_MS + 1000);
+  });
+
   it('never probes when the deadline has already passed', async () => {
     const result = await pollUntilReady(scripted([{ status: 200, serverStatus: undefined }]), 0, fakeClock());
 
@@ -125,13 +148,14 @@ describe('probeMinioReadiness', () => {
     await expect(probeMinioReadiness(endpoint)).resolves.toEqual({ status: 200, serverStatus: undefined });
   });
 
-  it('rejects when nothing listens', async () => {
-    const endpoint = await serve((_request, response) => response.end());
-    const running = server;
-    server = null;
-    if (running !== null) await new Promise((resolve) => running.close(resolve));
+  it('gives up on a server that accepts the connection and never answers', async () => {
+    const endpoint = await serve(() => undefined);
 
-    await expect(probeMinioReadiness(endpoint)).rejects.toThrow(/ECONNREFUSED/);
+    await expect(probeMinioReadiness(endpoint, 50)).rejects.toThrow(/within 50 ms/);
+  });
+
+  it('rejects when nothing listens', async () => {
+    await expect(probeMinioReadiness('http://127.0.0.1:1')).rejects.toThrow(/ECONNREFUSED/);
   });
 });
 
@@ -146,6 +170,7 @@ describe('MinIO e2e suites', () => {
       const aliasIndex = Math.max(source.indexOf("'alias',"), source.indexOf('mc alias set'));
       expect(source, suite).not.toMatch(/\/minio\/health\/(?:live|ready)/);
       expect(waitIndex, suite).toBeGreaterThan(-1);
+      expect(source, suite).toContain('if (!readiness.ready)');
       expect(aliasIndex, suite).toBeGreaterThan(waitIndex);
     }
   });

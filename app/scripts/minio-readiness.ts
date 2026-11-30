@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 export const MINIO_READINESS_PATH = '/minio/health/cluster';
 export const MINIO_READINESS_DEADLINE_MS = 60000;
 export const MINIO_READINESS_POLL_MS = 250;
-const PROBE_TIMEOUT_MS = 2000;
+export const MINIO_READINESS_PROBE_TIMEOUT_MS = 2000;
 
 export interface ReadinessProbe {
   status: number;
@@ -28,48 +28,52 @@ const describeProbe = (probe: ReadinessProbe): string =>
     : `HTTP ${String(probe.status)} (x-minio-server-status: ${probe.serverStatus})`;
 
 export const pollUntilReady = async (
-  probe: () => Promise<ReadinessProbe>,
+  probe: (timeoutMs: number) => Promise<ReadinessProbe>,
   deadlineMs: number,
   clock: ReadinessClock,
 ): Promise<ReadinessResult> => {
   const deadline = clock.now() + deadlineMs;
   let lastError = 'no readiness probe completed before the deadline';
-  while (clock.now() < deadline) {
+  for (let remaining = deadlineMs; remaining > 0; remaining = deadline - clock.now()) {
     try {
-      const outcome = await probe();
+      const outcome = await probe(Math.min(MINIO_READINESS_PROBE_TIMEOUT_MS, remaining));
       if (outcome.status === 200) return { ready: true };
       lastError = describeProbe(outcome);
     } catch (cause) {
       lastError = String(cause);
     }
-    await clock.sleep(MINIO_READINESS_POLL_MS);
+    await clock.sleep(Math.min(MINIO_READINESS_POLL_MS, Math.max(0, deadline - clock.now())));
   }
   return { ready: false, lastError };
 };
 
-export const probeMinioReadiness = (endpoint: string): Promise<ReadinessProbe> =>
+export const probeMinioReadiness = (
+  endpoint: string,
+  timeoutMs: number = MINIO_READINESS_PROBE_TIMEOUT_MS,
+): Promise<ReadinessProbe> =>
   new Promise((resolve, reject) => {
     const url = new URL(MINIO_READINESS_PATH, endpoint);
-    const onResponse = (response: IncomingMessage): void => {
+    const request = url.protocol === 'https:' ? httpsGet(url, { rejectUnauthorized: false }) : httpGet(url);
+    const elapsed = setTimeout(() => {
+      request.destroy(new Error(`no answer from ${url.toString()} within ${String(timeoutMs)} ms`));
+    }, timeoutMs);
+    request.on('response', (response: IncomingMessage) => {
+      clearTimeout(elapsed);
       response.resume();
       const header = response.headers['x-minio-server-status'];
       resolve({
         status: response.statusCode ?? 0,
         serverStatus: Array.isArray(header) ? header.join(', ') : header,
       });
-    };
-    const request =
-      url.protocol === 'https:'
-        ? httpsGet(url, { rejectUnauthorized: false, timeout: PROBE_TIMEOUT_MS }, onResponse)
-        : httpGet(url, { timeout: PROBE_TIMEOUT_MS }, onResponse);
-    request.on('timeout', () => {
-      request.destroy(new Error(`no answer from ${url.toString()} within ${String(PROBE_TIMEOUT_MS)} ms`));
     });
-    request.on('error', reject);
+    request.on('error', (cause) => {
+      clearTimeout(elapsed);
+      reject(cause);
+    });
   });
 
 export const waitForMinioInitialized = (endpoint: string): Promise<ReadinessResult> =>
-  pollUntilReady(() => probeMinioReadiness(endpoint), MINIO_READINESS_DEADLINE_MS, {
+  pollUntilReady((timeoutMs) => probeMinioReadiness(endpoint, timeoutMs), MINIO_READINESS_DEADLINE_MS, {
     now: Date.now,
     sleep,
   });

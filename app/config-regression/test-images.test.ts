@@ -50,10 +50,20 @@ describe('test container images', () => {
     expect(baseImages.every((line) => /@sha256:[0-9a-f]{64}(?: AS \w+)?$/.test(line))).toBe(true);
   });
 
-  it('retries every MinIO test-image download a bounded number of times', () => {
-    const downloads = dockerfile.match(/curl --[^\n]+/g) ?? [];
+  it('retries every MinIO test-image download a bounded number of times and gives up on a stalled one', () => {
+    const downloads = (dockerfile.match(/curl --[^\n]+/g) ?? []).map((line) => line.split(/\s+/));
     expect(downloads).toHaveLength(4);
-    expect(downloads.every((line) => line.includes('--fail') && line.includes('--retry 5 --retry-all-errors --retry-delay 2'))).toBe(true);
+    for (const tokens of downloads) {
+      const valueOf = (flag: string): string | undefined => tokens[tokens.indexOf(flag) + 1];
+      expect(tokens).toEqual(expect.arrayContaining(['--fail', '--retry-all-errors']));
+      expect({
+        retry: valueOf('--retry'),
+        retryDelay: valueOf('--retry-delay'),
+        connectTimeout: valueOf('--connect-timeout'),
+        speedLimit: valueOf('--speed-limit'),
+        speedTime: valueOf('--speed-time'),
+      }).toEqual({ retry: '5', retryDelay: '2', connectTimeout: '20', speedLimit: '1024', speedTime: '30' });
+    }
   });
 
   it('pins every CI service container image by digest', () => {

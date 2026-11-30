@@ -34,6 +34,7 @@ import {
   type GroupReferences,
   type ProposalFile,
 } from './proposal-display.js';
+import { TargetLine } from './ProposalChanges.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
 import {
   COURSE_REACH_APPROVAL_LIST,
@@ -47,6 +48,7 @@ import {
   COURSE_STRUCTURE_REVIEWED_FIELDS,
   courseStructureSentencesOf,
   courseSummaryOf,
+  isCourseRename,
 } from './ProposedCourse.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
@@ -544,6 +546,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
   return (
     <>
+      {isCourseRename(proposal) ? <TargetLine proposal={proposal} /> : null}
       {sentence.list === undefined ? (
         <WrapAnywhereText variant="body2" data-testid="proposal-approve-summary">
           {sentence.text}

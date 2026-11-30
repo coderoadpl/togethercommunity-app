@@ -311,6 +311,15 @@ describe('changeProposalCourseReachLines', () => {
     expect(changeProposalCourseReachLines({ ...visibility, status: 'applied' })?.lines[2]).toBe('what the review stated:');
   });
 
+  it('prints a hidden character of the old course name as a code point label beside a visibility change', () => {
+    const renamed = {
+      ...visibility,
+      input: { id: 'course-1', name: 'Clay', publiclyVisible: true },
+      effect: { ...visibility.effect, name: { before: 'Clay\u202Eyalc', after: 'Clay' } },
+    };
+    expect(changeProposalCourseReachLines(renamed)?.lines).toContain('  name: "Clay[U+202E]yalc" -> "Clay"');
+  });
+
   it('has no reach review for a name-only rename, which keeps its own lines', () => {
     expect(changeProposalCourseReachLines({ ...visibility, input: { id: 'course-1', name: 'B' }, effect: { name: { before: 'A', after: 'B' } } })).toBeNull();
   });

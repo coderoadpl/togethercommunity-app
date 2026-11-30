@@ -8,6 +8,7 @@ import {
   courseGroupFollowUp,
   knownChangeProposalTargetKind,
   stockAdjustmentEventType,
+  visibleUntrustedText,
   type ChangeProposalOwnerView,
   type ChangeProposalTargetKind,
   type CourseGroupFollowUp,
@@ -33,7 +34,7 @@ import {
   type GroupReferences,
   type TargetFacts,
 } from './proposal-display.js';
-import { enumValueLabel, fieldLabel, Isolated, operationTitle, priceTerms } from './proposal-text.js';
+import { enumValueLabel, fieldLabel, Isolated, operationTitle, priceTerms, targetPriceTerms } from './proposal-text.js';
 import { AccessChangeRow, AccessList } from './ProposedAccess.js';
 import {
   CourseApprovalText,
@@ -69,6 +70,61 @@ export const ReferenceText = ({ reference }: { reference: GroupItemReference }) 
     ? <>{t.reference({ thing, position: reference.position })}</>
     : <Isolated sentence={(label) => t.referenceWithLabel({ thing, position: reference.position, label })} value={reference.label} />;
 };
+
+export const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): boolean =>
+  (proposal.operation === 'settings.update' || proposal.operation === 'shipx.set-sender') && proposal.target.kind === 'settings';
+
+type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation'> & Partial<Pick<ChangeProposalOwnerView, 'targetPrice'>>;
+
+const STORED_NAME_KINDS: ReadonlySet<ChangeProposalTargetKind> = new Set(['course', 'lesson', 'module']);
+
+const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
+  const { id } = proposal.target;
+  return isCourseRename(proposal) && id !== null ? <>{' '}<FinePrint component="span" data-testid="proposal-target-id">{id}</FinePrint></> : null;
+};
+
+const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {
+  const t = useTranslations().changeProposals;
+  const { language } = useLanguage();
+  const knownKind = knownChangeProposalTargetKind(proposal.target.kind);
+  if (knownKind === null) return <Isolated sentence={(kind) => t.unknownTargetKind({ kind })} value={proposal.target.kind} />;
+  const kind = t.targetKind[knownKind];
+  if (knownKind === 'settings') return <>{kind}</>;
+  const shown = (label: string): string => STORED_NAME_KINDS.has(knownKind) ? visibleUntrustedText(label) : label;
+  const target = proposalTarget(proposal, references);
+  switch (target.kind) {
+    case 'reference':
+      return <>{`${kind}: `}<ReferenceText reference={target.reference} /></>;
+    case 'label': {
+      const price = proposal.targetPrice ?? null;
+      if (price === null) return <>{`${kind}: `}<bdi>{shown(target.label)}</bdi><TargetId proposal={proposal} /></>;
+      const terms = targetPriceTerms(t, price, language);
+      return <Isolated sentence={(product) => t.targetWithPrice({ product, price: terms })} value={target.label} />;
+    }
+    case 'pending':
+      return target.label === null ? <>{`${kind}: ${t.targetPending}`}</> : <>{`${kind}: `}<bdi>{shown(target.label)}</bdi></>;
+    case 'created':
+      return target.label === null
+        ? <>{t.targetCreatedUnnamed({ kind })}</>
+        : <Isolated sentence={(name) => t.targetCreated({ kind, name })} value={shown(target.label)} />;
+    case 'gone':
+      return <>{`${kind}: ${t.targetGone}`}<TargetId proposal={proposal} /></>;
+  }
+};
+
+export const TargetLine = ({
+  proposal,
+  references,
+  inline = false,
+}: {
+  proposal: TargetLineFacts;
+  references?: GroupReferences | undefined;
+  inline?: boolean;
+}) => titleNamesTarget(proposal) ? null : (
+  <WrapAnywhereText variant="body2" color="text.secondary" component={inline ? 'span' : 'p'} data-testid="proposal-target">
+    <TargetText proposal={proposal} references={references} />
+  </WrapAnywhereText>
+);
 
 const amountText = (amountCents: number, currency: string | null, language: string): string =>
   currency === null ? (amountCents / 100).toFixed(2) : formatPrice(amountCents, currency, language);
@@ -307,10 +363,18 @@ const createdEntries = (t: ReturnType<typeof useTranslations>['changeProposals']
     ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
     : []);
 
-const SPOOFING_CHARACTERS = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
+// The bundler's transform fails on a regular expression literal holding these escapes.
+const HIDDEN_CHARACTERS = new RegExp(
+  String.raw`[\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]`,
+  'gu',
+);
 
-const literalText = (value: unknown): string => JSON.stringify(value)
-  .replaceAll(SPOOFING_CHARACTERS, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
+const escapeOf = (character: string): string => {
+  const code = character.codePointAt(0) ?? 0;
+  return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
+};
+
+const literalText = (value: unknown): string => JSON.stringify(value).replaceAll(HIDDEN_CHARACTERS, escapeOf);
 
 const PLAIN_KEY = /^\w+$/u;
 
@@ -515,10 +579,12 @@ const GroupRenameStep = ({ item, index, references }: { item: GroupCourseItem; i
   const testId = `proposal-approve-course-${item.id}`;
   const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
   const sentences = courseRenameSentencesOf(item);
-  if (sentences !== null) return <CourseReachApprovalBlock sentences={sentences} lead={lead} testId={testId} />;
+  const target = <TargetLine proposal={item} references={references} />;
+  if (sentences !== null) return <CourseReachApprovalBlock sentences={sentences} lead={lead} target={target} testId={testId} />;
   return (
     <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
       <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
+      {target}
       <ProposalFieldRows proposal={item} {...(references === undefined ? {} : { references })} labelComponent="h4" />
     </Stack>
   );

@@ -656,18 +656,18 @@ export const lessonCreateProposal = single('proposal-lesson-single', '2026-11-30
   effect: newLessonEffect('Wheel throwing'),
 });
 
-const lessonRename = (before: string, after: string) => ({
+const lessonRename = (before: string, after: string, id = 'lesson-studio-clay') => ({
   operation: 'lesson.update',
-  target: { kind: 'lesson' as const, id: 'lesson-studio-clay' },
-  targetLabel: null,
-  input: { id: 'lesson-studio-clay', name: after },
+  target: { kind: 'lesson' as const, id },
+  targetLabel: before,
+  input: { id, name: after },
   effect: { name: { before, after } },
 });
 
 const moduleRename = {
   operation: 'module.update',
   target: { kind: 'module' as const, id: 'module-studio-basics' },
-  targetLabel: null,
+  targetLabel: 'Part 1 - Basics',
   input: { id: 'module-studio-basics', title: 'Foundations', prefix: null },
   effect: { title: { before: 'Basics', after: 'Foundations' }, prefix: { before: 'Part 1', after: null } },
 };
@@ -677,6 +677,8 @@ export const lessonRenameProposal = single('proposal-lesson-rename', '2026-11-30
 export const moduleRenameProposal = single('proposal-module-rename', '2026-11-30T12:05:00.000Z', moduleRename);
 
 export const hiddenCharacterRenameProposal = single('proposal-lesson-rename-hidden', '2026-11-30T12:10:00.000Z', lessonRename('Clay\n\u202Eyalc', 'Clay'));
+
+export const goneLessonRenameProposal = { ...lessonRenameProposal, targetLabel: null };
 
 export const appliedLessonRenameProposal = {
   ...lessonRenameProposal,
@@ -706,4 +708,9 @@ export const renameGroupProposals = [
   }),
   renameGroupItem(2, 'proposal-rename-drafts-lesson', lessonRename('Clay', 'Clay and glaze')),
   renameGroupItem(3, 'proposal-rename-drafts-module', moduleRename),
+];
+
+export const sameNameRenameGroupProposals = [
+  renameGroupItem(1, 'proposal-rename-clay-morning', lessonRename('Clay', 'Clay and glaze')),
+  renameGroupItem(2, 'proposal-rename-clay-evening', lessonRename('Clay', 'Clay and glaze', 'lesson-studio-clay-evening')),
 ];

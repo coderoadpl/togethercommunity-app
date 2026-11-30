@@ -30,11 +30,11 @@ import {
   staleBesideNotApplicable,
   staleForMissingAsset,
   staleForNotApplicable,
-  TargetLine,
   type MissingAsset,
   type SettledOutcome,
   type StaleCause,
 } from './ProposalCards.js';
+import { TargetLine } from './ProposalChanges.js';
 import { groupReferences } from './proposal-display.js';
 import { Isolated, proposalTitle } from './proposal-text.js';
 

@@ -18,6 +18,7 @@ import {
   type CourseStructureChapterLesson,
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
+  visibleUntrustedText,
 } from '#core/domain/index.js';
 
 import { useTranslations, type Messages } from '../../../i18n/index.js';
@@ -258,14 +259,20 @@ export const CourseReachRows = ({
 
 export const CourseReachApprovalLead = ({ course }: { course: string | null }) => {
   const t = useTranslations().changeProposals;
-  return course === null ? t.approveCourseReachUnnamed : <Isolated sentence={(name) => t.approveCourseReach({ course: name })} value={course} />;
+  return course === null ? t.approveCourseReachUnnamed : <Isolated sentence={(name) => t.approveCourseReach({ course: name })} value={visibleUntrustedText(course)} />;
 };
 
 export const COURSE_REACH_APPROVAL_LIST = 'proposal-approve-course-reach';
 
-export const CourseReachApprovalBlock = ({ sentences, lead, testId }: { sentences: readonly CourseSentence[]; lead: ReactNode; testId: string }) => (
+export const CourseReachApprovalBlock = ({ sentences, lead, target = null, testId }: {
+  sentences: readonly CourseSentence[];
+  lead: ReactNode;
+  target?: ReactNode;
+  testId: string;
+}) => (
   <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
     <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
+    {target}
     <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />
   </Stack>
 );

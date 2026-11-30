@@ -10,6 +10,7 @@ import {
   type ChangeProposalOwnerView,
   type ChangeProposalReferenceKind,
   type ProposalImageExtension,
+  visibleUntrustedText,
 } from '#core/domain/index.js';
 
 type JsonValue = ChangeProposalOwnerView['input'][string];
@@ -82,6 +83,8 @@ const REFERENCE_PREFIX_LENGTH = '$proposal:'.length;
 const HIDDEN_FIELDS = new Set(['exists', 'revision']);
 
 const STRUCTURE_NAME_FIELDS = new Set(['title', 'prefix', 'name']);
+
+const NAMED_COURSE_OPERATIONS: ReadonlySet<string> = new Set(['course.create', 'course.update']);
 
 const MONEY_FIELDS = new Set(['priceCents', 'amountCents']);
 
@@ -264,9 +267,10 @@ export const proposalRows = (
 ): DisplayRow[] => {
   const existence = existenceChange(proposal);
   const kept = proposal.operation === undefined ? [] : courseReachKeptFields({ operation: proposal.operation, input: proposal.input, effect: proposal.effect });
-  const literalNames = proposal.operation !== undefined && changeProposalChangesCourseStructure({ operation: proposal.operation });
+  const { operation } = proposal;
+  const literalNames = operation !== undefined && (changeProposalChangesCourseStructure({ operation }) || NAMED_COURSE_OPERATIONS.has(operation));
   const valueOn = (side: Side, field: string, value: JsonValue | undefined): DisplayValue => literalNames && STRUCTURE_NAME_FIELDS.has(field) && typeof value === 'string'
-    ? textValue(value)
+    ? textValue(visibleUntrustedText(value))
     : displayValue(field, value, {
       references,
       currency: currencyOn(proposal, side),

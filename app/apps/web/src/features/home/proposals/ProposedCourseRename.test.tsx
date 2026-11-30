@@ -8,16 +8,19 @@ import { LanguageProvider } from '../../../i18n/index.js';
 import type { Messages } from '../../../i18n/messages.js';
 import { pl } from '../../../i18n/pl.js';
 import {
+  goneLessonRenameProposal,
   hiddenCharacterRenameProposal,
   lessonRenameProposal,
   moduleRenameProposal,
+  reachSalesClearedProposal,
   renameGroupProposals,
+  sameNameRenameGroupProposals,
 } from '../../../test/course-proposal-fixtures.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { ApprovalSummary } from './ProposalApproval.js';
-import { GroupItems } from './ProposalCards.js';
-import { GroupCourseSentences, ProposalFieldRows } from './ProposalChanges.js';
+import { GroupItems, ProposalBody } from './ProposalCards.js';
+import { GroupCourseSentences, ProposalFieldRows, TargetLine } from './ProposalChanges.js';
 import { groupReferences } from './proposal-display.js';
 
 type Words = Messages['changeProposals'];
@@ -47,6 +50,8 @@ const moduleSentences = (t: Words): Expected => [
   ['no-grants-change', t.courseRenameNoGrants],
 ];
 
+const targetOf = (t: Words, kind: 'lesson' | 'module', label: string, id: string): string => normalized(`${t.targetKind[kind]}: ${label} ${id}`);
+
 const asShown = (expected: Expected): Array<[string, string]> => expected.map(([kind, text]) => [kind, normalized(text)]);
 
 const renderCard = (proposal: Proposal, pending = true) => renderWithProviders(
@@ -60,9 +65,12 @@ const sentencesIn = (container: HTMLElement): Array<[string, string]> =>
     .map((element) => [String(element.dataset['testid']).replace('proposal-course-reach-', ''), normalized(element.textContent)]);
 
 const confirmationIn = (block: HTMLElement) => {
-  const [lead, list, closing] = Array.from(block.children);
+  const [lead, ...rest] = Array.from(block.children);
+  const target = rest.find((element) => element instanceof HTMLElement && element.dataset['testid'] === 'proposal-target');
+  const [list, closing] = rest.filter((element) => element !== target);
   return {
     lead: normalized(lead?.textContent ?? null),
+    target: target === undefined ? null : normalized(target.textContent),
     list: Array.from(list?.querySelectorAll('li') ?? []).map((item) => normalized(item.textContent)),
     closing: closing === undefined ? null : normalized(closing.textContent),
   };
@@ -161,14 +169,65 @@ describe('the lesson and module rename review on the card', () => {
 });
 
 describe('the lesson and module rename confirmation', () => {
-  it.each(LANGUAGES)('lists the rename sentences under the approval lead with no closing line (%s)', (language, t) => {
+  it.each(LANGUAGES)('names the module with its id above the approval lead and lists the rename sentences with no closing line (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(<LanguageProvider><ApprovalSummary proposal={moduleRenameProposal} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(targetOf(t, 'module', 'Part 1 - Basics', 'module-studio-basics'));
     expect(confirmationIn(screen.getByTestId('proposal-approve-summary'))).toEqual({
       lead: t.approveCourseStructure,
+      target: null,
       list: moduleSentences(t).map(([, text]) => normalized(text)),
       closing: null,
     });
+  });
+});
+
+describe('the target of a lesson or module rename', () => {
+  it.each(LANGUAGES)('says a lesson deleted after submission no longer exists, beside its id, on the card and in the confirmation (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><TargetLine proposal={goneLessonRenameProposal} inline /><ApprovalSummary proposal={goneLessonRenameProposal} /></LanguageProvider>);
+    const expected = normalized(`${t.targetKind.lesson}: ${t.targetGone} lesson-studio-clay`);
+    expect(screen.getAllByTestId('proposal-target').map((line) => normalized(line.textContent))).toEqual([expected, expected]);
+  });
+
+  it('tells two lessons of the same old and new name apart by their ids on each item and each confirmation step', () => {
+    const t = en.changeProposals;
+    const references = groupReferences(sameNameRenameGroupProposals);
+    renderWithProviders(
+      <LanguageProvider>
+        <GroupItems items={sameNameRenameGroupProposals} references={references} live />
+        <GroupCourseSentences items={sameNameRenameGroupProposals} references={references} />
+      </LanguageProvider>,
+    );
+    const expected = [targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay'), targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay-evening')];
+    expect(sameNameRenameGroupProposals.map((item) => normalized(within(screen.getByTestId(`proposal-group-item-${item.id}`)).getByTestId('proposal-target').textContent))).toEqual(expected);
+    expect(sameNameRenameGroupProposals.map((item) => confirmationIn(screen.getByTestId(`proposal-approve-course-${item.id}`)).target)).toEqual(expected);
+  });
+
+  it('shows an unreadable rename\'s stored hidden characters as escapes in its literal view', () => {
+    const { container } = renderCard({ ...lessonRenameProposal, effect: { name: { before: 'Clay\u200b\ufeff\u2066', after: 'Other' } } });
+    expect(container.textContent).toContain('Clay\\u200b\\ufeff\\u2066');
+    expect(container.textContent).not.toMatch(/[\u200b\ufeff\u2066]/u);
+  });
+});
+
+describe('a course update that changes the name and the sales address together', () => {
+  const combined: Proposal = {
+    ...reachSalesClearedProposal,
+    id: 'proposal-reach-renamed-override',
+    targetLabel: 'Sketching\u202Efrom life',
+    input: { id: 'course-studio-sketching', name: 'Sketching', salesUrl: null },
+    effect: { name: { before: 'Sketching\u202Efrom life', after: 'Sketching' }, ...reachSalesClearedProposal.effect },
+  };
+
+  it.each([
+    ['the card', () => <><TargetLine proposal={combined} inline /><ProposalBody proposal={combined} live labelComponent="h3" /></>],
+    ['the group detail', () => <><GroupItems items={[combined]} references={groupReferences([combined])} live /><GroupCourseSentences items={[combined]} references={groupReferences([combined])} /></>],
+  ])('shows the direction override of the old name as visible text on %s', (_where, view) => {
+    const { container } = renderWithProviders(<LanguageProvider>{view()}</LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-target').textContent)).toContain('Sketching[U+202E]from life');
+    expect(normalized(screen.getByTestId('proposal-field-name').textContent)).toContain('Sketching[U+202E]from life');
+    expect(container.textContent).not.toContain('\u202E');
   });
 });
 
@@ -181,17 +240,14 @@ describe('a group of a course rename, a lesson rename and a module rename', () =
     </LanguageProvider>,
   );
 
-  it.each(LANGUAGES)('states the sentences of each rename on its own item and names no lesson or module as gone (%s)', (language, t) => {
+  it.each(LANGUAGES)('states the sentences of each rename on its own item under the live name and id of its target (%s)', (language, t) => {
     languagePreference.save(language);
     renderGroup();
     expect(sentencesIn(screen.getByTestId(`proposal-group-item-${lesson.id}`))).toEqual(asShown(lessonSentences(t, 'Clay', 'Clay and glaze')));
     expect(sentencesIn(screen.getByTestId(`proposal-group-item-${module.id}`))).toEqual(asShown(moduleSentences(t)));
     expect(within(screen.getByTestId(`proposal-group-item-${course.id}`)).getByTestId('proposal-target').textContent).toContain('Ink drafts');
-    for (const item of [lesson, module]) {
-      const shown = screen.getByTestId(`proposal-group-item-${item.id}`);
-      expect(within(shown).queryByTestId('proposal-target')).toBeNull();
-      expect(shown.textContent).not.toContain(t.targetGone);
-    }
+    const targets = [lesson, module].map((item) => normalized(within(screen.getByTestId(`proposal-group-item-${item.id}`)).getByTestId('proposal-target').textContent));
+    expect(targets).toEqual([targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay'), targetOf(t, 'module', 'Part 1 - Basics', 'module-studio-basics')]);
   });
 
   it.each(LANGUAGES)('leads each rename with its step in the confirmation and lists its sentences (%s)', (language, t) => {
@@ -200,11 +256,13 @@ describe('a group of a course rename, a lesson rename and a module rename', () =
     const step = (proposal: Proposal) => confirmationIn(screen.getByTestId(`proposal-approve-course-${proposal.id}`));
     expect(step(lesson)).toEqual({
       lead: t.groupStep({ position: 2, operation: t.operation['lesson.update'] }),
+      target: targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay'),
       list: lessonSentences(t, 'Clay', 'Clay and glaze').map(([, text]) => normalized(text)),
       closing: null,
     });
     expect(step(module)).toEqual({
       lead: t.groupStep({ position: 3, operation: t.operation['module.update'] }),
+      target: targetOf(t, 'module', 'Part 1 - Basics', 'module-studio-basics'),
       list: moduleSentences(t).map(([, text]) => normalized(text)),
       closing: null,
     });

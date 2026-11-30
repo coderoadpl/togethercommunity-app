@@ -29,17 +29,15 @@ import { localizePanelError, useLanguage, useTranslations, type Messages } from 
 import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
-import { GroupCourseSentences, ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { isCourseRename, type CourseStructureGroup } from './ProposedCourse.js';
+import { GroupCourseSentences, ProposalFieldRows, TargetLine, titleNamesTarget, type StockNow } from './ProposalChanges.js';
+import type { CourseStructureGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
-  proposalTarget,
   stockAdjustmentProductId,
   type GroupReferences,
-  type TargetFacts,
 } from './proposal-display.js';
-import { Isolated, proposalTitle, targetPriceTerms } from './proposal-text.js';
+import { Isolated, proposalTitle } from './proposal-text.js';
 
 type Translations = Messages['changeProposals'];
 
@@ -130,57 +128,6 @@ export const mayBeStaleForMissingAsset = (proposal: Pick<ChangeProposalOwnerView
 
 const isSettledStatus = (status: string): status is SettledStatus =>
   status === 'stale' || status === 'failed' || status === 'expired';
-
-const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): boolean =>
-  (proposal.operation === 'settings.update' || proposal.operation === 'shipx.set-sender') && proposal.target.kind === 'settings';
-
-type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation' | 'targetPrice'>;
-
-// No label is read for a lesson or module, so a live rename target would read as gone; its sentences name it instead.
-const targetHidden = (proposal: TargetLineFacts, references: GroupReferences | undefined): boolean =>
-  titleNamesTarget(proposal) || (isCourseRename(proposal) && proposalTarget(proposal, references).kind === 'gone');
-
-const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {
-  const t = useTranslations().changeProposals;
-  const { language } = useLanguage();
-  const knownKind = knownChangeProposalTargetKind(proposal.target.kind);
-  if (knownKind === null) return <Isolated sentence={(kind) => t.unknownTargetKind({ kind })} value={proposal.target.kind} />;
-  const kind = t.targetKind[knownKind];
-  if (knownKind === 'settings') return <>{kind}</>;
-  const target = proposalTarget(proposal, references);
-  switch (target.kind) {
-    case 'reference':
-      return <>{`${kind}: `}<ReferenceText reference={target.reference} /></>;
-    case 'label': {
-      const price = proposal.targetPrice;
-      if (price === null) return <>{`${kind}: `}<bdi>{target.label}</bdi></>;
-      const terms = targetPriceTerms(t, price, language);
-      return <Isolated sentence={(product) => t.targetWithPrice({ product, price: terms })} value={target.label} />;
-    }
-    case 'pending':
-      return target.label === null ? <>{`${kind}: ${t.targetPending}`}</> : <>{`${kind}: `}<bdi>{target.label}</bdi></>;
-    case 'created':
-      return target.label === null
-        ? <>{t.targetCreatedUnnamed({ kind })}</>
-        : <Isolated sentence={(name) => t.targetCreated({ kind, name })} value={target.label} />;
-    case 'gone':
-      return <>{`${kind}: ${t.targetGone}`}</>;
-  }
-};
-
-export const TargetLine = ({
-  proposal,
-  references,
-  inline = false,
-}: {
-  proposal: TargetLineFacts;
-  references?: GroupReferences;
-  inline?: boolean;
-}) => targetHidden(proposal, references) ? null : (
-  <WrapAnywhereText variant="body2" color="text.secondary" component={inline ? 'span' : 'p'} data-testid="proposal-target">
-    <TargetText proposal={proposal} references={references} />
-  </WrapAnywhereText>
-);
 
 type Proposer = Pick<ChangeProposalOwnerView['proposedBy'], 'keyState' | 'issuerIsVerifiedOwner' | 'issuerIsFormerTeamMember'>;
 
@@ -484,7 +431,7 @@ export const SingleProposalCard = ({
   return (
     <SectionCard
       title={title}
-      description={targetHidden(proposal, undefined) ? undefined : <TargetLine proposal={proposal} inline />}
+      description={titleNamesTarget(proposal) ? undefined : <TargetLine proposal={proposal} inline />}
       data-testid={`proposal-card-${proposal.id}`}
       actions={(
         <DecisionActions

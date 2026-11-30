@@ -30,6 +30,7 @@ import {
   type CourseSalesAddress,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
+  visibleUntrustedText,
 } from '#core/domain/index.js';
 
 import { terminalSafeText } from './output.js';
@@ -317,7 +318,7 @@ const REACH_FIELD_LABEL: Readonly<Record<string, string>> = {
 
 const reachValue = (value: unknown): string => {
   if (value === null) return '(none)';
-  if (typeof value === 'string') return quoted(value);
+  if (typeof value === 'string') return quoted(visibleUntrustedText(value));
   return typeof value === 'boolean' ? (value ? 'yes' : 'no') : terminalSafeText(JSON.stringify(value));
 };
 

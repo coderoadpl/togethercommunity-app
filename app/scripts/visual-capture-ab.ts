@@ -1,37 +1,46 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
-import { captureStorybookFrame, launchStorybookBrowser } from './storybook-capture-frame.js';
-import { createVisualCapture } from './visual-browser-setup.js';
-import type { ScreenSpec } from './visual-screen-inventory.js';
+import { captureStorybookFrame, launchStorybookBrowser, screenshotStorybookFrame } from './storybook-capture-frame.js';
+import { createVisualCapture, waitForPaint } from './visual-browser-setup.js';
+import type { ScreenSpec, VIEWPORTS } from './visual-screen-inventory.js';
 
 const target = 'sales-link-offer-light-mobile';
+const loginTenant = 'login-tenant';
 const knownAlternativePrefix = '22f4c78c8d13';
-const arms = ['shared-sequence', 'isolated-context', 'shared-alone', 'fresh-browser'] as const;
+const arm = 'fresh-launch-pair';
 const defaultBudgetMs = 825_000;
 const shutdownBudgetMs = 10_000;
+const chromePages = ['gpu', 'version'] as const;
+const chromePageTimeoutMs = 3_000;
 
-type Arm = typeof arms[number];
-type Viewport = { name: string; width: number; height: number };
+type ChromePage = typeof chromePages[number];
+type Viewport = typeof VIEWPORTS[number];
+type Group = { viewport: Viewport; specs: readonly ScreenSpec[] };
+type Capture = { name: string; spec: ScreenSpec; viewport: Viewport; golden: Buffer };
+type Frame = { sha256: string; golden: boolean };
+type Frames = { first: Frame; second?: Frame; repaint?: Frame; reload?: Frame };
 interface BrowserInfo {
   id: number;
-  arm: Arm;
+  arm: typeof arm;
   version: string;
-  launchArgs?: string[];
-  launchArgsError?: string;
   gpu?: unknown;
   gpuError?: string;
 }
 interface Trial {
-  arm: Arm;
+  arm: typeof arm;
   trial: number;
   offsetMs: number;
   milliseconds: number;
+  launchToFirstScreenshotMs?: number;
   browserId?: number;
-  sha256?: string;
-  golden?: boolean;
+  frames: Partial<Record<string, Frames>>;
+  process: Partial<Record<ChromePage, string>>;
+  status?: 'completed' | 'cut' | 'failed';
   failure?: string;
 }
 
@@ -48,28 +57,88 @@ const within = async <T>(work: Promise<T>, milliseconds: number): Promise<T> => 
   }
 };
 
-const sha256 = (png: Buffer) => createHash('sha256').update(png).digest('hex');
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 const redactPaths = (text: string) => text.replaceAll(process.cwd(), '<app>').replaceAll(homedir(), '<home>');
+const redactUuids = (text: string) => text.replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/giu, 'redacted');
 
-const readBrowserInfo = async (browser: Browser, info: BrowserInfo): Promise<void> => {
-  const session = await browser.newBrowserCDPSession();
+const exec = promisify(execFile);
+const machineCommand = async (command: string, args: string[], timeout: number, parse: (text: string) => unknown) => {
   try {
-    const [gpu, command] = await Promise.allSettled([
-      session.send('SystemInfo.getInfo'),
-      session.send('Browser.getBrowserCommandLine'),
-    ]);
-    if (gpu.status === 'fulfilled') info.gpu = gpu.value.gpu;
-    else info.gpuError = redactPaths(String(gpu.reason));
-    if (command.status === 'fulfilled') {
-      info.launchArgs = command.value.arguments.map((argument) =>
-        argument.startsWith('--user-data-dir=') ? '--user-data-dir=<temporary-profile>' : redactPaths(argument));
-    } else info.launchArgsError = redactPaths(String(command.reason));
-  } finally {
-    await session.detach();
+    const { stdout } = await exec(command, args, { timeout });
+    return { output: parse(stdout) };
+  } catch (error) {
+    return { error: redactUuids(redactPaths(String(error))) };
   }
 };
 
-export const runCaptureAb = async (output: string, port: number, viewport: Viewport, publicSpecs: readonly ScreenSpec[]): Promise<void> => {
+const parseSystemProfiler = (text: string): unknown => {
+  try {
+    return JSON.parse(text, (key: string, value: unknown): unknown => {
+      if (/serial|uuid|udid/iu.test(key)) return 'redacted';
+      return typeof value === 'string' ? redactUuids(value) : value;
+    });
+  } catch {
+    throw new Error('system_profiler returned invalid JSON');
+  }
+};
+
+const readMachineInfo = async (timeout: number) => {
+  const [systemProfiler, sysctl] = await Promise.all([
+    machineCommand('system_profiler', ['SPHardwareDataType', 'SPDisplaysDataType', '-json'], timeout, parseSystemProfiler),
+    machineCommand('sysctl', ['-n', 'hw.model', 'machdep.cpu.brand_string', 'hw.ncpu', 'hw.memsize'], timeout, redactUuids),
+  ]);
+  return { systemProfiler, sysctl };
+};
+
+const readGpuInfo = async (browser: Browser) => {
+  try {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      return { gpu: (await session.send('SystemInfo.getInfo')).gpu };
+    } finally {
+      await session.detach();
+    }
+  } catch (error) {
+    return { gpuError: redactPaths(String(error)) };
+  }
+};
+
+const readChromePage = async (page: Page, name: ChromePage) => {
+  await page.goto(`chrome://${name}/`, { waitUntil: 'load', timeout: chromePageTimeoutMs });
+  await page.waitForFunction((name) => {
+    if (name === 'gpu') {
+      const bridge: unknown = Reflect.get(window, 'browserBridge');
+      return Reflect.get(window, 'gpuPagePopulated') === true && typeof bridge === 'object' && bridge !== null &&
+        'gpuInfo' in bridge && Boolean(bridge.gpuInfo) && 'clientInfo' in bridge && Boolean(bridge.clientInfo);
+    }
+    const variations = document.getElementById('variations-section');
+    return Boolean(document.getElementById('profile_path')?.textContent) &&
+      (variations?.hidden === true || Boolean(document.getElementById('variations-list')?.textContent));
+  }, name, { timeout: chromePageTimeoutMs });
+  return page.evaluate((name) => {
+    const bodyText = document.body.innerText;
+    if (name !== 'gpu' || bodyText !== '') return bodyText;
+    const shadowReport = document.querySelector('info-view')?.shadowRoot?.querySelector('#content');
+    return shadowReport instanceof HTMLElement ? shadowReport.innerText : bodyText;
+  }, name);
+};
+
+const loadCapture = (spec: ScreenSpec, viewport: Viewport): Capture => {
+  const name = `${spec.name}--shadcn--${viewport.name}`;
+  return { name, spec, viewport, golden: readFileSync(resolve('tasks/visual-goldens', `${name}.png`)) };
+};
+
+const screenshotAfterRepaint = async (page: Page, spec: ScreenSpec) => {
+  await page.evaluate(() => { document.documentElement.style.transform = 'translateZ(0)'; });
+  try {
+    await waitForPaint(page);
+    return await screenshotStorybookFrame(page, spec);
+  } finally {
+    await page.evaluate(() => { document.documentElement.style.removeProperty('transform'); });
+  }
+};
+
+export const runCaptureAb = async (output: string, port: number, { desktop, mobile }: { desktop: Group; mobile: Group }): Promise<void> => {
   const directory = join(output, 'frame-diagnostic');
   const framesPath = join(directory, 'frames.json');
   mkdirSync(directory, { recursive: true });
@@ -81,117 +150,154 @@ export const runCaptureAb = async (output: string, port: number, viewport: Viewp
   const trials: Trial[] = [];
   const openBrowsers = new Set<Browser>();
   const saved = new Set<string>();
-  const targetIndex = publicSpecs.findIndex((spec) => spec.name === target);
-  const predecessors = publicSpecs.slice(Math.max(0, targetIndex - 3), targetIndex);
-  const spec = publicSpecs[targetIndex];
+  const processErrors: Partial<Record<ChromePage | 'page', string>> = {};
+  const processHashes = { gpu: new Set<string>(), version: new Set<string>() };
+  let captures: Capture[] = [];
   let goldenSha256: string | undefined;
+  let targetName: string | undefined;
+  let loginName: string | undefined;
   let outcome: 'running' | 'budget-ended' | 'failed' = 'running';
   let failure: string | undefined;
   let stopped = false;
-  let inFlight: Promise<unknown> | undefined;
-  const controlReproduced = () => trials.some((row) => row.arm === 'shared-sequence' && row.sha256?.startsWith(knownAlternativePrefix));
+  let inFlight: Promise<void> | undefined;
+  const targetIsAlternate = (row: Trial) => targetName !== undefined &&
+    row.frames[targetName]?.first.sha256.startsWith(knownAlternativePrefix) === true;
+  const loginIsNonGolden = (row: Trial) => loginName !== undefined && row.frames[loginName]?.first.golden === false;
   const checkpoint = () => {
-    writeFileSync(`${framesPath}.tmp`, `${JSON.stringify({ target, viewport, budgetMs, elapsedMs: offsetMs(), outcome, failure, goldenSha256, knownAlternativePrefix, controlReproduced: controlReproduced(), predecessors: predecessors.map(({ name }) => name), arms, browsers, trials }, null, 2)}\n`);
+    const header = {
+      target, viewport: mobile.viewport, budgetMs, elapsedMs: offsetMs(), outcome, failure, goldenSha256,
+      knownAlternativePrefix, controlReproduced: trials.some(targetIsAlternate), predecessors: [], arms: [arm],
+      captures: captures.map(({ name }) => name), processErrors, browsers, trials,
+    };
+    writeFileSync(`${framesPath}.tmp`, `${JSON.stringify(header, null, 2)}\n`);
     renameSync(`${framesPath}.tmp`, framesPath);
+  };
+  const ensureRunning = () => {
+    if (stopped || performance.now() >= deadline) throw new DeadlineReached();
+  };
+  const save = (subdirectory: string, hash: string, extension: string, data: Buffer | string) => {
+    ensureRunning();
+    const path = join(directory, arm, subdirectory, `${hash}.${extension}`);
+    if (saved.has(path)) return;
+    mkdirSync(join(directory, arm, subdirectory), { recursive: true });
+    writeFileSync(path, data);
+    saved.add(path);
+  };
+  const record = (capture: Capture, png: Buffer): Frame => {
+    const hash = sha256(png);
+    save(capture.name, hash, 'png', png);
+    return { sha256: hash, golden: capture.golden.equals(png) };
+  };
+  const shoot = async (page: Page, { spec, viewport, name }: Capture, reload?: true) => {
+    const { png, failure } = await captureStorybookFrame(page, spec, viewport.name, port, reload ? { reload } : undefined);
+    if (failure !== undefined) throw new Error(`${name}: ${failure}`);
+    if (png.length <= (spec.minBytes ?? 10 * 1024)) throw new Error(`${name}: screenshot below the minimum size`);
+    return png;
+  };
+  const closeBrowser = async (browser: Browser) => {
+    if (openBrowsers.delete(browser)) await browser.close();
+  };
+  const recordProcess = async (browser: Browser, info: BrowserInfo, row: Trial) => {
+    const gpu = await readGpuInfo(browser);
+    ensureRunning();
+    Object.assign(info, gpu);
+    let page: Page;
+    try {
+      page = await browser.newPage();
+    } catch (error) {
+      ensureRunning();
+      processErrors.page ??= redactPaths(String(error));
+      return;
+    }
+    for (const name of chromePages) {
+      let text: string;
+      try {
+        text = await readChromePage(page, name);
+      } catch (error) {
+        ensureRunning();
+        processErrors[name] ??= redactPaths(String(error));
+        continue;
+      }
+      const hash = sha256(text);
+      save('process', hash, 'txt', text);
+      processHashes[name].add(hash);
+      row.process[name] = hash;
+    }
   };
   checkpoint();
 
-  const launch = async (arm: Arm) => {
-    const browser = await launchStorybookBrowser();
-    if (stopped) {
-      await browser.close();
-      throw new DeadlineReached();
-    }
-    openBrowsers.add(browser);
-    const info: BrowserInfo = { id: browsers.length + 1, arm, version: browser.version() };
-    browsers.push(info);
-    await readBrowserInfo(browser, info);
-    return { browser, id: info.id };
-  };
-  const shared = async (arm: 'shared-sequence' | 'shared-alone') => {
-    const entry = await launch(arm);
-    return { ...entry, ...await createVisualCapture(entry.browser, viewport) };
-  };
-  let sequence: Awaited<ReturnType<typeof shared>> | undefined;
-  let alone: Awaited<ReturnType<typeof shared>> | undefined;
-
   try {
     if (!Number.isSafeInteger(budgetMs) || budgetMs < 1 || budgetMs > defaultBudgetMs) throw new Error(`VISUAL_AB_BUDGET_MS must be an integer from 1 through ${String(defaultBudgetMs)}`);
-    if (!spec || spec.isolateCapture || predecessors.length !== 3 || predecessors.some((predecessor) => predecessor.isolateCapture)) throw new Error('Expected the target and its three predecessors on the shared public mobile page');
-    goldenSha256 = sha256(readFileSync(resolve('tasks/visual-goldens', `${target}--shadcn--${viewport.name}.png`)));
+    const machine = await readMachineInfo(Math.max(1, Math.min(10_000, Math.floor(deadline - performance.now()))));
+    writeFileSync(join(directory, 'machine.json'), `${JSON.stringify(machine, null, 2)}\n`);
+    const [firstSpec, loginSpec] = desktop.specs;
+    const targetSpec = mobile.specs.find((spec) => spec.name === target);
+    if (desktop.viewport.name !== 'desktop' || mobile.viewport.name !== 'mobile' ||
+      !firstSpec || loginSpec?.name !== loginTenant || !targetSpec ||
+      [firstSpec, loginSpec, targetSpec].some((spec) => spec.isolateCapture)) {
+      throw new Error('Expected two shared public desktop captures and one shared public mobile target');
+    }
+    const firstCapture = loadCapture(firstSpec, desktop.viewport);
+    const loginCapture = loadCapture(loginSpec, desktop.viewport);
+    const targetCapture = loadCapture(targetSpec, mobile.viewport);
+    captures = [firstCapture, loginCapture, targetCapture];
+    loginName = loginCapture.name;
+    targetName = targetCapture.name;
+    goldenSha256 = sha256(targetCapture.golden);
     checkpoint();
 
-    const shoot = async (page: Page, screen: ScreenSpec) => {
-      const capture = await captureStorybookFrame(page, screen, viewport.name, port);
-      if (capture.failure !== undefined) throw new Error(`${screen.name}: ${capture.failure}`);
-      if (capture.png.length <= (screen.minBytes ?? 10 * 1024)) throw new Error(`${screen.name}: screenshot below the minimum size`);
-      return capture.png;
-    };
-    const takeTrial = async (arm: Arm) => {
-      switch (arm) {
-        case 'shared-sequence': {
-          sequence ??= await shared(arm);
-          for (const predecessor of predecessors) await shoot(sequence.page, predecessor);
-          return { browserId: sequence.id, png: await shoot(sequence.page, spec) };
+    const takeTrial = async (row: Trial) => {
+      const browser = await launchStorybookBrowser();
+      openBrowsers.add(browser);
+      try {
+        ensureRunning();
+        const info: BrowserInfo = { id: browsers.length + 1, arm, version: browser.version() };
+        browsers.push(info);
+        row.browserId = info.id;
+        const { context: desktopContext, page: desktopPage } = await createVisualCapture(browser, desktop.viewport);
+        const firstPng = await shoot(desktopPage, firstCapture);
+        const launchToFirstScreenshotMs = offsetMs() - row.offsetMs;
+        row.frames[firstCapture.name] = { first: record(firstCapture, firstPng) };
+        row.launchToFirstScreenshotMs = launchToFirstScreenshotMs;
+        const loginFrames: Frames = { first: record(loginCapture, await shoot(desktopPage, loginCapture)) };
+        row.frames[loginCapture.name] = loginFrames;
+        if (!loginFrames.first.golden) loginFrames.second = record(loginCapture, await screenshotStorybookFrame(desktopPage, loginSpec));
+        await desktopContext.close();
+
+        const { context: mobileContext, page: mobilePage } = await createVisualCapture(browser, mobile.viewport);
+        const targetFrames: Frames = { first: record(targetCapture, await shoot(mobilePage, targetCapture)) };
+        row.frames[targetCapture.name] = targetFrames;
+        if (!targetFrames.first.golden) {
+          targetFrames.second = record(targetCapture, await screenshotStorybookFrame(mobilePage, targetSpec));
+          targetFrames.repaint = record(targetCapture, await screenshotAfterRepaint(mobilePage, targetSpec));
+          targetFrames.reload = record(targetCapture, await shoot(mobilePage, targetCapture, true));
         }
-        case 'shared-alone': {
-          alone ??= await shared(arm);
-          return { browserId: alone.id, png: await shoot(alone.page, spec) };
-        }
-        case 'isolated-context': {
-          if (!sequence) throw new Error('Missing shared sequence browser');
-          const capture = await createVisualCapture(sequence.browser, viewport);
-          try {
-            return { browserId: sequence.id, png: await shoot(capture.page, spec) };
-          } finally {
-            await capture.context.close();
-          }
-        }
-        case 'fresh-browser': {
-          const { browser, id } = await launch(arm);
-          try {
-            const { page } = await createVisualCapture(browser, viewport);
-            return { browserId: id, png: await shoot(page, spec) };
-          } finally {
-            await browser.close();
-            openBrowsers.delete(browser);
-          }
-        }
+        await mobileContext.close();
+        await recordProcess(browser, info, row);
+      } finally {
+        await closeBrowser(browser);
       }
     };
 
-    rounds: for (let trial = 1; ; trial++) {
-      for (const arm of arms) {
-        const remainingMs = deadline - performance.now();
-        if (remainingMs <= 0) break rounds;
-        const start = offsetMs();
-        const row: Trial = { arm, trial, offsetMs: start, milliseconds: 0 };
-        try {
-          const work = takeTrial(arm);
-          inFlight = work;
-          const { browserId, png } = await within(work, remainingMs);
-          inFlight = undefined;
-          row.browserId = browserId;
-          row.sha256 = sha256(png);
-          row.golden = row.sha256 === goldenSha256;
-          const file = `${arm}/${row.sha256}.png`;
-          if (!saved.has(file)) {
-            mkdirSync(join(directory, arm), { recursive: true });
-            writeFileSync(join(directory, file), png);
-            saved.add(file);
-          }
-        } catch (error) {
-          if (!(error instanceof DeadlineReached)) {
-            row.failure = redactPaths(String(error));
-            throw error;
-          }
-          row.failure = 'Wall-clock deadline reached during trial';
-          break rounds;
-        } finally {
-          row.milliseconds = offsetMs() - start;
-          trials.push(row);
-          checkpoint();
+    for (let trial = 1; performance.now() < deadline; trial++) {
+      const row: Trial = { arm, trial, offsetMs: offsetMs(), milliseconds: 0, frames: {}, process: {} };
+      try {
+        inFlight = takeTrial(row);
+        await within(inFlight, deadline - performance.now());
+        row.status = 'completed';
+      } catch (error) {
+        stopped = true;
+        if (!(error instanceof DeadlineReached)) {
+          row.status = 'failed';
+          row.failure = redactPaths(String(error));
+          throw error;
         }
+        row.status = 'cut';
+        break;
+      } finally {
+        row.milliseconds = offsetMs() - row.offsetMs;
+        trials.push(row);
+        checkpoint();
       }
     }
     outcome = 'budget-ended';
@@ -203,19 +309,27 @@ export const runCaptureAb = async (output: string, port: number, viewport: Viewp
   } finally {
     stopped = true;
     checkpoint();
-    console.table(arms.map((arm) => {
-      const rows = trials.filter((row) => row.arm === arm);
-      const hashes = new Map<string, number>();
-      for (const row of rows) if (row.sha256 !== undefined) hashes.set(row.sha256, (hashes.get(row.sha256) ?? 0) + 1);
-      return { arm, trials: rows.length, distinct: hashes.size, golden: rows.filter((row) => row.golden).length, incomplete: rows.filter((row) => row.failure !== undefined).length, hashes: [...hashes].map(([hash, count]) => `${hash.slice(0, 12)} × ${String(count)}`).join(', ') };
-    }));
-    console.log(`visual-capture-ab: shared-sequence reproduced ${knownAlternativePrefix}: ${String(controlReproduced())}`);
+    let shutdownTimedOut = false;
     try {
-      const closing = [...openBrowsers].map((browser) => browser.close());
+      const closing = [...openBrowsers].map(closeBrowser);
       await within(Promise.allSettled([...closing, inFlight]), shutdownBudgetMs);
     } catch {
+      shutdownTimedOut = true;
       console.error('visual-capture-ab: browser shutdown exceeded its deadline; frames.json was saved');
-      process.exit(1);
     }
+    console.table(captures.map(({ name }) => {
+      const frames = trials.flatMap((row) => {
+        const captured = row.frames[name];
+        return captured ? Object.values<Frame>(captured) : [];
+      });
+      const golden = frames.filter((frame) => frame.golden).length;
+      return { capture: name, golden, nonGolden: frames.length - golden };
+    }));
+    console.log(`visual-capture-ab: distinct chrome://gpu texts ${processHashes.gpu.size}, chrome://version texts ${processHashes.version.size}`);
+    const loginNonGolden = trials.filter(loginIsNonGolden).length;
+    const targetAlternate = trials.filter(targetIsAlternate).length;
+    const both = trials.filter((row) => loginIsNonGolden(row) && targetIsAlternate(row)).length;
+    console.log(`visual-capture-ab: ${arm} launches ${browsers.length}, ${loginTenant} non-golden ${loginNonGolden}, target ${knownAlternativePrefix} ${targetAlternate}, both ${both}`);
+    if (shutdownTimedOut) process.exit(outcome === 'failed' ? 1 : 0);
   }
 };

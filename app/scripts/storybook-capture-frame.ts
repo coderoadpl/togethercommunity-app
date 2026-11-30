@@ -9,13 +9,17 @@ export const launchStorybookBrowser = () => {
   return chromium.launch(executablePath ? { headless: true, executablePath } : { headless: true, channel: 'chrome' });
 };
 
-export const captureStorybookFrame = async (page: Page, spec: ScreenSpec, viewport: string, port: number, path?: string) => {
+export const captureStorybookFrame = async (page: Page, spec: ScreenSpec, viewport: string, port: number, options?: { path?: string; reload?: true }) => {
   const screen = spec.name;
-  const id = componentStoryId(screen) ?? pageStoryId(screen, viewport);
   let failure: string | undefined;
   try {
-    const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
-    await page.goto(`http://${host}:${port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
+    if (options?.reload) {
+      await page.reload({ waitUntil: 'load' });
+    } else {
+      const id = componentStoryId(screen) ?? pageStoryId(screen, viewport);
+      const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
+      await page.goto(`http://${host}:${port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
+    }
     await spec.ready(page);
     if (!serverHtmlScreenNames.has(screen) && !componentScreenNames.has(screen)) await page.waitForFunction(() => document.documentElement.dataset['fixtureReady'] === 'true');
     await settlePage(page, spec.waitForNetworkIdle ?? true);
@@ -25,6 +29,9 @@ export const captureStorybookFrame = async (page: Page, spec: ScreenSpec, viewpo
     }
     if (spec.fullPage) await rasterizeFullDocument(page);
   } catch (error) { failure = String(error); }
-  const png = await page.screenshot({ fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [], ...(path === undefined ? {} : { path }) });
+  const png = await screenshotStorybookFrame(page, spec, options?.path);
   return { png, failure };
 };
+
+export const screenshotStorybookFrame = (page: Page, spec: ScreenSpec, path?: string) =>
+  page.screenshot({ fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [], ...(path === undefined ? {} : { path }) });

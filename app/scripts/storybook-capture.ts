@@ -63,9 +63,11 @@ const orderedSpecs = (viewport: typeof VIEWPORTS[number], auth: ScreenSpec['auth
 
 if (!updateMode && args[1] === undefined) {
   try {
-    const viewport = VIEWPORTS.find((entry) => entry.name === 'mobile');
-    if (!viewport) throw new Error('Missing mobile viewport');
-    await runCaptureAb(output, address.port, viewport, orderedSpecs(viewport, 'public'));
+    const [desktop, mobile] = VIEWPORTS;
+    await runCaptureAb(output, address.port, {
+      desktop: { viewport: desktop, specs: orderedSpecs(desktop, 'public') },
+      mobile: { viewport: mobile, specs: orderedSpecs(mobile, 'public') },
+    });
   } finally {
     server.close();
     server.closeAllConnections();
@@ -119,7 +121,7 @@ async function captureGoldens(port: number): Promise<void> {
           errors.length = 0;
           const captureStartedAt = Date.now();
           const file = `${screen}--shadcn--${viewport.name}`;
-          let { failure } = await captureStorybookFrame(page, spec, viewport.name, port, join(shots, `${file}.png`));
+          let { failure } = await captureStorybookFrame(page, spec, viewport.name, port, { path: join(shots, `${file}.png`) });
           const size = (await stat(join(shots, `${file}.png`))).size;
           const minBytes = spec.minBytes ?? 10 * 1024;
           if (size <= minBytes) failure = [failure, `${file} is only ${size} bytes (expected > ${minBytes})`].filter(Boolean).join('; ');

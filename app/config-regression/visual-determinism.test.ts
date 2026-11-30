@@ -89,7 +89,7 @@ describe('visual regression determinism', () => {
     expect(pass).not.toMatch(/attempt|retry|screenshot/iu);
     const settled = storybookFrame.indexOf('await spec.settled(page);');
     const scrollPass = storybookFrame.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
-    const shot = storybookFrame.indexOf('const png = await page.screenshot(');
+    const shot = storybookFrame.indexOf('const png = await screenshotStorybookFrame(');
     expect(settled).toBeGreaterThan(-1);
     expect(scrollPass).toBeGreaterThan(settled);
     expect(shot).toBeGreaterThan(scrollPass);

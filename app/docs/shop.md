@@ -61,7 +61,12 @@ the link.
 The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
-pay button. For a parcel locker option it shows, under the chosen option, a filled
+pay button. When the checkout offers exactly one delivery option, that option
+is selected when the section renders; with two or more options none is
+selected until the buyer chooses one, and a choice the buyer already made stays
+selected while it is still offered. Preselecting a parcel locker option opens
+nothing and loads no vendor code: the map still loads only when the buyer opens
+the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
 [parcel locker picker](#parcel-locker-picker) with the InPost map (under the
 rule in
@@ -73,8 +78,8 @@ locker**, the code, name and address and a **Change** button that reopens the
 picker, and the typed-code field closes. Without a map (no Geowidget token, a staff session or test mode, or
 a map that failed to load) the option shows the code input directly, with one
 short reason when there is one. Both checkout layouts show a mobile phone
-field for any selected InPost rate. The pay button stays disabled until the
-buyer has chosen a delivery option and supplied a valid locker code and Polish
+field for any selected InPost rate. The pay button stays disabled until a
+delivery option is selected and the buyer has supplied a valid locker code and Polish
 mobile number when required. The single-product form names the missing
 requirement below the pay button; the cart form names a missing phone or a
 rejected locker.
@@ -698,16 +703,18 @@ one non-null workspace default, and `production` and `sandbox` each take `organi
 Saving or clearing one connection never reads, writes or deletes the other
 connection's secrets. The single-connection fields of the earlier body
 (`environment`, top-level `organizationId`, `token` and `clearCredentials`) are
-refused with `validation`. A shop management key with
+refused with `validation`. A direct-mode shop management key with
 `shop:integrations:write` can also update both sending methods through its
-ShipX configuration route.
+ShipX configuration route; that route refuses a propose-mode key.
 
-On rollback to the previous release, new shipments are again created without
-`sending_method` until this release is restored. The InPost account default
-applies in the meantime and may be courier pickup. The workspace settings stay
-in the database and apply again after rolling forward. The new CLI and typed
-shop-management client need a server of this release for the ShipX settings
-and order shipment views: both responses gained required fields.
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup. The
+workspace settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views: both responses
+gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no
@@ -719,6 +726,21 @@ is sent as it is, and since InPost validates a sender object with its e-mail
 and a 9-digit phone
 ([ShipX documentation: sender form](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731043)),
 Studio, the CLI and the API refuse a sender without them.
+
+A [shop management key](shop-management-keys.md) can also reach the sender
+alone, without any credential, on `POST /api/m2m/shop/integrations/shipx/sender`:
+a direct-mode key with `shop:integrations:write` saves it live, and a
+propose-mode key with that scope proposes it as `shipx.set-sender`, which only
+the owner's approval stores. That route's input is stricter (single-line
+values, the phone stored as its nine digits). Label creation reads the
+workspace settings, the sender with both sending methods, once, after it has
+loaded the order and before it resolves the credentials, so an approved or
+saved sender is used by every label creation that reads the workspace settings
+afterwards, and a request that has already read them keeps its sender. An
+unconfirmed attempt that is adopted later and a shipment already created at the
+carrier are not rewritten. If the carrier refuses the sender, that label
+creation fails; the sender has to be corrected for label creation to succeed
+([Integration data](change-proposals.md#integration-data)).
 
 ### Parcel size
 
@@ -1640,7 +1662,7 @@ the organization data. Both `tenant shipx-set` and
 `shop integrations shipx configure` accept
 `--locker-sending-method <parcel_locker|pop|dispatch_order>` and
 `--courier-sending-method <pop|dispatch_order>` without a slot; the key command
-requires `shop:integrations:write`. `tenant shipx` prints both methods, the
+requires `shop:integrations:write` on a direct-mode key. `tenant shipx` prints both methods, the
 sender and both connections with masked credentials.
 
 ## Stock

@@ -66,7 +66,7 @@ Suppression fields are `email,reason,at`. Reasons are `unsubscribe`, `bounce`,
 files require explicit default reason and timestamp values, retained in batch and
 suppression evidence. The CLI exposes them as `--default-reason` and `--default-at`;
 Studio exposes the same defaults in the suppression import mapping step. Complaint
-escalation remains permanent. No import lifts a suppression or restores a withdrawal.
+escalation remains permanent. No import unblocks an address or restores a withdrawal; an imported bounce or complaint replaces an active erasure block, which remains as lifted erasure evidence.
 Repeated suppression addresses retain separate row receipts so a later weaker
 signal cannot discard an earlier complaint or permanent bounce.
 

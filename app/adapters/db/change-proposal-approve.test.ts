@@ -779,8 +779,8 @@ describe('approving course reach proposals over the database', () => {
     });
   };
 
-  const placeModule = async (id: string, courseIds: string[], lessonIds: string[], tenantId = TENANT) => {
-    await database.db.insert(courseModules).values({
+  const placeModule = async (id: string, courseIds: string[], lessonIds: string[], tenantId = TENANT, writer: Db = database.db) => {
+    await writer.insert(courseModules).values({
       id, tenantId, courseIds, title: `Module ${id}`, createdAt: NOW,
       chapters: [{ id: `${id}-chapter`, name: 'Chapter', contents: lessonIds.map((lessonId, index) => ({ id: `${id}-content-${String(index)}`, lessonId, name: lessonId })) }],
     });
@@ -1260,42 +1260,57 @@ describe('approving course reach proposals over the database', () => {
   it('waits for a live writer holding the course row and compares what it committed', async () => {
     await seedReachCourse('reach-course-held');
     const id = await submit('course.update', { id: 'reach-course-held', publiclyVisible: true });
-    const approved = await holdingRow('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-course-held'], async (holder, holderPid, observer) => {
-      const approving = settle(approveHeld(id));
-      await untilBlockedBy(observer, holderPid);
-      await holder.query('update courses set archived_at = now() where tenant_id = $1 and id = $2', [TENANT, 'reach-course-held']);
-      await holder.query('commit');
-      return approving;
-    });
-    expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+    const work = startedWork();
+    try {
+      const approved = await holdingRow('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-course-held'], async (holder, holderPid, observer) => {
+        const approving = work.start(() => approveHeld(id));
+        await untilBlockedBy(observer, holderPid);
+        await holder.query('update courses set archived_at = now() where tenant_id = $1 and id = $2', [TENANT, 'reach-course-held']);
+        await holder.query('commit');
+        return approving;
+      });
+      expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+    } finally {
+      await work.settled();
+    }
     expect(await courseRow('reach-course-held')).toMatchObject({ publiclyVisible: false });
   }, 30_000);
 
   it('waits for a live writer holding a placed module row and compares the placement it committed', async () => {
     await seedReachCourse('reach-module-held');
     const id = await submit('course.update', { id: 'reach-module-held', publiclyVisible: true });
-    const approved = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-module-held-module'], async (holder, holderPid, observer) => {
-      const approving = settle(approveHeld(id));
-      await untilBlockedBy(observer, holderPid);
-      await holder.query(`update course_modules set course_ids = '[]'::jsonb where tenant_id = $1 and id = $2`, [TENANT, 'reach-module-held-module']);
-      await holder.query('commit');
-      return approving;
-    });
-    expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+    const work = startedWork();
+    try {
+      const approved = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-module-held-module'], async (holder, holderPid, observer) => {
+        const approving = work.start(() => approveHeld(id));
+        await untilBlockedBy(observer, holderPid);
+        await holder.query(`update course_modules set course_ids = '[]'::jsonb where tenant_id = $1 and id = $2`, [TENANT, 'reach-module-held-module']);
+        await holder.query('commit');
+        return approving;
+      });
+      expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+    } finally {
+      await work.settled();
+    }
     expect(await courseRow('reach-module-held')).toMatchObject({ publiclyVisible: false });
   }, 30_000);
 
   it('compares only the modules its lock statement returned, never one placed in the course while that statement waited', async () => {
     await seedReachCourse('reach-late-module');
     const id = await submit('course.update', { id: 'reach-late-module', publiclyVisible: true });
-    const approved = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-late-module-module'], async (holder, holderPid, observer) => {
-      const approving = settle(approveHeld(id));
-      await untilBlockedBy(observer, holderPid);
-      await placeModule('reach-late-module-late', ['reach-late-module'], ['reach-late-module-paid']);
-      await holder.query('rollback');
-      return approving;
-    });
-    expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+    const work = startedWork();
+    try {
+      const approved = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-late-module-module'], async (holder, holderPid, observer) => {
+        const approving = work.start(() => approveHeld(id));
+        await untilBlockedBy(observer, holderPid);
+        expect(await work.start(() => placeModule('reach-late-module-late', ['reach-late-module'], ['reach-late-module-paid'], TENANT, boundedDb))).toBeUndefined();
+        await holder.query('rollback');
+        return approving;
+      });
+      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+    } finally {
+      await work.settled();
+    }
     expect(await storedEffect(id)).toMatchObject({ placedModuleIds: { before: ['reach-late-module-module'], after: ['reach-late-module-module'] } });
   }, 30_000);
 });

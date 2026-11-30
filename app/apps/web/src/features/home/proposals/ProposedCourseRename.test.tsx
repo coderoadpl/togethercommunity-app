@@ -36,9 +36,9 @@ const normalized = (text: string | null): string => (text ?? '').replace(/\s+/gu
 const lessonSentences = (t: Words, before: string, after: string): Expected => [
   ['lesson-renamed', t.courseRenameLessonRenamed({ before, after })],
   ['lesson-name-shown', t.courseRenameLessonShown],
-  ['lesson-editions-kept', t.courseRenameLessonEditionsKept],
+  ['lesson-public-page-kept', t.courseRenameLessonPublicPageKept],
+  ['lesson-copies-kept', t.courseRenameLessonCopiesKept],
   ['lesson-current-edition', t.courseRenameLessonCurrentEdition],
-  ['lesson-name-kept', t.courseRenameLessonKept],
   ['no-grants-change', t.courseRenameNoGrants],
 ];
 
@@ -47,6 +47,7 @@ const moduleSentences = (t: Words): Expected => [
   ['module-prefix-removed', t.courseRenameModulePrefixRemoved({ prefix: 'Part 1' })],
   ['module-shown-as', t.courseRenameModuleShownAs({ before: 'Part 1 - Basics', after: 'Foundations' })],
   ['module-name-shown', t.courseRenameModuleShown],
+  ['module-public-page-kept', t.courseRenameModulePublicPageKept],
   ['no-grants-change', t.courseRenameNoGrants],
 ];
 
@@ -122,6 +123,7 @@ describe('the lesson and module rename review on the card', () => {
       ['module-prefix-set', t.courseRenameModulePrefixSet({ prefix: 'Part 2' })],
       ['module-shown-as', t.courseRenameModuleShownAs({ before: 'Basics', after: 'Part 2 - Basics' })],
       ['module-name-shown', t.courseRenameModuleShown],
+      ['module-public-page-kept', t.courseRenameModulePublicPageKept],
       ['no-grants-change', t.courseRenameNoGrants],
     ]));
     expect(normalized(container.textContent)).not.toContain(normalized(t.courseRenameModulePrefixRemoved({ prefix: 'Part 2' })));

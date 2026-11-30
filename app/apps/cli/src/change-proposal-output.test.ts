@@ -446,15 +446,15 @@ describe('changeProposalCourseRenameLines', () => {
     effect: { title: { before: 'Firing', after: 'Firing' }, prefix: { before: 'Part 1\u202e\n', after: null } },
   };
 
-  it('prints a lesson rename with the outlines, the saved editions, the stored chapter entry names and the grants, and leaves nothing to the generic rows', () => {
+  it('prints a lesson rename with where the new name shows, the stored copies, the current edition and the grants, and leaves nothing to the generic rows', () => {
     expect(changeProposalCourseRenameLines(lesson)).toEqual({
       lines: [
         'once you approve:',
         '  The lesson\'s name changes from "Glaze" to "Kiln".',
-        '  Course outlines that list this lesson show the new name, for members and on public course pages.',
-        '  Saved editions of this lesson keep the name they were saved with.',
-        '  The saved edition marked as current for readers can change.',
-        '  Chapter entries that place this lesson keep the name stored in them.',
+        "  The new name is shown wherever the lesson's name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer.",
+        '  Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there.',
+        '  Copies stored earlier keep their text: saved editions, chapter entry labels and notifications already created.',
+        '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current.',
         "  No member's grants change.",
       ],
       rest: {},
@@ -468,7 +468,8 @@ describe('changeProposalCourseRenameLines', () => {
         'what the review stated:',
         '  The module\'s prefix "Part 1[U+202E][U+000A]" is removed.',
         '  It is shown as "Firing" (before: "Part 1[U+202E][U+000A] - Firing").',
-        '  Course outlines that list this module show the new name, for members and on public course pages.',
+        "  The new name is shown wherever the module's name is read live, such as course outlines for members and public course pages.",
+        '  A browser that already loaded a public course page can keep showing the earlier name there.',
         "  No member's grants change.",
       ],
       rest: {},

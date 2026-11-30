@@ -905,15 +905,16 @@ export interface Messages {
     courseStructureStoredDelta: (params: { value: string }) => string;
     courseRenameLessonRenamed: (params: { before: string; after: string }) => string;
     courseRenameLessonShown: string;
-    courseRenameLessonEditionsKept: string;
+    courseRenameLessonPublicPageKept: string;
+    courseRenameLessonCopiesKept: string;
     courseRenameLessonCurrentEdition: string;
-    courseRenameLessonKept: string;
     courseRenameModuleTitle: (params: { before: string; after: string }) => string;
     courseRenameModulePrefixSet: (params: { prefix: string }) => string;
     courseRenameModulePrefixChanged: (params: { before: string; after: string }) => string;
     courseRenameModulePrefixRemoved: (params: { prefix: string }) => string;
     courseRenameModuleShownAs: (params: { before: string; after: string }) => string;
     courseRenameModuleShown: string;
+    courseRenameModulePublicPageKept: string;
     courseRenameNoGrants: string;
     courseRenameUnreadable: string;
     courseRenameUnreadableEmpty: string;

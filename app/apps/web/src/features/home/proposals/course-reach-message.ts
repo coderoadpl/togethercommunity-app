@@ -155,12 +155,12 @@ export const courseReachMessage = (t: Translations, sentence: CourseSentence): C
       return beforeAfter(t.courseRenameLessonRenamed, sentence.before, sentence.after);
     case 'lesson-name-shown':
       return plain(t.courseRenameLessonShown);
-    case 'lesson-editions-kept':
-      return plain(t.courseRenameLessonEditionsKept);
+    case 'lesson-public-page-kept':
+      return plain(t.courseRenameLessonPublicPageKept);
+    case 'lesson-copies-kept':
+      return plain(t.courseRenameLessonCopiesKept);
     case 'lesson-current-edition':
       return plain(t.courseRenameLessonCurrentEdition);
-    case 'lesson-name-kept':
-      return plain(t.courseRenameLessonKept);
     case 'module-title-changed':
       return beforeAfter(t.courseRenameModuleTitle, sentence.before, sentence.after);
     case 'module-prefix-set':
@@ -173,6 +173,8 @@ export const courseReachMessage = (t: Translations, sentence: CourseSentence): C
       return beforeAfter(t.courseRenameModuleShownAs, sentence.before, sentence.after);
     case 'module-name-shown':
       return plain(t.courseRenameModuleShown);
+    case 'module-public-page-kept':
+      return plain(t.courseRenameModulePublicPageKept);
     case 'no-grants-change':
       return plain(t.courseRenameNoGrants);
   }

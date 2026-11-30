@@ -41,15 +41,16 @@ export type ModuleUpdateProposalInput = z.output<typeof moduleUpdateProposalInpu
 export type CourseRenameSentence =
   | { kind: 'lesson-renamed'; before: string; after: string }
   | { kind: 'lesson-name-shown' }
-  | { kind: 'lesson-editions-kept' }
+  | { kind: 'lesson-public-page-kept' }
+  | { kind: 'lesson-copies-kept' }
   | { kind: 'lesson-current-edition' }
-  | { kind: 'lesson-name-kept' }
   | { kind: 'module-title-changed'; before: string; after: string }
   | { kind: 'module-prefix-set'; after: string }
   | { kind: 'module-prefix-changed'; before: string; after: string }
   | { kind: 'module-prefix-removed'; before: string }
   | { kind: 'module-shown-as'; before: string; after: string }
   | { kind: 'module-name-shown' }
+  | { kind: 'module-public-page-kept' }
   | { kind: 'no-grants-change' };
 
 const textChangeSchema = z.object({ before: z.string(), after: z.string() }).strict();
@@ -109,9 +110,9 @@ export const courseRenameSentences = (item: StoredRename): CourseRenameSentence[
     return [
       { kind: 'lesson-renamed', before: visibleUntrustedText(name.before), after: visibleUntrustedText(name.after) },
       { kind: 'lesson-name-shown' },
-      { kind: 'lesson-editions-kept' },
+      { kind: 'lesson-public-page-kept' },
+      { kind: 'lesson-copies-kept' },
       { kind: 'lesson-current-edition' },
-      { kind: 'lesson-name-kept' },
       NO_GRANTS_CHANGE,
     ];
   }
@@ -127,7 +128,7 @@ export const courseRenameSentences = (item: StoredRename): CourseRenameSentence[
     ...prefixSentences(prefix),
     ...(shownBefore === shownAfter
       ? []
-      : [{ kind: 'module-shown-as' as const, before: visibleUntrustedText(shownBefore), after: visibleUntrustedText(shownAfter) }, { kind: 'module-name-shown' as const }]),
+      : [{ kind: 'module-shown-as' as const, before: visibleUntrustedText(shownBefore), after: visibleUntrustedText(shownAfter) }, { kind: 'module-name-shown' as const }, { kind: 'module-public-page-kept' as const }]),
     NO_GRANTS_CHANGE,
   ];
 };

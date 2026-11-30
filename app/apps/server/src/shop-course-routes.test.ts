@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, shopManagementKeyEvents, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
-import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
+import { API_PATHS, SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
 import { CHANGE_PROPOSAL_LIMITS, MODULE_CREATE_NEEDS_GROUP, type ChangeProposalGroupKeyReceipt, type ChangeProposalKeyReceipt, type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
 import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, rejectChangeProposal, rejectChangeProposalGroup, type Ctx } from '#core/server/index.js';
 
@@ -1038,10 +1038,13 @@ describe('course write routes for a shop management key', () => {
     }
   });
 
-  it('answer the effect size refusal to a rename of a lesson or module whose stored name exceeds the cap, alone and in a group, and store nothing', async () => {
+  it('answer the effect size refusal to a rename of a lesson or module whose stored effect exceeds the cap, alone and in a group, and store nothing', async () => {
     const oversized = 'n'.repeat(CHANGE_PROPOSAL_LIMITS.effectMaxBytes);
     await database.db.insert(courseLessons).values({ id: 'lesson-oversized', tenantId: 'acme', name: oversized, isPreview: false, contents: [], createdAt: T1 });
-    await database.db.insert(courseModules).values({ id: 'module-oversized', tenantId: 'acme', courseIds: [], title: 'Loose', prefix: oversized, chapters: [], createdAt: T1 });
+    await database.db.insert(courseModules).values([
+      { id: 'module-oversized', tenantId: 'acme', courseIds: [], title: 'Loose', prefix: oversized, chapters: [], createdAt: T1 },
+      { id: 'module-wide-title', tenantId: 'acme', courseIds: [], title: 't'.repeat(CHANGE_PROPOSAL_LIMITS.effectMaxBytes / 2), prefix: null, chapters: [], createdAt: T1 },
+    ]);
     try {
       const group = await newGroup('Oversized renames');
       for (const [route, id, body, header] of [
@@ -1049,6 +1052,7 @@ describe('course write routes for a shop management key', () => {
         [SHOP_COURSE_ROUTES.renameModule, 'module-oversized', { title: 'Firing' }, {}],
         [SHOP_COURSE_ROUTES.renameLesson, 'lesson-oversized', { name: 'Glaze' }, { 'x-proposal-group': group.id }],
         [SHOP_COURSE_ROUTES.renameModule, 'module-oversized', { title: 'Firing' }, { 'x-proposal-group': group.id }],
+        [SHOP_COURSE_ROUTES.renameModule, 'module-wide-title', { prefix: 'Part 2' }, {}],
       ] as const) {
         const count = await proposalCount();
         const response = await posted('course-writer', pathOf(route, id), body, header);
@@ -1059,7 +1063,7 @@ describe('course write routes for a shop management key', () => {
       expect(await readOwn(SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id))).toMatchObject({ ok: true, data: { group: { status: 'open', items: [] } } });
     } finally {
       await database.db.execute(`delete from course_lessons where tenant_id = 'acme' and id = 'lesson-oversized'`);
-      await database.db.execute(`delete from course_modules where tenant_id = 'acme' and id = 'module-oversized'`);
+      await database.db.execute(`delete from course_modules where tenant_id = 'acme' and id in ('module-oversized', 'module-wide-title')`);
     }
   });
 
@@ -1116,6 +1120,43 @@ describe('course write routes for a shop management key', () => {
         operation: 'module.update', target: { kind: 'module', id: 'course-rename-receipts-module' }, input: { id: 'course-rename-receipts-module', title: 'Renamed module' }, groupId: null,
       }, { ...PENDING, status: 'stale' }),
     } });
+  });
+
+  it('answer a conditional read of a public course page with 304 after a module rename and a rename of a lesson that is not a preview, and with the new names after a preview rename', async () => {
+    await seedOwnCourse('course-public-names', { publiclyVisible: true });
+    await database.db.insert(courseLessons).values({ id: 'course-public-names-paid', tenantId: 'acme', name: 'Paid', isPreview: false, contents: [], createdAt: T0 });
+    await database.db.insert(courseModules).values({
+      id: 'course-public-names-paid-module', tenantId: 'acme', courseIds: ['course-public-names'], title: 'Paid part', prefix: null, createdAt: T0,
+      chapters: [{ id: 'course-public-names-paid-chapter', name: 'Chapter', contents: [{ id: 'course-public-names-paid-content', name: 'Paid', lessonId: 'course-public-names-paid' }] }],
+    });
+    const stored = (await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.id === 'lesson-paid')?.contents;
+    await database.db.execute(`update course_lessons set contents = '[]'::jsonb where tenant_id = 'acme' and id = 'lesson-paid'`);
+    await database.db.execute(`update products set published = false where tenant_id = 'acme' and id = 'product-bundle'`);
+    try {
+      const path = API_PATHS.publicCourseStructure.replace(':courseId', 'course-public-names');
+      const loaded = await request(path, {});
+      expect(loaded.status).toBe(200);
+      const etag = loaded.headers.get('etag') ?? '';
+      const approved = async (route: Route, id: string, body: Record<string, string>) => {
+        const proposal = await proposedBy(pathOf(route, id), body);
+        expect(await approveChangeProposal(ownerOf('acme'), { id: proposal.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'applied' } });
+        return request(path, { 'if-none-match': etag });
+      };
+
+      expect((await approved(SHOP_COURSE_ROUTES.renameModule, 'course-public-names-module', { title: 'Firing' })).status).toBe(304);
+      expect((await approved(SHOP_COURSE_ROUTES.renameLesson, 'course-public-names-paid', { name: 'Glaze' })).status).toBe(304);
+      const fresh = await approved(SHOP_COURSE_ROUTES.renameLesson, 'course-public-names-preview', { name: 'Open preview' });
+
+      expect(fresh.status).toBe(200);
+      const outline = z.object({ data: z.object({ structure: z.object({ modules: z.array(z.object({
+        name: z.string(), chapters: z.array(z.object({ lessons: z.array(z.object({ name: z.string() })) })),
+      })) }) }) }).parse(await fresh.json());
+      expect(outline.data.structure.modules.map(({ name, chapters }) => [name, chapters.flatMap(({ lessons }) => lessons.map((lesson) => lesson.name))]).sort())
+        .toEqual([['Firing', ['Open preview']], ['Paid part', ['Glaze']]]);
+    } finally {
+      await database.db.execute(`update course_lessons set contents = '${JSON.stringify(stored)}'::jsonb where tenant_id = 'acme' and id = 'lesson-paid'`);
+      await database.db.execute(`update products set published = true where tenant_id = 'acme' and id = 'product-bundle'`);
+    }
   });
 });
 

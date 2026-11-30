@@ -430,13 +430,13 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
     case 'lesson-renamed':
       return `The lesson's name changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
     case 'lesson-name-shown':
-      return 'Course outlines that list this lesson show the new name, for members and on public course pages.';
-    case 'lesson-editions-kept':
-      return 'Saved editions of this lesson keep the name they were saved with.';
+      return "The new name is shown wherever the lesson's name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer.";
+    case 'lesson-public-page-kept':
+      return 'Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there.';
+    case 'lesson-copies-kept':
+      return 'Copies stored earlier keep their text: saved editions, chapter entry labels and notifications already created.';
     case 'lesson-current-edition':
-      return 'The saved edition marked as current for readers can change.';
-    case 'lesson-name-kept':
-      return 'Chapter entries that place this lesson keep the name stored in them.';
+      return 'A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current.';
     case 'module-title-changed':
       return `The module's title changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
     case 'module-prefix-set':
@@ -448,7 +448,9 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
     case 'module-shown-as':
       return `It is shown as ${quoted(sentence.after)} (before: ${quoted(sentence.before)}).`;
     case 'module-name-shown':
-      return 'Course outlines that list this module show the new name, for members and on public course pages.';
+      return "The new name is shown wherever the module's name is read live, such as course outlines for members and public course pages.";
+    case 'module-public-page-kept':
+      return 'A browser that already loaded a public course page can keep showing the earlier name there.';
     case 'no-grants-change':
       return "No member's grants change.";
   }

@@ -238,11 +238,11 @@ describe('the approval confirmation', () => {
   it('confirms a lesson or module rename with its sentences and no closing line, and with the generic sentence only when the rename cannot be read', () => {
     expect(summaryOf(samples['lesson.update'])).toBe([
       t.approveCourseStructure, t.courseRenameLessonRenamed({ before: 'Clay', after: 'Glaze' }), t.courseRenameLessonShown,
-      t.courseRenameLessonEditionsKept, t.courseRenameLessonCurrentEdition, t.courseRenameLessonKept, t.courseRenameNoGrants,
+      t.courseRenameLessonPublicPageKept, t.courseRenameLessonCopiesKept, t.courseRenameLessonCurrentEdition, t.courseRenameNoGrants,
     ].join(''));
     expect(summaryOf(samples['module.update'])).toBe([
       t.approveCourseStructure, t.courseRenameModulePrefixRemoved({ prefix: 'Part 1' }), t.courseRenameModuleShownAs({ before: 'Part 1 - Basics', after: 'Basics' }),
-      t.courseRenameModuleShown, t.courseRenameNoGrants,
+      t.courseRenameModuleShown, t.courseRenameModulePublicPageKept, t.courseRenameNoGrants,
     ].join(''));
     for (const operation of ['lesson.update', 'module.update'] as const) {
       const summary = summaryOf({ ...samples[operation], effect: { ...samples[operation].effect, extra: { before: 1, after: 2 } } });

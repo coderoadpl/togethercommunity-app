@@ -66,9 +66,9 @@ describe('what the owner is told about a rename', () => {
     expect(courseRenameSentences(item('p1', 'lesson.update', { id: 'lesson-1', name: 'Glaze' }, { name: change('Clay', 'Glaze') }))).toEqual([
       { kind: 'lesson-renamed', before: 'Clay', after: 'Glaze' },
       { kind: 'lesson-name-shown' },
-      { kind: 'lesson-editions-kept' },
+      { kind: 'lesson-public-page-kept' },
+      { kind: 'lesson-copies-kept' },
       { kind: 'lesson-current-edition' },
-      { kind: 'lesson-name-kept' },
       { kind: 'no-grants-change' },
     ]);
   });
@@ -79,6 +79,7 @@ describe('what the owner is told about a rename', () => {
       { kind: 'module-title-changed', before: 'Basics', after: 'Firing' },
       { kind: 'module-shown-as', before: 'Part 1 - Basics', after: 'Part 1 - Firing' },
       { kind: 'module-name-shown' },
+      { kind: 'module-public-page-kept' },
       { kind: 'no-grants-change' },
     ]);
     expect(module({ prefix: 'Part 2' }, { title: change('Basics', 'Basics'), prefix: change(null, 'Part 2') })?.slice(0, 2)).toEqual([

@@ -1085,26 +1085,29 @@ the place of both sentences. "Nothing else changes." follows
 under the rule above, so a new course whose effect holds a field the sentences
 do not account for says how many other fields change instead. A group's
 confirmation adds one such sentence per course item, without "Nothing else
-changes."; when a later item of the group names a new name for the same
-course (another rename, or a reach item with a name), the earlier rename keeps
-only its own "will be renamed" sentence and the later item carries what its
-own review says about the name; a later item that names no name, such as one
-that changes only the sales address, leaves the earlier rename its sentences.
-When a later item of the group opens or closes the public page of the renamed
-course (a reach item that makes it public or private, archives or restores it
-and so changes whether it has a public page), the earlier rename keeps its
-"will be renamed" sentence and adds only "A later step of this group changes
-who can see this course.", in place of the sentence about who sees the new
-name and the public page sentence; a later item whose recorded effect the
-review cannot read counts as such an item when it is an archive, a restore or
-a `course.update` that names `publiclyVisible`. The confirmation of a new
-course that a later item opens adds the same line, and not the private
-sentence. The cards follow the same rules: each step's card keeps its own name
-now and after approval, a rename that a later item follows with a new name for
-the same course shows neither the line about who sees the new name nor the
-public page notice, and a rename or a new course whose page a later item opens
-or closes shows the later-step line instead of them. The warning about a
-changed public flag or archive state is shown for every rename it concerns.
+changes.". For a rename that later items of its group follow for the same
+course, one precedence decides its notes. First, when a later item opens or
+closes the public page of the renamed course (a reach item that makes it
+public or private, archives or restores it and so changes whether it has a
+public page), the rename keeps its "will be renamed" sentence and adds only "A
+later step of this group changes who can see this course.", in place of the
+sentence about who sees the new name and the public page sentence; a later
+item whose recorded effect the review cannot read counts as such an item when
+it is an archive, a restore or a `course.update` that names `publiclyVisible`.
+Otherwise, when the recorded effect of a later `course.update` changes the
+name again (another rename, or a reach item whose effect holds a name entry
+with two different sides), the rename keeps only its own "will be renamed"
+sentence and the later item carries what its own review says about the name.
+Otherwise the rename keeps its sentences, also before a later item that
+changes only the sales address or repeats the current name, which its effect
+then does not record as a change. The confirmation of a new course that a
+later item opens adds the same later-step line, and not the private sentence.
+The cards follow the same precedence: each step's card keeps its own name now
+and after approval, a rename or a new course whose page a later item opens or
+closes shows the later-step line in place of its notes, and a rename that a
+later item renames again shows neither the line about who sees the new name
+nor the public page notice. The warning about a changed public flag or archive
+state is shown for every rename it concerns.
 
 `proposals show` and `proposals group show` in the owner CLI print a new course
 as `new course: "<name>"` and, while the proposal is pending and under the same
@@ -1115,11 +1118,11 @@ print a rename as `course name (now -> after approval): "<before>" -> "<after>"`
 and, while the proposal is pending, the line `the course is public, so its
 public page shows the new name` or `if the course is public and not archived
 when this is approved, its public page shows the new name` under the same rule
-as the card; in `proposals group show`, a rename that a later item of the
-group follows with a new name for the same course prints neither line, and a
+as the card; `proposals group show` follows the precedence of the card: a
 pending rename or new course whose public page a later item opens or closes
-prints `a later item of this group changes who can see this course` in their
-place. `proposals show` reads one proposal without the rest of its group, so
+prints `a later item of this group changes who can see this course` in place
+of those lines, and a rename that a later item renames again prints neither
+line. `proposals show` reads one proposal without the rest of its group, so
 for a pending rename or new course that belongs to a group it prints neither
 the private line nor a public page line, and prints `who can see this course
 after approval can depend on later items of its group; read them with:
@@ -1507,13 +1510,29 @@ therefore validated and previewed against the state the group will have
 produced. A refusal of the new item is returned to the key unchanged and
 nothing is stored.
 
-A `409` at submit with `changeProposalGroupItem` in `error.details` means an
-**earlier** item cannot be applied as recorded, so neither can the group, and
-nothing is stored: either it no longer applies to the live state (someone
-changed a field it changes since it was proposed), or this release cannot
-apply it, and the message then says so. The key withdraws the group and
-proposes it again from the current state, with operations this release
-applies. An earlier item whose replay meets an error that
+A `409` at submit with `changeProposalGroupItem` in `error.details` names an
+earlier item of the group and is one of two kinds, and nothing is stored in
+either. The details carry no further name that tells them apart; the message
+does. When the message says that the group can no longer be applied as
+recorded, that **earlier** item cannot be applied, so neither can the group:
+either it no longer applies to the live state (someone changed a field it
+changes since it was proposed), or this release cannot apply it, and the
+message then says so. The key withdraws the group and proposes it again from
+the current state, with operations this release applies. Every other `409`
+with `changeProposalGroupItem` refuses only the **new** item because it does
+not fit beside the earlier item named: a second item of an operation a group
+holds once, a second item of the same course that changes who can see it, a
+name-only `course.update` after the reach item of its course, or a reach item
+of a course that shares a preview lesson with the course of another reach item
+of the group. The earlier items still apply, so the key need not withdraw the
+group: it can keep it as it is and propose the new change in a separate group,
+which the message about a shared preview lesson asks for, or, to combine the
+new change with the named item as the messages about the same course ask
+(every change of one course in one item, a new name in that reach item),
+withdraw the group and propose it again with the combined item. A `409` that
+says the review of who can see the course cannot be built from what the
+submission recorded carries no `changeProposalGroupItem` and leaves the group
+as it is too. An earlier item whose replay meets an error that
 is not a refusal of that item answers that error instead, and the key may
 retry. A `409` with `changeProposalGroupStatus` means
 the group is no longer open (decided, withdrawn or expired), and one with

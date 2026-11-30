@@ -62,16 +62,16 @@ each workflow must complete successfully. If runs tie at the newest creation
 time, all of them must complete successfully. Runs started by hand, by a
 schedule, or by a pull request never count.
 
-A daily scheduled or manual `staging-smoke` run shares the workflow's
-concurrency group and cancels a push run or re-run that is still in progress.
-Probe by hand only when no push run or re-run is in progress. Re-run the newest
-push run for that commit with `gh run rerun <run-id>`. A re-run keeps its run ID
-and creation time, so re-running an older push run for the same commit never
-changes the verdict. If several push runs tie at the newest creation time,
-re-run each one that is not green, one at a time, until all are green before
-re-running the guard. Once the newest push runs are green, re-run a failed
-`promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
-ready instead. A smoke re-run does not start the guard.
+A scheduled or manual `staging-smoke` run waits behind a smoke run in progress
+without cancelling it. A push to `staging` or a re-run of a push run cancels the
+smoke in progress. Re-run the newest push run for that commit with
+`gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
+re-running an older push run for the same commit never changes the verdict. If
+several push runs tie at the newest creation time, re-run each one that is not
+green, one at a time, until all are green before re-running the guard. Once the
+newest push runs are green, re-run a failed `promotion-guard` with
+`gh run rerun <guard-run-id>`, or mark a draft promotion ready instead. A smoke
+re-run does not start the guard.
 
 The guard runs when a promotion pull request is opened, reopened or receives a
 new head, and again when it leaves draft. A promotion kept as a draft while

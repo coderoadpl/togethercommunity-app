@@ -328,6 +328,13 @@ a match the job fails on `deployment-alias` with the commit it observed instead
 and sends no SMS — nothing about staging's health was measured. A dispatch with
 an empty `expected_sha`, and the scheduled run, smoke whatever the host serves.
 
+All runs share one concurrency group, so only one measures staging at a time.
+A push to `staging` or a re-run of a push run cancels a smoke run in progress,
+while a scheduled or manual run waits without cancelling it. A scheduled or
+manual run can replace a push run that is still pending while its predecessor
+stops; the promotion guard rejects the cancelled run, so re-run the push run
+as described in [Promotion Guard](promotion.md#promotion-guard).
+
 Checks, in order:
 
 1. `health-attestation` — `/api/health` answers a parseable attestation.
@@ -424,25 +431,24 @@ header that a browser session would. The secret is sent only to
 `STAGING_HOST_URL`: a dispatch naming another host stops before the smoke with a
 notice instead of leaking the header to it.
 
-When `VERCEL_AUTOMATION_BYPASS_SECRET` is absent the job prints a notice and
-stops before installing anything: protection would answer every probe with its
-own challenge, and failing on that would page the owner about a missing secret
-rather than about staging. No SMS is sent, and the alert gate records nothing,
-so a skipped run neither arms nor disarms the monitor. Any other failure goes
-through the gate and, when it may page, sends one SMS through
-`.github/actions/alert-sms` — the credentials `prod-smoke.yml` uses — carrying
-`Together STAGING smoke FAILED: <failing checks>`.
+A push, scheduled or manual run targeting the staging host fails before
+installing dependencies if `VERCEL_AUTOMATION_BYPASS_SECRET` is missing. The
+error names the secret and says the staging deployment could not be measured.
+No SMS is sent, and the alert gate records no state for that run. Failures
+reported by measured checks go through the gate and, when it may page, send one
+SMS through `.github/actions/alert-sms` using the same credentials as
+`prod-smoke.yml` and carrying `Together STAGING smoke FAILED: <failing checks>`.
 
-The skip lives in the workflow, not in the script: `pnpm run smoke:staging`
-sends the bypass header only when `VERCEL_AUTOMATION_BYPASS_SECRET` is set, so
-it can also probe a staging deployment that sits behind no deployment
-protection.
+The requirement lives in the workflow, not in the script:
+`pnpm run smoke:staging` sends the bypass header only when
+`VERCEL_AUTOMATION_BYPASS_SECRET` is set, so it can also probe a staging
+deployment without deployment protection.
 
 ### Repository secret and variables the owner must add
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. Absent → the whole smoke is skipped with a notice. Sent only to `STAGING_HOST_URL`, so a dispatch against another host skips the smoke instead of leaking the secret to it. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. A dispatch targeting another host skips the smoke and never sends the secret. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. Unset → the run passes green and prints the value to pin, without an SMS. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |

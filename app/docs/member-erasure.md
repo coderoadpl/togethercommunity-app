@@ -156,10 +156,9 @@ address HMAC. The original erasure suppression stays on record as lifted, so
 lifting a later block does not remove the evidence that keeps the address and
 metadata out of future suppressions.
 
-This suppression cleanup does not backfill earlier erasures. Suppressions for
-addresses erased before this rule can retain their stored details until another
-member erasure touches the same address key. Retrying an already completed
-member erasure does not revisit its suppression rows.
+This suppression cleanup runs as part of a member erasure and applies to writes
+made after it. Retrying an already completed member erasure does not revisit its
+suppression rows.
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the

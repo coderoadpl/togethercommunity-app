@@ -3043,6 +3043,41 @@ describe('owner change proposal commands', () => {
     expect(applied).toContain('  staged-1');
     expect(applied.join('\n')).not.toContain('no longer available');
   });
+  it('prints the review of a sender proposal: all eight fields now and after approval, and only the other effect fields generically', async () => {
+    const sender = { name: 'Studio Parcels', company: null, email: 'parcels@studio.example.org', phone: '600100300', street: 'Main', buildingNumber: '12/4', city: 'Warsaw', postCode: '00-950' };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'shipx.set-sender', target: { kind: 'settings', id: null }, events: [],
+      input: { sender },
+      effect: { senderDigest: { before: 'digest-before', after: 'digest-after' }, senderPhone: { before: '600100200', after: '600100300' } },
+    } }));
+    await run('proposals', 'show', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const start = printed.indexOf('InPost sender (now -> after approval):');
+    expect(start).toBeGreaterThan(0);
+    expect(printed.slice(start + 1, start + 9)).toEqual([
+      '  name: "Studio Parcels" -> "Studio Parcels" (unchanged)',
+      '  company: (no company) -> (no company) (unchanged)',
+      '  e-mail: "parcels@studio.example.org" -> "parcels@studio.example.org" (unchanged)',
+      '  phone: "600100200" -> "600100300" (changed)',
+      '  street: "Main" -> "Main" (unchanged)',
+      '  building number: "12/4" -> "12/4" (unchanged)',
+      '  city: "Warsaw" -> "Warsaw" (unchanged)',
+      '  post code: "00-950" -> "00-950" (unchanged)',
+    ]);
+    expect(printed).not.toContain('effect:');
+    expect(printed.join('\n')).not.toContain('digest-before');
+
+    logSpy.mockClear();
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'shipx.set-sender', target: { kind: 'settings', id: null }, input: { sender },
+        effect: { senderPhone: { before: '600100200', after: '600100300' }, giftWrap: { before: false, after: true } } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group).toContain('  InPost sender (now -> after approval):');
+    expect(group).toContain('    phone: "600100200" -> "600100300" (changed)');
+    expect(group).toContain('  giftWrap: false -> true');
+    expect(group.join('\n')).not.toContain('senderPhone');
+  });
   it('names the courses, modules and lessons of a proposed access change and says which no longer exist', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'product.set-access', events: [],
       effect: { accessItems: { before: [{ level: 'course', courseId: 'course-1' }], after: [{ level: 'lessons', courseId: 'course-1', lessonIds: ['lesson-1', 'lesson-2'] }] } },

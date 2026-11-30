@@ -182,6 +182,8 @@ export * from './shipx-ports.js';
 export * from './pickup-point-ports.js';
 export * from './usecases/pickup-points.js';
 export * from './usecases/shipx.js';
+export * from './shipx-sender-ports.js';
+export * from './usecases/shipx-sender.js';
 export * from './usecases/public-order-qr.js';
 
 export * from './consumer-sales-ports.js';

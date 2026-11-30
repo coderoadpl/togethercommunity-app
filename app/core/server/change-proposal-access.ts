@@ -1,7 +1,9 @@
 import {
   appError,
+  CHANGE_PROPOSAL_FAMILY_CAPABILITIES,
   CHANGE_PROPOSAL_LIMITS,
   changeProposalDisplayStatus,
+  changeProposalFamily,
   err,
   forbidden,
   ok,
@@ -9,10 +11,12 @@ import {
   type AppError,
   type ChangeProposal,
   type ChangeProposalTerminalStatus,
+  type RegisteredChangeProposalOperation,
   type Result,
   type ShopManagementKey,
 } from '#core/domain/index.js';
 
+import { authorizeTenant } from './authorize.js';
 import type { Ctx } from './context.js';
 import { ownerSessionTenant } from './owner-session.js';
 
@@ -32,6 +36,11 @@ export const proposingKey = (ctx: Ctx, tenant: Result<string, AppError>): Result
 
 export const bothAuthorized = (submit: Result<string, AppError>, read: Result<string, AppError>): Result<string, AppError> =>
   submit.ok ? read : submit;
+
+export const authorizeProposalFamily = (ctx: Ctx, operation: RegisteredChangeProposalOperation): Result<ProposingKey, AppError> => {
+  const { submit, read } = CHANGE_PROPOSAL_FAMILY_CAPABILITIES[changeProposalFamily(operation)];
+  return proposingKey(ctx, bothAuthorized(authorizeTenant(ctx, submit), authorizeTenant(ctx, read)));
+};
 
 export const ownerSession = (ctx: Ctx, tenant: Result<string, AppError>): Result<string, AppError> =>
   ownerSessionTenant(ctx, tenant, 'Change proposals are decided only by a verified owner in their own session');

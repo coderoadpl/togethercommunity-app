@@ -140,6 +140,10 @@ Besides the lines, the total and the workspace context it carries:
   or `0` when the product is sold out.
 - `lines[].coverUrl`: the product cover, or `null`; the checkout page shows it
   as a small picture beside the product's safety information.
+- `lines[].images`: the product's ordered gallery, or `[]` when empty. On the
+  Together offer page (`/offer/<slug>?checkout=together`), **Details and VAT**
+  shows a thumbnail that opens the [photo viewer](shop.md#product-photos) for
+  each line with gallery images. The direct Stripe handoff shows no viewer.
 - `lines[].variants[].available`: the available count of each eligible variant,
   `null` for an untracked one, next to its `soldOut` flag.
 

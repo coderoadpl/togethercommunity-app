@@ -294,8 +294,9 @@ These transactions take it:
   queue a buyer notice or staff alerts.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
 - Marketing: delivery transactions, signup form transactions, imports that
-  write suppressions, suppression `record`, `purgeStalePending`, the consent
-  evidence purge, and the send ownership backfill in apply mode.
+  write suppressions, suppression `record`, `purgeStalePending`, the
+  marketing-consent batches of the consent evidence purge, and the send
+  ownership backfill in apply mode.
 
 Each of these transactions takes the lock before any other lock. `markSent`
 reads the outbox row's tenant with a plain `SELECT` first, which takes no row

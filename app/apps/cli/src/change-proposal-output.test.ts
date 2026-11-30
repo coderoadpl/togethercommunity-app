@@ -329,7 +329,9 @@ describe('courseStructureSentenceText', () => {
     [{ kind: 'module-position', afterSteps: [] }, 'It is the first module of the course.'],
     [{ kind: 'module-position', afterSteps: [5] }, 'It comes after the module that step 5 adds.'],
     [{ kind: 'module-position', afterSteps: [5, 6, 8] }, 'It comes after the modules that steps 5, 6 and 8 add.'],
+    [{ kind: 'module-position', afterSteps: [null] }, 'It comes after the module that an earlier step of this group adds.'],
     [{ kind: 'module-position', afterSteps: [5, null] }, 'It comes after the modules that earlier steps of this group add.'],
+    [{ kind: 'module-position', afterSteps: [null, null] }, 'It comes after the modules that earlier steps of this group add.'],
     [{ kind: 'staff-open-new-lessons' }, 'No member\'s grants change; staff can open the new lessons.'],
   ])('says %j as %s', (sentence, text) => {
     expect(courseStructureSentenceText(sentence)).toBe(text);

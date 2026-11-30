@@ -296,7 +296,7 @@ describe('i18n dictionaries', () => {
       t.courseStructureLessonCreated({ name: 'NAME' }), t.courseStructureLessonUnplaced, t.courseStructureLessonPlacedLater,
       t.courseStructureModuleCreated({ name: 'NAME', step: 3 }), t.courseStructureModuleCreatedInGroup({ name: 'NAME' }),
       t.courseStructureChapter({ position: 2, name: 'NAME', lessons: 'LESSONS' }), t.courseStructureChapterEmpty({ position: 2, name: 'NAME' }),
-      t.courseStructureNoChapters, t.courseStructureFirstModule, t.courseStructureAfterEarlierSteps,
+      t.courseStructureNoChapters, t.courseStructureFirstModule, t.courseStructureAfterEarlierStep, t.courseStructureAfterEarlierSteps,
       ...[[5], [5, 6], [2, 3, 4, 5, 6]].map((steps) => t.courseStructureAfterSteps({ steps })),
       t.courseStructureStaffOpen, t.approveCourseStructure,
     ];
@@ -337,6 +337,7 @@ describe('i18n dictionaries', () => {
       ['a lesson named with its step', (t) => t.courseStructureChapterLessonInStep({ name: 'NAME', step: 3 }), /^.NAME. \(step 3\)$/u, polishClaims.chapterLessonInStep],
       ['no chapters', (t) => t.courseStructureNoChapters, /^It has no chapters\.$/u, polishClaims.noChapters],
       ['the first module', (t) => t.courseStructureFirstModule, /^It is the first module of the course\.$/u, polishClaims.firstModule],
+      ['after the module of an earlier step', (t) => t.courseStructureAfterEarlierStep, /^It comes after the module that an earlier step of this group adds\.$/u, polishClaims.afterEarlierStep],
       ['after the modules of earlier steps', (t) => t.courseStructureAfterEarlierSteps, /^It comes after the modules that earlier steps of this group add\.$/u, polishClaims.afterEarlierSteps],
       ['after one step', (t) => t.courseStructureAfterSteps({ steps: [5] }), /^It comes after the module that step 5 adds\.$/u, polishClaims.afterOneStep],
       ['after two steps', (t) => t.courseStructureAfterSteps({ steps: [5, 6] }), /^It comes after the modules that steps 5 and 6 add\.$/u, polishClaims.afterTwoSteps],

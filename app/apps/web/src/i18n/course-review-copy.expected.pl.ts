@@ -39,6 +39,7 @@ export const expectedCourseReviewPl = {
     chapterLessonInStep: /^„NAME” \(krok 3\)$/u,
     noChapters: /^Nie ma rozdziałów\.$/u,
     firstModule: /^Będzie pierwszym modułem kursu\.$/u,
+    afterEarlierStep: /^Znajdzie się po module dodanym we wcześniejszym kroku tej grupy\.$/u,
     afterEarlierSteps: /^Znajdzie się po modułach dodanych we wcześniejszych krokach tej grupy\.$/u,
     afterOneStep: /^Znajdzie się po module dodanym w kroku 5\.$/u,
     afterTwoSteps: /^Znajdzie się po modułach dodanych w krokach 5 i 6\.$/u,

@@ -131,7 +131,7 @@ describe('the course structure review on the card', () => {
     expect(sentencesOnCard(firing, inGroup(firing, withoutBasics))).toEqual(asShown([
       ['module-created', t.courseStructureModuleCreated({ name: 'Firing', step: 1 })],
       ['module-chapter', t.courseStructureChapterOne({ position: 1, name: 'Heat', lesson: inSteps(t, [['Kiln', 4]]) })],
-      ['module-position', t.courseStructureAfterEarlierSteps],
+      ['module-position', t.courseStructureAfterEarlierStep],
       ['staff-open-new-lessons', t.courseStructureStaffOpen],
     ]));
     expect(sentencesOnCard(noChapters, undefined)).toEqual(asShown([

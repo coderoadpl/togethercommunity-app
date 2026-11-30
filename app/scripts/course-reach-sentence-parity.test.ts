@@ -67,6 +67,7 @@ const FIXTURES: SentenceFixtures = {
     { kind: 'module-position', afterSteps: [5] },
     { kind: 'module-position', afterSteps: [5, 6] },
     { kind: 'module-position', afterSteps: [2, 3, 5] },
+    { kind: 'module-position', afterSteps: [null] },
     { kind: 'module-position', afterSteps: [5, null] },
   ],
   'staff-open-new-lessons': [{ kind: 'staff-open-new-lessons' }],
@@ -99,5 +100,17 @@ describe('a chapter of two lessons with one name', () => {
   ])('reads differently in %s when the lessons come in the other order', (_renderer, text) => {
     expect(straightQuotes(text(chapter([2, 3])))).toBe('Chapter 1, "Start", places in this order: "Glaze" (step 2), "Glaze" (step 3).');
     expect(straightQuotes(text(chapter([3, 2])))).toBe('Chapter 1, "Start", places in this order: "Glaze" (step 3), "Glaze" (step 2).');
+  });
+});
+
+describe('a module after modules of earlier steps the group does not name', () => {
+  const position = (afterSteps: Array<number | null>): CourseStructureSentence => ({ kind: 'module-position', afterSteps });
+
+  it.each([
+    ['the CLI', (sentence: CourseStructureSentence) => courseStructureSentenceText(sentence)],
+    ['the panel', (sentence: CourseStructureSentence) => courseReachMessageText(en.changeProposals, sentence)],
+  ])('reads in the singular in %s for one such module and in the plural for more', (_renderer, text) => {
+    expect(text(position([null]))).toBe('It comes after the module that an earlier step of this group adds.');
+    expect(text(position([5, null]))).toBe('It comes after the modules that earlier steps of this group add.');
   });
 });

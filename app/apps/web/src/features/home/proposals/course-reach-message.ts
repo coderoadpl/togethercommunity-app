@@ -66,6 +66,7 @@ const addressChangeMessage = (t: Translations, before: CourseSalesAddress, after
 
 const modulePositionMessage = (t: Translations, afterSteps: ReadonlyArray<number | null>): CourseReachMessage => {
   if (afterSteps.length === 0) return plain(t.courseStructureFirstModule);
+  if (afterSteps.length === 1 && afterSteps[0] === null) return plain(t.courseStructureAfterEarlierStep);
   const steps = afterSteps.filter((step): step is number => step !== null);
   return plain(steps.length < afterSteps.length ? t.courseStructureAfterEarlierSteps : t.courseStructureAfterSteps({ steps }));
 };

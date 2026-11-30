@@ -1131,6 +1131,7 @@ export const pl: Messages = {
     courseStructureChapterLessonInStep: ({ name, step }) => format('„{name}” (krok {step})', { name, step }),
     courseStructureNoChapters: 'Nie ma rozdziałów.',
     courseStructureFirstModule: 'Będzie pierwszym modułem kursu.',
+    courseStructureAfterEarlierStep: 'Znajdzie się po module dodanym we wcześniejszym kroku tej grupy.',
     courseStructureAfterEarlierSteps: 'Znajdzie się po modułach dodanych we wcześniejszych krokach tej grupy.',
     courseStructureAfterSteps: ({ steps }) => format(
       plural(

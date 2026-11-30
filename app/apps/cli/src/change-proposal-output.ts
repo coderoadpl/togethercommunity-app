@@ -347,6 +347,7 @@ const stepList = (steps: readonly number[]): string => {
 
 const modulePositionText = (afterSteps: ReadonlyArray<number | null>): string => {
   if (afterSteps.length === 0) return 'It is the first module of the course.';
+  if (afterSteps.length === 1 && afterSteps[0] === null) return 'It comes after the module that an earlier step of this group adds.';
   const steps = afterSteps.filter((step): step is number => step !== null);
   if (steps.length < afterSteps.length) return 'It comes after the modules that earlier steps of this group add.';
   return `It comes after ${plural(steps.length, 'the module', 'the modules')} that ${plural(steps.length, 'step', 'steps')} ${stepList(steps)} ${plural(steps.length, 'adds', 'add')}.`;

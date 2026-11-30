@@ -893,6 +893,7 @@ export interface Messages {
     courseStructureChapterLessonInStep: (params: { name: string; step: number }) => string;
     courseStructureNoChapters: string;
     courseStructureFirstModule: string;
+    courseStructureAfterEarlierStep: string;
     courseStructureAfterEarlierSteps: string;
     courseStructureAfterSteps: (params: { steps: readonly number[] }) => string;
     courseStructureStaffOpen: string;

@@ -85,13 +85,13 @@ export interface ChangeProposalProposer {
 }
 
 interface ChangeProposalTooLarge {
-  error(): AppError;
+  error: AppError;
   note: string;
 }
 
-const REACH_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseReachTooLarge, note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE };
+const REACH_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseReachTooLarge(), note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE };
 
-const STRUCTURE_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseStructureTooLarge, note: CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE };
+const STRUCTURE_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseStructureTooLarge(), note: CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE };
 
 const accessCheckOf = (proposer: ChangeProposalProposer): ProductAccessCheck => proposer.stage === 'submission' ? 'at-approval' : 'now';
 

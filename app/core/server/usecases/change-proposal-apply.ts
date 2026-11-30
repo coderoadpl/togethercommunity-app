@@ -111,7 +111,7 @@ export const previewChangeProposal = async (
   const locked = await lockTarget(operation, tenantId, scope);
   if (!locked && operation.missingTarget !== null) return err(operation.missingTarget);
   const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
-  if (operation.exceedsBounds(before)) return err(operation.tooLarge.error());
+  if (operation.exceedsBounds(before)) return err({ ...operation.tooLarge.error });
   const ran = await operation.run(ctx, scope, deps, proposer);
   if (!ran.ok) return ran;
   recordCreated(group, ran.value);

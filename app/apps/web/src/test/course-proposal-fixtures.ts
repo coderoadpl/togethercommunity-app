@@ -636,8 +636,11 @@ export const unreadableModuleStepProposals = structureGroupProposals.map((item) 
   }
   : item));
 
-export const appliedStructureGroupProposals =structureGroupProposals.map((item, index) => ({
+const APPLIED_TARGET_LABELS: Partial<Record<string, string>> = { 'course.create': 'Ceramics', 'product.create': 'Ceramics pack' };
+
+export const appliedStructureGroupProposals = structureGroupProposals.map((item, index) => ({
   ...item,
+  targetLabel: APPLIED_TARGET_LABELS[item.operation] ?? item.targetLabel,
   status: 'applied' as const,
   decidedByUserId: 'fixture-user-studio-owner',
   decidedByEmail: 'creator@together.dev',

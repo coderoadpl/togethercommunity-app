@@ -350,6 +350,17 @@ describe('the group card the stories render', () => {
     expect(within(step(kiln.id)).queryByText(t.targetKind.course, { exact: false })).toBeNull();
     expect(document.body.textContent).not.toContain('$proposal:');
   });
+
+  it.each(LANGUAGES)('names the applied course and product by what was created, never as gone (%s)', (language, t) => {
+    languagePreference.save(language);
+    const applied: readonly Proposal[] = appliedStructureGroupProposals;
+    renderWithProviders(<LanguageProvider><GroupItems items={applied} references={groupReferences(applied)} live={false} /></LanguageProvider>);
+    for (const [id, name] of [['proposal-ceramics-course', 'Ceramics'], ['proposal-ceramics-pack', 'Ceramics pack']] as const) {
+      const [target] = within(screen.getByTestId(`proposal-group-item-${id}`)).getAllByTestId('proposal-target');
+      expect(normalized(target?.textContent ?? null)).toContain(name);
+      expect(target).not.toHaveTextContent(t.targetGone);
+    }
+  });
 });
 
 describe('the follow-ups of a group step', () => {

@@ -13,7 +13,7 @@ const KEY_PAGE_SIZE = 100;
 
 const addressEvidence = (db: Db, tenantId: string) => db.select({
   emailHmac: erasedMemberImports.emailHmac,
-  erasedAt: erasedMemberImports.erasedAt,
+  erasedAt: sql<string | null>`${erasedMemberImports.erasedAt}`.as('erased_at'),
   memberId: sql<string | null>`${erasedMemberImports.memberId}`.as('member_id'),
   contactId: sql<string | null>`null::text`.as('contact_id'),
   placeholder: sql<string | null>`null::text`.as('placeholder'),
@@ -32,8 +32,8 @@ const addressEvidence = (db: Db, tenantId: string) => db.select({
 }).from(marketingContacts).innerJoin(marketingDirectoryEvents, contactErasureEventMatch(tenantId, marketingContacts.id))
   .where(eq(marketingContacts.tenantId, tenantId))).unionAll(db.select({
   emailHmac: marketingContacts.emailHmac,
-  erasedAt: sql<string>`coalesce(${marketingContacts.archivedAt}, ${marketingContacts.updatedAt})`,
-  memberId: sql<string | null>`null::text`,
+  erasedAt: sql<string | null>`null::text`,
+  memberId: marketingContacts.memberId,
   contactId: sql<string | null>`${marketingContacts.id}`,
   placeholder: sql<string | null>`${marketingContacts.email}`,
 }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), erasurePlaceholder(marketingContacts.email)))).as('address_evidence');
@@ -45,22 +45,27 @@ const readEvidence = (db: Db, tenantId: string, keys: string[]) => {
 
 const historicalRecipients = (evidence: Awaited<ReturnType<typeof readEvidence>>, hash: (email: string) => string) => {
   const cutoffs = new Map<string, number>();
+  const keys = new Set<string>();
   const placeholders = new Set<string>();
   const memberIds = new Set<string>();
   const contactIds = new Set<string>();
   for (const row of evidence) {
-    const erasedAt = Date.parse(row.erasedAt);
-    if (!Number.isFinite(erasedAt)) throw new Error('Invalid erasure timestamp');
-    cutoffs.set(row.emailHmac, Math.max(cutoffs.get(row.emailHmac) ?? -Infinity, erasedAt));
-    if (row.memberId !== null) {
-      memberIds.add(row.memberId);
-      placeholders.add(normalizeEmail(memberTombstone(row.memberId).email));
+    if (row.erasedAt === null) {
+      if (row.placeholder === null || hash(row.placeholder) === row.emailHmac) continue;
+    } else {
+      const erasedAt = Date.parse(row.erasedAt);
+      if (!Number.isFinite(erasedAt)) throw new Error('Invalid erasure timestamp');
+      cutoffs.set(row.emailHmac, Math.max(cutoffs.get(row.emailHmac) ?? -Infinity, erasedAt));
+      if (row.memberId !== null) placeholders.add(normalizeEmail(memberTombstone(row.memberId).email));
+      if (row.placeholder !== null) placeholders.add(normalizeEmail(row.placeholder));
     }
+    keys.add(row.emailHmac);
+    if (row.memberId !== null) memberIds.add(row.memberId);
     if (row.contactId !== null) contactIds.add(row.contactId);
-    if (row.placeholder !== null) placeholders.add(normalizeEmail(row.placeholder));
   }
   return {
-    address: (email: string) => cutoffs.has(hash(email)),
+    keys: [...keys],
+    address: (email: string) => keys.has(hash(email)),
     historicalSend: (email: string, createdAt: string) => Date.parse(createdAt) <= (cutoffs.get(hash(email)) ?? -Infinity),
     placeholder: (email: string) => placeholders.has(normalizeEmail(email)),
     member: (id: string | null) => id !== null && memberIds.has(id),
@@ -133,15 +138,16 @@ export const backfillErasedAddresses = async (db: Db, tenantId: string, hmac: Em
         .where(cursor === undefined ? undefined : gt(evidence.emailHmac, cursor)).orderBy(evidence.emailHmac).limit(KEY_PAGE_SIZE)).map((row) => row.emailHmac);
       const last = keys.at(-1);
       if (last === undefined) return null;
-      await lockErasureAddresses(tx, tenantId, keys);
       const recipients = historicalRecipients(await readEvidence(tx, tenantId, keys), (email) => hmac.compute(tenantId, email));
+      if (recipients.keys.length === 0) return { last, addressKeys: 0, suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0 };
+      await lockErasureAddresses(tx, tenantId, recipients.keys);
       const refs = await historicDeliveryRefs(tx, tenantId, recipients);
-      const suppressionCount = await scrubAddressSuppressions(tx, tenantId, keys, apply);
+      const suppressionCount = await scrubAddressSuppressions(tx, tenantId, recipients.keys, apply);
       const inbox = await scrubStoredEmailInbox(tx, tenantId, (event) => refs.messageIds.has(event.messageId)
         || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId))
         || event.recipients.some(recipients.address), apply, hmac, { matchingOnly: true, ...(apply ? {} : { counted: countedReceipts }) });
       const eventCount = await scrubDeliveryEvents(tx, tenantId, refs, apply, countedEvents);
-      return { last, addressKeys: keys.length, suppressionsToScrub: suppressionCount, receiptsToScrub: inbox.changed, eventsToScrub: eventCount };
+      return { last, addressKeys: recipients.keys.length, suppressionsToScrub: suppressionCount, receiptsToScrub: inbox.changed, eventsToScrub: eventCount };
     });
     if (page === null) return totals;
     cursor = page.last;

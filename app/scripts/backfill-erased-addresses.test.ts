@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { createEmailSendRepository } from '#adapters/db/email-sends.js';
-import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingSnsInbox, members, suppressions, tenants } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingSnsInbox, members, orders, products, suppressions, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 
@@ -21,6 +21,9 @@ const sourceOnlyAddress = 'editable-source@example.test';
 const before = '2026-10-01T12:00:00.000Z';
 const erased = '2026-10-02T12:00:00.000Z';
 const after = '2026-10-03T12:00:00.000Z';
+const rearchive = '2026-10-04T12:00:00.000Z';
+const importedPlaceholder = 'deleted-import@anonymized.invalid';
+const importedPlaceholderHmac = hmac.compute(tenantId, importedPlaceholder);
 const emailHmac = hmac.compute(tenantId, address);
 const eventContactHmac = hmac.compute(tenantId, separateAddress);
 const legacyContactHmac = hmac.compute(tenantId, 'legacy@example.test');
@@ -61,8 +64,14 @@ beforeAll(async () => {
     { tenantId: otherTenant, memberId: 'former-elsewhere', emailHmac, erasedAt: erased },
     ...Array.from({ length: 101 }, (_, index) => ({ tenantId, memberId: `padding-${index}`, emailHmac: `8${String(index).padStart(63, '0')}`, erasedAt: erased })),
   ]);
+  await db.insert(products).values({ id: 'product', tenantId, type: 'physical', title: 'Item', description: '', slug: 'item',
+    priceCents: 1000, currency: 'PLN', published: true, createdAt: before });
+  await db.insert(orders).values({ id: 'holder-order', tenantId, memberId: 'holder', productId: 'product',
+    kind: 'one_time', status: 'paid', amountCents: 1000, currency: 'PLN', provider: 'simulated', createdAt: before });
   await db.insert(marketingContacts).values([
     contact('event-contact', 'event-placeholder@example.invalid', eventContactHmac),
+    { ...contact('former-contact', 'deleted-former@anonymized.invalid', emailHmac), archivedAt: rearchive, updatedAt: rearchive },
+    contact('imported-placeholder', importedPlaceholder, importedPlaceholderHmac),
     contact('legacy-contact', 'deleted-legacy@anonymized.invalid', legacyContactHmac),
     contact('source-only', sourceOnlyAddress, sourceOnlyHmac, 'erasure'),
   ]);
@@ -75,6 +84,7 @@ beforeAll(async () => {
     block('event-contact-block', eventContactHmac, separateAddress, { email: null, meta: null }),
     block('legacy-contact-block', legacyContactHmac, 'legacy@example.test'),
     block('suppression-evidence', suppressionOnlyHmac, 'block@example.test', { reason: 'erasure', sourceRef: null, createdAt: erased }),
+    block('imported-placeholder-block', importedPlaceholderHmac, importedPlaceholder),
     block('source-only-block', sourceOnlyHmac, sourceOnlyAddress),
     block('other-workspace-block', emailHmac, address, { tenantId: otherTenant }),
   ]);
@@ -82,11 +92,26 @@ beforeAll(async () => {
     send('former-send', 'deleted-former@anonymized.invalid'),
     send('holder-send', address, { memberId: 'holder', createdAt: after, sentAt: after }),
     send('event-contact-send', 'old-address@example.test', { contactId: 'event-contact' }),
+    send('former-nonplaceholder-send', 'another-address@example.test', { memberId: 'former' }),
+    send('holder-historic-send', address, { memberId: 'holder' }),
+    send('imported-placeholder-send', importedPlaceholder, { contactId: 'imported-placeholder' }),
+    send('legacy-contact-send', 'old-legacy@example.test', { contactId: 'legacy-contact' }),
     send('source-only-send', sourceOnlyAddress, { contactId: 'source-only' }),
   ]);
-  await db.insert(emailOutbox).values({ id: 'former-outbox', tenantId, kind: 'verify-email', to: address,
-    payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' }, status: 'sent', nextAttemptAt: before, createdAt: before });
-  await db.insert(emailEvents).values(['former-send', 'holder-send', 'event-contact-send', 'source-only-send', 'former-outbox'].map<typeof emailEvents.$inferInsert>((id) => ({
+  await db.insert(emailOutbox).values([
+    ...[{ id: 'former-outbox', to: address, createdAt: before }, { id: 'holder-verify-outbox', to: address, createdAt: after },
+      { id: 'legacy-unattributed-outbox', to: 'legacy@example.test', createdAt: before }].map((row) => ({
+      ...row, tenantId, kind: 'verify-email', payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' },
+      status: 'sent', nextAttemptAt: row.createdAt,
+    })),
+    { id: 'holder-sold-out-outbox', tenantId, kind: 'order-sold-out-refund', to: address,
+      payload: { kind: 'order-sold-out-refund', orderId: 'holder-order', language: 'en', tenantName: 'Example',
+        amountCents: 1000, currency: 'PLN', productTitles: ['Item'], shopUrl: 'https://example.test/' },
+      status: 'sent', nextAttemptAt: before, createdAt: before },
+  ]);
+  await db.insert(emailEvents).values(['former-send', 'holder-send', 'event-contact-send', 'source-only-send', 'former-outbox',
+    'former-nonplaceholder-send', 'holder-historic-send', 'imported-placeholder-send', 'legacy-contact-send', 'holder-verify-outbox',
+    'legacy-unattributed-outbox', 'holder-sold-out-outbox'].map<typeof emailEvents.$inferInsert>((id) => ({
     id: `${id}-event`, tenantId, mailKind: id.endsWith('outbox') ? 'transactional' : 'marketing', refId: id,
     type: 'delivered', meta: delivery, occurredAt: after, createdAt: after,
   })));
@@ -117,18 +142,18 @@ const snapshot = async () => ({
 it('previews and applies the same tenant-scoped redactions without removing a live block or touching a live send', async () => {
   const seeded = await snapshot();
   const preview = await run('--tenant', tenantId);
-  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 2, eventsToScrub: 3, written: 0 });
+  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 2, eventsToScrub: 5, written: 0 });
   expect(await snapshot()).toEqual(seeded);
-  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 11 });
+  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 13 });
   const result = await snapshot();
   const findBlock = (id: string) => result.blocks.find((row) => row.id === id);
   expect(findBlock('holder-complaint')).toMatchObject({ email: null, meta: null, emailHmac, reason: 'complaint', sourceRef: 'holder-send', liftedAt: null });
   expect(findBlock('replaced-erasure')).toMatchObject({ email: null, meta: null, reason: 'erasure', sourceRef: 'former', liftedBy: 'system:erasure' });
   for (const id of ['lifted-manual', 'event-contact-block', 'legacy-contact-block']) expect(findBlock(id)).toMatchObject({ email: null, meta: null, sourceRef: null });
-  for (const id of ['source-only-block', 'other-workspace-block']) expect(findBlock(id)).toEqual(seeded.blocks.find((row) => row.id === id));
+  for (const id of ['source-only-block', 'other-workspace-block', 'imported-placeholder-block']) expect(findBlock(id)).toEqual(seeded.blocks.find((row) => row.id === id));
   expect(await createEmailSendRepository(database.db).findById(tenantId, 'marketing', 'holder-send')).toMatchObject({ subject: 'News', recipient: address });
-  for (const id of ['former-send', 'event-contact-send', 'former-outbox']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
-  for (const id of ['holder-send', 'source-only-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
+  for (const id of ['former-send', 'event-contact-send', 'former-outbox', 'former-nonplaceholder-send', 'legacy-contact-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
+  for (const id of ['holder-send', 'source-only-send', 'holder-historic-send', 'imported-placeholder-send', 'holder-verify-outbox', 'legacy-unattributed-outbox', 'holder-sold-out-outbox']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
   for (const id of ['by-send', 'by-recipients']) {
     const row = result.receipts.find((value) => value.id === id);
     expect(row?.rawBody).not.toContain('@example.test');

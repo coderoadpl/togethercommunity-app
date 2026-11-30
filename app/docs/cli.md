@@ -449,9 +449,11 @@ workspace; pass an ID matching `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, not a slug.
 The global `--tenant`, `TOGETHER_CLI_TENANT`, and profile workspace are ignored.
 Without `--tenant-id`, `--apply` writes redactions across all workspaces. The CLI
 follows all chunks and prints one JSON summary line without `--json`.
-A non-zero `receiptsDeferred` means stored delivery feedback is waiting for
-processing or for a staff replay; process or replay it, then run the command
-again.
+`receiptsDeferred` counts stored feedback the backfill does not redact because
+it cannot match the send. Deferred receipts count toward neither
+`receiptsToScrub` nor `written`. Process the stored feedback or replay receipts
+in `retry` or `dead_letter`. Otherwise, run the command again after the send is
+assigned or retention clears the receipt body.
 With `--json`, stdout contains exactly one line: the standard success envelope
 or an error envelope with only `code` and `message`. A failed run prints no
 partial summary. `--help` works without API or credential configuration.

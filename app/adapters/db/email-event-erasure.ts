@@ -50,21 +50,19 @@ export const scrubInboxPage = async (
   for (const row of page) {
     const decisions = row.correlations.map(classify);
     const recipientErased = decisions.includes('scrub');
-    if (!recipientErased && decisions.includes('defer')) {
-      totals.deferred += 1;
-      continue;
-    }
+    const deferred = !recipientErased && decisions.includes('defer');
+    if (deferred) totals.deferred += 1;
     const bodySha256 = row.canonicalSha256;
     const rawBody = recipientErased ? scrubErasedMarketingSnsBody(row.canonicalBody, row.topicArn, (email) => hmac.compute(tenantId, email)) : row.canonicalBody;
     const changed = rawBody !== row.rawBody || bodySha256 !== row.bodySha256;
-    if (recipientErased || changed) totals.matched += 1;
+    if (!deferred && (recipientErased || changed)) totals.matched += 1;
     if (!changed) continue;
     if (apply) {
       const [updated] = await db.update(marketingSnsInbox).set({ rawBody, bodySha256 }).where(and(eq(marketingSnsInbox.tenantId, tenantId),
         eq(marketingSnsInbox.id, row.id), eq(marketingSnsInbox.rawBody, row.rawBody))).returning({ id: marketingSnsInbox.id });
       if (updated === undefined) continue;
     }
-    totals.changed += 1;
+    if (!deferred) totals.changed += 1;
   }
   return { ...totals, next: rows.length === INBOX_PAGE_SIZE ? rows.at(-1)?.id : undefined };
 };

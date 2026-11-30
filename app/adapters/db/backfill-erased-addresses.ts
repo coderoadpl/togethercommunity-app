@@ -113,14 +113,17 @@ const matchInboxPage = async (db: Db, tenantId: string, matcher: BackfillInboxMa
   const marketing = await lockMarketingOwners(db, tenantId, tagIds, messageIds);
   const marketingByMessage = byMessageId(marketing);
   const byTag = new Map(marketing.map((row) => [row.id, row]));
-  const marketingSend = (event: MarketingSesCorrelation) => marketingByMessage.get(event.messageId)
-    ?? (event.campaignSendId === undefined ? undefined : byTag.get(event.campaignSendId));
+  const marketingSend = (event: MarketingSesCorrelation) => {
+    const send = marketingByMessage.get(event.messageId);
+    if (send !== undefined) return send;
+    const tagged = event.campaignSendId === undefined ? undefined : byTag.get(event.campaignSendId);
+    return tagged?.sesMessageId === null ? tagged : undefined;
+  };
   const unresolved = new Set(candidates.filter((event) => marketingSend(event) === undefined).map(({ messageId }) => messageId));
   const transactionalByMessage = byMessageId(await lockTransactionalOwners(db, tenantId, [], [...unresolved]));
   const classify = (event: MarketingSesCorrelation): 'scrub' | 'defer' | 'skip' => {
     const send = marketingSend(event);
-    if (send !== undefined) return (send.sesMessageId === null || send.sesMessageId === event.messageId)
-      && !isLiveOwner(send) && matcher.matches(event, { kind: 'marketing', id: send.id }) ? 'scrub' : 'skip';
+    if (send !== undefined) return !isLiveOwner(send) && matcher.matches(event, { kind: 'marketing', id: send.id }) ? 'scrub' : 'skip';
     const outbox = transactionalByMessage.get(event.messageId);
     if (outbox !== undefined) return !isLiveOwner(outbox) && matcher.matches(event, { kind: 'transactional', id: outbox.id }) ? 'scrub' : 'skip';
     return event.recipients.some(matcher.matchesAddress) ? 'defer' : 'skip';

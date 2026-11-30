@@ -100,10 +100,8 @@ describe('operator backfill CLI process', () => {
       const expected = { path: API_PATHS.operatorErasureBackfill, method: 'POST', authorized: true };
       const body = { tenantId: 'Workspace_9', apply: true };
       expect(requests).toEqual([{ ...expected, body }, { ...expected, body: { ...body, cursor: 'next-page' } }]);
-      if (json) expectSingleEnvelope(output, 0, { ok: true, data: totals });
-      else {
-        expect(output).toEqual({ code: 0, stdout: JSON.stringify(totals) + '\n', stderr: '' });
-      }
+      const summary = json ? { ok: true, data: totals } : totals;
+      expect(output).toEqual({ code: 0, stdout: JSON.stringify(summary) + '\n', stderr: '' });
     } finally {
       await source.close();
     }

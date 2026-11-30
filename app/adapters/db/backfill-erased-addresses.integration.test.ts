@@ -251,7 +251,7 @@ it.each([
   { description: 'live send by message ID matched only by address', messageId: 'holder-ses', tag: undefined, changed: 0 },
   { description: 'unassigned message ID with no tag', messageId: 'unassigned-ses', tag: undefined, changed: 0, deferred: 1 },
   { description: 'unassigned message ID with a valid erased send tag', messageId: 'unassigned-ses', tag: 'pending-send', changed: 1 },
-  { description: 'unassigned message ID with a conflicting erased send tag', messageId: 'unassigned-ses', tag: 'former-send', changed: 0 },
+  { description: 'unassigned message ID with a conflicting erased send tag', messageId: 'unassigned-ses', tag: 'former-send', changed: 0, deferred: 1 },
 ])('scrubs $changed receipts for $description', async ({ messageId, tag, changed, deferred = 0 }) => {
   fixture = await createDeliveryFixture();
   const { db, deps } = fixture;
@@ -284,7 +284,7 @@ it.each([
   }
 }, 60000);
 
-it('counts and preserves a dead-letter complaint naming an erased address without a send', async () => {
+it('counts and canonicalizes a dead-letter complaint without redacting it', async () => {
   fixture = await createDeliveryFixture();
   const { db, deps } = fixture;
   const email = 'erased@example.test';
@@ -295,15 +295,17 @@ it('counts and preserves a dead-letter complaint naming an erased address withou
   const id = 'dead-letter-complaint';
   const Message = JSON.stringify({ eventType: 'Complaint', mail: { messageId: 'unmatched-ses' },
     complaint: { timestamp: DELIVERY_NOW, complainedRecipients: [{ emailAddress: email }] } });
-  const rawBody = JSON.stringify({ Type: 'Notification', MessageId: id, TopicArn: 'topic-a', Timestamp: DELIVERY_NOW, Message }, null, 2);
-  const bodySha256 = deps.hash.sha256(rawBody);
+  const envelope = { Type: 'Notification', MessageId: id, TopicArn: 'topic-a', Timestamp: DELIVERY_NOW, Message };
+  const rawBody = JSON.stringify(envelope, null, 2);
   await db.insert(marketingSnsInbox).values({ id, tenantId, topicArn: 'topic-a', snsMessageId: id, messageType: 'Notification',
-    rawBody, bodySha256, verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, status: 'dead_letter', nextAttemptAt: DELIVERY_NOW });
+    rawBody, bodySha256: deps.hash.sha256(rawBody), verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, status: 'dead_letter', nextAttemptAt: DELIVERY_NOW });
 
   const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
   for (const apply of [false, true]) {
     expect(await backfillAllChunks(backfill, apply, tenantId)).toMatchObject({ receiptsDeferred: 1, receiptsToScrub: 0, written: 0 });
-    expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, id) })).toMatchObject({ rawBody, bodySha256, status: 'dead_letter' });
+    const expectedBody = apply ? JSON.stringify(envelope) : rawBody;
+    expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, id) }))
+      .toMatchObject({ rawBody: expectedBody, bodySha256: deps.hash.sha256(expectedBody), status: 'dead_letter' });
   }
 }, 60000);
 

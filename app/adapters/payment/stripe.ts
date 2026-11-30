@@ -46,6 +46,7 @@ import {
   type PaymentProvider,
   type PaymentWebhookEvent,
   type TenantSecretResolver,
+  type WorkspaceTenantSecretResolver,
 } from '#core/server/index.js';
 
 /**
@@ -80,6 +81,7 @@ const localeFor = (language: string | undefined): Stripe.Checkout.SessionCreateP
 
 export interface StripePaymentProviderConfig {
   resolver: TenantSecretResolver;
+  workspaceResolver: WorkspaceTenantSecretResolver;
   clientFactory?: (restrictedKey: string) => Stripe;
 }
 
@@ -487,10 +489,14 @@ const probeRefundPermission = async (client: Stripe, tenantId: string): Promise<
 
 export const createStripePaymentProvider = (config: StripePaymentProviderConfig): PaymentProvider => {
   const createClient = config.clientFactory ?? ((restrictedKey: string) => new Stripe(restrictedKey));
-  const clientFor = async (tenantId: string, mode: 'live' | 'test' = 'live', credential?: { restrictedKey: string }): Promise<Result<Stripe, AppError>> => {
-    const key = credential === undefined
-      ? await config.resolver.resolve(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey')
-      : ok(credential.restrictedKey);
+  const clientFor = async (
+    tenantId: string,
+    mode: 'live' | 'test' = 'live',
+    source: TenantSecretResolver | { restrictedKey: string } = config.resolver,
+  ): Promise<Result<Stripe, AppError>> => {
+    const key = 'restrictedKey' in source
+      ? ok(source.restrictedKey)
+      : await source.resolve(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey');
     if (!key.ok) return key;
     if (stripeKeyModeConflicts(key.value, mode)) return err(validation('Stripe key mode does not match the requested mode'));
     return ok(createClient(key.value));
@@ -741,7 +747,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
     },
     createCheckoutSession: async (input, credential) => {
-      const client = await clientFor(input.tenantId, input.mode, credential);
+      const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
         const session = await client.value.checkout.sessions.create(stripeCheckoutSessionParams(input));
@@ -757,7 +763,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
     },
     expireCheckoutSession: async (input, credential) => {
-      const client = await clientFor(input.tenantId, input.mode, credential);
+      const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
         await client.value.checkout.sessions.expire(input.sessionId);
@@ -884,7 +890,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           }
           let payments = invoice.data.payments;
           if ((payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
-            const paymentClient = await clientFor(input.tenantId, input.mode);
+            // Events verified here arrived at the workspace's own endpoint, so they come from its own account even while its payments are inherited.
+            const paymentClient = await clientFor(input.tenantId, input.mode, config.workspaceResolver);
             if (!paymentClient.ok) return paymentClient;
             const retrieved = stripeInvoiceObjectSchema.parse(await paymentClient.value.invoices.retrieve(
               invoice.data.id,

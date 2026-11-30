@@ -56,6 +56,7 @@ export * from './usecases/provider-diagnostics.js';
 export * from './usecases/storage-configuration.js';
 export * from './usecases/configure-stripe.js';
 export * from './usecases/bunny-videos.js';
+export * from './usecases/payment-source.js';
 export * from './usecases/checkout.js';
 export { validateCartCoupon, validateCartSelection } from './usecases/checkout-cart.js';
 export * from './usecases/checkout-session-status.js';
@@ -180,6 +181,8 @@ export * from './shipx-ports.js';
 export * from './pickup-point-ports.js';
 export * from './usecases/pickup-points.js';
 export * from './usecases/shipx.js';
+export * from './shipx-sender-ports.js';
+export * from './usecases/shipx-sender.js';
 export * from './usecases/public-order-qr.js';
 
 export * from './consumer-sales-ports.js';

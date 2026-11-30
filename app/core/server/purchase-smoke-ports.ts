@@ -1,6 +1,6 @@
 import type { AppError, PurchaseSmokeCheckout, PurchaseSmokeResult, PurchaseSmokeStart, Result } from '#core/domain/index.js';
 
-import type { CheckoutConsentCaptureRepository, Clock, IdGenerator, MemberRepository, ShopManagementKeyRepository, TenantRepository, ProductRepository, ProductPriceRepository, PaymentProvider, OrderRepository, TenantSecretRepository, SecretCrypto, SalesLinkRepository, TenantSecretResolver, EffectiveTenantConfigReader, PurchaseSmokeEventRepository } from './ports.js';
+import type { CheckoutConsentCaptureRepository, Clock, IdGenerator, MemberRepository, ShopManagementKeyRepository, TenantRepository, ProductRepository, ProductPriceRepository, PaymentProvider, OrderRepository, TenantSecretRepository, SecretCrypto, SalesLinkRepository, TenantSecretResolver, PaymentSourceReader, PurchaseSmokeEventRepository } from './ports.js';
 import type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
 
 export interface PurchaseSmokeRepository extends PurchaseSmokeEventRepository {
@@ -18,7 +18,7 @@ export interface PurchaseSmokeWriteDeps {
   tenantSecrets: TenantSecretRepository;
   secretCrypto: SecretCrypto;
   secretResolver: TenantSecretResolver;
-  effectiveConfig: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'>;
+  paymentSource: PaymentSourceReader;
   salesLinks: SalesLinkRepository;
   checkoutSnapshots: CheckoutSnapshotRepository;
   tenants: TenantRepository;

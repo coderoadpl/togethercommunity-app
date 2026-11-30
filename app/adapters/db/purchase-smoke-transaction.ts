@@ -6,6 +6,7 @@ import { createTenantSecretResolver } from '../crypto/tenant-secret-resolver.js'
 import type { Db } from './client.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
+import { createPaymentSourceReader } from './payment-source.js';
 import { createPurchaseSmokeRepository } from './purchase-smoke.js';
 import { createSalesLinkRepository } from './sales-links.js';
 import { createShopManagementKeyRepository } from './shop-management-keys.js';
@@ -32,7 +33,7 @@ export const createPurchaseSmokeTransaction = (
         const result = await operation({
           ...external,
           tenantSecrets,
-          effectiveConfig,
+          paymentSource: createPaymentSourceReader(tx, external.secretCrypto),
           secretResolver,
           tenants: createTenantRepository(tx),
           products: createProductRepository(tx),

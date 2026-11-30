@@ -28,6 +28,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
+import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
   proposalTarget,
@@ -128,7 +129,7 @@ const isSettledStatus = (status: string): status is SettledStatus =>
   status === 'stale' || status === 'failed' || status === 'expired';
 
 const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): boolean =>
-  proposal.operation === 'settings.update' && proposal.target.kind === 'settings';
+  (proposal.operation === 'settings.update' || proposal.operation === 'shipx.set-sender') && proposal.target.kind === 'settings';
 
 type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation' | 'targetPrice'>;
 
@@ -662,6 +663,7 @@ export const GroupProposalCard = ({
             <Typography variant="body2">{t.changeProposals.approveGroupBody({ count: shownIds.length })}</Typography>
             <GroupAccessSentences items={shownItems} references={references} />
             <GroupFileSentences items={shownItems} references={references} />
+            <GroupSenderSentences items={shownItems} />
             <ApprovalImagesNote proposals={shownItems} group />
             <ApprovalFilesNote proposals={shownItems} group />
           </>

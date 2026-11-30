@@ -550,7 +550,7 @@ export const changeProposalCouponLines = (
   };
 };
 
-const RENAME_UNREADABLE_LINE ='this item could not be read as a lesson or module rename; its stored changes follow as they are';
+const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or module rename; its stored changes follow as they are';
 
 export const changeProposalCourseRenameLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,

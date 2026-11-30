@@ -356,10 +356,12 @@ describe('the coupon scopes', () => {
   it('states what each scope shows and lets a key do', () => {
     expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('archived ones included');
     expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('treat this key as able to hand out discounts');
-    expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('no partner labels, no payment-provider identifiers and nothing about redemptions, members or buyers');
+    expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('no partner labels, no payment-provider identifiers, no redemption records or counts and nothing about members or buyers');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('that also holds shop:coupons:read and shop:catalog:read');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('the answer tells the key whether such a code exists');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('cannot be part of a group');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('50 pending coupon proposals');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).not.toMatch(/look-alike|lookalike|partner/u);
   });
 });

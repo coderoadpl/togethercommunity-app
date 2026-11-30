@@ -309,14 +309,16 @@ course proposed earlier in the group, and keys issued with the scope earlier
 can propose all of these too; nothing changes until the owner approves; the
 `--scope` help says the same. With `shop:coupons:read` among the scopes it
 prints a note that the key reads every coupon of the workspace, archived ones
-included, with its code, discount, products, subscription rule, validity
-window, limits and status, that anyone who learns an active code can use it at
-checkout, and that the scope shows no partner labels, payment-provider
-identifiers or redemptions; with `shop:coupons:write` a note that the key
-proposes new coupons, that a proposal whose code a coupon of the workspace
-already uses is refused, so the answer tells the key whether such a code
-exists, and that nothing changes until the owner approves; the `--scope` help
-says the same. In `--json` mode every note goes to stderr.
+included, with its id, code, discount, products, subscription rule, validity
+window, limits, status and creation time, that anyone who learns an active code
+can enter it at checkout, and that the scope returns no partner labels,
+payment-provider identifiers, redemption records or counts and nothing about
+members or buyers; with `shop:coupons:write` a note that the key proposes new
+coupons, that a proposal is refused when a coupon of the workspace already uses
+its code, so the answer tells the key whether such a code exists, when a
+product it names does not exist or when the key already has 50 pending coupon
+proposals, that a coupon proposal cannot be part of a group, and that nothing
+changes until the owner approves; the `--scope` help says the same.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and

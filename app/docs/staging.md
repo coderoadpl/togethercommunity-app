@@ -48,19 +48,22 @@ the owner redeploys the `staging` branch in the hosting provider's dashboard.
 After the redeploy, re-run the newest `staging-smoke` push run for that commit
 with `gh run rerun <run-id>` so it checks again that the alias serves that
 commit. To probe by hand, use
-`gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>` only
-when no push run or re-run is in progress. A manual probe shares the workflow's
-concurrency group and cancels an in-progress push run or re-run. Re-run a
-cancelled push run with `gh run rerun <run-id>`; a manual run cannot replace it
-as promotion evidence. A push run is re-run only when it was cancelled or after
-the identified cause of its failure has been fixed, as with the redeploy above.
-An unexplained failure is a P1 defect to fix, not to re-run. If several push
-runs tie at the newest creation time, the same rule applies to each one that is
-not green, one at a time, before re-running the guard. Once the newest push runs
-are green, re-run the failed
-`promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
-ready instead. A smoke re-run does not start the guard. A later push to
-`staging` also deploys and makes the stale commit moot.
+`gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>`.
+A scheduled or manual run waits behind a smoke run in progress without
+cancelling it. If a push run is still pending while its predecessor stops,
+queuing a scheduled or manual run cancels the pending push run. The promotion
+guard rejects the cancelled run, so re-run the push run. See
+[Promotion Guard](promotion.md#promotion-guard). A push to `staging` or a re-run
+of a push run cancels the smoke in progress. Re-run a cancelled push run with
+`gh run rerun <run-id>`; a manual run cannot replace it as promotion evidence.
+A push run is re-run only when it was cancelled or after the identified cause of
+its failure has been fixed, as with the redeploy above. An unexplained failure
+is a P1 defect to fix, not to re-run. If several push runs tie at the newest
+creation time, the same rule applies to each one that is not green, one at a
+time, before re-running the guard. Once the newest push runs are green, re-run
+the failed `promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft
+promotion ready instead. A smoke re-run does not start the guard. A later push
+to `staging` also deploys and makes the stale commit moot.
 
 ## Promotion to Production
 

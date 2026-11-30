@@ -384,20 +384,35 @@ gated on them stops running the moment that labelling changes. It runs
 `pnpm run smoke:staging` (`app/scripts/remote-smoke.ts --staging`) against
 `https://` + the `STAGING_HOST` variable (default
 `acme.staging.togethercommunity.app`) and always sends requests as the seeded
-`acme` tenant.
+`acme` tenant. A scheduled run always uses the workflow file on the default
+branch (`main`), so a change to this workflow governs scheduled runs only
+after it is promoted to `main`. A manual run uses the file on the ref it is
+dispatched from, so dispatch manual probes from `staging`.
 
 A push arrives before the deployment it will produce, so the job first waits for
-the host to serve the pushed commit: it polls `/api/health` with the bypass
-header every 20 seconds for up to 15 minutes until `data.sha` equals the
-expected commit. A host still serving the previous commit is a build in flight,
-not a regression, so those attempts only wait. When the 15 minutes pass without
-a match the job fails on `deployment-alias` with the commit it observed instead
-and sends no SMS — nothing about staging's health was measured. A dispatch with
-an empty `expected_sha`, and the scheduled run, smoke whatever the host serves.
+the host to serve the pushed commit. It makes up to 45 requests to `/api/health`
+with the bypass header, stopping when `data.sha` equals the expected commit.
+Each request can take up to 15 seconds, and the job pauses for 20 seconds after
+each unsuccessful attempt, including the last. A host still serving the previous
+commit is a build in flight, not a regression, so those attempts only wait. If
+none of the attempts matches, the job fails on `deployment-alias` and reports
+the commit it observed without running the smoke. Once the monitor and that
+check have both been green, a stale alias can page on a state change if
+`STAGING_SMS_ALERTS` is `true`. A scheduled run or a manual run with an empty
+`expected_sha` smokes whatever the host serves.
+
+All runs share one concurrency group, so only one measures staging at a time.
+A push to `staging` or a re-run of a push run cancels a smoke run in progress,
+while a scheduled or manual run waits without cancelling it. If a push run is
+still pending while its predecessor stops, queuing a scheduled or manual run
+cancels the pending push run. The promotion guard rejects the cancelled run,
+so re-run the push run. See [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
-1. `health-attestation` — `/api/health` answers a parseable attestation.
+1. `health-attestation` — `/api/health` answers a parseable attestation. If an
+   expected commit was supplied, the attestation must report that commit when
+   the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.
 3. `database-fingerprint` — `databaseFingerprint` differs from `PRODUCTION_DATABASE_FINGERPRINT` **and** equals `STAGING_DATABASE_FINGERPRINT`.
 4. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
@@ -429,10 +444,15 @@ smoke prints `smoke:staging: unpinned=true` when the missing pin is its only
 failure, and the workflow turns that into a green run carrying the observed
 fingerprint as a `::notice::`, in the job summary and with the steps that pin it.
 The owner therefore pins it once from a passing run instead of reading it out of
-the database, and an unset variable — a configuration chore, not an incident —
-neither pages nor leaves the branch red. Once the variable is set every mismatch
-fails and pages. A fingerprint matching production pages either way, pin or no
-pin.
+the database. A missing pin alone sends no failure SMS. If an earlier incident
+is still open, the alert gate can send a recovery SMS when `STAGING_SMS_ALERTS`
+is `true`.
+
+Once the variable is set, any mismatch fails `database-fingerprint`. A
+fingerprint matching production fails the check even without a pin. For a
+mismatch to be included in a failure SMS, the monitor and check must be armed,
+the alert gate must detect a change in the pageable failing set, and
+`STAGING_SMS_ALERTS` must be `true`.
 
 ### Secrets after a database branch reset
 
@@ -488,30 +508,30 @@ Staging sits behind Vercel Deployment Protection, so every request carries
 `x-vercel-protection-bypass` with the automation bypass secret. The smoke reads
 JSON APIs only, so it never needs the `x-vercel-set-bypass-cookie` companion
 header that a browser session would. The secret is sent only to
-`STAGING_HOST_URL`: a dispatch naming another host stops before the smoke with a
-notice instead of leaking the header to it.
+`STAGING_HOST_URL`. A manual dispatch targeting another host skips the smoke
+with a notice. If any other event resolves to a different host, the run fails
+with an error saying the staging deployment could not be measured.
 
-When `VERCEL_AUTOMATION_BYPASS_SECRET` is absent the job prints a notice and
-stops before installing anything: protection would answer every probe with its
-own challenge, and failing on that would page the owner about a missing secret
-rather than about staging. No SMS is sent, and the alert gate records nothing,
-so a skipped run neither arms nor disarms the monitor. Any other failure goes
-through the gate and, when it may page, sends one SMS through
-`.github/actions/alert-sms` — the credentials `prod-smoke.yml` uses — carrying
-`Together STAGING smoke FAILED: <failing checks>`.
+A push, scheduled or manual run targeting the staging host fails before
+installing dependencies if `VERCEL_AUTOMATION_BYPASS_SECRET` is missing. The
+error names the secret and says the staging deployment could not be measured.
+No SMS is sent, and the alert gate records no state for that run. Failures
+reported by measured checks go through the gate and, when it may page, send one
+SMS through `.github/actions/alert-sms` using the same credentials as
+`prod-smoke.yml` and carrying `Together STAGING smoke FAILED: <failing checks>`.
 
-The skip lives in the workflow, not in the script: `pnpm run smoke:staging`
-sends the bypass header only when `VERCEL_AUTOMATION_BYPASS_SECRET` is set, so
-it can also probe a staging deployment that sits behind no deployment
-protection.
+The requirement lives in the workflow, not in the script:
+`pnpm run smoke:staging` sends the bypass header only when
+`VERCEL_AUTOMATION_BYPASS_SECRET` is set, so it can also probe a staging
+deployment without deployment protection.
 
 ### Repository secret and variables the owner must add
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. Absent → the whole smoke is skipped with a notice. Sent only to `STAGING_HOST_URL`, so a dispatch against another host skips the smoke instead of leaking the secret to it. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
-| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. Unset → the run passes green and prints the value to pin, without an SMS. |
+| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
 

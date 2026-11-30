@@ -820,7 +820,17 @@ registerSalesLinkCommands(program, cliCtx);
 registerReportCommands(program, cliCtx);
 registerTeamCommands(program, cliCtx);
 registerOrganizationCommands(program, cliCtx);
-registerOperatorCommands(program, cliCtx);
+registerOperatorCommands(program, cliCtx, () => {
+  const globals = parsedInput(globalOptionsSchema.omit({ tenant: true }), rawGlobalOptions(), 'Invalid global CLI options');
+  if (!globals.ok) return globals;
+  const env = parsedInput(cliEnvSchema.omit({ TOGETHER_CLI_TENANT: true }), process.env, 'Invalid CLI environment');
+  if (!env.ok) return env;
+  const { apiUrl } = resolveCliConfig({
+    config: loadConfig(), cwd: process.cwd(), env: env.value,
+    ...(globals.value.apiUrl === undefined ? {} : { apiUrl: globals.value.apiUrl }),
+  });
+  return ok({ api: createApiClient({ baseUrl: apiUrl }), json: globals.value.json });
+});
 (await import('./shop-manifest/commands.js')).registerShopManifestCommands(program, cliCtx);
 registerShopKeyCommands(program, cliCtx);
 
@@ -5011,10 +5021,11 @@ try {
 } catch (error) {
   if (error instanceof CommanderError) {
     if (error.exitCode !== 0) {
-      emit(err(validation(error.message.replace(/^error:\s*/i, ''))), wantsJson, () => '');
+      const message = error.code === 'commander.unknownOption' ? 'Unknown option' : error.message.replace(/^error:\s*/i, '');
+      emit(err(validation(message)), wantsJson, () => '', 'line');
     }
   } else if (error instanceof Error && error.message.startsWith('together:')) {
-    emit(err(internal(error.message)), wantsJson, () => '');
+    emit(err(internal(error.message)), wantsJson, () => '', 'line');
   } else {
     throw error;
   }

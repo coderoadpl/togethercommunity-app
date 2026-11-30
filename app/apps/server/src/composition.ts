@@ -232,6 +232,9 @@ import { databaseHostFingerprint, databaseIdentityFingerprint } from '#adapters/
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createKsefCredentialResolver } from '#adapters/crypto/ksef-credential-resolver.js';
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
+import { createBackfillCursorCodec } from '#adapters/crypto/backfill-cursor-codec.js';
+import { createErasedAddressBackfillRepository } from '#adapters/db/backfill-erased-addresses.js';
+import type { ErasureBackfillDeps } from '#core/server/index.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createStripePaymentProvider, type StripePaymentProviderConfig } from '#adapters/payment/stripe.js';
@@ -677,6 +680,7 @@ export interface AppDeps {
   operatorSecret: string;
   smokeTenantReseed?: SmokeTenantReseedDeps;
   sanitizeStagingSecrets: SanitizeStagingSecretsDeps;
+  erasureBackfill: ErasureBackfillDeps;
   checkTenantDomains(): Promise<Result<TenantDomainCheckResult, AppError>>;
   devEmails: DevEmailReader;
   devMagicLinks: DevMagicLinkReader;
@@ -1822,6 +1826,12 @@ export const createDeps = (
     operatorSecret: selectOperatorSecret(env),
     ...(smokeTenantReseed === undefined ? {} : { smokeTenantReseed }),
     sanitizeStagingSecrets,
+    erasureBackfill: {
+      repository: createErasedAddressBackfillRepository(db),
+      cursorCodec: createBackfillCursorCodec(env.SECRETS_MASTER_KEY), hmac: emailHmac,
+      clock, ids, platformAudit: createPlatformAuditRepository(db),
+      environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
+    },
     checkTenantDomains: () => runTenantDomainChecks(tenantDomainDeps),
     devEmails: createDevEmailReader(db),
     devMagicLinks: createDevMagicLinkReader(db),

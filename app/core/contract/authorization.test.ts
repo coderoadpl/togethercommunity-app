@@ -93,6 +93,7 @@ describe('authorization contract', () => {
       ['token', ['marketing:consent:read', 'marketing:consent:write']],
       ['webhook', ['webhook:process']],
       ['operator-secret', [
+        'erasure:backfill',
         'scheduler:dispatch',
         'scheduler:read',
         'marketing:campaign:dispatch',
@@ -105,6 +106,10 @@ describe('authorization contract', () => {
         expect.arrayContaining([...demandedCapabilities]),
       );
     }
+  });
+
+  it('confines address backfill to the operator secret', () => {
+    expect(PRINCIPALS.filter((principal) => capabilitiesForPrincipal(principal).includes('erasure:backfill'))).toEqual(['operator-secret']);
   });
 
   it('derives the identity principal with staff taking precedence over membership', () => {

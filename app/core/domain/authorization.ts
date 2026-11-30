@@ -3,6 +3,7 @@ export const CAPABILITIES = [
   'health:read',
   'auth:use',
   'tenant:provision',
+  'erasure:backfill',
   'tenant:readiness',
   'tenant:create',
   'tenant:list-own',
@@ -380,6 +381,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
   'import-users-api-key': ['import:users-write', 'import:validate'],
   'operator-secret': [
     'tenant:provision',
+    'erasure:backfill',
     'tenant:readiness',
     'scheduler:read',
     'scheduler:dispatch',

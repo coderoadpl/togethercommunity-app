@@ -24,6 +24,13 @@ describe('localizeError', () => {
     }
   });
 
+  it('uses the generic internal message without a panel hint for an erasure key mismatch', () => {
+    for (const t of [en, pl]) {
+      expect(localizeErrorCode('erasure_key_mismatch', t)).toBe(t.errors.messageInternal);
+      expect(localizeErrorCodeForPanel('erasure_key_mismatch', t)).toBe(t.errors.messageInternal);
+    }
+  });
+
   it('falls back to the generic unknown message for anything that is not an ApiError', () => {
     expect(localizeError(new Error('boom'), pl)).toBe(pl.errors.messageUnknown);
     expect(localizeError('nope', en)).toBe(en.errors.messageUnknown);

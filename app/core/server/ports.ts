@@ -1,3 +1,6 @@
+import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
+import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
+
 import type {
   StorageListInput,
   StorageListPage,
@@ -3628,4 +3631,54 @@ export interface ChangeProposalTransaction {
     operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>,
     options?: { groupId?: string },
   ): Promise<Result<T, AppError>>;
+}
+
+export interface ErasedAddressEvidence {
+  emailHmac: string;
+  erasedAt: string | null;
+  memberId: string | null;
+  contactId: string | null;
+  placeholder: string | null;
+}
+
+export interface BackfillDeliveryCandidate {
+  id: string;
+  sesMessageId: string | null;
+  email: string;
+  createdAt: string;
+  ownerId: string | null;
+  ownerDeletedAt: string | null;
+}
+
+export interface BackfillDeliveryCandidates {
+  marketing: (BackfillDeliveryCandidate & { contactId: string | null })[];
+  transactional: BackfillDeliveryCandidate[];
+}
+
+export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number): PlatformAuditEvent };
+
+export type BackfillPageResult<Position, Counts = unknown> = ({ changed: number; next: Position | null; busy?: never } & Counts)
+  | { changed: 0; next: Position | null; busy: true };
+
+export interface ErasedAddressBackfillRepository {
+  listTenantIds(input: { tenantId: string | null; afterId: string | null; createdAtOrBefore: string; limit: number }): Promise<string[]>;
+  checkAddressKey(tenantId: string, hmac: EmailHmac): Promise<'matches' | 'mismatch' | 'unverified'>;
+  readSnapshot<T>(tenantId: string, read: (snapshot: {
+    readEvidence(): Promise<ErasedAddressEvidence[]>;
+    readDeliveryCandidates(): Promise<BackfillDeliveryCandidates>;
+  }) => Promise<T>): Promise<T>;
+  scrubInboxPage(tenantId: string, matcher: {
+    matches(event: MarketingSesCorrelation, delivery?: { kind: 'marketing' | 'transactional'; id: string }): boolean;
+    matchesAddress(email: string): boolean;
+    hmac: EmailHmac;
+  }, mode: BackfillPageMode, afterId: string | null):
+    Promise<BackfillPageResult<string, { deferred: number }>>;
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode):
+    Promise<BackfillPageResult<ErasureBackfillEventPosition>>;
+  scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
+}
+
+export interface BackfillCursorCodec {
+  seal(cursor: ErasureBackfillCursor): string;
+  open(token: string): unknown;
 }

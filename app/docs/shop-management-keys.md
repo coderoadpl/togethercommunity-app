@@ -36,7 +36,7 @@ and no session route accepts it. The shop routes look keys up only in
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
 | The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
-| Course proposals: a new private course without modules and a new course name, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
+| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -274,7 +274,7 @@ and sends each proposal with the header `x-proposal-group: <group id>` (CLI
 `--group <id>` on every proposing command). Only the key that created a group
 can add to it, read it or withdraw it; for any other key the group answers
 `404`. A direct-mode key's writes that its scopes allow ignore the header and
-stay live; the two [course write routes](#course-write-routes) refuse a
+stay live; the five [course write routes](#course-write-routes) refuse a
 direct-mode key whatever the header.
 
 A receipt carries the submitted input, the target id and the status, and after
@@ -286,7 +286,13 @@ proposes in and learns nothing from a refused or accepted proposal that it
 could not read with that read scope, except for product access lists: a
 refusal tells it whether a course id it sent is an active course of the
 workspace and whether a module or lesson belongs to the course it named
-([What the key learns](change-proposals.md#product-access)). See [Change proposals](change-proposals.md) for the
+([What the key learns](change-proposals.md#product-access)); and except for
+three refusals of a course key: the refusal of a change of nothing tells
+whether a proposed sales address equals the stored one or whether one is
+stored, the refusal of an archive tells that at least one product names the
+course, and the refusal of an opening tells that the stored sales address
+fails the rule for a proposed one; none returns the address, a product id,
+title or count. See [Change proposals](change-proposals.md) for the
 route classes, statuses, limits and what is not available yet.
 
 ## Authenticating a request
@@ -805,13 +811,16 @@ backslash and no `%` in its host; it is stored as sent; `null` removes the addre
 the rename route. The archive and restore routes take a live course id only,
 never a `$proposal:` reference. The owner's review states what becomes public
 or closes, where the sales address leads and what members keep; the key's
-receipt carries only its own input. An archive is refused with `400` while a
+receipt is the usual one, with the group receipt on a grouped submission, and
+never carries a before value or the effect. An archive is refused with `400` while a
 product's access list names the course, with a message that names no product.
 The stored effect records, besides the proposed change and only for the
-owner, every fact the review states: the visibility, the archive state, the
-sales address and, where the review names them, the modules placed in the
-course, its preview lessons and the preview lessons another public course
-keeps open. The submission and the approval lock the course row
+owner, every fact about the course that the review states: the visibility,
+the archive state, the sales address and, where the review names them, the
+modules placed in the course, its preview lessons and the preview lessons
+another public course keeps open. The titles the review shows for those
+modules and lessons are read when the owner views it, and no lesson content is
+compared. The submission and the approval lock the course row
 `FOR UPDATE` and then the rows of its placed modules `FOR SHARE`, in id order,
 and read those facts from the rows that statement locked; no lesson and no
 product row is locked. A course
@@ -823,9 +832,9 @@ preview lesson, and no rename of a course after its item (`409` otherwise). An a
 proposal guarantees three things:
 
 1. It applies exactly the stored effect or nothing.
-2. Every fact the review states is stored and compared after the approval
-   locked the course row and the module rows placed in it; a moved fact ends
-   the approval `stale`, with nothing applied.
+2. Every fact about the course that the review states is stored and compared
+   after the approval locked the course row and the module rows placed in it;
+   a moved fact ends the approval `stale`, with nothing applied.
 3. Writers of the course row and of those module rows, such as the course
    editor, attaching or detaching a module and editing a placed module, wait
    for those locks and cannot commit between that comparison and the commit.
@@ -2404,16 +2413,16 @@ them this way.
 A retreat from this release to `ed68e6e77`, the course shells build the
 [proposals of who can see a course](change-proposals.md#course-reach) were
 made on, needs no data step and no migration step: those proposals add none.
-`ed68e6e77` grants `shop:courses:write` exactly what this release grants. It
-refuses the input of a `course.update` that names `publiclyVisible` or
+`ed68e6e77` grants `shop:courses:write` exactly what this release grants: the
+scope capability tables of the two builds are the same. `ed68e6e77` refuses the input of a `course.update` that names `publiclyVisible` or
 `salesUrl` by its strict schema and does not know `course.archive` and
 `course.restore`, so its approval step ends such a proposal `stale` before any
 course or target lock, and a group that holds one applies none of its items;
 it reviews a name with a sales address as a rename, leaving the address to its
 generic rows, and shows every entry of a reach proposal without a name change,
 kept ones included, as generic rows.
-`scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts` asserts these
-statements on literal copies of that build's code and models of its approval
+`scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts` asserts the
+statements about inputs, operations, reviews and groups on literal copies of that build's code and models of its approval
 step and group approval, over proposals this release stored
 ([Rolling back](change-proposals.md#rolling-back) lists what it copies and
 the query that counts the pending reach proposals).

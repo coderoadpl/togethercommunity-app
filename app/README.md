@@ -235,8 +235,8 @@ ECR Public allows one unauthenticated pull per second, so the quickstart smoke
 probe, Caddyfile test, and browser suites pull images one at a time with retries
 for throttling and transient network failures.
 
-The Vitest projects currently discover <!--count:test-files-->857<!--/count-->
-test files across the Node and browser suites. The separate `poc` end-to-end
+The Vitest projects currently discover <!--count:test-files-->858<!--/count-->
+test files across the Node suite and the web suite, which runs in jsdom. The separate `poc` end-to-end
 leg checks workspace isolation for staff sessions, member sessions, and shop
 keys, shop key scopes and revocation, staff refunds, and automatic sold-out refunds.
 The `e2e:coupon` leg checks coupon rules, cart checkout, and courier and locker delivery in the browser.

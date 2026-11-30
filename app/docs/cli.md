@@ -379,9 +379,12 @@ group the course of `rename` may be a `'$proposal:<id>'` of an earlier
 `shop courses update <id> [--name <name>] [--public | --private] [--sales-url <url> | --clear-sales-url]`
 proposes making a course public or private, a new sales address or its
 removal, with or without a new name, and `shop courses archive <id>` and
-`shop courses restore <id>` propose archiving and restoring it; they refuse
-both flags of a pair, an update that names nothing, and a sales address or an
-id the server would refuse before sending anything, print the receipt and
+`shop courses restore <id>` propose archiving and restoring it; before sending
+anything they refuse both flags of a pair, an update that names nothing, a name
+or a sales address that breaks the rule of the update body, and an id that
+breaks the id rule of the course reads. The server checks that the course
+exists and the reference rules: only `update` takes a `'$proposal:<id>'` of an
+earlier `shop courses create` item of its group. They print the receipt and
 accept `--group <id>` ([Course reach](change-proposals.md#course-reach)).
 `shop integrations shipx sender show` prints the narrow read a propose-mode key
 with `shop:integrations:write` holds: one line per carrier connection
@@ -417,9 +420,8 @@ effect that the review accounts for. They print a proposal that changes who
 can see a course as `course (now -> after approval):` with each changed entry,
 then, under `once you approve:` (`what the review stated:` once decided), one
 line per sentence of its review, in the English wording of the owner panel, and
-no kept entry as a change; a group adds the state after the whole group of a
-preview lesson that courses it changes share
-([Course reach](change-proposals.md#course-reach)).
+no kept entry as a change; in `proposals group show` each such item prints its
+own sentences ([Course reach](change-proposals.md#course-reach)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

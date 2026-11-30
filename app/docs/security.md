@@ -688,15 +688,21 @@ scopes on every shop key.
   the effect records both facts as they were at submission, the review states
   the public page only then, and an approval ends `stale` when the stored
   name or either fact at approval differs from the one recorded. A proposal
-  of who can see a course records every fact its review states, the modules
-  and preview lessons that would open with the page included, and its
-  approval compares them after locking the course row and its module rows, so
-  the owner approves exactly what the review stated or nothing; a proposed
-  sales address must be an `https` address without a user name or password,
-  and a stored address the rule refuses cannot become active without a new
-  one in the same item ([Course reach](change-proposals.md#course-reach)). The
-  key's receipt and errors carry none of those facts, no product id, title or
-  count, and no module or lesson it did not send. A course id of another workspace answers
+  of who can see a course records every fact about the course its review
+  states, the modules and preview lessons that would open with the page
+  included, and its approval compares them after locking the course row and
+  its module rows, so the owner approves exactly those facts or nothing; the
+  titles the review shows are read when the owner views it. A proposed sales
+  address must be an `https` address without a user name or password, and a
+  stored address the rule refuses cannot become active through such a
+  proposal: a visibility change must propose a new one in the same item, and
+  a restore needs an approved address change first
+  ([Course reach](change-proposals.md#course-reach)). The key's receipt and
+  errors carry none of those facts, no product id, title or count, and no
+  module or lesson it did not send; three refusals still let it infer a fact:
+  a change of nothing whether a proposed address equals the stored one or
+  whether one is stored, an archive that at least one product names the
+  course, and an opening that the stored address fails the rule. A course id of another workspace answers
   the same `404` as an id that does not exist and is never touched.
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need

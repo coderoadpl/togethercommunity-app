@@ -37,10 +37,10 @@ const SingleRename = ({ proposal }: { proposal: ChangeProposalOwnerView }) => {
 };
 
 const RenameGroup = ({ items }: { items: readonly ChangeProposalOwnerView[] }) => (
-  <Frame>
-    <GroupItems items={items} references={groupReferences(items)} live />
-    <GroupCourseSentences items={items} references={groupReferences(items)} />
-  </Frame>
+  <Stack useFlexGap spacing="1.25rem">
+    <Frame><GroupItems items={items} references={groupReferences(items)} live /></Frame>
+    <Frame><GroupCourseSentences items={items} references={groupReferences(items)} /></Frame>
+  </Stack>
 );
 
 const meta = {

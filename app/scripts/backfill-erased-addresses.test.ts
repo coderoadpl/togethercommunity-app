@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { createEmailSendRepository } from '#adapters/db/email-sends.js';
-import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingSnsInbox, members, orders, products, suppressions, tenants } from '#adapters/db/schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingSnsInbox, members, orders, orderStaffRefunds, products, suppressions, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 
@@ -26,7 +26,10 @@ const importedPlaceholder = 'deleted-import@anonymized.invalid';
 const importedPlaceholderHmac = hmac.compute(tenantId, importedPlaceholder);
 const emailHmac = hmac.compute(tenantId, address);
 const eventContactHmac = hmac.compute(tenantId, separateAddress);
-const legacyContactHmac = hmac.compute(tenantId, 'legacy@example.test');
+const legacyAddress = 'legacy@example.test';
+const legacyPlaceholder = 'deleted-legacy@anonymized.invalid';
+const legacyContactHmac = hmac.compute(tenantId, legacyAddress);
+const holderRefundNoticeId = 'order-refund-issued:holder-refund';
 const sourceOnlyHmac = hmac.compute(tenantId, sourceOnlyAddress);
 const suppressionOnlyHmac = hmac.compute(tenantId, 'block@example.test');
 const delivery = { rawProviderPayload: { delivery: { timestamp: after, recipients: [address] }, mail: { commonHeaders: { to: ['Recipient'] } } } };
@@ -76,11 +79,14 @@ beforeAll(async () => {
     priceCents: 1000, currency: 'PLN', published: true, createdAt: before });
   await db.insert(orders).values({ id: 'holder-order', tenantId, memberId: 'holder', productId: 'product',
     kind: 'one_time', status: 'paid', amountCents: 1000, currency: 'PLN', provider: 'simulated', createdAt: before });
+  await db.insert(orderStaffRefunds).values({ id: 'holder-refund', tenantId, orderId: 'holder-order', paymentIntentId: 'holder-intent',
+    amountCents: 1000, currency: 'PLN', kind: 'remainder', requestKey: 'holder-refund-request', idempotencyKey: 'holder-refund-once',
+    status: 'succeeded', requestedByUserId: 'staff', requestedByEmail: 'staff@example.test', createdAt: before, updatedAt: before });
   await db.insert(marketingContacts).values([
     contact('event-contact', 'event-placeholder@example.invalid', eventContactHmac),
     { ...contact('former-contact', 'deleted-former@anonymized.invalid', emailHmac), archivedAt: rearchive, updatedAt: rearchive },
     contact('imported-placeholder', importedPlaceholder, importedPlaceholderHmac),
-    contact('legacy-contact', 'deleted-legacy@anonymized.invalid', legacyContactHmac),
+    contact('legacy-contact', legacyPlaceholder, legacyContactHmac),
     contact('source-only', sourceOnlyAddress, sourceOnlyHmac, 'erasure'),
   ]);
   await db.insert(marketingDirectoryEvents).values({ id: 'erased-contact-event', tenantId, subjectKind: 'contact', subjectId: 'event-contact',
@@ -104,11 +110,12 @@ beforeAll(async () => {
     send('holder-historic-send', address, { memberId: 'holder' }),
     send('imported-placeholder-send', importedPlaceholder, { contactId: 'imported-placeholder' }),
     send('legacy-contact-send', 'old-legacy@example.test', { contactId: 'legacy-contact' }),
+    send('legacy-placeholder-send', legacyPlaceholder, { memberId: null, contactId: null }),
     send('source-only-send', sourceOnlyAddress, { contactId: 'source-only' }),
   ]);
   await db.insert(emailOutbox).values([
     ...[{ id: 'former-outbox', to: address, createdAt: before }, { id: 'holder-verify-outbox', to: address, createdAt: after },
-      { id: 'legacy-unattributed-outbox', to: 'legacy@example.test', createdAt: before }].map<typeof emailOutbox.$inferInsert>((row) => ({
+      { id: 'legacy-unattributed-outbox', to: legacyAddress, createdAt: before }].map<typeof emailOutbox.$inferInsert>((row) => ({
       ...row, tenantId, kind: 'verify-email', payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' },
       status: 'sent', nextAttemptAt: row.createdAt,
     })),
@@ -116,12 +123,16 @@ beforeAll(async () => {
       payload: { kind: 'order-sold-out-refund', orderId: 'holder-order', language: 'en', tenantName: 'Example',
         amountCents: 1000, currency: 'PLN', productTitles: ['Item'], shopUrl: 'https://example.test/' },
       status: 'sent', nextAttemptAt: before, createdAt: before },
+    { id: holderRefundNoticeId, tenantId, kind: 'm2m-transactional', sourceApp: 'staff-refunds', to: address,
+      payload: { kind: 'm2m-transactional', subject: 'Refund update', html: '<p>Refund</p>' },
+      status: 'sent', nextAttemptAt: before, createdAt: before },
   ]);
   await db.insert(emailEvents).values(['former-send', 'holder-send', 'event-contact-send', 'source-only-send', 'former-outbox',
     'former-nonplaceholder-send', 'holder-historic-send', 'imported-placeholder-send', 'legacy-contact-send', 'holder-verify-outbox',
-    'legacy-unattributed-outbox', 'holder-sold-out-outbox'].map<typeof emailEvents.$inferInsert>((id) => ({
-    id: `${id}-event`, tenantId, mailKind: id.endsWith('outbox') ? 'transactional' : 'marketing', refId: id,
-    type: 'delivered', meta: delivery, occurredAt: after, createdAt: after,
+    'legacy-unattributed-outbox', 'holder-sold-out-outbox', 'legacy-placeholder-send', holderRefundNoticeId].map<typeof emailEvents.$inferInsert>((id) => ({
+    id: `${id}-event`, tenantId, mailKind: id.endsWith('outbox') || id === holderRefundNoticeId ? 'transactional' : 'marketing', refId: id,
+    type: 'delivered', meta: id === 'legacy-placeholder-send' ? { rawProviderPayload: { ...delivery.rawProviderPayload,
+      delivery: { timestamp: after, recipients: [legacyAddress] } } } : delivery, occurredAt: after, createdAt: after,
   })));
   await db.insert(marketingSnsInbox).values([
     receipt('by-send', ['previous@example.test'], 'former-send-ses'),
@@ -151,9 +162,9 @@ const snapshot = async () => ({
 it('previews and applies the same tenant-scoped redactions without removing a live block or touching a live send', async () => {
   const seeded = await snapshot();
   const preview = await run('--tenant', tenantId);
-  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, unverifiedTenantIds: [], addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 5, written: 0 });
+  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, unverifiedTenantIds: [], addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 6, written: 0 });
   expect(await snapshot()).toEqual(seeded);
-  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 16 });
+  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 17 });
   const result = await snapshot();
   const findBlock = (id: string) => result.blocks.find((row) => row.id === id);
   expect(findBlock('holder-complaint')).toMatchObject({ email: null, meta: null, emailHmac, reason: 'complaint', sourceRef: 'holder-send', liftedAt: null });
@@ -161,8 +172,8 @@ it('previews and applies the same tenant-scoped redactions without removing a li
   for (const id of ['lifted-manual', 'event-contact-block', 'legacy-contact-block']) expect(findBlock(id)).toMatchObject({ email: null, meta: null, sourceRef: null });
   for (const id of ['source-only-block', 'other-workspace-block', 'imported-placeholder-block']) expect(findBlock(id)).toEqual(seeded.blocks.find((row) => row.id === id));
   expect(await createEmailSendRepository(database.db).findById(tenantId, 'marketing', 'holder-send')).toMatchObject({ subject: 'News', recipient: address });
-  for (const id of ['former-send', 'event-contact-send', 'former-outbox', 'former-nonplaceholder-send', 'legacy-contact-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
-  for (const id of ['holder-send', 'source-only-send', 'holder-historic-send', 'imported-placeholder-send', 'holder-verify-outbox', 'legacy-unattributed-outbox', 'holder-sold-out-outbox']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
+  for (const id of ['former-send', 'event-contact-send', 'former-outbox', 'former-nonplaceholder-send', 'legacy-contact-send', 'legacy-placeholder-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
+  for (const id of ['holder-send', 'source-only-send', 'holder-historic-send', 'imported-placeholder-send', 'holder-verify-outbox', 'legacy-unattributed-outbox', 'holder-sold-out-outbox', holderRefundNoticeId]) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
   for (const id of ['by-send', 'by-recipients']) {
     const row = result.receipts.find((value) => value.id === id);
     expect(row?.rawBody).not.toContain('@example.test');

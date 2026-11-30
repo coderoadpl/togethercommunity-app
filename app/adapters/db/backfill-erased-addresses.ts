@@ -73,8 +73,8 @@ const historicalRecipients = (evidence: Awaited<ReturnType<typeof readEvidence>>
       if (!Number.isFinite(erasedAt)) throw new InvalidErasureTimestampError();
       cutoffs.set(row.emailHmac, Math.max(cutoffs.get(row.emailHmac) ?? -Infinity, erasedAt));
       if (row.memberId !== null) placeholders.add(normalizeEmail(memberTombstone(row.memberId).email));
-      if (row.placeholder !== null) placeholders.add(normalizeEmail(row.placeholder));
     }
+    if (row.placeholder !== null) placeholders.add(normalizeEmail(row.placeholder));
     keys.add(row.emailHmac);
     if (row.memberId !== null) memberIds.add(row.memberId);
     if (row.contactId !== null) contactIds.add(row.contactId);

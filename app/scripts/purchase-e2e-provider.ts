@@ -9,7 +9,6 @@ type Fetch = typeof fetch;
 
 export const PROVIDER_API_ORIGIN = 'https://api.stripe.com';
 
-/** An account default version older than the pinned webhook version. */
 export const LEGACY_ACCOUNT_API_VERSION = '2020-03-02';
 
 const TEST_CARD_TOKEN = 'tok_visa';

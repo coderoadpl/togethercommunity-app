@@ -266,13 +266,14 @@ a scope no release before `6befddc8` knows. A release before `6befddc8` that
 reads shop management keys (migration `0159_shop_management_keys` or later)
 parses their scopes with a closed list, so it fails on every key created with
 that scope: its key authentication, the workspace's key list and revocation;
-a release before `0159` never reads shop management keys. This release is
-therefore merged into the staging branch only after a separate promotion that
-carries `6befddc8` or a later release is deployed to production, and once a
-key with `shop:courses:read` exists, no release before `6befddc8`, such as the
-production release before that promotion, may be a rollback target. A retreat
-to `6befddc8` itself needs no data step; what that release does with such a
-key is under [Rollback](shop-management-keys.md#rollback).
+a release before `0159` never reads shop management keys. `6befddc8` is in
+the history this release is built on, so this release reaches production only
+together with `6befddc8` or after it, and once a key with `shop:courses:read`
+exists, no release before `6befddc8`, such as a production release deployed
+before the promotion that carries `6befddc8`, may be a rollback target. A
+retreat to the release before this one, or further to `6befddc8`, needs no
+data step for that scope; what those releases do with such a key is under
+[Rollback](shop-management-keys.md#rollback).
 
 Migration `0176_propose_integration_scope` replaces the check
 `shop_management_keys_propose_scopes_check`: a propose-mode row may now hold
@@ -285,8 +286,9 @@ rollback the relaxed check stays. Reverting the scope later needs a reviewed
 migration that first rewrites the scopes of the incompatible rows, revoked keys
 included, because revocation keeps a key's scopes.
 
-Rolling back to the release before this one, which carries the readers
-described under Values this release does not know, above. Read from its code:
+Rolling back to the release the sender proposal followed, which carries the
+readers described under Values this release does not know, above. Read from
+its code:
 
 - its key schema reads a stored propose-mode key row holding
   `shop:integrations:write`; its propose-mode mapping gives that scope no

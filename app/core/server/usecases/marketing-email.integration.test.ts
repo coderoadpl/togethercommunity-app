@@ -882,6 +882,7 @@ describe('marketing e-mail use-case integration', () => {
       action: null,
       occurredAt: NOW,
       raw: { event: 1 },
+      recipient: 'member@example.test',
     }, deps);
     expect(hard).toEqual(ok({ kind: 'applied' }));
     const send = await deps.sends.correlateBySesMessageId('tenant-1', 'fake-ses-message');
@@ -939,7 +940,7 @@ describe('marketing e-mail use-case integration', () => {
     }, deps)).toEqual(ok({ kind: 'applied' }));
     expect(await deps.sends.correlateBySesMessageId('tenant-1', 'fake-ses-message-2'))
       .toMatchObject({ deliveryStatus: 'delivered', deliveryOccurredAt: NOW });
-    expect(await applyVerifiedSesEvent(ctx, { topicArn: settings.snsTopicArn ?? '', messageId: 'fake-ses-message-3', kind: 'complaint', occurredAt: NOW, raw: {} }, deps)).toEqual(ok({ kind: 'applied' }));
+    expect(await applyVerifiedSesEvent(ctx, { topicArn: settings.snsTopicArn ?? '', messageId: 'fake-ses-message-3', kind: 'complaint', occurredAt: NOW, raw: { mail: { destination: ['complaint@example.test'] } } }, deps)).toEqual(ok({ kind: 'applied' }));
     const complaint = await deps.suppressions.findActive('tenant-1', deps.hmac.compute('tenant-1', 'complaint@example.test'));
     expect(complaint).toMatchObject({ reason: 'complaint' });
     expect(await liftMarketingSuppression(ctx, { suppressionId: complaint?.id ?? '', actorId: 'staff-1' }, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -1077,7 +1078,7 @@ describe('marketing e-mail use-case integration', () => {
         topicArn: settings.snsTopicArn ?? '',
         messageId: 'transactional-ses-id',
         occurredAt: NOW,
-        raw: { event: input.name },
+        raw: { event: input.name, mail: { destination: ['transactional@example.test'] } },
       };
       const applied =
         input.kind === 'bounce'

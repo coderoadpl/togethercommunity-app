@@ -7,7 +7,7 @@ import type { MarketingSignupRepos } from '../marketing-signup-ports.js';
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
 import { dispatchMarketingOutbox, marketingSendBudget } from './marketing-dispatch.js';
 import { createMarketingTickFailures, type MarketingTenantError } from './marketing-tick-failures.js';
-import type { SesEventApplication, VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
+import { sesFeedbackRecipient, type SesEventApplication, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryRepos, MarketingDeliveryTransaction, MarketingSnsInboxRepository, MarketingOutboxRepository, MarketingWaiter, HtmlToText } from '../marketing-delivery-ports.js';
 import { renderMarketingPayload } from './marketing-render.js';
 import {
@@ -1528,12 +1528,13 @@ export const applyVerifiedSesEvent = async (
   const addressErased = (email: string) => deps.suppressions.isErased(tenantId.value, {
     email, emailHmac: deps.hmac.compute(tenantId.value, email),
   });
-  const recipientMatches = (email: string) => event.recipient !== undefined
-    ? normalizeEmail(event.recipient) === normalizeEmail(email)
-    : event.recipientHmac === undefined || event.recipientHmac === deps.hmac.compute(tenantId.value, email);
-  const recipientErased = () => event.recipient !== undefined ? addressErased(event.recipient)
-    : event.recipientHmac === undefined ? Promise.resolve(false)
-      : deps.suppressions.isErased(tenantId.value, { email: '', emailHmac: event.recipientHmac });
+  const recipient = sesFeedbackRecipient(event);
+  const recipientHmac = event.recipientHmac ?? (recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, recipient));
+  const recipientMatches = (email: string) => recipient !== undefined
+    ? normalizeEmail(recipient) === normalizeEmail(email)
+    : recipientHmac === undefined || recipientHmac === deps.hmac.compute(tenantId.value, email);
+  const recipientErased = () => recipientHmac === undefined ? Promise.resolve(false)
+    : deps.suppressions.isErased(tenantId.value, { email: recipient ?? '', emailHmac: recipientHmac });
   let erased = false;
   const feedbackEvent = (...args: Parameters<typeof lifecycleEvent>): EmailEvent => {
     const value = lifecycleEvent(...args);
@@ -1604,7 +1605,7 @@ export const applyVerifiedSesEvent = async (
         ),
       });
       if (!marked.ok) return marked;
-      if (classification !== null && bounceAction(classification).suppress) {
+      if (recipientHmac !== undefined && classification !== null && bounceAction(classification).suppress) {
         const reason =
           classification === 'complaint' ? 'complaint' : 'hard_bounce';
         await deps.suppressions.record(
@@ -1613,7 +1614,7 @@ export const applyVerifiedSesEvent = async (
             id: deps.ids.nextId(),
             tenantId: tenantId.value,
             email: erased ? null : outbox.to,
-            emailHmac: event.recipientHmac ?? deps.hmac.compute(tenantId.value, event.recipient ?? outbox.to),
+            emailHmac: recipientHmac,
             reason,
             sourceRef: outbox.id,
             meta: erased ? null : event.raw,
@@ -1690,14 +1691,14 @@ export const applyVerifiedSesEvent = async (
         event.occurredAt,
       )],
     );
-    if (bounceAction(classification).suppress) {
+    if (recipientHmac !== undefined && bounceAction(classification).suppress) {
       await deps.suppressions.record(
         tenantId.value,
         {
           id: deps.ids.nextId(),
           tenantId: tenantId.value,
           email: erased ? null : send.email,
-          emailHmac: event.recipientHmac ?? deps.hmac.compute(tenantId.value, event.recipient ?? send.email),
+          emailHmac: recipientHmac,
           reason: classification === 'complaint' ? 'complaint' : 'hard_bounce',
           sourceRef: send.id,
           meta: erased ? null : event.raw,

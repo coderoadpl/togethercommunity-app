@@ -235,6 +235,35 @@ const assertInboxScrubbed = async (tenantId: string) => {
 };
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
 
+it.each([
+  { name: 'single', destination: [address], createsBlock: true },
+  { name: 'multiple', destination: [address, 'other@example.test'], createsBlock: false },
+  { name: 'missing', destination: undefined, createsBlock: false },
+])('processes a complaint without named recipients and a $name destination after erasure', async ({ name, destination, createsBlock }) => {
+  const tenantId = `inbox-destination-${name}`;
+  await seed(tenantId);
+  await erase(tenantId);
+  const deps = inboxDeps();
+  const tombstone = memberTombstone(`${tenantId}-member`).email;
+  expect(await deps.sends.findById(tenantId, `${tenantId}-send`)).toMatchObject({ email: tombstone });
+  const ctx = deliveryWebhookCtx(tenantId);
+  const { envelope } = receipt(tenantId, 'marketing', 'complaint');
+  const message = JSON.stringify({ eventType: 'Complaint', mail: { messageId: `${tenantId}-marketing`, destination }, complaint: { timestamp: now } });
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, { envelope: { ...envelope, message } }, deps))
+    .toMatchObject({ ok: true, value: { status: 'pending' } });
+  await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  expect(await inboxRows(tenantId)).toMatchObject([{ status: 'processed' }]);
+  const emailHmac = hmac.compute(tenantId, address);
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({
+    reason: createsBlock ? 'complaint' : 'erasure', emailHmac, email: null, meta: null,
+  });
+  expect(await deps.suppressions.findActive(tenantId, hmac.compute(tenantId, tombstone))).toBeNull();
+  expect((await rows(tenantId)).filter((event) => event.type === 'suppressed_written')).toHaveLength(createsBlock ? 1 : 0);
+  await assertInboxScrubbed(tenantId);
+  assertScrubbed(await rows(tenantId));
+});
+
 const feedbackMatrix = (['member-import', 'erasure-active', 'erasure-lifted', 'erased-contact', 'anonymous-row', 'none'] as const).flatMap((evidence) =>
   (['marketing', 'transactional'] as const).flatMap((mailKind) =>
     (['complaint', 'hard_bounce'] as const).map((reason) => ({ evidence, mailKind, reason }))));

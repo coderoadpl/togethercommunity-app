@@ -403,9 +403,9 @@ describe('workspace payment source repository', () => {
       await h.target.db.insert(couponCheckoutSessions).values({ id: `${h.tenantId}-coupon-session`, tenantId: h.tenantId, couponId, providerSessionId,
         productId, originalCents: 1000, discountCents: 100, finalCents: 900, currency: 'EUR', startedAt: at });
     };
-    const snapshot = async (h: Harness, createdAt: string, providerSessionId: string | null = null) => {
+    const snapshot = async (h: Harness, createdAt: string, providerSessionId: string | null = null, mode: StripeMode | null = null) => {
       await h.target.db.insert(checkoutSnapshots).values({ id: `${h.tenantId}-snapshot-${providerSessionId ?? 'pending'}`,
-        tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt, providerSessionId });
+        tenantId: h.tenantId, salesLinkId: null, lines: [], currency: 'EUR', createdAt, providerSessionId, mode });
     };
     const old = '2026-11-24T12:00:00.000Z';
     const both = ['live', 'test'] as const;
@@ -438,6 +438,7 @@ describe('workspace payment source repository', () => {
       ['a member with only a non-Stripe customer ID', async (h) => { await member(h, { other: 'customer_other' }); }, []],
       ['a member with an empty Stripe customer ID', async (h) => { await member(h, { stripe: '' }); }, []],
       ['a checkout snapshot without a mode and without a session', (h) => snapshot(h, at), both, 'checkout_in_progress'],
+      ['a fresh session-less test checkout snapshot', (h) => snapshot(h, at, null, 'test'), ['test'], 'checkout_in_progress'],
       ['a session-less checkout snapshot at the in-flight bound', (h) => snapshot(h, '2026-11-25T11:00:00.000Z'), both, 'checkout_in_progress'],
       ['a session-less checkout snapshot one millisecond before the bound', (h) => snapshot(h, '2026-11-25T10:59:59.999Z'), []],
       ['a session-less checkout snapshot after the switch instant', (h) => snapshot(h, '2026-11-25T12:00:00.001Z'), both, 'checkout_in_progress'],
@@ -450,6 +451,8 @@ describe('workspace payment source repository', () => {
         await snapshot(h, old, 'simulated_old');
         await snapshot(h, at, 'simulated_fresh');
       }, []],
+      ['an old checkout snapshot whose session id only resembles the free prefix', (h) => snapshot(h, old, 'freeXold'), both],
+      ['an old checkout snapshot whose session id only resembles the simulated prefix', (h) => snapshot(h, old, 'simulatedXold'), both],
       ...([['old', old], ['fresh', at]] as const).map(([age, createdAt]): GuardCase => [
         `a checkout snapshot matching a simulated order in the workspace when ${age}`, async (h) => {
           await order('simulated', 'live')(h);
@@ -507,6 +510,17 @@ describe('workspace payment source repository', () => {
       for (const mode of MODES) {
         await h.configureOrganization(mode);
         expect(await h.switchTo('organization', mode)).toEqual(changed);
+      }
+    });
+
+    it('counts a checkout snapshot whose session matches a simulated order of another workspace', async () => {
+      const h = await harness();
+      const other = await harness();
+      await order('simulated', 'live')(other);
+      await snapshot(h, old, `cs_${other.tenantId}`);
+      for (const mode of MODES) {
+        await h.configureOrganization(mode);
+        expect(await h.switchTo('organization', mode)).toEqual(conflict('provider_objects_present'));
       }
     });
 

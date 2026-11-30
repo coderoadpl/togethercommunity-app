@@ -1122,6 +1122,11 @@ outstanding, do not retreat.
   already under way with a workspace key can still be missed after that key is
   deleted, for example if the request has not recorded a snapshot yet or has
   outlasted the in-flight window.
+- The guard counts only provider objects the application stored a reference
+  to. A checkout request that failed part-way at the provider can leave an
+  object there, for example a discount, that no stored row names; once the
+  in-flight window has passed, a fresh switch does not see it. No later
+  checkout refers to it.
 - Deleting the workspace's own endpoint after a switch back stops the delivery
   of events for objects created while the workspace inherited, as for any
   workspace that removes its payment configuration.

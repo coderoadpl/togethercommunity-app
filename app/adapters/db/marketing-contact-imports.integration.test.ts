@@ -256,6 +256,32 @@ describe('durable contact imports', () => {
     });
   });
 
+  it.each([
+    { reason: 'bounce', expected: 'hard_bounce' },
+    { reason: 'complaint', expected: 'complaint' },
+  ])('replaces an active erasure suppression with an imported $reason', async ({ reason, expected }) => {
+    const tenantId = 'directory-a';
+    const email = `erasure-replacement-${reason}@example.test`;
+    const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+    const erasureId = `erasure-replacement-${reason}`;
+    await fixture.deps.suppressions.record(tenantId, {
+      id: erasureId, tenantId, email: null, emailHmac, reason: 'erasure', sourceRef: 'former-member', meta: null,
+      createdAt: '2025-02-03T10:00:00.000Z', liftedAt: null, liftedBy: null,
+    });
+    const { batch, preview } = await stage(erasureId, [{ email, reason, at: DIRECTORY_NOW }], null, 'suppressions');
+    await commit(batch.id, preview.validationHash);
+    expect((await processBatch(batch.id)).import).toMatchObject({ status: 'completed', resultCounts: { suppressionsCreated: 1 } });
+    const active = await fixture.deps.suppressions.findActive(tenantId, emailHmac);
+    expect(active).toMatchObject({ reason: expected, email: null, meta: null, createdAt: DIRECTORY_NOW, liftedAt: null });
+    expect(active?.id).not.toBe(erasureId);
+    expect(await fixture.deps.suppressions.findById(tenantId, erasureId)).toMatchObject({
+      reason: 'erasure', liftedAt: DIRECTORY_NOW, liftedBy: 'system:erasure', email: null, meta: null,
+    });
+    expect(await fixture.deps.imports.rows(tenantId, batch.id)).toMatchObject([
+      { suppressionId: active?.id, outcome: 'suppression_created' },
+    ]);
+  });
+
   it('takes the tenant erasure lock before the suppression batch lock during concurrent member erasure', async () => {
     const tenantId = 'directory-a';
     const memberId = 'suppression-import-race';

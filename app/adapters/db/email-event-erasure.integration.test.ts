@@ -268,6 +268,20 @@ it.each([
   assertScrubbed(await rows(tenantId));
 });
 
+it('keeps the erasure block active when a replacement cannot be inserted', async () => {
+  const tenantId = 'erasure-replacement-conflict';
+  await seed(tenantId);
+  await erase(tenantId);
+  const deps = inboxDeps();
+  const emailHmac = hmac.compute(tenantId, address);
+  const erasure = await deps.suppressions.findActive(tenantId, emailHmac);
+  if (erasure === null) throw new Error('Expected an active erasure suppression');
+
+  await expect(deps.suppressions.record(tenantId, { ...erasure, reason: 'complaint' })).rejects.toThrow();
+
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(erasure);
+});
+
 it('records a complaint when a concurrent staff lift of the erasure block wins', async () => {
   const tenantId = 'staff-lift-erasure';
   await seed(tenantId);

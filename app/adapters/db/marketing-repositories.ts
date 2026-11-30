@@ -592,10 +592,10 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
       const parsed = keyOnly ? scrubErasedSuppression(input) : input;
       if (keyOnly) await scrubAddressSuppressions(tx, tenantId, [parsed.emailHmac]);
       const activeAddress = and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt));
-      if (parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')) {
-        await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
-          .where(and(activeAddress, eq(suppressions.reason, 'erasure')));
-      }
+      const [liftedErasure] = parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')
+        ? await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
+          .where(and(activeAddress, eq(suppressions.reason, 'erasure'))).returning({ id: suppressions.id })
+        : [];
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({
@@ -609,7 +609,13 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
             inArray(suppressions.reason, parsed.reason === 'complaint' ? ['manual', 'unsubscribe_global', 'hard_bounce'] : ['manual', 'unsubscribe_global']),
           )).returning({ id: suppressions.id })
         : [];
-      if (inserted === undefined && upgraded === undefined) return false;
+      if (inserted === undefined && upgraded === undefined) {
+        if (liftedErasure !== undefined) {
+          const [active] = await tx.select({ id: suppressions.id }).from(suppressions).where(activeAddress).limit(1);
+          if (active === undefined) throw new Error('Erasure suppression has no active replacement');
+        }
+        return false;
+      }
       if (event !== undefined) {
         await appendEmailEvents(tx, [emailEventSchema.parse({ ...event, tenantId })]);
       }

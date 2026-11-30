@@ -328,7 +328,8 @@ const applyRow = async (tenantId: string, batch: MarketingContactImport, receipt
   if (batch.kind === 'suppressions') {
     if (row.reason === undefined || row.at === undefined) return err(validation('Suppression evidence is incomplete'));
     const reason = { unsubscribe: 'unsubscribe_global', bounce: 'hard_bounce', complaint: 'complaint', manual: 'manual' } as const;
-    const id = (await repos.suppressions.findActive(tenantId, hmac))?.id ?? deps.ids.nextId();
+    const active = await repos.suppressions.findActive(tenantId, hmac);
+    const id = active === null || active.reason === 'erasure' ? deps.ids.nextId() : active.id;
     const changed = await repos.suppressions.record(tenantId, {
       id, tenantId, email: row.email, emailHmac: hmac, reason: reason[row.reason], sourceRef: `marketing-import:${batch.id}:row:${receipt.rowNumber}`,
       meta: { importId: batch.id, rowNumber: receipt.rowNumber, defaults: batch.defaults, receivedAt: deps.clock.nowIso() }, createdAt: row.at, liftedAt: null, liftedBy: null,

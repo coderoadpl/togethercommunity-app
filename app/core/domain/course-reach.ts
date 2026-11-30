@@ -264,6 +264,12 @@ const changesPublicPage = (item: GroupItem): boolean => {
   return pageBefore(facts) !== pageAfter(facts);
 };
 
+const changesName = (item: GroupItem): boolean => {
+  if (item.operation !== 'course.update') return false;
+  const name = nameSchema.safeParse(item.effect['name']);
+  return name.success && name.data.before !== name.data.after;
+};
+
 export const courseGroupFollowUp = (items: readonly GroupItem[], index: number): CourseGroupFollowUp => {
   const item = items[index];
   if (item === undefined || changeProposalChangesCourseReach(item)) return null;
@@ -271,9 +277,7 @@ export const courseGroupFollowUp = (items: readonly GroupItem[], index: number):
   if (courseId === null) return null;
   const later = items.slice(index + 1).filter((entry) => entry.target.id === courseId);
   if (later.some(changesPublicPage)) return 'page-changes';
-  return item.operation === 'course.update' && later.some((entry) => entry.operation === 'course.update' && typeof entry.input['name'] === 'string')
-    ? 'renamed'
-    : null;
+  return item.operation === 'course.update' && later.some(changesName) ? 'renamed' : null;
 };
 
 type GroupCandidate = Pick<ChangeProposal, 'operation' | 'input' | 'target'> & { effect?: ChangeProposal['effect'] };

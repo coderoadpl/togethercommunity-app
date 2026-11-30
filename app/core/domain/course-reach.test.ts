@@ -358,8 +358,16 @@ describe('courseGroupFollowUp', () => {
 
   it('keeps the audience of a rename when the later item only changes the address, and marks a later rename', () => {
     expect(courseGroupFollowUp([rename, addressing], 0)).toBeNull();
-    expect(courseGroupFollowUp([rename, { ...addressing, input: { id: 'course-1', name: 'C', salesUrl: null } }], 0)).toBe('renamed');
+    const renamingAgain = { ...addressing, input: { id: 'course-1', name: 'C', salesUrl: null }, effect: { ...addressing.effect, name: { before: 'B', after: 'C' } } };
+    expect(courseGroupFollowUp([rename, renamingAgain], 0)).toBe('renamed');
     expect(courseGroupFollowUp([rename, closing], 1)).toBeNull();
+  });
+
+  it('keeps the audience of a rename when a later address update repeats the new name, which its effect does not change', () => {
+    const repeatingName = { ...addressing, input: { id: 'course-1', name: 'B', salesUrl: null } };
+    expect(courseGroupFollowUp([rename, repeatingName], 0)).toBeNull();
+    const unchangedEntry = { ...repeatingName, effect: { ...addressing.effect, name: { before: 'B', after: 'B' } } };
+    expect(courseGroupFollowUp([rename, unchangedEntry], 0)).toBeNull();
   });
 
   it('says a later item opens the page of a course the group creates', () => {

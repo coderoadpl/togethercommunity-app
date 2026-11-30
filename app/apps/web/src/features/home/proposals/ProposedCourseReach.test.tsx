@@ -403,6 +403,22 @@ describe('a rename followed in its group by a reach item of the same course', ()
       .toBe(normalized([renameLine(t), t.courseRenameSeen, t.courseRenamePublic].join(' ')));
   });
 
+  it.each(LANGUAGES)('keeps the audience notes of the rename when the later address update repeats the new name, and drops them for a later rename (%s)', (language, t) => {
+    languagePreference.save(language);
+    const repeating = later({ operation: 'course.update', input: { id: 'course-studio-sketching', name: 'Sketching from life, second edition', salesUrl: null }, effect: reachSalesClearedProposal.effect });
+    const renaming = later({
+      operation: 'course.update',
+      input: { id: 'course-studio-sketching', name: 'Sketching, third edition', salesUrl: null },
+      effect: { ...reachSalesClearedProposal.effect, name: { before: 'Sketching from life, second edition', after: 'Sketching, third edition' } },
+    });
+    const { unmount } = renderWithProviders(<LanguageProvider><GroupCourseSentences items={[rename, repeating]} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId(`proposal-approve-course-${rename.id}`).textContent))
+      .toBe(normalized([renameLine(t), t.courseRenameSeen, t.courseRenamePublic].join(' ')));
+    unmount();
+    renderWithProviders(<LanguageProvider><GroupCourseSentences items={[rename, renaming]} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId(`proposal-approve-course-${rename.id}`).textContent)).toBe(normalized(renameLine(t)));
+  });
+
   it.each(LANGUAGES)('shows the later-step line on the rename card in place of its audience notes (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(

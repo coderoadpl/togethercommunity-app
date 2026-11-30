@@ -3289,7 +3289,7 @@ describe('owner change proposal commands', () => {
     await run('--json', 'proposals', 'group', 'show', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{ effect: { name: { after: 'Middle' } } }, { effect: { name: { after: 'Final \u202e' } } }] } } });
   });
-  it('keeps the audience line of a rename that only a later address change of the same course follows, and drops it before a later item that names a name', async () => {
+  it('keeps the audience line of a rename that only a later address change of the same course follows, also one repeating the new name, and drops it before a later item that changes the name', async () => {
     const reach = { publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
     const rename = groupItem(1, { operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', name: 'Middle' }, effect: { name: { before: 'Intro', after: 'Middle' }, ...reach } });
     const address = (input: Record<string, unknown>, effect: Record<string, unknown>) => groupItem(2, {
@@ -3300,6 +3300,11 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'group', 'show', 'group-1');
     const kept = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(kept.indexOf('    the course is public, so its public page shows the new name')).toBe(kept.indexOf('  course name (now -> after approval): "Intro" -> "Middle"') + 1);
+    logSpy.mockClear();
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [rename, address({ name: 'Middle', salesUrl: 'https://acme.example.test/buy' }, {})]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const repeated = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(repeated.indexOf('    the course is public, so its public page shows the new name')).toBe(repeated.indexOf('  course name (now -> after approval): "Intro" -> "Middle"') + 1);
     logSpy.mockClear();
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [rename, address({ name: 'Final', salesUrl: 'https://acme.example.test/buy' }, { name: { before: 'Middle', after: 'Final' } })]) }));
     await run('proposals', 'group', 'show', 'group-1');

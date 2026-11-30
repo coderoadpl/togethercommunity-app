@@ -284,7 +284,6 @@ export const ProposalFieldRows = ({
   labelComponent = 'h3',
   pendingProposalId = null,
   audience = true,
-  reachSummarized,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
@@ -293,7 +292,6 @@ export const ProposalFieldRows = ({
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
   audience?: boolean;
-  reachSummarized?: ReadonlySet<string> | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -301,7 +299,7 @@ export const ProposalFieldRows = ({
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal);
-  const reach = courseReachSentencesOf(proposal, reachSummarized);
+  const reach = courseReachSentencesOf(proposal);
   const creates = proposalCreatesRecord(proposal) || course?.operation === 'course.create';
   const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)

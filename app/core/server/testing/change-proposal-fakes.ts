@@ -6,9 +6,8 @@ import {
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
-  changeProposalCourseReachRepeat,
+  changeProposalCourseReachConflict,
   changeProposalGroupRepeatedItem,
-  courseReachGroupSummary,
   changeProposalImageReferences,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
@@ -240,28 +239,37 @@ const fakeCoursePlacement = (
   tenantId: string,
   courseId: string,
   limits: { placedModules: number; lessonPlacements: number },
+  facts: 'bounds' | 'placement',
 ): CoursePlacementFacts => {
   const placing = (id: string) => state.modules.filter((module) => module.tenantId === tenantId && module.courseIds.includes(id));
   const placed = placing(courseId);
   if (placed.length > limits.placedModules || placed.flatMap(lessonIdsOf).length > limits.lessonPlacements) return { kind: 'too_large' };
+  if (facts === 'bounds') return { kind: 'within_bounds' };
   const placedLessons = new Set(placed.flatMap(lessonIdsOf));
   const previewLessonIds = state.lessons.filter((lesson) => lesson.tenantId === tenantId && lesson.isPreview && placedLessons.has(lesson.id)).map((lesson) => lesson.id);
-  const previewsOpenElsewhere = state.courses
+  const elsewhere = new Set(state.courses
     .filter((course) => course.tenantId === tenantId && course.id !== courseId && course.publiclyVisible && !course.archivedAt)
-    .flatMap((course) => {
-      const lessons = new Set(placing(course.id).flatMap(lessonIdsOf));
-      return previewLessonIds.filter((lessonId) => lessons.has(lessonId)).map((lessonId) => ({ lessonId, courseId: course.id }));
-    });
-  return { kind: 'read', placedModuleIds: placed.map((module) => module.id), previewLessonIds, previewsOpenElsewhere };
+    .flatMap((course) => placing(course.id).flatMap(lessonIdsOf)));
+  return {
+    kind: 'read',
+    placedModuleIds: placed.map((module) => module.id),
+    previewLessonIds,
+    previewsOpenElsewhere: previewLessonIds.filter((lessonId) => elsewhere.has(lessonId)),
+  };
 };
+
+export interface FakeChangeProposalTransactionHooks {
+  afterReachWrite?(tenantId: string, state: FakeCatalogState): void;
+}
 
 const catalogRepositoriesOver = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
   locks: ChangeProposalStoredTarget[],
-  reachLocks: ChangeProposalStoredTarget[],
+  placementLocks: string[],
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
+  hooks: FakeChangeProposalTransactionHooks,
 ): ChangeProposalRepositories => {
   const product = (tenantId: string, id: string) => state.products.find((candidate) => candidate.tenantId === tenantId && candidate.id === id) ?? null;
   return {
@@ -383,7 +391,10 @@ const catalogRepositoriesOver = (
           ? null
           : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt), salesUrl: found.salesUrl ?? null };
       },
-      readPlacement: async (tenantId, courseId, limits) => fakeCoursePlacement(state, tenantId, courseId, limits),
+      lockPlacement: async (tenantId, courseId, limits, facts) => {
+        placementLocks.push(courseId);
+        return fakeCoursePlacement(state, tenantId, courseId, limits, facts);
+      },
       patchReach: async (tenantId, courseId, changes, version) => {
         const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
         const found = state.courses[index];
@@ -392,6 +403,7 @@ const catalogRepositoriesOver = (
         state.courses[index] = patched;
         state.entityVersions += 1;
         state.entityVersionAuthors.push(version.createdBy);
+        hooks.afterReachWrite?.(tenantId, state);
         return { ...patched };
       },
       setArchived: async (tenantId, courseId, archivedAt, version) => {
@@ -435,9 +447,8 @@ const catalogRepositoriesOver = (
     changeProposalEvents: store.events,
     changeProposalGroups: store.groups,
     targets: {
-      lock: async (tenantId, target, purpose = 'change') => {
+      lock: async (tenantId, target) => {
         locks.push(target);
-        if (purpose === 'reach') reachLocks.push(target);
         const kind = knownChangeProposalTargetKind(target.kind);
         if (kind === null) return false;
         const { id } = target;
@@ -690,9 +701,8 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       }
       const repeated = changeProposalGroupRepeatedItem(current.items, proposal.operation);
       if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
-      const reachRepeated = changeProposalCourseReachRepeat(current.items, proposal);
-      if (reachRepeated !== null) return { kind: 'course_reach_repeated', existingId: reachRepeated };
-      if (courseReachGroupSummary([...current.items, proposal]) === null) return { kind: 'course_reach_summary_unavailable' };
+      const reach = changeProposalCourseReachConflict(current.items, proposal);
+      if (reach !== null) return reach;
       const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
@@ -1042,7 +1052,7 @@ export interface FakeChangeProposalTransaction extends ChangeProposalTransaction
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
   locks: ChangeProposalStoredTarget[];
-  reachLocks: ChangeProposalStoredTarget[];
+  placementLocks: string[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
   deferredDropped: number;
@@ -1054,16 +1064,17 @@ export const createChangeProposalTransactionFake = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
   secretResolver: TenantSecretResolver = noSecrets,
+  hooks: FakeChangeProposalTransactionHooks = {},
 ): FakeChangeProposalTransaction => {
   const calls: Array<'run' | 'dryRun'> = [];
   const dryRunGroups: Array<string | null> = [];
   const locks: ChangeProposalStoredTarget[] = [];
-  const reachLocks: ChangeProposalStoredTarget[] = [];
+  const placementLocks: string[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };
   const scopeOver = (target: FakeCatalogState, effects: Array<() => Promise<void>>): ChangeProposalTransactionScope => ({
-    repositories: catalogRepositoriesOver(target, store, locks, reachLocks, courseLocks, repositoryCourseLocks),
+    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks),
     secretResolver,
     afterCommit: { defer: (effect) => { effects.push(effect); } },
     savepoint: async (operation) => {
@@ -1083,7 +1094,7 @@ export const createChangeProposalTransactionFake = (
     calls,
     dryRunGroups,
     locks,
-    reachLocks,
+    placementLocks,
     courseLocks,
     repositoryCourseLocks,
     deferredDropped: 0,

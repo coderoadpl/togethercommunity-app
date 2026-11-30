@@ -798,10 +798,10 @@ curl -s -H "$KEY" -H "$JSON" -d '{"name":"Field course, second edition"}' "$SHOP
 ```
 
 The update, archive and restore routes propose who can see a course
-([Course reach](change-proposals.md#course-reach)). A proposed `salesUrl` is an
-`https` address with no user name or password, at most 2,000 characters,
-without whitespace, control or bidirectional formatting characters, stored as
-sent; `null` removes the address. A body with only `name` is a rename, as on
+([Course reach](change-proposals.md#course-reach)). A proposed `salesUrl` starts
+with `https://`, has no user name or password, holds at most 2,000 characters,
+and contains no whitespace, control or bidirectional formatting character, no
+backslash and no `%` in its host; it is stored as sent; `null` removes the address. A body with only `name` is a rename, as on
 the rename route. The archive and restore routes take a live course id only,
 never a `$proposal:` reference. The owner's review states what becomes public
 or closes, where the sales address leads and what members keep; the key's
@@ -813,11 +813,13 @@ sales address and, where the review names them, the modules placed in the
 course, its preview lessons and the preview lessons another public course
 keeps open. The submission and the approval lock the course row
 `FOR UPDATE` and then the rows of its placed modules `FOR SHARE`, in id order,
-before reading those facts; no lesson and no product row is locked. A course
+and read those facts from the rows that statement locked; no lesson and no
+product row is locked. A course
 that places more than 200 modules or more than 2,000 lesson placements is
 refused with `409`, `details.changeProposalCap` `course_reach_size`, and an
 approval after the course grew past those counts ends `stale`. A group holds
-at most one of these items per course (`409` otherwise). An approval of such a
+at most one of these items per course, none of two courses that share a
+preview lesson, and no rename of a course after its item (`409` otherwise). An approval of such a
 proposal guarantees three things:
 
 1. It applies exactly the stored effect or nothing.

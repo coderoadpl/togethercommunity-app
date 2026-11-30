@@ -10,7 +10,7 @@ const plural = (count: number, one: string, few: string, many: string): string =
 
 const courseSiteText = (site: string | null, ascii: string | null): string => {
   if (site === null) return '';
-  return ascii === null ? ' (witryna {site})' : ' (witryna {site}, w zapisie ASCII {ascii})';
+  return ascii === null ? ' (witryna {site})' : ' (witryna {site}, w zapisie {ascii})';
 };
 
 const checkStaffRefundInDashboard = (amount: string): string => format(
@@ -1065,12 +1065,6 @@ export const pl: Messages = {
     courseReachMembersPrivate: 'Kurs nie jest na publicznej liście kursów. Jego lekcje otwierają się tylko dzięki przyznanemu dostępowi (lekcja próbna otwiera się każdej zalogowanej osobie), a osoba zalogowana w tej przestrzeni, która zna jego adres, nadal może zobaczyć jego nazwę i program.',
     courseReachMembersListLeaves: 'Uczestnicy przestaną widzieć ten kurs na swoich listach kursów.',
     courseReachMembersListReturns: 'Uczestnicy, którzy mogą otworzyć którąś z jego lekcji dzięki posiadanemu produktowi, znowu zobaczą ten kurs na swojej liście kursów.',
-    courseReachGroupStayOpen: ({ names, count }) => format(count === 1
-      ? 'Po zatwierdzeniu całej grupy lekcja próbna {names}, wspólna dla kursów zmienianych w tej grupie, pozostanie dostępna dla każdego przez kurs publiczny.'
-      : 'Po zatwierdzeniu całej grupy lekcje próbne {names}, wspólne dla kursów zmienianych w tej grupie, pozostaną dostępne dla każdego przez kurs publiczny.', { names }),
-    courseReachGroupClosed: ({ names, count }) => format(count === 1
-      ? 'Po zatwierdzeniu całej grupy lekcja próbna {names}, wspólna dla kursów zmienianych w tej grupie, przestanie być dostępna dla każdego w internecie.'
-      : 'Po zatwierdzeniu całej grupy lekcje próbne {names}, wspólne dla kursów zmienianych w tej grupie, przestaną być dostępne dla każdego w internecie.', { names }),
     approveCourseReach: ({ course }) => format('Po zatwierdzeniu kurs „{course}” zmieni się tak:', { course }),
     approveCourseReachUnnamed: 'Po zatwierdzeniu kurs zmieni się tak:',
     approveConfirm: 'Zatwierdź',

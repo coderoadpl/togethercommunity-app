@@ -125,7 +125,7 @@ const expectations = (t: Words): ReadonlyArray<readonly [Proposal, Expected]> =>
   ]],
   [reachSalesNonAsciiProposal, [
     ['no-page', t.courseReachNoPagePrivate],
-    ['sales-address-unused', t.courseReachSalesAddressUnused({ address: NON_ASCII_ADDRESS, site: 'bücher.example', ascii: 'xn--bcher-kva.example' })],
+    ['sales-address-unused', t.courseReachSalesAddressUnused({ address: NON_ASCII_ADDRESS, site: 'xn--bcher-kva.example', ascii: 'bücher.example' })],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
     ['members-without-page', t.courseReachMembersPrivate],
   ]],
@@ -244,7 +244,7 @@ describe('the course reach confirmation', () => {
     expect(summaryOf(reachUnknownShapeProposal)).toBe(`${t.approveFallback({ operation: t.operation['course.archive'] })} ${t.approveFieldCount({ count: 1 })}`);
   });
 
-  it.each(LANGUAGES)('in a group, states the final state of a shared preview once, instead of the sentence it replaces on each item (%s)', (language, t) => {
+  it.each(LANGUAGES)('in a group, states the sentences of each item on its own (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(<LanguageProvider><GroupCourseSentences items={reachGroupProposals} /></LanguageProvider>);
     const [closing, archiving] = reachGroupProposals;
@@ -252,6 +252,7 @@ describe('the course reach confirmation', () => {
     expect(normalized(screen.getByTestId(`proposal-approve-course-${closing.id}`).textContent)).toBe(normalized([
       t.approveCourseReach({ course: 'Sketching from life' }),
       t.courseReachPageCloses({ names: names(t, ['Warm-up drills']), count: 1 }),
+      t.courseReachPreviewsStayOpen({ names: names(t, ['A first wash']), count: 1 }),
       t.courseReachMemberAccessUnchanged,
       t.courseReachMembersPrivate,
     ].join(' ')));
@@ -261,35 +262,5 @@ describe('the course reach confirmation', () => {
       t.courseReachMembersListLeaves,
       t.courseReachMembersArchived,
     ].join(' ')));
-    expect(normalized(screen.getByTestId('proposal-approve-course-reach-summary-closed').textContent))
-      .toBe(normalized(t.courseReachGroupClosed({ names: names(t, ['A first wash']), count: 1 })));
-    expect(screen.queryByTestId('proposal-approve-course-reach-summary-open')).toBeNull();
-    expect(normalized(document.body.textContent)).not.toContain(normalized(t.courseReachPreviewsStayOpen({ names: names(t, ['A first wash']), count: 1 })));
-  });
-
-  it('says a shared preview stays open after the group while a course no item changes still holds it', () => {
-    const [closing] = reachGroupProposals;
-    if (closing === undefined) throw new Error('fixture');
-    const archiving = {
-      ...reachArchiveProposal,
-      id: 'proposal-reach-group-archive-other',
-      groupId: closing.groupId,
-      groupTitle: closing.groupTitle,
-      groupPosition: 2,
-      targetLabel: 'Colour basics',
-      target: { kind: 'course' as const, id: 'course-studio-colour' },
-      effect: {
-        ...reachArchiveProposal.effect,
-        previewLessonIds: { before: ['lesson-studio-wash-taster'], after: ['lesson-studio-wash-taster'] },
-        previewsOpenElsewhere: {
-          before: [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-sketching' }, { lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-inks' }],
-          after: [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-sketching' }, { lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-inks' }],
-        },
-      },
-    };
-    renderWithProviders(<GroupCourseSentences items={[closing, archiving]} />);
-    expect(normalized(screen.getByTestId('proposal-approve-course-reach-summary-open').textContent))
-      .toBe(normalized(en.changeProposals.courseReachGroupStayOpen({ names: names(en.changeProposals, ['A first wash']), count: 1 })));
-    expect(screen.queryByTestId('proposal-approve-course-reach-summary-closed')).toBeNull();
   });
 });

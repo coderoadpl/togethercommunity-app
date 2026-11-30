@@ -13,6 +13,7 @@ import {
   err,
   ok,
   type AppError,
+  type ChangeProposalEffect,
   type ChangeProposalOperation,
   type Identity,
   type Result,
@@ -585,6 +586,38 @@ describe('group storage rules', () => {
     }, { id: 'second-sender-event', actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
     expect(repeated).toEqual({ kind: 'repeated_item', existingId: stored.id });
     expect(await itemIdsOf(groupId)).toEqual([stored.id]);
+  });
+
+  it('refuses, under the group lock, a second reach item of a course, a reach item sharing a preview lesson with another, a later rename of a reached course and an unreadable reach effect', async () => {
+    const groupId = await newGroup();
+    const repository = createChangeProposalGroupRepository(database.db);
+    const createdAt = NOW;
+    const kept = <T>(value: T) => ({ before: value, after: value });
+    const item = (id: string, position: number, operation: string, courseId: string, input: Record<string, string | boolean>, effect: ChangeProposalEffect) => ({
+      id, tenantId: TENANT, groupId, groupPosition: position, operation, input, effect, target: { kind: 'course', id: courseId }, status: 'pending' as const,
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt, expiresAt: changeProposalExpiresAt(createdAt),
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    const archive = (id: string, courseId: string, previews: string[]) => item(id, 2, 'course.archive', courseId, { courseId }, {
+      archived: { before: false, after: true }, publiclyVisible: kept(true), previewLessonIds: kept(previews), previewsOpenElsewhere: kept([]),
+    });
+    const addAt = (proposal: ReturnType<typeof item>) =>
+      repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
+    expect(await addAt(item('reach-first', 1, 'course.update', 'course-a', { id: 'course-a', publiclyVisible: false }, {
+      publiclyVisible: { before: true, after: false }, archived: kept(false), salesUrl: kept(null),
+      placedModuleIds: kept(['module-a']), previewLessonIds: kept(['lesson-shared']), previewsOpenElsewhere: kept([]),
+    }))).toMatchObject({ kind: 'created' });
+
+    expect(await addAt(archive('reach-again', 'course-a', []))).toEqual({ kind: 'course_reach_repeated', existingId: 'reach-first' });
+    expect(await addAt(archive('reach-shared', 'course-b', ['lesson-shared']))).toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-first' });
+    expect(await addAt(item('reach-rename', 2, 'course.update', 'course-a', { id: 'course-a', name: 'Renamed' }, {
+      name: { before: 'A', after: 'Renamed' }, publiclyVisible: kept(true), archived: kept(false),
+    }))).toEqual({ kind: 'course_rename_after_reach', existingId: 'reach-first' });
+    expect(await addAt({ ...archive('reach-unreadable', 'course-c', []), effect: { archived: { before: false, after: true } } })).toEqual({ kind: 'course_reach_unreadable' });
+    expect(await itemIdsOf(groupId)).toEqual(['reach-first']);
+
+    expect(await addAt(archive('reach-apart', 'course-c', ['lesson-other']))).toMatchObject({ kind: 'created' });
+    expect(await itemIdsOf(groupId)).toEqual(['reach-first', 'reach-apart']);
   });
 
   it('caps the open groups of a key and stops counting expired, settled and stale empty ones', async () => {

@@ -4,9 +4,8 @@ import {
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
-  changeProposalCourseReachRepeat,
+  changeProposalCourseReachConflict,
   changeProposalGroupRepeatedItem,
-  courseReachGroupSummary,
   changeProposalGroupSchema,
   changeProposalLifetimeStart,
   changeProposalSchema,
@@ -170,9 +169,8 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       }
       const repeated = changeProposalGroupRepeatedItem(current.items, parsed.operation);
       if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
-      const reachRepeated = changeProposalCourseReachRepeat(current.items, parsed);
-      if (reachRepeated !== null) return { kind: 'course_reach_repeated', existingId: reachRepeated };
-      if (courseReachGroupSummary([...current.items, parsed]) === null) return { kind: 'course_reach_summary_unavailable' };
+      const reach = changeProposalCourseReachConflict(current.items, parsed);
+      if (reach !== null) return reach;
       if (!await holdProposedFiles(tx, tenantId, parsed.proposedByKeyId, files)) return { kind: 'file_unavailable' };
       const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now);
       if (cap !== null) return { kind: 'cap_exceeded', cap };

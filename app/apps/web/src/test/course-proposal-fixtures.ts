@@ -304,7 +304,7 @@ const reachLabels = {
   ],
 };
 
-const placementOf = (modules: string[], previews: string[], elsewhere: Array<{ lessonId: string; courseId: string }> = []) => ({
+const placementOf = (modules: string[], previews: string[], elsewhere: string[] = []) => ({
   placedModuleIds: keep(modules),
   previewLessonIds: keep(previews),
   previewsOpenElsewhere: keep(elsewhere),
@@ -328,7 +328,7 @@ export const reachMakePublicProposal = reachSingle('proposal-reach-public', 0, {
     ...placementOf(
       ['module-studio-lines', 'module-studio-wash'],
       ['lesson-studio-first-lines', 'lesson-studio-wash-taster'],
-      [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-sketching' }],
+      ['lesson-studio-wash-taster'],
     ),
   },
 });
@@ -351,7 +351,7 @@ export const reachMakePrivateProposal = reachSingle('proposal-reach-private', 2,
     ...placementOf(
       ['module-studio-lines'],
       ['lesson-studio-warm-up', 'lesson-studio-wash-taster'],
-      [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-colour' }],
+      ['lesson-studio-wash-taster'],
     ),
   },
 });
@@ -441,7 +441,7 @@ export const reachGroupProposals = [
       publiclyVisible: flag(true, false),
       archived: keep(false),
       salesUrl: keep(null),
-      ...placementOf(['module-studio-lines'], ['lesson-studio-warm-up', 'lesson-studio-wash-taster'], [{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-colour' }]),
+      ...placementOf(['module-studio-lines'], ['lesson-studio-warm-up', 'lesson-studio-wash-taster'], ['lesson-studio-wash-taster']),
     },
   }),
   reachGroupItem(2, 'proposal-reach-group-archive', {
@@ -452,8 +452,8 @@ export const reachGroupProposals = [
     effect: {
       archived: flag(false, true),
       publiclyVisible: keep(true),
-      previewLessonIds: keep(['lesson-studio-wash-taster']),
-      previewsOpenElsewhere: keep([{ lessonId: 'lesson-studio-wash-taster', courseId: 'course-studio-sketching' }]),
+      previewLessonIds: keep([]),
+      previewsOpenElsewhere: keep([]),
     },
   }),
 ];

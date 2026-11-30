@@ -1775,7 +1775,7 @@ describe('ProposalsPanel course reach proposals', () => {
   });
 
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
-    'shows the group summary of a shared preview once on the card and in the confirmation, never the item sentence it replaces (%s)',
+    'shows the sentences of each reach item of a group on the card and in the confirmation (%s)',
     async (language, words) => {
       languagePreference.save(language);
       usePending(reachGroupProposals, reachChangeProposalGroup);
@@ -1784,18 +1784,17 @@ describe('ProposalsPanel course reach proposals', () => {
 
       const group = await screen.findByTestId(`proposal-group-card-${REACH_GROUP_ID}`);
       await within(group).findByTestId('proposal-group-item-proposal-reach-group-archive');
-      const closed = normalized(words.courseReachGroupClosed({ names: lessonName(words, 'A first wash'), count: 1 }));
-      expect(normalized(within(group).getByTestId('proposal-group-course-reach-summary-closed').textContent ?? '')).toBe(closed);
-      expect(within(group).queryByTestId('proposal-course-reach-previews-stay-open')).toBeNull();
+      const stays = normalized(words.courseReachPreviewsStayOpen({ names: lessonName(words, 'A first wash'), count: 1 }));
+      const closing = within(group).getByTestId('proposal-group-item-proposal-reach-group-private');
+      expect(normalized(within(closing).getByTestId('proposal-course-reach-previews-stay-open').textContent ?? '')).toBe(stays);
       const archive = within(group).getByTestId('proposal-group-item-proposal-reach-group-archive');
       expect(normalized(within(archive).getByTestId('proposal-course-reach-page-closes').textContent ?? '')).toBe(normalized(words.courseReachPageCloses({ names: '', count: 0 })));
 
       await userEvent.click(within(group).getByTestId('proposal-group-approve'));
       const dialog = await screen.findByTestId('proposal-approve-dialog');
-      expect(within(dialog).getAllByTestId('proposal-approve-course-reach-summary-closed')).toHaveLength(1);
-      expect(normalized(within(dialog).getByTestId('proposal-approve-course-proposal-reach-group-private').textContent ?? ''))
-        .toContain(normalized(words.courseReachPageCloses({ names: lessonName(words, 'Warm-up drills'), count: 1 })));
-      expect(normalized(dialog.textContent ?? '')).not.toContain(normalized(words.courseReachPreviewsStayOpen({ names: lessonName(words, 'A first wash'), count: 1 })));
+      const confirmed = normalized(within(dialog).getByTestId('proposal-approve-course-proposal-reach-group-private').textContent ?? '');
+      expect(confirmed).toContain(normalized(words.courseReachPageCloses({ names: lessonName(words, 'Warm-up drills'), count: 1 })));
+      expect(confirmed).toContain(stays);
       languagePreference.save('en');
     },
   );

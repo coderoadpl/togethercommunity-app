@@ -5,7 +5,6 @@ import {
   CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
   CHANGE_PROPOSAL_COURSE_REFUSALS,
   changeProposalReference,
-  courseReachGroupSummary,
   courseReachSentences,
   ok,
   type AppError,
@@ -22,6 +21,7 @@ import {
 import type { Ctx } from '../context.js';
 import type { StorageProvider } from '../ports.js';
 import {
+  type FakeChangeProposalTransactionHooks,
   changeProposalOwnerViewFakes,
   createChangeProposalStoreFake,
   createChangeProposalTransactionFake,
@@ -38,6 +38,8 @@ import {
   getOwnChangeProposalGroup,
   submitGroupedChangeProposal,
 } from './change-proposal-groups.js';
+import { previewChangeProposal } from './change-proposal-apply.js';
+import type { PreparedChangeProposalOperation } from './change-proposal-operations.js';
 import { approveChangeProposal, getChangeProposal, getOwnChangeProposal, submitChangeProposal } from './change-proposals.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
 
@@ -108,7 +110,7 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
 
 const STORED_URL = 'https://acme.example.test/buy';
 
-const harness = () => {
+const harness = (hooks: FakeChangeProposalTransactionHooks = {}) => {
   const state = emptyCatalogState();
   state.courses.push(
     course('course-intro'),
@@ -129,7 +131,7 @@ const harness = () => {
     lesson('lesson-taste', true, NEIGHBOUR),
   );
   const store = createChangeProposalStoreFake([shopKey]);
-  const transaction = createChangeProposalTransactionFake(state, store, noSecrets);
+  const transaction = createChangeProposalTransactionFake(state, store, noSecrets, hooks);
   const accounts = [
     { userId: ISSUER, email: 'issuer@example.test', ownerOf: [TENANT] },
     { userId: OWNER, email: 'owner@example.test', ownerOf: [TENANT] },
@@ -185,10 +187,7 @@ const visibilityKept = {
   salesUrl: { before: null, after: null },
   placedModuleIds: { before: ['module-intro'], after: ['module-intro'] },
   previewLessonIds: { before: ['lesson-shared', 'lesson-taste'], after: ['lesson-shared', 'lesson-taste'] },
-  previewsOpenElsewhere: {
-    before: [{ courseId: 'course-public', lessonId: 'lesson-shared' }, { courseId: 'course-sampler', lessonId: 'lesson-shared' }],
-    after: [{ courseId: 'course-public', lessonId: 'lesson-shared' }, { courseId: 'course-sampler', lessonId: 'lesson-shared' }],
-  },
+  previewsOpenElsewhere: { before: ['lesson-shared'], after: ['lesson-shared'] },
 };
 
 describe('proposing to make a course public', () => {
@@ -206,7 +205,7 @@ describe('proposing to make a course public', () => {
     });
     expect(h.stored(receipt.id).effect).toEqual({ publiclyVisible: { before: false, after: true }, ...visibilityKept });
     expect(h.state).toEqual(before);
-    expect(h.transaction.reachLocks).toEqual([{ kind: 'course', id: 'course-intro' }]);
+    expect(h.transaction.placementLocks).toEqual(['course-intro']);
     expect(h.transaction.courseLocks).toEqual([{ courseIds: ['course-intro'], targetLocksBefore: 0 }]);
   });
 
@@ -232,7 +231,10 @@ describe('proposing to make a course public', () => {
       const brew = h.state.lessons.find((entry) => entry.id === 'lesson-brew');
       if (brew !== undefined) brew.isPreview = true;
     }],
-    ['another course that keeps a preview open was made private', (h: Harness) => { h.live('course-sampler').publiclyVisible = false; }],
+    ['the last other course that keeps a preview open was made private', (h: Harness) => {
+      h.live('course-sampler').publiclyVisible = false;
+      h.live('course-public').archivedAt = NOW;
+    }],
   ])('ends stale, changing nothing, when %s after submission', async (_label, move) => {
     const h = harness();
     const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', publiclyVisible: true }));
@@ -254,7 +256,7 @@ describe('proposing to make a course public', () => {
       archived: { before: false, after: false },
       placedModuleIds: { before: ['module-public'], after: ['module-public'] },
       previewLessonIds: { before: ['lesson-shared'], after: ['lesson-shared'] },
-      previewsOpenElsewhere: { before: [{ courseId: 'course-sampler', lessonId: 'lesson-shared' }], after: [{ courseId: 'course-sampler', lessonId: 'lesson-shared' }] },
+      previewsOpenElsewhere: { before: ['lesson-shared'], after: ['lesson-shared'] },
     });
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
     expect(h.live('course-public')).toMatchObject({ publiclyVisible: true, salesUrl: 'https://acme.example.test/new', name: 'Course course-public' });
@@ -298,6 +300,152 @@ describe('proposing to make a course public', () => {
   });
 });
 
+describe('the kept facts of a reach item', () => {
+  it('keeps a preview open through another course while one of two other public courses closes, and moves it when the last one closes', async () => {
+    const h = harness();
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', publiclyVisible: true }));
+    h.live('course-sampler').publiclyVisible = false;
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
+
+    const last = harness();
+    const second = unwrap(await last.propose('course.update', { id: 'course-intro', publiclyVisible: true }));
+    last.live('course-sampler').publiclyVisible = false;
+    last.live('course-public').publiclyVisible = false;
+    expect(await last.approve(second.id)).toMatchObject({ status: 'stale' });
+  });
+
+  it('never counts a public course of another workspace that places a lesson with the same id', async () => {
+    const h = harness();
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', publiclyVisible: true }));
+    expect(h.stored(receipt.id).effect['previewsOpenElsewhere']).toEqual({ before: ['lesson-shared'], after: ['lesson-shared'] });
+    h.state.modules.push(placing('module-neighbour-shared', ['course-neighbour'], ['lesson-shared'], NEIGHBOUR));
+    h.live('course-sampler').publiclyVisible = false;
+    h.live('course-public').publiclyVisible = false;
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale' });
+  });
+
+  it('records each kept entry from the one read before the write, even when a permitted live change lands while the item writes', async () => {
+    const h = harness({
+      afterReachWrite: (_tenantId, state) => {
+        for (const entry of state.courses) if (entry.id === 'course-sampler' || entry.id === 'course-public') entry.publiclyVisible = false;
+      },
+    });
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', publiclyVisible: true }));
+    const { effect } = h.stored(receipt.id);
+    expect(effect).toEqual({ publiclyVisible: { before: false, after: true }, ...visibilityKept });
+    for (const [field, change] of Object.entries(effect)) {
+      if (field !== 'publiclyVisible' && 'before' in change) expect(change.after, field).toEqual(change.before);
+    }
+  });
+
+  it('orders kept ids by their code units, not by their encoding, and lists a lesson placed twice once', async () => {
+    const h = harness();
+    h.state.courses.push(course('course-order'));
+    h.state.modules.push(
+      placing('module-a#', ['course-order'], ['lesson-x#', 'lesson-x"']),
+      placing('module-a"', ['course-order'], ['lesson-x#', 'lesson-x#']),
+    );
+    h.state.lessons.push(lesson('lesson-x#', true), lesson('lesson-x"', true));
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-order', publiclyVisible: true }));
+    expect(h.stored(receipt.id).effect).toMatchObject({
+      placedModuleIds: { before: ['module-a"', 'module-a#'], after: ['module-a"', 'module-a#'] },
+      previewLessonIds: { before: ['lesson-x"', 'lesson-x#'], after: ['lesson-x"', 'lesson-x#'] },
+    });
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
+  });
+
+  it('prepares an in-process input that names publiclyVisible as undefined the way its stored form is prepared at approval', async () => {
+    const h = harness();
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', name: 'Intro, renamed', publiclyVisible: undefined }));
+    expect(receipt.input).toEqual({ id: 'course-intro', name: 'Intro, renamed' });
+    expect(h.stored(receipt.id).effect).toEqual({
+      name: { before: 'Course course-intro', after: 'Intro, renamed' },
+      publiclyVisible: { before: false, after: false },
+      archived: { before: false, after: false },
+    });
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
+  });
+
+  it('refuses a submission whose effect would hold kept entries and no change', async () => {
+    const h = harness();
+    const keptOnly: PreparedChangeProposalOperation = {
+      input: { id: 'course-intro' },
+      target: { kind: 'course', id: 'course-intro' },
+      lockPurpose: 'change',
+      lockedCourseIds: [],
+      snapshot: async () => ({ publiclyVisible: false }),
+      snapshotAfter: async () => ({ publiclyVisible: false }),
+      snapshotReferences: [],
+      canonical: (snapshot) => snapshot,
+      effect: () => ({ publiclyVisible: { before: false, after: false }, archived: { before: false, after: false } }),
+      comparable: (_field, value) => value,
+      refusesEmptyEffect: true,
+      exceedsBounds: () => false,
+      invalidInputMessage: 'Invalid course update',
+      run: async () => ok('course-intro'),
+    };
+    const previewed = await h.transaction.dryRun(TENANT, (scope) =>
+      previewChangeProposal(keptOnly, TENANT, ownerSession, scope, h.deps, null, { keyId: KEY_ID, stage: 'submission' }));
+    expect(previewed).toEqual({ ok: false, error: { code: 'validation', message: 'Invalid course update: it would change nothing the owner can see' } });
+  });
+});
+
+describe('approving a reach item against what it recorded', () => {
+  it('ends stale and rolls the write back when what the item wrote differs from its stored effect', async () => {
+    let rewrite = false;
+    const h = harness({
+      afterReachWrite: (_tenantId, state) => {
+        if (!rewrite) return;
+        for (const entry of state.courses) if (entry.id === 'course-intro') entry.name = 'Rewritten meanwhile';
+      },
+    });
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', name: 'Intro, renamed', publiclyVisible: true }));
+    rewrite = true;
+    const before = structuredClone(h.state);
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale' });
+    expect(h.state).toEqual(before);
+  });
+
+  it('keeps a stored address the rule refuses untouched when the item does not open the page', async () => {
+    const h = harness();
+    const legacy = h.live('course-legacy-url');
+    legacy.archivedAt = CREATED_AT;
+    const visibility = unwrap(await h.propose('course.update', { id: 'course-legacy-url', publiclyVisible: true }));
+    expect(await h.approve(visibility.id)).toMatchObject({ status: 'applied' });
+    expect(h.live('course-legacy-url')).toMatchObject({ publiclyVisible: true, archivedAt: CREATED_AT, salesUrl: 'https://agent:secret@acme.example.test/legacy' });
+
+    const privateCourse = harness();
+    privateCourse.live('course-legacy-url').archivedAt = CREATED_AT;
+    const restore = unwrap(await privateCourse.propose('course.restore', { courseId: 'course-legacy-url' }));
+    expect(await privateCourse.approve(restore.id)).toMatchObject({ status: 'applied' });
+    expect(privateCourse.live('course-legacy-url')).toMatchObject({ publiclyVisible: false, archivedAt: null, salesUrl: 'https://agent:secret@acme.example.test/legacy' });
+
+    const closing = harness();
+    closing.live('course-legacy-url').publiclyVisible = true;
+    const hide = unwrap(await closing.propose('course.update', { id: 'course-legacy-url', publiclyVisible: false }));
+    expect(await closing.approve(hide.id)).toMatchObject({ status: 'applied' });
+    expect(closing.live('course-legacy-url').salesUrl).toBe('https://agent:secret@acme.example.test/legacy');
+  });
+
+  it('answers a course-only key the generic stale status of every item of a group whose kept fact moved, with no reason and no fact', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const courseOnly = keyCtx();
+    unwrap(await submitGroupedChangeProposal(courseOnly, { groupId, operation: 'course.update', input: { id: 'course-intro', publiclyVisible: true } }, h.deps));
+    unwrap(await submitGroupedChangeProposal(courseOnly, { groupId, operation: 'course.restore', input: { courseId: 'course-old' } }, h.deps));
+    h.state.modules.push(placing('module-late', ['course-intro'], []));
+    expect(unwrap(await h.approveGroup(groupId)).status).toBe('stale');
+    const own = unwrap(await getOwnChangeProposalGroup(courseOnly, { id: groupId }, h.deps));
+    expect(own.items.map((item) => Object.keys(item).sort())).toEqual([receiptKeys, receiptKeys]);
+    expect(own.items.map(({ status, decisionNote, failureCode, appliedResourceId }) => ({ status, decisionNote, failureCode, appliedResourceId }))).toEqual([
+      { status: 'stale', decisionNote: null, failureCode: null, appliedResourceId: null },
+      { status: 'stale', decisionNote: null, failureCode: null, appliedResourceId: null },
+    ]);
+    expect(JSON.stringify(own)).not.toMatch(/module-|lesson-|previewLessonIds|placedModuleIds|grew too large/u);
+    expect(h.live('course-intro').publiclyVisible).toBe(false);
+  });
+});
+
 describe('proposing a sales address', () => {
   it('records the address with the page state it is reviewed against, and bumps the content version of a public course on approval', async () => {
     const h = harness();
@@ -308,7 +456,7 @@ describe('proposing a sales address', () => {
       archived: { before: false, after: false },
     });
     expect(courseReachSentences(h.stored(receipt.id))).toEqual([
-      { kind: 'sales-address-active', address: { address: 'https://xn--bcher-kva.example/kurs', host: 'xn--bcher-kva.example', asciiHost: null } },
+      { kind: 'sales-address-active', address: { address: 'https://xn--bcher-kva.example/kurs', site: 'xn--bcher-kva.example', writtenHost: null } },
       { kind: 'member-access-unchanged' },
     ]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
@@ -335,6 +483,10 @@ describe('proposing a sales address', () => {
     ['a space', 'https://acme.example.test/a b'],
     ['a surrounding space', ' https://acme.example.test/buy'],
     ['no address at all', 'acme.example.test/buy'],
+    ['no slashes after the scheme', 'https:acme.example.test'],
+    ['a backslash before the at sign', 'https://checkout.example.test\\@other.example.test/buy'],
+    ['a percent sign in the host', 'https://%65vil.example.test/'],
+    ['an unpaired surrogate', 'https://acme.example.test/\uD800'],
   ])('refuses %s and stores nothing', async (_label, salesUrl) => {
     const h = harness();
     expect(await h.propose('course.update', { id: 'course-intro', salesUrl })).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid course update' } });
@@ -377,7 +529,7 @@ describe('proposing to archive or restore a course', () => {
       archived: { before: false, after: true },
       publiclyVisible: { before: true, after: true },
       previewLessonIds: { before: ['lesson-shared'], after: ['lesson-shared'] },
-      previewsOpenElsewhere: { before: [{ courseId: 'course-sampler', lessonId: 'lesson-shared' }], after: [{ courseId: 'course-sampler', lessonId: 'lesson-shared' }] },
+      previewsOpenElsewhere: { before: ['lesson-shared'], after: ['lesson-shared'] },
     });
     expect(courseReachSentences(h.stored(receipt.id))).toEqual([
       { kind: 'page-closes', previewLessons: [] },
@@ -421,7 +573,7 @@ describe('proposing to archive or restore a course', () => {
     });
     expect(courseReachSentences(h.stored(receipt.id))).toEqual([
       { kind: 'page-opens', modules: [], previewLessons: [] },
-      { kind: 'sales-address-active', address: { address: 'https://acme.example.test/old', host: 'acme.example.test', asciiHost: null } },
+      { kind: 'sales-address-active', address: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null } },
       { kind: 'members-list-returns' },
     ]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
@@ -431,7 +583,28 @@ describe('proposing to archive or restore a course', () => {
     legacy.archivedAt = CREATED_AT;
     legacy.publiclyVisible = true;
     expect(await h.propose('course.restore', { courseId: 'course-legacy-url' }))
-      .toEqual({ ok: false, error: { code: 'validation', message: CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBecomesActive } });
+      .toEqual({ ok: false, error: { code: 'validation', message: CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBlocksRestore } });
+  });
+
+  it('asks for an approved address change before a restore, and for a new address in the same item of a visibility change', () => {
+    expect(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBlocksRestore).toBe(
+      'This restore would open the course page with its stored sales address, which does not meet the rule for a proposed sales address; have a sales address change approved first (allowed while the course is archived), then propose the restore',
+    );
+    expect(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBecomesActive).toBe(
+      'This change would open the course page with its stored sales address, which does not meet the rule for a proposed sales address; propose a new salesUrl (or null) in the same item',
+    );
+  });
+
+  it('lets a restore follow an approved address change of the archived course', async () => {
+    const h = harness();
+    const legacy = h.live('course-legacy-url');
+    legacy.archivedAt = CREATED_AT;
+    legacy.publiclyVisible = true;
+    const address = unwrap(await h.propose('course.update', { id: 'course-legacy-url', salesUrl: 'https://acme.example.test/fixed' }));
+    expect(await h.approve(address.id)).toMatchObject({ status: 'applied' });
+    const restore = unwrap(await h.propose('course.restore', { courseId: 'course-legacy-url' }));
+    expect(await h.approve(restore.id)).toMatchObject({ status: 'applied' });
+    expect(h.live('course-legacy-url')).toMatchObject({ archivedAt: null, publiclyVisible: true, salesUrl: 'https://acme.example.test/fixed' });
   });
 
   it('refuses an archive of an archived course and a restore of an active one as a change of nothing, never stored', async () => {
@@ -475,6 +648,45 @@ describe('the review bound', () => {
     expect([...h.store.proposals, ...placements.store.proposals]).toEqual([]);
   });
 
+  const capRefusal = {
+    ok: false,
+    error: {
+      code: 'conflict',
+      message: 'This course places more than 200 modules or more than 2000 lessons in them, which is more than one proposal can review; nothing was stored',
+      details: { changeProposalCap: 'course_reach_size' },
+    },
+  };
+
+  it('holds the production bounds of 200 placed modules and 2,000 lesson placements', () => {
+    expect(CHANGE_PROPOSAL_COURSE_REACH_LIMITS).toEqual({ placedModules: 200, lessonPlacements: 2_000 });
+  });
+
+  it.each([
+    ['more than 200 placed modules', (h: Harness) => { crowd(h, 200); }],
+    ['more than 2,000 lesson placements', (h: Harness) => { crowd(h, 2, 1_000); }],
+  ])('refuses an address-only update of a course with %s with the exact cap answer, and accepts one at the bound', async (_label, grow) => {
+    const h = harness();
+    grow(h);
+    expect(await h.propose('course.update', { id: 'course-intro', salesUrl: 'https://acme.example.test/intro' })).toEqual(capRefusal);
+    expect(h.store.proposals).toEqual([]);
+    const atBound = harness();
+    crowd(atBound, 199);
+    unwrap(await atBound.propose('course.update', { id: 'course-intro', salesUrl: 'https://acme.example.test/intro' }));
+  });
+
+  it.each([
+    ['more than 200 placed modules', (h: Harness) => { crowd(h, 200); }],
+    ['more than 2,000 lesson placements', (h: Harness) => { crowd(h, 2, 1_000); }],
+  ])('ends an address-only update stale with the note once the course grew to %s', async (_label, grow) => {
+    const h = harness();
+    const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', salesUrl: 'https://acme.example.test/intro' }));
+    grow(h);
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale' });
+    const shown = unwrap(await getChangeProposal(ownerSession, { id: receipt.id }, h.deps));
+    expect(shown.events.at(-1)).toMatchObject({ kind: 'stale', note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE });
+    expect(h.live('course-intro').salesUrl).toBeNull();
+  });
+
   it('ends an approval stale with a note once the course grew past the bound, and the key sees no note', async () => {
     const h = harness();
     const receipt = unwrap(await h.propose('course.update', { id: 'course-intro', publiclyVisible: true }));
@@ -488,7 +700,7 @@ describe('the review bound', () => {
 });
 
 describe('reach items in a group', () => {
-  it('allows one reach item per course, compared by live id or reference, and a later name-only update of the same course', async () => {
+  it('allows one reach item per course, compared by live id or reference, and refuses a later name-only update of the same course', async () => {
     const h = harness();
     const groupId = await h.group();
     const first = await h.lastItem(groupId, 'course.update', { id: 'course-intro', publiclyVisible: true });
@@ -505,12 +717,29 @@ describe('reach items in a group', () => {
         },
       });
     }
-    await h.lastItem(groupId, 'course.update', { id: 'course-intro', name: 'Intro, renamed' });
+    expect(await h.join(groupId, 'course.update', { id: 'course-intro', name: 'Intro, renamed' })).toEqual({
+      ok: false,
+      error: {
+        code: 'conflict',
+        message: 'An earlier item of this group changes who can see this course; put the new name into that item; nothing was stored',
+        details: { changeProposalGroupItem: first },
+      },
+    });
     const created = await h.lastItem(groupId, 'course.create', { name: 'Field course' });
     await h.lastItem(groupId, 'course.update', { id: changeProposalReference(created), publiclyVisible: true });
     expect(await h.join(groupId, 'course.update', { id: changeProposalReference(created), salesUrl: 'https://acme.example.test/field' }))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
-    expect(h.store.proposals).toHaveLength(4);
+    expect(await h.join(groupId, 'course.restore', { courseId: 'course-intro' })).toMatchObject({ ok: false, error: { details: { changeProposalGroupItem: first } } });
+    expect(h.store.proposals).toHaveLength(3);
+  });
+
+  it('allows a name-only update of a course before its reach item', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.lastItem(groupId, 'course.update', { id: 'course-intro', name: 'Intro, renamed' });
+    await h.lastItem(groupId, 'course.update', { id: 'course-intro', publiclyVisible: true });
+    expect(unwrap(await h.approveGroup(groupId)).status).toBe('applied');
+    expect(h.live('course-intro')).toMatchObject({ name: 'Intro, renamed', publiclyVisible: true });
   });
 
   it('refuses an archive or restore of a course created in the group', async () => {
@@ -543,19 +772,34 @@ describe('reach items in a group', () => {
     expect(field).toMatchObject({ publiclyVisible: true, salesUrl: 'https://acme.example.test/field', archivedAt: null });
   });
 
-  it('states the final state of a shared preview when the same group also closes the other course, and the key sees only its own items', async () => {
+  it('refuses a reach item of a course that shares a preview lesson with the course of another reach item, after its dry run, storing nothing', async () => {
     const h = harness();
     const groupId = await h.group();
     const closing = await h.lastItem(groupId, 'course.update', { id: 'course-public', publiclyVisible: false });
-    await h.lastItem(groupId, 'course.archive', { courseId: 'course-sampler' });
+    const dryRunsBefore = h.transaction.calls.filter((call) => call === 'dryRun').length;
+    expect(await h.join(groupId, 'course.archive', { courseId: 'course-sampler' })).toEqual({
+      ok: false,
+      error: {
+        code: 'conflict',
+        message: 'This course shares a preview lesson with a course another item of this group changes who can see; propose them in separate groups; nothing was stored',
+        details: { changeProposalGroupItem: closing },
+      },
+    });
+    expect(h.transaction.calls.filter((call) => call === 'dryRun').length).toBe(dryRunsBefore + 1);
+    expect(h.store.proposals).toHaveLength(1);
+  });
+
+  it('allows reach items of two courses that share no preview lesson, each with its own sentences, and the key sees only its own items', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const closing = await h.lastItem(groupId, 'course.update', { id: 'course-public', publiclyVisible: false });
+    const opening = await h.lastItem(groupId, 'course.update', { id: 'course-legacy-url', publiclyVisible: true, salesUrl: null });
     const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
-    const summary = courseReachGroupSummary(shown.items);
-    expect(summary?.lessons).toEqual([{ lesson: { id: 'lesson-shared', title: null }, openAfterGroup: false }]);
-    expect([...summary?.summarizedLessonIds.get(closing) ?? []]).toEqual(['lesson-shared']);
     const first = shown.items.find((item) => item.id === closing);
     if (first === undefined) throw new Error('No closing item');
-    expect(courseReachSentences(first, { summarizedLessonIds: new Set(['lesson-shared']) })).toEqual([
+    expect(courseReachSentences(first)).toEqual([
       { kind: 'page-closes', previewLessons: [] },
+      { kind: 'previews-stay-open', lessons: [{ id: 'lesson-shared', title: null }] },
       { kind: 'member-access-unchanged' },
       { kind: 'members-without-page', archived: false },
     ]);
@@ -566,12 +810,12 @@ describe('reach items in a group', () => {
       ({ id, operation, input, target, status, itemGroup, appliedResourceId, decisionNote, failureCode }))).toEqual([
       { id: closing, operation: 'course.update', input: { id: 'course-public', publiclyVisible: false }, target: { kind: 'course', id: 'course-public' },
         status: 'pending', itemGroup: groupId, appliedResourceId: null, decisionNote: null, failureCode: null },
-      { id: expect.any(String), operation: 'course.archive', input: { courseId: 'course-sampler' }, target: { kind: 'course', id: 'course-sampler' },
+      { id: opening, operation: 'course.update', input: { id: 'course-legacy-url', publiclyVisible: true, salesUrl: null }, target: { kind: 'course', id: 'course-legacy-url' },
         status: 'pending', itemGroup: groupId, appliedResourceId: null, decisionNote: null, failureCode: null },
     ]);
     expect(unwrap(await h.approveGroup(groupId)).status).toBe('applied');
     expect(h.live('course-public').publiclyVisible).toBe(false);
-    expect(h.live('course-sampler').archivedAt).toBe(NOW);
+    expect(h.live('course-legacy-url')).toMatchObject({ publiclyVisible: true, salesUrl: null });
   });
 
   it('refuses the append under the group lock when an earlier reach item holds an effect this release cannot review', async () => {
@@ -581,7 +825,7 @@ describe('reach items in a group', () => {
     const candidate = { ...h.stored(first), id: 'candidate', groupPosition: 2, target: { kind: 'course', id: 'course-sampler' }, operation: 'course.archive', input: { courseId: 'course-sampler' } };
     h.stored(first).effect = { publiclyVisible: { before: true, after: false } };
     const event = { id: 'event-candidate', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
-    expect(await h.store.groups.addItem(TENANT, candidate, event, { nowIso: () => NOW })).toEqual({ kind: 'course_reach_summary_unavailable' });
+    expect(await h.store.groups.addItem(TENANT, candidate, event, { nowIso: () => NOW })).toEqual({ kind: 'course_reach_unreadable' });
     expect(await h.store.groups.addItem(TENANT, { ...candidate, target: { kind: 'course', id: 'course-public' }, input: { courseId: 'course-public' } }, event, { nowIso: () => NOW }))
       .toEqual({ kind: 'course_reach_repeated', existingId: first });
     expect(h.store.proposals).toHaveLength(1);

@@ -28,7 +28,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { courseReachGroupSummaryOf, GroupCourseSentences, GroupReachSummary, renamedLaterInGroup } from './ProposedCourse.js';
+import { GroupCourseSentences, renamedLaterInGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -246,14 +246,12 @@ export const ProposalBody = ({
   live,
   labelComponent,
   audience = true,
-  reachSummarized,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
   audience?: boolean;
-  reachSummarized?: ReadonlySet<string> | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const stockNow = useStockNow(proposal, live);
@@ -277,7 +275,6 @@ export const ProposalBody = ({
         labelComponent={labelComponent}
         pendingProposalId={live ? proposal.id : null}
         audience={audience}
-        reachSummarized={reachSummarized}
       />
     </Stack>
   );
@@ -518,14 +515,12 @@ const GroupItem = ({
   references,
   live,
   audience,
-  reachSummarized,
 }: {
   item: ChangeProposalOwnerView;
   position: number;
   references: GroupReferences;
   live: boolean;
   audience: boolean;
-  reachSummarized: ReadonlySet<string> | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   return (
@@ -534,7 +529,7 @@ const GroupItem = ({
         {t.groupStep({ position, operation: proposalTitle(t, item) })}
       </Typography>
       <TargetLine proposal={item} references={references} />
-      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" audience={audience} reachSummarized={reachSummarized} />
+      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" audience={audience} />
     </Stack>
   );
 };
@@ -622,7 +617,6 @@ export const GroupProposalCard = ({
   const open = groupView?.status === 'open';
   const approvable = open && items.length > 0 && items.every(changeProposalApplicable);
   const references = groupReferences(items);
-  const reachSummary = courseReachGroupSummaryOf(items);
   const shownItems = items.filter((item) => shownIds.includes(item.id));
 
   return (
@@ -659,7 +653,6 @@ export const GroupProposalCard = ({
           {open ? <Typography variant="body2">{t.changeProposals.groupAllOrNothing}</Typography> : (
             <Typography variant="body2">{groupStatusLabel(t.changeProposals, group.data.group.status)}</Typography>
           )}
-          <GroupReachSummary summary={reachSummary} testId="proposal-group-course-reach-summary" />
           <Stack component="ol" useFlexGap spacing="1.25rem" sx={{ m: 0, p: 0 }}>
             {items.map((item, index) => (
               <GroupItem
@@ -669,7 +662,6 @@ export const GroupProposalCard = ({
                 references={references}
                 live={open}
                 audience={!renamedLaterInGroup(items, index)}
-                reachSummarized={reachSummary?.summarizedLessonIds.get(item.id)}
               />
             ))}
           </Stack>

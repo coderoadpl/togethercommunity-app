@@ -31,6 +31,7 @@ import type { Ctx } from '../context.js';
 import type { ChangeProposalTransactionScope } from '../ports.js';
 import {
   CHANGE_PROPOSAL_OPERATIONS,
+  changeProposalChangedEntries,
   changeProposalTouchedFieldsMoved,
   sameChangeProposalEffect,
   type ChangeProposalProposer,
@@ -114,9 +115,9 @@ export const previewChangeProposal = async (
   const ran = await operation.run(ctx, scope, deps, proposer);
   if (!ran.ok) return ran;
   recordCreated(group, ran.value);
-  const after = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, ran.value ?? operation.target.id));
+  const after = storedForm(operation, group, await operation.snapshotAfter(scope.repositories, tenantId, ran.value ?? operation.target.id));
   const effect = operation.effect(before, after);
-  if (operation.refusesEmptyEffect && Object.keys(effect).length === 0) {
+  if (operation.refusesEmptyEffect && changeProposalChangedEntries(effect).length === 0) {
     return err(validation(`${operation.invalidInputMessage}: it would change nothing the owner can see`));
   }
   return ok(effect);
@@ -170,7 +171,7 @@ export const applyLockedProposal = async (
     const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage });
     if (!ran.ok) return ran;
     recordCreated(itemContext, ran.value);
-    const after = storedForm(operation, itemContext, await operation.snapshot(nested.repositories, tenantId, ran.value ?? operation.target.id));
+    const after = storedForm(operation, itemContext, await operation.snapshotAfter(nested.repositories, tenantId, ran.value ?? operation.target.id));
     return sameChangeProposalEffect(operation.effect(before, after), proposal.effect, operation.comparable) ? ran : err(effectChanged);
   });
   if (applied.ok) return { status: 'applied', appliedResourceId: applied.value, at };

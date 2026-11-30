@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ChangeProposalOwnerView } from '#core/domain/index.js';
 import { ProposalFieldRows } from '../features/home/proposals/ProposalChanges.js';
 import { ApprovalSummary } from '../features/home/proposals/ProposalApproval.js';
-import { GroupCourseSentences, GroupReachSummary, courseReachGroupSummaryOf } from '../features/home/proposals/ProposedCourse.js';
+import { GroupCourseSentences } from '../features/home/proposals/ProposedCourse.js';
 import {
   reachArchivedVisibilityProposal,
   reachArchiveProposal,
@@ -32,29 +32,18 @@ const Review = ({ proposal }: { proposal: ChangeProposalOwnerView }) => (
   </Paper>
 );
 
-const Group = () => {
-  const summary = courseReachGroupSummaryOf(reachGroupProposals);
-  return (
-    <Paper elevation={1} sx={{ p: '1.5rem', maxWidth: '48rem' }}>
-      <Stack useFlexGap spacing="1.25rem">
-        <GroupReachSummary summary={summary} testId="proposal-group-course-reach-summary" />
-        {reachGroupProposals.map((item) => (
-          <ProposalFieldRows
-            key={item.id}
-            proposal={item}
-            targetKind="course"
-            pendingProposalId={item.id}
-            labelComponent="h4"
-            reachSummarized={summary?.summarizedLessonIds.get(item.id)}
-          />
-        ))}
-        <Stack useFlexGap spacing="0.5rem">
-          <GroupCourseSentences items={reachGroupProposals} />
-        </Stack>
+const Group = () => (
+  <Paper elevation={1} sx={{ p: '1.5rem', maxWidth: '48rem' }}>
+    <Stack useFlexGap spacing="1.25rem">
+      {reachGroupProposals.map((item) => (
+        <ProposalFieldRows key={item.id} proposal={item} targetKind="course" pendingProposalId={item.id} labelComponent="h4" />
+      ))}
+      <Stack useFlexGap spacing="0.5rem">
+        <GroupCourseSentences items={reachGroupProposals} />
       </Stack>
-    </Paper>
-  );
-};
+    </Stack>
+  </Paper>
+);
 
 const meta = {
   title: 'Panel/CourseReachReview',

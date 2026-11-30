@@ -394,11 +394,6 @@ const courseInScope = async (
   return existing === null || stored === null ? err(notFound(`No course "${courseId}" in this tenant`)) : ok({ existing, stored });
 };
 
-/**
- * The proposal write of a course's name, visibility or sales address, inside the caller's transaction: it writes only the
- * given columns, keeps its history snapshot and content version as the live editor does for the same change, and refuses
- * to open a page whose stored sales address the rule for a proposed one would not accept.
- */
 export const updateCourseReach = async (
   ctx: Ctx,
   input: CourseReachChanges & { id: string },
@@ -428,7 +423,6 @@ export const updateCourseReach = async (
   return ok(saved);
 };
 
-/** The proposal write of a course's archive state, inside the caller's transaction; a refusal names no product. */
 export const changeCourseArchiveInScope = async (
   ctx: Ctx,
   input: { courseId: string; archived: boolean },
@@ -441,7 +435,7 @@ export const changeCourseArchiveInScope = async (
   const { existing, stored } = found.value;
   if (stored.archived === input.archived) return ok(existing);
   if (storedSalesUrlRefusedOnOpening(stored, { publiclyVisible: stored.publiclyVisible, archived: input.archived }, false)) {
-    return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBecomesActive));
+    return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBlocksRestore));
   }
   const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
   if (!snapshot.ok) return snapshot;

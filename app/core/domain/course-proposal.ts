@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { ChangeProposalEffect, ChangeProposalInput, ChangeProposalOwnerView } from './change-proposal.js';
 import { hasControlOrBidiCharacters } from './change-proposal-download.js';
 import { isChangeProposalReference } from './change-proposal-group.js';
+import { courseSchema } from './course.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { singleLine } from './shipx-sender-proposal.js';
 import { strictInput } from './strict-input.js';
@@ -13,9 +14,15 @@ export const courseCreateProposalInputSchema = strictInput(z.object({ name: prop
 
 const COURSE_SALES_URL_MAX_LENGTH = 2_000;
 
+const COURSE_SALES_URL_PREFIX = 'https://';
+
 const WHITESPACE = /\s/u;
 
-const parsedUrl = (text: string): URL | null => {
+const UNPAIRED_SURROGATE = /\p{Cs}/u;
+
+const AUTHORITY_END = /[/?#]/u;
+
+export const parsedCourseSalesUrl = (text: string): URL | null => {
   try {
     return new URL(text);
   } catch {
@@ -23,14 +30,26 @@ const parsedUrl = (text: string): URL | null => {
   }
 };
 
-/** The rule for a sales address a proposal writes; a stored address is compared and shown as stored, never rewritten. */
-export const courseSalesUrlPassesProposalRule = (text: string): boolean => {
-  if (text.length > COURSE_SALES_URL_MAX_LENGTH || hasControlOrBidiCharacters(text) || WHITESPACE.test(text)) return false;
-  const url = parsedUrl(text);
-  return url !== null && url.protocol === 'https:' && url.username === '' && url.password === '';
+const writtenAuthority = (text: string): string => {
+  const rest = text.slice(COURSE_SALES_URL_PREFIX.length);
+  const end = rest.search(AUTHORITY_END);
+  return end === -1 ? rest : rest.slice(0, end);
 };
 
-const COURSE_SALES_URL_RULE_MESSAGE = `must be an https address of at most ${String(COURSE_SALES_URL_MAX_LENGTH)} characters, without spaces, control characters, a user name or a password`;
+const storedSalesUrlSchema = courseSchema.shape.salesUrl;
+
+export const courseSalesUrlPassesProposalRule = (text: string): boolean => {
+  if (text.length > COURSE_SALES_URL_MAX_LENGTH || hasControlOrBidiCharacters(text) || WHITESPACE.test(text) || UNPAIRED_SURROGATE.test(text)) return false;
+  if (!text.startsWith(COURSE_SALES_URL_PREFIX) || text.includes('\\')) return false;
+  const authority = writtenAuthority(text);
+  if (authority === '' || authority.includes('@') || authority.includes('%')) return false;
+  const url = parsedCourseSalesUrl(text);
+  if (url === null || url.protocol !== 'https:' || url.hostname === '' || url.username !== '' || url.password !== '') return false;
+  const stored = storedSalesUrlSchema.safeParse(text);
+  return stored.success && stored.data === text;
+};
+
+const COURSE_SALES_URL_RULE_MESSAGE = `must start with https://, be at most ${String(COURSE_SALES_URL_MAX_LENGTH)} characters long, and contain no spaces, control characters, backslash, user name, password or percent sign in its host`;
 
 const proposedSalesUrlSchema = z.string().refine(courseSalesUrlPassesProposalRule, COURSE_SALES_URL_RULE_MESSAGE);
 
@@ -63,7 +82,6 @@ export const courseArchiveProposalInputSchema = courseIdProposalInputSchema;
 
 export const courseRestoreProposalInputSchema = courseIdProposalInputSchema;
 
-/** A `course.update` that names its visibility or sales address changes who can reach the course; a name alone does not. */
 const courseUpdateChangesReach = (input: ChangeProposalInput): boolean =>
   Object.hasOwn(input, 'publiclyVisible') || Object.hasOwn(input, 'salesUrl');
 

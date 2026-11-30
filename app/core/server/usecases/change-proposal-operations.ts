@@ -75,6 +75,8 @@ export interface PreparedChangeProposalOperation {
   lockPurpose: ChangeProposalTargetLockPurpose;
   lockedCourseIds: readonly string[];
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  /** The read after the operation ran; it may cover only the fields the operation can change. */
+  snapshotAfter(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   /** Where the snapshot holds an id an earlier item of a group may have created, so it is compared in its reference form. */
   snapshotReferences: readonly ChangeProposalReferencePath[];
   /** Orders the snapshot's unordered collections by the id each entry finally carries, so it must run after any id replacement. */
@@ -82,7 +84,6 @@ export interface PreparedChangeProposalOperation {
   effect(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
   comparable: ChangeProposalComparable;
   refusesEmptyEffect: boolean;
-  /** True when the snapshot found more under lock than the operation may review in one step. */
   exceedsBounds(snapshot: ChangeProposalSnapshot): boolean;
   invalidInputMessage: string;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
@@ -105,9 +106,9 @@ interface ChangeProposalOperationDefinition<I> {
   lockPurpose?: ChangeProposalTargetLockPurpose;
   lockedCourseIds?(input: I): string[];
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  snapshotAfter?(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   snapshotReferences?: readonly ChangeProposalReferencePath[];
   unorderedById?: readonly string[];
-  /** Lists deduplicated and ordered by code unit order of each entry's canonical form, after any id replacement. */
   orderedByCodeUnit?: readonly string[];
   refusesEmptyEffect?: true;
   effect?(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
@@ -156,6 +157,9 @@ export const sameChangeProposalEffect = (
   right: ChangeProposalEffect,
   comparable: ChangeProposalComparable = asStored,
 ): boolean => canonical(comparableEffect(left, comparable)) === canonical(comparableEffect(right, comparable));
+
+export const changeProposalChangedEntries = (effect: ChangeProposalEffect): string[] =>
+  Object.entries(effect).flatMap(([field, change]) => 'delta' in change || canonical(change.before) !== canonical(change.after) ? [field] : []);
 
 export const changeProposalTouchedFieldsMoved = (
   stored: ChangeProposalEffect,
@@ -241,16 +245,13 @@ const sortedById = (snapshot: ChangeProposalSnapshot, fields: readonly string[])
   return sorted;
 };
 
+const isText = (entry: SnapshotValue): entry is string => typeof entry === 'string';
+
 const sortedByCodeUnit = (snapshot: ChangeProposalSnapshot, fields: readonly string[]): ChangeProposalSnapshot => {
   const sorted: ChangeProposalSnapshot = { ...snapshot };
   for (const field of fields) {
     const value = snapshot[field];
-    if (!Array.isArray(value)) continue;
-    const entries = new Map(value.map((entry) => [canonical(entry), entry]));
-    sorted[field] = [...entries.keys()].sort(codeUnitOrder).flatMap((key) => {
-      const entry = entries.get(key);
-      return entry === undefined ? [] : [entry];
-    });
+    if (Array.isArray(value)) sorted[field] = [...new Set(value.filter(isText))].sort(codeUnitOrder);
   }
   return sorted;
 };
@@ -396,20 +397,22 @@ const TOO_LARGE = 'tooLarge';
 
 const PLACEMENT_FIELDS = ['placedModuleIds', 'previewLessonIds', 'previewsOpenElsewhere'] as const;
 
-type CourseReachFacts = 'page' | 'placement';
+const courseReachPage = async (repositories: ChangeProposalRepositories, tenantId: string, courseId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.courses.findStoredReachState(tenantId, courseId);
+  return stored === null ? { exists: false } : { exists: true, ...stored };
+};
 
 const courseReachSnapshot = async (
   repositories: ChangeProposalRepositories,
   tenantId: string,
   courseId: string,
-  facts: CourseReachFacts,
+  facts: 'bounds' | 'placement',
 ): Promise<ChangeProposalSnapshot> => {
-  const stored = await repositories.courses.findStoredReachState(tenantId, courseId);
-  if (stored === null) return { exists: false };
-  const page = { exists: true, ...stored };
-  if (facts === 'page') return page;
-  const placement = await repositories.courses.readPlacement(tenantId, courseId, CHANGE_PROPOSAL_COURSE_REACH_LIMITS);
+  const page = await courseReachPage(repositories, tenantId, courseId);
+  if (page['exists'] !== true) return page;
+  const placement = await repositories.courses.lockPlacement(tenantId, courseId, CHANGE_PROPOSAL_COURSE_REACH_LIMITS, facts);
   if (placement.kind === 'too_large') return { ...page, [TOO_LARGE]: true };
+  if (placement.kind === 'within_bounds') return page;
   return toSnapshot({
     ...page,
     placedModuleIds: placement.placedModuleIds,
@@ -424,14 +427,14 @@ const picked = (snapshot: ChangeProposalSnapshot, fields: readonly string[]): Ch
     return value === undefined ? [] : [[field, value]];
   }));
 
-// Every fact a review sentence states is recorded as a kept entry, before equal to after, so an approval where it moved
-// ends stale; only the proposed fields count as a change, so an item that changes nothing is still refused.
+// A kept entry is the one value read under the locks before the write, on both sides: the read after the write covers
+// only the proposed fields, so a permitted live change elsewhere between the two reads is never stored as an effect.
 const courseReachEffect = (business: readonly string[], kept: readonly string[]) =>
   (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
     const effect = changeProposalFieldDiff(picked(before, business), picked(after, business));
     if (Object.keys(effect).length === 0) return effect;
     const unchanged = kept.filter((field) => !Object.hasOwn(effect, field));
-    return { ...effect, ...Object.fromEntries(unchanged.map((field) => [field, { before: before[field] ?? null, after: after[field] ?? null }])) };
+    return { ...effect, ...Object.fromEntries(unchanged.map((field) => [field, { before: before[field] ?? null, after: before[field] ?? null }])) };
   };
 
 const VISIBILITY_KEPT = ['publiclyVisible', 'archived', 'salesUrl', ...PLACEMENT_FIELDS];
@@ -488,6 +491,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     lockPurpose: definition.lockPurpose ?? 'change',
     lockedCourseIds: definition.lockedCourseIds?.(input) ?? [],
     snapshot: (repositories, tenantId, resourceId) => definition.snapshot(repositories, tenantId, input, resourceId),
+    snapshotAfter: (repositories, tenantId, resourceId) => (definition.snapshotAfter ?? definition.snapshot)(repositories, tenantId, input, resourceId),
     snapshotReferences: definition.snapshotReferences ?? [],
     canonical: (snapshot) => sortedByCodeUnit(sortedById(snapshot, definition.unorderedById ?? []), definition.orderedByCodeUnit ?? []),
     effect: definition.effectOf?.(input) ?? definition.effect ?? fieldDiff(definition.comparable ?? asStored),
@@ -513,18 +517,20 @@ const prepareCourseRename = define<CourseUpdateProposalInput>({
     courseMissingForKey(resourceIdOf(await renameCourse(ctx, { id: input.id, name: input.name }, courseDeps(scope, deps)))),
 });
 
-const namesCourseReach = (rawInput: unknown): boolean =>
-  rawInput !== null && typeof rawInput === 'object' && !Array.isArray(rawInput)
-  && (Object.hasOwn(rawInput, 'publiclyVisible') || Object.hasOwn(rawInput, 'salesUrl'));
+const namesCourseReach = (rawInput: unknown): boolean => {
+  const stored = jsonRoundTrip(rawInput);
+  return stored !== null && typeof stored === 'object' && !Array.isArray(stored)
+    && (Object.hasOwn(stored, 'publiclyVisible') || Object.hasOwn(stored, 'salesUrl'));
+};
 
 const prepareCourseReachUpdate = define<CourseUpdateProposalInput>({
   schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.update'],
   invalidInputMessage: 'Invalid course update',
   target: courseUpdateTarget,
-  lockPurpose: 'reach',
   lockedCourseIds: (input) => [input.id],
   snapshot: (repositories, tenantId, input) =>
-    courseReachSnapshot(repositories, tenantId, input.id, input.publiclyVisible === undefined ? 'page' : 'placement'),
+    courseReachSnapshot(repositories, tenantId, input.id, input.publiclyVisible === undefined ? 'bounds' : 'placement'),
+  snapshotAfter: (repositories, tenantId, input) => courseReachPage(repositories, tenantId, input.id),
   orderedByCodeUnit: PLACEMENT_FIELDS,
   refusesEmptyEffect: true,
   effectOf: (input) => courseReachEffect(
@@ -543,9 +549,9 @@ const courseArchiveDefinition = (archived: boolean): ChangeProposalOperationDefi
   schema: CHANGE_PROPOSAL_INPUT_SCHEMAS[archived ? 'course.archive' : 'course.restore'],
   invalidInputMessage: archived ? 'Invalid course archive' : 'Invalid course restore',
   target: (input) => ({ kind: 'course', id: input.courseId }),
-  lockPurpose: 'reach',
   lockedCourseIds: (input) => [input.courseId],
   snapshot: (repositories, tenantId, input) => courseReachSnapshot(repositories, tenantId, input.courseId, 'placement'),
+  snapshotAfter: (repositories, tenantId, input) => courseReachPage(repositories, tenantId, input.courseId),
   orderedByCodeUnit: PLACEMENT_FIELDS,
   refusesEmptyEffect: true,
   effect: courseReachEffect(['archived'], archived ? ARCHIVE_KEPT : RESTORE_KEPT),

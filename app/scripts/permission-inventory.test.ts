@@ -433,6 +433,16 @@ describe('permission inventory', () => {
     }
   });
 
+  it('says which facts a submission outcome lets a course-scoped key infer, never that a proposal reveals nothing the key could not read', () => {
+    const table = renderPermissionTable(collectPermissionInventory());
+    expect(table).not.toContain('reveals nothing the key could not read');
+    expect(table).toContain('the refusal of a change of nothing tells whether a proposed sales address equals the stored one or whether one is stored');
+    expect(table).toContain('the refusal of an archive tells that at least one product names the course');
+    expect(table).toContain('the refusal of an opening tells that the stored sales address fails the rule for a proposed one');
+    expect(table).toContain('none returns the address, a product id, title or count');
+    expect(readFileSync(join(root, 'docs/permission-table.md'), 'utf8')).toContain(table.trim().split('\n').find((line) => line.includes('none returns the address')) ?? 'missing');
+  });
+
   it('lists the direct mode of the course write routes as refused by mode, with no capability and no principal, and the propose mode with both proposal capabilities', () => {
     const inventory = collectPermissionInventory();
     const routes = new Map(inventory.routes.map((row) => [row.subject, row]));

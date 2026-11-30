@@ -1,7 +1,6 @@
 import { and, asc, count, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 
 import {
-  CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
   CHANGE_PROPOSAL_DECIDED_FILTER,
   CHANGE_PROPOSAL_EVENT_KIND_BY_STATUS,
   CHANGE_PROPOSAL_LIMITS,
@@ -45,7 +44,6 @@ import {
 } from './change-proposal-bounds.js';
 import { quarantinedImagesPresent } from './change-proposal-images.js';
 import type { Db } from './client.js';
-import { placesCourse } from './course-reach.js';
 import { lockActiveCourses } from './course-reference-lock.js';
 import { holdProposedFiles, linkProposedFiles, lockProductFiles } from './key-download-files.js';
 import {
@@ -553,19 +551,10 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
         if (target.id === null) return false;
         return lockedRowExists(db.select({ id: productPrices.id }).from(productPrices)
           .where(and(eq(productPrices.tenantId, tenantId), eq(productPrices.id, target.id))).for('no key update'));
-      case 'course': {
+      case 'course':
         if (target.id === null) return true;
-        const found = await lockedRowExists(db.select({ id: courses.id }).from(courses)
+        return lockedRowExists(db.select({ id: courses.id }).from(courses)
           .where(and(eq(courses.tenantId, tenantId), eq(courses.id, target.id))).for('update'));
-        // A live writer takes the course before a module, so sharing the placed modules after the course keeps that
-        // order; the limit bounds the rows a course too large to review can make the approval lock.
-        if (found && purpose === 'reach') {
-          await db.select({ id: courseModules.id }).from(courseModules)
-            .where(and(eq(courseModules.tenantId, tenantId), placesCourse(target.id)))
-            .orderBy(asc(courseModules.id)).limit(CHANGE_PROPOSAL_COURSE_REACH_LIMITS.placedModules + 1).for('share');
-        }
-        return found;
-      }
       case 'sales-link':
         // Sales-link writes take this workspace lock before their row lock; taking it first here keeps that order.
         await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);

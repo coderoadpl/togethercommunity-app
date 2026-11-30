@@ -4,6 +4,8 @@ import {
   changeProposalImageMissingNote,
   changeProposalApplicable,
   changeProposalCapExceeded,
+  changeProposalCourseReachConflict,
+  changeProposalCourseReachConflictError,
   changeProposalExpired,
   changeProposalExpiresAt,
   changeProposalIdInputSchema,
@@ -192,6 +194,8 @@ export const submitChangeProposal = async (
     return effect.ok ? ok({ effect: effect.value }) : effect;
   }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;
+  const reach = changeProposalCourseReachConflict([], { operation: parsedRequest.data.operation, input, effect: dryRun.value.effect, target });
+  if (reach !== null) return err(changeProposalCourseReachConflictError(reach));
   const images = await checkProposedImages(tenantId, keyId, parsedRequest.data.operation, dryRun.value.effect, operation.invalidInputMessage, deps);
   if (!images.ok) return images;
 

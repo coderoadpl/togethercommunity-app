@@ -4,11 +4,9 @@ import { Alert, Stack } from '@mui/material';
 import {
   changeProposalChangesCourseReach,
   changeProposalCourseSummary,
-  courseReachGroupSummary,
   courseReachSentences,
   type ChangeProposalCourseSummary,
   type ChangeProposalOwnerView,
-  type CourseReachGroupSummary,
   type CourseReachLabel,
   type CourseReachSentence,
   type CourseSalesAddress,
@@ -120,24 +118,14 @@ type ReachFacts = Pick<ChangeProposalOwnerView, 'id' | 'input' | 'effect' | 'tar
 
 export const COURSE_REACH_REVIEWED_FIELDS: readonly string[] = ['name', 'publiclyVisible', 'archived', 'salesUrl'];
 
-export const courseReachSentencesOf = (proposal: Omit<ReachFacts, 'id' | 'target'>, summarized?: ReadonlySet<string>): CourseReachSentence[] | null => {
+export const courseReachSentencesOf = (proposal: Omit<ReachFacts, 'id' | 'target'>): CourseReachSentence[] | null => {
   if (proposal.operation === undefined) return null;
   const item = { operation: proposal.operation, input: proposal.input, effect: proposal.effect };
   if (!changeProposalChangesCourseReach(item)) return null;
   return courseReachSentences(item, {
     labels: { modules: proposal.accessLabels?.modules ?? [], lessons: proposal.accessLabels?.lessons ?? [] },
-    ...(summarized === undefined ? {} : { summarizedLessonIds: summarized }),
   });
 };
-
-export const courseReachGroupSummaryOf = (items: readonly ReachFacts[]): CourseReachGroupSummary | null =>
-  courseReachGroupSummary(
-    items.flatMap((item) => (item.operation === undefined ? [] : [{ ...item, operation: item.operation }])),
-    {
-      modules: items.flatMap((item) => item.accessLabels?.modules ?? []),
-      lessons: items.flatMap((item) => item.accessLabels?.lessons ?? []),
-    },
-  );
 
 const ReachName = ({ label }: { label: CourseReachLabel }) => {
   const t = useTranslations().changeProposals;
@@ -163,8 +151,8 @@ const NamesSentence = ({ text, labels }: { text: (params: { names: string; count
 
 const AddressSentence = ({ text, address }: { text: Messages['changeProposals']['courseReachSalesAddressActive']; address: CourseSalesAddress }) => (
   <Sentence
-    text={(written, site, ascii) => text({ address: written, site: address.host === null ? null : site, ascii: address.asciiHost === null ? null : ascii })}
-    parts={[<bdi key="address">{address.address}</bdi>, <bdi key="site">{address.host}</bdi>, <bdi key="ascii">{address.asciiHost}</bdi>]}
+    text={(written, site, ascii) => text({ address: written, site: address.site === null ? null : site, ascii: address.writtenHost === null ? null : ascii })}
+    parts={[<bdi key="address">{address.address}</bdi>, <bdi key="site">{address.site}</bdi>, <bdi key="ascii">{address.writtenHost}</bdi>]}
   />
 );
 
@@ -254,23 +242,6 @@ export const CourseReachApprovalText = ({ sentences, course }: { sentences: read
   );
 };
 
-export const GroupReachSummary = ({ summary, testId }: { summary: CourseReachGroupSummary | null; testId: string }) => {
-  const t = useTranslations().changeProposals;
-  if (summary === null) return null;
-  const open = summary.lessons.filter((entry) => entry.openAfterGroup).map((entry) => entry.lesson);
-  const closed = summary.lessons.filter((entry) => !entry.openAfterGroup).map((entry) => entry.lesson);
-  return (
-    <>
-      {open.length === 0 ? null : (
-        <WrapAnywhereText variant="body2" data-testid={`${testId}-open`}><NamesSentence text={t.courseReachGroupStayOpen} labels={open} /></WrapAnywhereText>
-      )}
-      {closed.length === 0 ? null : (
-        <WrapAnywhereText variant="body2" data-testid={`${testId}-closed`}><NamesSentence text={t.courseReachGroupClosed} labels={closed} /></WrapAnywhereText>
-      )}
-    </>
-  );
-};
-
 type GroupCourseItem = CourseFacts & ReachFacts & TargetFacts;
 
 export const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: number): boolean => {
@@ -280,12 +251,10 @@ export const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: nu
   );
 };
 
-export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => {
-  const reach = courseReachGroupSummaryOf(items);
-  return (
+export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => (
     <>
       {items.flatMap((item, index) => {
-        const sentences = courseReachSentencesOf(item, reach?.summarizedLessonIds.get(item.id));
+        const sentences = courseReachSentencesOf(item);
         if (sentences !== null) {
           return [
             <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-course-${item.id}`}>
@@ -300,7 +269,5 @@ export const GroupCourseSentences = ({ items, references }: { items: readonly Gr
           </WrapAnywhereText>,
         ];
       })}
-      <GroupReachSummary summary={reach} testId="proposal-approve-course-reach-summary" />
     </>
-  );
-};
+);

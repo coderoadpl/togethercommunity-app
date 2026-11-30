@@ -1,12 +1,15 @@
-// Build ed68e6e77, the rollback target this test checks: the course shells, the release before the reach proposals.
-// Literal copies of it, leaving out only `export` and comments, so they must never follow the live code: strictInput and
-// the declarations it uses, hasControlOrBidiCharacters, singleLine, shopCourseCatalogIdSchema, isChangeProposalReference,
-// changeProposalStoredOperationSchema, the operation registry from changeProposalTargetKindSchema to
-// changeProposalApplicable without knownChangeProposalTargetKind, changeProposalFamily and the ChangeProposalOperation
-// type, and every declaration of its course-proposal.ts. Not copies: Effect and OwnerView, the parts of that build's types
-// the copies read; buildPrepares, approvalUntilTheTargetLock and groupApprovalUntilReplay, a model of that build's
-// approval step up to its target lock and of its group approval, which replays the items in one savepoint that rolls
-// back once an item does not apply.
+// Build ed68e6e77, the rollback target: the course shells, the release before the reach proposals. Literal copies of
+// its declarations, leaving out only `export` and comments: strictInput and the declarations it uses,
+// hasControlOrBidiCharacters, singleLine, shopCourseCatalogIdSchema, isChangeProposalReference, every declaration of its
+// course-proposal.ts, and from its change-proposal.ts the range from changeProposalTargetKindSchema to
+// changeProposalApplicable, changeProposalStatusSchema, CHANGE_PROPOSAL_LIMITS and the range from JsonValue to
+// storedChangeProposalSchema. Left out of those two ranges: knownChangeProposalTargetKind, the ChangeProposalOperation,
+// ChangeProposalInput, ChangeProposalEffect, ChangeProposalTarget and ChangeProposalStoredTarget types,
+// CHANGE_PROPOSAL_FAMILY_CAPABILITIES, changeProposalFamily, changeProposalEffectBytes, changeProposalEffectWithinLimit
+// and changeProposalTargetSchema. Not copies: Effect and OwnerView, the parts of that build's types the copies read;
+// buildPrepares, approvalUntilTheTargetLock, rejectedByBuild and groupApprovalOver, models of that build's approval step up
+// to its target lock, of its rejection and of its group approval, which replays the items in one savepoint over a course
+// collection and rolls it back once an item does not apply.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -250,6 +253,85 @@ const changeProposalNotApplicableNote = (proposal: { operation: string; target: 
 const changeProposalApplicable = (proposal: { operation: string; target: { kind: string } }): boolean =>
   changeProposalNotApplicableNote(proposal) === null;
 
+const changeProposalStatusSchema = z.enum(['pending', 'applied', 'rejected', 'stale', 'withdrawn', 'failed']);
+
+const CHANGE_PROPOSAL_LIMITS = {
+  pendingPerKey: 200,
+  pendingPerWorkspace: 1_000,
+  createdPerKeyPerWindow: 500,
+  creationWindowMs: 24 * 60 * 60 * 1000,
+  effectMaxBytes: 1_280 * 1024,
+  decisionNoteMaxLength: 500,
+  groupTitleMaxLength: 500,
+  eventNoteMaxLength: 500,
+  keyNameMaxLength: 120,
+  identifierMaxLength: 200,
+  failureCodeMaxLength: 64,
+  failureMessageMaxLength: 2_000,
+} as const;
+
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+  z.array(jsonValueSchema),
+  z.record(z.string(), jsonValueSchema),
+]));
+
+const changeProposalInputSchema = z.record(z.string(), jsonValueSchema);
+
+const changeProposalFieldChangeSchema = z.object({ before: jsonValueSchema, after: jsonValueSchema }).strict();
+
+const changeProposalDeltaChangeSchema = z.object({ delta: z.number().int() }).strict();
+
+const changeProposalEffectSchema = z.record(
+  z.string().min(1),
+  z.union([changeProposalFieldChangeSchema, changeProposalDeltaChangeSchema]),
+);
+
+const changeProposalTimestampSchema = z.string().datetime({ precision: 3 });
+
+const changeProposalIdentifierSchema = z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.identifierMaxLength);
+
+const changeProposalStoredTargetSchema = z.object({
+  kind: z.string().min(1),
+  id: changeProposalIdentifierSchema.nullable(),
+}).strict();
+
+const changeProposalRowShape = {
+  id: changeProposalIdentifierSchema,
+  tenantId: z.string().min(1),
+  groupId: changeProposalIdentifierSchema.nullable(),
+  groupPosition: z.number().int().min(1).nullable(),
+  operation: changeProposalStoredOperationSchema,
+  input: changeProposalInputSchema,
+  effect: changeProposalEffectSchema,
+  target: changeProposalStoredTargetSchema,
+  status: changeProposalStatusSchema,
+  proposedByKeyId: changeProposalIdentifierSchema,
+  proposedByKeyName: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.keyNameMaxLength),
+  proposedByIssuerUserId: z.string().min(1),
+  createdAt: changeProposalTimestampSchema,
+  expiresAt: changeProposalTimestampSchema,
+  decidedByUserId: z.string().min(1).nullable(),
+  decidedAt: changeProposalTimestampSchema.nullable(),
+  decisionNote: z.string().max(CHANGE_PROPOSAL_LIMITS.decisionNoteMaxLength).nullable(),
+  appliedResourceId: changeProposalIdentifierSchema.nullable(),
+  failureCode: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.failureCodeMaxLength).nullable(),
+  failureMessage: z.string().max(CHANGE_PROPOSAL_LIMITS.failureMessageMaxLength).nullable(),
+};
+
+const groupPositionNeedsGroup = (proposal: { groupId: string | null; groupPosition: number | null }, context: z.RefinementCtx): void => {
+  if ((proposal.groupId === null) !== (proposal.groupPosition === null)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['groupPosition'], message: 'A group position needs a group and a group needs a position' });
+  }
+};
+
+const storedChangeProposalSchema = z.object(changeProposalRowShape).strict().superRefine(groupPositionNeedsGroup);
+
 const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 
 const courseCreateProposalInputSchema = strictInput(z.object({ name: proposedCourseNameSchema }).strict());
@@ -380,16 +462,45 @@ const coursesLockedBy = (row: Row): string[] => {
   return typeof id === 'string' && !isChangeProposalReference(id) ? [id] : [];
 };
 
-const groupApprovalUntilReplay = (items: readonly Row[]): { halted: string | null; lockedCourses: string[]; applied: string[] } => {
-  const inapplicable = items.find((item) => !changeProposalApplicable(item));
-  if (inapplicable !== undefined) return { halted: inapplicable.id, lockedCourses: [], applied: [] };
-  const lockedCourses = [...new Set(items.flatMap(coursesLockedBy))].sort();
-  const applied: string[] = [];
-  for (const item of items) {
-    if (approvalUntilTheTargetLock(item).status !== 'runs') return { halted: item.id, lockedCourses, applied: [] };
-    applied.push(item.id);
+const rejectedByBuild = (stored: unknown, at: string): z.output<typeof storedChangeProposalSchema> | null => {
+  const read = storedChangeProposalSchema.safeParse(stored);
+  if (!read.success || read.data.status !== 'pending') return null;
+  const rejected = storedChangeProposalSchema.safeParse({ ...read.data, status: 'rejected', decidedByUserId: 'user-owner', decidedAt: at, decisionNote: null });
+  return rejected.success ? rejected.data : null;
+};
+
+interface CommittedState {
+  courses: Array<{ id: string; name: string; publiclyVisible: boolean }>;
+  history: number;
+  contentVersion: number;
+}
+
+const buildWrites = (row: Row, state: CommittedState, created: Map<string, string>): void => {
+  if (row.operation === 'course.create') {
+    const id = `created-${row.id}`;
+    created.set(changeProposalReference(row.id), id);
+    state.courses.push({ id, name: String(row.input['name']), publiclyVisible: false });
+    return;
   }
-  return { halted: null, lockedCourses, applied };
+  const rawId = String(row.input['id']);
+  const target = state.courses.find((entry) => entry.id === (created.get(rawId) ?? rawId));
+  if (target === undefined) return;
+  target.name = String(row.input['name']);
+  state.history += 1;
+  if (target.publiclyVisible) state.contentVersion += 1;
+};
+
+const groupApprovalOver = (items: readonly Row[], committed: CommittedState): { halted: string | null; lockedCourses: string[]; committed: CommittedState } => {
+  const inapplicable = items.find((item) => !changeProposalApplicable(item));
+  if (inapplicable !== undefined) return { halted: inapplicable.id, lockedCourses: [], committed };
+  const lockedCourses = [...new Set(items.flatMap(coursesLockedBy))].sort();
+  const savepoint: CommittedState = structuredClone(committed);
+  const created = new Map<string, string>();
+  for (const item of items) {
+    if (approvalUntilTheTargetLock(item).status !== 'runs') return { halted: item.id, lockedCourses, committed };
+    buildWrites(item, savepoint, created);
+  }
+  return { halted: null, lockedCourses, committed: savepoint };
 };
 
 const TENANT = 'tenant-acme';
@@ -534,17 +645,54 @@ describe('build ed68e6e77 beside reach proposals', () => {
     expect(coursesLockedBy(row)).toEqual(['course-public']);
   });
 
-  it('writes nothing for a mixed group: the build stops at the reach item and rolls back the course an earlier item created', async () => {
+  it('writes nothing for a mixed group: the build stops at the reach item and rolls back what an earlier item wrote', async () => {
     const release = thisRelease();
+    const live = (): CommittedState => ({
+      courses: [{ id: 'course-intro', name: 'Course course-intro', publiclyVisible: false }, { id: 'course-public', name: 'Course course-public', publiclyVisible: true }],
+      history: 0,
+      contentVersion: 3,
+    });
     const created = await release.group([
       ['course.create', () => ({ name: 'Field course' })],
       ['course.update', (reference) => ({ id: reference, publiclyVisible: true })],
     ]);
-    expect(groupApprovalUntilReplay(created)).toEqual({ halted: created[1]?.id, lockedCourses: [], applied: [] });
-    const archived = await release.group([
-      ['course.update', () => ({ id: 'course-intro', name: 'Intro, renamed' })],
-      ['course.archive', () => ({ courseId: 'course-public' })],
+    expect(groupApprovalOver(created, live())).toEqual({ halted: created[1]?.id, lockedCourses: [], committed: live() });
+    const renamed = await release.group([
+      ['course.update', () => ({ id: 'course-public', name: 'Public, renamed' })],
+      ['course.update', () => ({ id: 'course-intro', publiclyVisible: true })],
     ]);
-    expect(groupApprovalUntilReplay(archived)).toEqual({ halted: archived[1]?.id, lockedCourses: [], applied: [] });
+    expect(groupApprovalOver(renamed, live())).toEqual({ halted: renamed[1]?.id, lockedCourses: ['course-public'], committed: live() });
+    const archived = await release.group([
+      ['course.update', () => ({ id: 'course-public', name: 'Public, renamed' })],
+      ['course.archive', () => ({ courseId: 'course-intro' })],
+    ]);
+    expect(groupApprovalOver(archived, live())).toEqual({ halted: archived[1]?.id, lockedCourses: [], committed: live() });
+    const nameOnly = await release.group([
+      ['course.create', () => ({ name: 'Field course' })],
+      ['course.update', () => ({ id: 'course-public', name: 'Public, renamed' })],
+    ]);
+    const applied = groupApprovalOver(nameOnly, live());
+    expect(applied.halted).toBeNull();
+    expect(applied.committed).toEqual({
+      courses: [...live().courses.map((entry) => (entry.id === 'course-public' ? { ...entry, name: 'Public, renamed' } : entry)),
+        { id: `created-${nameOnly[0]?.id ?? ''}`, name: 'Field course', publiclyVisible: false }],
+      history: 1,
+      contentVersion: 4,
+    });
+  });
+
+  it('lists every stored reach row with its reader and lets the owner reject it', async () => {
+    const release = thisRelease();
+    const rows = [
+      await release.propose('course.update', { id: 'course-intro', publiclyVisible: true }),
+      await release.propose('course.update', { id: 'course-public', salesUrl: 'https://acme.example.test/public' }),
+      await release.propose('course.archive', { courseId: 'course-public' }),
+      await release.propose('course.restore', { courseId: 'course-old' }),
+    ];
+    for (const row of rows) {
+      const stored: unknown = JSON.parse(JSON.stringify(row));
+      expect(storedChangeProposalSchema.safeParse(stored).success, row.operation).toBe(true);
+      expect(rejectedByBuild(stored, NOW)).toMatchObject({ id: row.id, status: 'rejected', decidedAt: NOW, effect: row.effect, input: row.input });
+    }
   });
 });

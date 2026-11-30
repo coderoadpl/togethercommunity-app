@@ -427,11 +427,13 @@ allows, their target kind `course` is allowed since
 like every other. `scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
-operation registry with its applicability checks, and its course review and
-summary; around them it models that build's approval step up to the target
-lock and its group approval, which replays the items in one savepoint that
-rolls back once an item does not apply. It does not run that build. Over
-proposals this release stored, its assertions show:
+operation registry with its applicability checks, its reader of a stored
+proposal row, and its course review and summary; around them it models that
+build's approval step up to the target lock, its rejection of a pending row,
+and its group approval, which replays the items in one savepoint over a course
+collection, its history count and its content version, and rolls the savepoint
+back once an item does not apply. It does not run that build. Over proposals
+this release stored, its assertions show:
 
 - the copied strict input of `course.update` refuses every input that names
   `publiclyVisible` or `salesUrl`, so the modelled approval step ends such a
@@ -448,10 +450,15 @@ proposals this release stored, its assertions show:
 - a name-only `course.update` this release stores passes the copied input,
   carries the effect that build stores (the name, with `publiclyVisible` and
   `archived` kept) and runs to its lock as on that build;
+- the copied reader reads every stored reach row, a `course.archive` and a
+  `course.restore` included, and the modelled rejection turns it into a
+  rejected row the copied reader reads;
 - for a group of a `course.create` and a reach `course.update` of the course
-  it creates, and for a group of a rename and a `course.archive`, the modelled
-  group approval stops at the reach item and applies nothing, the earlier item
-  included.
+  it creates, and for a group of a rename and a reach `course.update` of
+  another course, the modelled group approval runs the earlier item's write
+  in its savepoint, stops at the reach item and leaves the committed courses,
+  history count and content version as they were; a group of a rename and a
+  `course.archive` stops before any item runs.
 
 The test makes no claim about the terminal status each item of such a group
 ends with. Before such a rollback, count the pending reach proposals:
@@ -3350,15 +3357,19 @@ a live course id only, and a reference there is refused with `400`, in a group
 and outside one. A course id that names no course of the workspace is refused
 with `404 Course not found`.
 
-**Sales address.** A proposed `salesUrl` must parse as an `https` address with
-no user name and no password, hold at most 2,000 characters and contain no
-whitespace, control or bidirectional formatting character; it is stored as
-sent. An address already stored is compared and shown exactly as stored. When
-an approval would open the public page of a course (it becomes public while not
-archived, or is restored while public) and the item proposes no `salesUrl`, a
-stored address that the rule for a proposed one refuses fails the submission
-with `400` and a message asking to propose a new `salesUrl`, or `null`, in the
-same item.
+**Sales address.** A proposed `salesUrl` must start with the literal
+`https://`, hold at most 2,000 characters, contain no whitespace, control,
+bidirectional formatting character, backslash or unpaired surrogate, have no
+`@` before the first `/`, `?` or `#` and no `%` in its host, parse as an
+`https` address with a host, and pass the stored course schema exactly as sent;
+it is stored as sent. An address already stored is compared and shown exactly
+as stored. When an approval would open the public page of a course (it becomes
+public while not archived, or is restored while public) and the item proposes
+no `salesUrl`, a stored address that the rule for a proposed one refuses fails
+the submission with `400`: a `course.update` with a message asking to propose a
+new `salesUrl`, or `null`, in the same item, and a `course.restore` with a
+message asking to have a sales address change approved first, which an
+archived course allows, and then to propose the restore.
 
 **Kept facts.** The effect of a reach item records the fields it changes and,
 as entries whose `before` equals `after`, every fact its review states, also
@@ -3373,10 +3384,13 @@ when the input repeats a current value:
 
 `placedModuleIds` lists the modules of the workspace whose course list names
 the course, `previewLessonIds` the preview lessons their chapters place, and
-`previewsOpenElsewhere` each such lesson with every other course of the
-workspace that is public, not archived and places it. The lists are
-deduplicated and ordered by code unit order. They are read as ids and flags
-from the rows of the course's own workspace; no lesson content is read. The
+`previewsOpenElsewhere` those of these preview lessons that another course of
+the workspace places which is public and not archived, read with one statement
+that tests each preview lesson of the course. The lists are deduplicated and
+ordered by the code units of each id. They are read as ids and flags from the
+rows of the course's own workspace; no lesson content is read. Each kept entry
+is the one value read before the item writes, on both sides; the read after the
+write covers only the fields the item can change. The
 name, the visibility, the archive state and the sales address are read as
 stored. Only the changed entries count as a change: an item whose changed
 entries are empty is refused with `400` as a change of nothing, whatever it
@@ -3386,10 +3400,14 @@ owner reads: the key's receipt, status and errors carry none of them, and a
 stale reach item answers the key the same `stale` as any other.
 
 **Locks and bound.** A reach item locks the course row `FOR UPDATE` and then
-the rows of the modules that place the course `FOR SHARE`, in id order, before
-it reads its facts, at submission and at approval; it locks no lesson and no
-product row. A course that places more than 200 modules, or whose modules
-hold more than 2,000 lesson placements, is refused at submission with `409`,
+the rows of the modules that place the course `FOR SHARE`, in id order, at
+submission and at approval; the statement that shares those rows returns their
+ids and the lesson ids their chapters place, and every placement fact is
+derived from those rows, the preview flags read for exactly those lesson ids.
+It locks no lesson and no product row. For every reach item, an address-only
+`course.update` included, a course that places more than 200 modules, or whose
+modules hold more than 2,000 lesson placements, is refused at submission with
+`409`,
 `details.changeProposalCap` `course_reach_size`; at approval the same counts
 end the proposal `stale` with a note that the course grew too large to review
 in one step.
@@ -3436,20 +3454,25 @@ which names no product and counts none.
 **Groups.** A group holds at most one reach item per course, compared by the
 live id or by the `$proposal:` reference of the course; a second one is
 refused with `409 conflict`, "A group changes who can see a course at most
-once; put every change of this course into one item; nothing was stored", and
-a name-only `course.update` of the same course may follow. A `course.update`
+once; put every change of this course into one item; nothing was stored". A
+name-only `course.update` of a course may come before its reach item; after
+it, it is refused with `409 conflict`, "An earlier item of this group changes
+who can see this course; put the new name into that item; nothing was
+stored". A `course.update`
 may make a course an earlier `course.create` of the group creates public, or
 set its sales address. Its kept facts are read from that course inside the
 group's transaction, after the earlier items ran: it is private, not archived,
 without a stored sales address and without modules or preview lessons, so its
-lists are empty. When a preview lesson stays open
-through another public course that another reach item of the same group
-changes, the review states the lesson's state after the whole group,
-computed from the group's own items (`courseReachGroupSummary` in
-`core/domain/course-reach.ts`), instead of the item's own sentence about that
-shared preview; an append is refused with `409` when an earlier reach item's
-effect cannot be read for that summary. The one-item rule is checked before
-the dry run and the summary after it, and both again under the group lock.
+lists are empty. A reach item whose course shares a preview lesson with the
+course of another reach item of the group is refused with `409 conflict`,
+"This course shares a preview lesson with a course another item of this group
+changes who can see; propose them in separate groups; nothing was stored",
+judged from the preview lessons the items recorded; reach items of courses that
+share none stay allowed, and each states its own sentences. A reach item whose
+recorded effect the review cannot read is refused with `409 conflict`, in a
+group and outside one. The one-item rule and the rename rule are checked
+before the dry run, the shared preview and the readable effect after it, and
+all of them again under the group lock.
 
 **Review.** `courseReachSentences` in `core/domain/course-reach.ts` builds the
 review of a reach item from its stored effect alone, as a list of typed
@@ -3471,8 +3494,9 @@ same English sentences with straight double quotes:
   archived, so it has no public page." (or "is not public"), and for an
   archived course whose visibility changes, whether a later restore opens its
   page;
-- a sales address is shown as stored, with its site, and also in ASCII when
-  the site holds other characters: on a shown page as the target of its offer
+- a sales address is shown as stored, with its site, the host the URL parser
+  resolves for it, and the host as written beside it when the two differ: on a
+  shown page as the target of its offer
   link, which the page shows only while it offers no product of the shop, and
   otherwise with "no page shows its offer link now: the course has no public
   page"; a removed address takes the offer link off a shown page;
@@ -3485,10 +3509,7 @@ same English sentences with straight double quotes:
   member, and a signed-in member who has its address can still see its name
   and outline;
 - a name the item changes, and that its public page shows the new name when
-  the page is shown after the item;
-- in a group, the state after the whole group of each shared preview lesson
-  the summary covers, once per group, in place of that lesson's sentence on
-  each item it replaces.
+  the page is shown after the item.
 
 In the owner panel, the card of a reach item shows each changed entry as a row
 ("Publicly visible", "Archived", "Sales address", "Course name"), never a kept
@@ -3496,14 +3517,13 @@ entry, followed by the sentences as a list under "Once you approve" while the
 proposal is pending, or under "What the review stated" otherwise. The approval
 confirmation reads "When you approve, the course “Intro course” changes as
 follows:" with the same sentences, then "Nothing else changes." under the rule
-above; a group's confirmation adds the same paragraph per reach item and the
-group summary once, and the group card shows the group summary above its
-steps. A reach item whose stored effect this release cannot read keeps the
+above; a group's confirmation adds the same paragraph per reach item, and the
+group card shows each reach item's sentences in its step. A reach item whose stored effect this release cannot read keeps the
 generic change list and the general sentence. The owner CLI's
 `proposals show` and `proposals group show` print `course (now -> after
 approval):` with each changed entry, then `once you approve:` (`what the review
-stated:` once decided) with one line per sentence, and a group adds the
-summary lines after its items.
+stated:` once decided) with one line per sentence, for each reach item of a
+group as well.
 
 In the panel's sentences every name, title and address is literal text in its
 own `<bdi>` element and is shown whole; the CLI prints control, bidirectional

@@ -200,7 +200,6 @@ describe('i18n dictionaries', () => {
       t.courseReachPageCheck,
       ...[1, 2].flatMap((count) => [
         t.courseReachPreviewsAlreadyOpen({ names: 'NAMES', count }), t.courseReachPreviewsStayOpen({ names: 'NAMES', count }),
-        t.courseReachGroupStayOpen({ names: 'NAMES', count }), t.courseReachGroupClosed({ names: 'NAMES', count }),
       ]),
       ...[0, 1, 2].map((count) => t.courseReachPageCloses({ names: 'NAMES', count })),
       t.courseReachNoPageArchived, t.courseReachNoPagePrivate, t.courseReachOpensWhenRestored, t.courseReachClosedWhenRestored,

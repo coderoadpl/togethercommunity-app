@@ -1,7 +1,6 @@
 import {
   changeProposalChangesCourseReach,
   changeProposalCourseSummary,
-  courseReachGroupSummary,
   courseReachKeptFields,
   courseReachSentences,
   changeProposalCreatedProductAccess,
@@ -15,7 +14,6 @@ import {
   type ChangeProposalEffect,
   type ChangeProposalInput,
   type ChangeProposalOwnerView,
-  type CourseReachGroupSummary,
   type CourseReachLabel,
   type CourseReachLabels,
   type CourseReachSentence,
@@ -209,9 +207,9 @@ const nameList = (labels: readonly CourseReachLabel[]): string =>
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
 
-const addressText = ({ address, host, asciiHost }: CourseSalesAddress): string => {
-  const site = host === null ? '' : ` (site ${terminalSafeText(host)}${asciiHost === null ? '' : `, written in ASCII as ${terminalSafeText(asciiHost)}`})`;
-  return `${quoted(address)}${site}`;
+const addressText = ({ address, site, writtenHost }: CourseSalesAddress): string => {
+  const shown = site === null ? '' : ` (site ${terminalSafeText(site)}${writtenHost === null ? '' : `, written as ${terminalSafeText(writtenHost)}`})`;
+  return `${quoted(address)}${shown}`;
 };
 
 const PAGE_CHECK = 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.';
@@ -292,14 +290,9 @@ const reachValue = (value: unknown): string => {
 
 export const changeProposalCourseReachLines = (
   proposal: Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>,
-  group: CourseReachGroupSummary | null = null,
 ): ChangeProposalReview | null => {
   if (!changeProposalChangesCourseReach(proposal)) return null;
-  const summarized = group?.summarizedLessonIds.get(proposal.id);
-  const sentences = courseReachSentences(proposal, {
-    labels: reachLabels(proposal.accessLabels),
-    ...(summarized === undefined ? {} : { summarizedLessonIds: summarized }),
-  });
+  const sentences = courseReachSentences(proposal, { labels: reachLabels(proposal.accessLabels) });
   if (sentences === null) return null;
   const kept = new Set(courseReachKeptFields(proposal));
   const changed = Object.entries(proposal.effect).flatMap(([field, change]) =>
@@ -313,23 +306,4 @@ export const changeProposalCourseReachLines = (
     ],
     rest: {},
   };
-};
-
-export const changeProposalGroupReachSummary = (
-  items: ReadonlyArray<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'effect' | 'target'> & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>>,
-): CourseReachGroupSummary | null => courseReachGroupSummary(items, {
-  modules: items.flatMap((item) => item.accessLabels?.modules ?? []),
-  lessons: items.flatMap((item) => item.accessLabels?.lessons ?? []),
-});
-
-export const changeProposalGroupReachLines = (summary: CourseReachGroupSummary | null): string[] => {
-  if (summary === null) return [];
-  const open = summary.lessons.filter((entry) => entry.openAfterGroup).map((entry) => entry.lesson);
-  const closed = summary.lessons.filter((entry) => !entry.openAfterGroup).map((entry) => entry.lesson);
-  const shared = (lessons: readonly CourseReachLabel[]): string =>
-    `After the whole group, ${plural(lessons.length, 'the preview lesson', 'the preview lessons')} ${nameList(lessons)}, shared by courses this group changes,`;
-  return [
-    ...(open.length === 0 ? [] : [`${shared(open)} ${plural(open.length, 'stays', 'stay')} open to anyone through a public course.`]),
-    ...(closed.length === 0 ? [] : [`${shared(closed)} ${plural(closed.length, 'is', 'are')} no longer open to anyone on the internet.`]),
-  ];
 };

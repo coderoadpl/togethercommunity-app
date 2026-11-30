@@ -588,9 +588,9 @@ describe('course write routes for a shop management key', () => {
     const count = (await database.db.select().from(changeProposals)).length;
     const refused = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.archiveCourse, 'course-paid'), {});
     expect(refused.status).toBe(400);
-    const error = await errorOf(refused);
-    expect(error).toEqual({ code: 'validation', message: 'A product\'s access list names this course, so it cannot be archived until no product names it' });
-    expect(JSON.stringify(error)).not.toMatch(/Bundle|product-bundle/u);
+    const body: unknown = await refused.json();
+    expect(body).toEqual({ ok: false, error: { code: 'validation', message: 'A product\'s access list names this course, so it cannot be archived until no product names it' } });
+    expect(JSON.stringify(body)).not.toMatch(/Bundle|product-bundle/u);
     expect((await database.db.select().from(changeProposals)).length).toBe(count);
   });
 
@@ -598,6 +598,16 @@ describe('course write routes for a shop management key', () => {
     ['a description in an update', SHOP_COURSE_ROUTES.updateCourse, { description: 'New' }],
     ['an empty update', SHOP_COURSE_ROUTES.updateCourse, {}],
     ['an http sales address', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'http://acme.example.test/' }],
+    ['a sales address without slashes after the scheme', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https:acme.example.test' }],
+    ['a sales address with a backslash before the at sign', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https://checkout.example.test\\@other.example.test/buy' }],
+    ['a sales address with credentials', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https://agent:secret@acme.example.test/' }],
+    ['a sales address with a percent sign in the host', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https://%65vil.example.test/' }],
+    ['a sales address with an unpaired surrogate', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https://acme.example.test/\uD800' }],
+    ['a sales address over 2,000 characters', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: `https://acme.example.test/${'a'.repeat(1_975)}` }],
+    ['a cover with a visibility change', SHOP_COURSE_ROUTES.updateCourse, { publiclyVisible: true, imageUrl: 'https://acme.example.test/cover.png' }],
+    ['a cover with a sales address', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https://acme.example.test/buy', imageUrl: '/cover.png' }],
+    ['a visibility change on the rename route', SHOP_COURSE_ROUTES.renameCourse, { name: 'Renamed', publiclyVisible: true }],
+    ['a sales address on the rename route', SHOP_COURSE_ROUTES.renameCourse, { name: 'Renamed', salesUrl: 'https://acme.example.test/buy' }],
     ['a body field on an archive', SHOP_COURSE_ROUTES.archiveCourse, { courseId: 'course-paid' }],
     ['a body field on a restore', SHOP_COURSE_ROUTES.restoreCourse, { archived: false }],
   ])('answer 400 to %s and store nothing', async (_label, route, body) => {
@@ -614,6 +624,41 @@ describe('course write routes for a shop management key', () => {
       expect(response.status, route.path).toBe(404);
       expect(await errorOf(response)).toEqual({ code: 'not_found', message: 'Course not found' });
     }
+  });
+
+  it('answer a course-only key in a group with its own receipt and the exact refusals of a second reach item and of a later rename, naming no kept fact', async () => {
+    const created = await posted('course-writer', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: 'Course reach' });
+    expect(created.status).toBe(201);
+    const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
+    const header = { 'x-proposal-group': group.id };
+    const first = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { publiclyVisible: false }, header);
+    expect(first.status).toBe(202);
+    const accepted: unknown = await first.json();
+    const { proposal } = proposedSchema.parse(accepted).data;
+    const raw = z.object({ data: z.object({ proposal: z.record(z.unknown()), group: z.object({ items: z.array(z.record(z.unknown())) }).passthrough() }) }).parse(accepted).data;
+    expect(Object.keys(raw.proposal).sort()).toEqual(receiptKeys);
+    expect(raw.group.items.map((item) => Object.keys(item).sort())).toEqual([receiptKeys]);
+    expect(JSON.stringify(accepted)).not.toMatch(/module-paid|previewLessonIds|placedModuleIds|previewsOpenElsewhere/u);
+    const count = (await database.db.select().from(changeProposals)).length;
+
+    const again = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { salesUrl: null }, header);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ ok: false, error: {
+      code: 'conflict',
+      message: 'A group changes who can see a course at most once; put every change of this course into one item; nothing was stored',
+      details: { changeProposalGroupItem: proposal.id },
+    } });
+    const renamed = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameCourse, 'course-paid'), { name: 'Paid, renamed' }, header);
+    expect(renamed.status).toBe(409);
+    expect(await renamed.json()).toEqual({ ok: false, error: {
+      code: 'conflict',
+      message: 'An earlier item of this group changes who can see this course; put the new name into that item; nothing was stored',
+      details: { changeProposalGroupItem: proposal.id },
+    } });
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
+    const status = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id));
+    expect(status.status).toBe(200);
+    expect(JSON.stringify(await status.json())).not.toMatch(/module-paid|previewLessonIds|placedModuleIds|previewsOpenElsewhere/u);
   });
 
   it('join a group and let a later item rename the course an earlier item creates', async () => {

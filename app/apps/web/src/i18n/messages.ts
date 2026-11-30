@@ -875,8 +875,6 @@ export interface Messages {
     courseReachMembersPrivate: string;
     courseReachMembersListLeaves: string;
     courseReachMembersListReturns: string;
-    courseReachGroupStayOpen: (params: CourseReachNamesParams) => string;
-    courseReachGroupClosed: (params: CourseReachNamesParams) => string;
     approveCourseReach: (params: { course: string }) => string;
     approveCourseReachUnnamed: string;
     approveConfirm: string;

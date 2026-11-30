@@ -4,7 +4,7 @@ const plural = (count: number, one: string, other: string): string => (count ===
 
 const courseSiteText = (site: string | null, ascii: string | null): string => {
   if (site === null) return '';
-  return ascii === null ? ' (site {site})' : ' (site {site}, written in ASCII as {ascii})';
+  return ascii === null ? ' (site {site})' : ' (site {site}, written as {ascii})';
 };
 
 const checkStaffRefundInDashboard = (amount: string): string => format(
@@ -1021,16 +1021,6 @@ export const en: Messages = {
     courseReachMembersPrivate: 'It is not on the public course list. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
     courseReachMembersListLeaves: 'Members no longer see it in their course lists.',
     courseReachMembersListReturns: 'Members who can open one of its lessons through a product they hold see it in their course list again.',
-    courseReachGroupStayOpen: ({ names, count }) => format(plural(
-      count,
-      'After the whole group, the preview lesson {names}, shared by courses this group changes, stays open to anyone through a public course.',
-      'After the whole group, the preview lessons {names}, shared by courses this group changes, stay open to anyone through a public course.',
-    ), { names }),
-    courseReachGroupClosed: ({ names, count }) => format(plural(
-      count,
-      'After the whole group, the preview lesson {names}, shared by courses this group changes, is no longer open to anyone on the internet.',
-      'After the whole group, the preview lessons {names}, shared by courses this group changes, are no longer open to anyone on the internet.',
-    ), { names }),
     approveCourseReach: ({ course }) => format('When you approve, the course “{course}” changes as follows:', { course }),
     approveCourseReachUnnamed: 'When you approve, the course changes as follows:',
     approveConfirm: 'Approve',

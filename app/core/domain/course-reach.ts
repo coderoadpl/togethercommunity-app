@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
-import { changeProposalChangesCourseReach } from './course-proposal.js';
+import { changeProposalChangesCourseReach, parsedCourseSalesUrl } from './course-proposal.js';
 import { appError, type AppError } from './errors.js';
 
 export const CHANGE_PROPOSAL_COURSE_REACH_LIMITS = {
@@ -24,17 +24,31 @@ export const CHANGE_PROPOSAL_COURSE_REFUSALS = {
   namedByProduct: 'A product\'s access list names this course, so it cannot be archived until no product names it',
   storedSalesUrlBecomesActive:
     'This change would open the course page with its stored sales address, which does not meet the rule for a proposed sales address; propose a new salesUrl (or null) in the same item',
+  storedSalesUrlBlocksRestore:
+    'This restore would open the course page with its stored sales address, which does not meet the rule for a proposed sales address; have a sales address change approved first (allowed while the course is archived), then propose the restore',
 } as const;
 
-export const changeProposalCourseReachRepeated = (existingId: string): AppError => appError(
+const changeProposalCourseReachRepeated = (existingId: string): AppError => appError(
   'conflict',
   'A group changes who can see a course at most once; put every change of this course into one item; nothing was stored',
   { changeProposalGroupItem: existingId },
 );
 
-export const changeProposalCourseReachSummaryUnavailable = (): AppError => appError(
+const changeProposalCourseReachSharesPreview = (existingId: string): AppError => appError(
   'conflict',
-  'The review of who can see the courses of this group cannot be computed from its own items; nothing was stored',
+  'This course shares a preview lesson with a course another item of this group changes who can see; propose them in separate groups; nothing was stored',
+  { changeProposalGroupItem: existingId },
+);
+
+const changeProposalCourseRenameAfterReach = (existingId: string): AppError => appError(
+  'conflict',
+  'An earlier item of this group changes who can see this course; put the new name into that item; nothing was stored',
+  { changeProposalGroupItem: existingId },
+);
+
+const changeProposalCourseReachUnreadable = (): AppError => appError(
+  'conflict',
+  'The review of who can see this course cannot be built from what the submission recorded; nothing was stored',
 );
 
 const flagSchema = z.object({ before: z.boolean(), after: z.boolean() }).strict();
@@ -45,20 +59,13 @@ const nameSchema = z.object({ before: z.string(), after: z.string() }).strict();
 
 const idListSchema = z.array(z.string());
 
-const openElsewhereSchema = z.array(z.object({ lessonId: z.string(), courseId: z.string() }).strict());
-
 const keptSchema = <T extends z.ZodTypeAny>(value: T) => z.object({ before: value, after: value }).strict();
 
 const placementSchema = z.object({
   placedModuleIds: keptSchema(idListSchema).optional(),
   previewLessonIds: keptSchema(idListSchema),
-  previewsOpenElsewhere: keptSchema(openElsewhereSchema),
+  previewsOpenElsewhere: keptSchema(idListSchema),
 });
-
-interface CourseReachOpenElsewhere {
-  lessonId: string;
-  courseId: string;
-}
 
 export interface CourseReachFacts {
   operation: 'course.update' | 'course.archive' | 'course.restore';
@@ -69,7 +76,7 @@ export interface CourseReachFacts {
   placement: {
     placedModuleIds: string[] | null;
     previewLessonIds: string[];
-    previewsOpenElsewhere: CourseReachOpenElsewhere[];
+    previewsOpenElsewhere: string[];
   } | null;
 }
 
@@ -78,7 +85,6 @@ const REACH_OPERATIONS = ['course.update', 'course.archive', 'course.restore'] a
 const reachOperation = (operation: string): CourseReachFacts['operation'] | null =>
   REACH_OPERATIONS.find((known) => known === operation) ?? null;
 
-/** The facts a reach item recorded at submission, which its approval compares; null when the effect is not one this release stores. */
 export const courseReachFacts = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): CourseReachFacts | null => {
   const operation = reachOperation(item.operation);
   if (operation === null || !changeProposalChangesCourseReach(item)) return null;
@@ -111,7 +117,6 @@ const pageBefore = (facts: CourseReachFacts): boolean => facts.publiclyVisible.b
 
 const pageAfter = (facts: CourseReachFacts): boolean => facts.publiclyVisible.after && !facts.archived.after;
 
-/** True when the item opens the public page of a course whose stored sales address it does not replace. */
 export const courseReachActivatesStoredSalesUrl = (
   before: { publiclyVisible: boolean; archived: boolean },
   after: { publiclyVisible: boolean; archived: boolean },
@@ -125,8 +130,8 @@ export interface CourseReachLabel {
 
 export interface CourseSalesAddress {
   address: string;
-  host: string | null;
-  asciiHost: string | null;
+  site: string | null;
+  writtenHost: string | null;
 }
 
 export type CourseReachSentence =
@@ -145,23 +150,13 @@ export type CourseReachSentence =
   | { kind: 'members-list-leaves' }
   | { kind: 'members-list-returns' };
 
-const NON_ASCII = /[^\u0000-\u007F]/u;
+const WRITTEN_HOST = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/?#:]*)/u;
 
-const AUTHORITY = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/u;
-
-/** The host as the stored address writes it; when it holds characters outside ASCII, also the ASCII form a browser resolves. */
 export const courseSalesAddress = (address: string): CourseSalesAddress => {
-  const authority = AUTHORITY.exec(address)?.[1] ?? null;
-  const written = authority === null ? null : authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/u, '');
-  const host = written === null || written === '' ? null : written;
-  if (host === null || !NON_ASCII.test(host)) return { address, host, asciiHost: null };
-  let ascii: string | null = null;
-  try {
-    ascii = new URL(address).hostname;
-  } catch {
-    ascii = null;
-  }
-  return { address, host, asciiHost: ascii === null || ascii === host ? null : ascii };
+  const site = parsedCourseSalesUrl(address)?.hostname ?? '';
+  if (site === '') return { address, site: null, writtenHost: null };
+  const written = WRITTEN_HOST.exec(address)?.[1] ?? null;
+  return { address, site, writtenHost: written === null || written === site ? null : written };
 };
 
 type TitledIds = ReadonlyArray<{ id: string; title: string | null }>;
@@ -181,8 +176,6 @@ const labelled = (ids: readonly string[], titled: TitledIds): CourseReachLabel[]
 
 export interface CourseReachSentenceOptions {
   labels?: CourseReachLabels;
-  /** Preview lessons whose shared-preview sentence the group summary states instead, from the final state of the group. */
-  summarizedLessonIds?: ReadonlySet<string>;
 }
 
 const pageSentences = (facts: CourseReachFacts, options: CourseReachSentenceOptions): CourseReachSentence[] | null => {
@@ -199,10 +192,9 @@ const pageSentences = (facts: CourseReachFacts, options: CourseReachSentenceOpti
   const { placement } = facts;
   if (placement === null) return null;
   const labels = options.labels ?? NO_LABELS;
-  const summarized = options.summarizedLessonIds ?? new Set<string>();
-  const openElsewhere = new Set(placement.previewsOpenElsewhere.map((entry) => entry.lessonId));
+  const openElsewhere = new Set(placement.previewsOpenElsewhere);
   const moving = placement.previewLessonIds.filter((id) => !openElsewhere.has(id));
-  const shared = placement.previewLessonIds.filter((id) => openElsewhere.has(id) && !summarized.has(id));
+  const shared = placement.previewLessonIds.filter((id) => openElsewhere.has(id));
   const sentences: CourseReachSentence[] = [];
   if (after) {
     if (placement.placedModuleIds === null) return null;
@@ -233,10 +225,6 @@ const memberSentences = (facts: CourseReachFacts): CourseReachSentence[] => {
   return shown ? [{ kind: 'member-access-unchanged' }] : [{ kind: 'member-access-unchanged' }, { kind: 'members-without-page', archived: facts.archived.after }];
 };
 
-/**
- * The review of one reach item, composed per dimension from the transition of each fact the item recorded; the panel
- * and the owner CLI render these descriptors. Null when the stored effect is not one this release can review.
- */
 export const courseReachSentences = (
   item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>,
   options: CourseReachSentenceOptions = {},
@@ -251,7 +239,6 @@ export const courseReachSentences = (
   return [...renamed, ...page, ...addressSentences(facts), ...memberSentences(facts)];
 };
 
-/** Entries the operation records unchanged so its approval compares them; they are facts the review states, not changes. */
 export const courseReachKeptFields = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): string[] => {
   if (!changeProposalChangesCourseReach(item)) return [];
   return Object.entries(item.effect).flatMap(([field, change]) =>
@@ -260,67 +247,55 @@ export const courseReachKeptFields = (item: Pick<ChangeProposal, 'operation' | '
 
 type GroupItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
-/** The earlier item of the group that already changes who can see the same course, compared by its live id or reference. */
-export const changeProposalCourseReachRepeat = (
-  items: readonly GroupItem[],
-  candidate: Pick<ChangeProposal, 'operation' | 'input' | 'target'>,
-): string | null => {
-  if (!changeProposalChangesCourseReach(candidate) || candidate.target.id === null) return null;
-  return items.find((item) => changeProposalChangesCourseReach(item) && item.target.id === candidate.target.id)?.id ?? null;
-};
+type GroupCandidate = Pick<ChangeProposal, 'operation' | 'input' | 'target'> & { effect?: ChangeProposal['effect'] };
 
-interface CourseReachGroupLesson {
-  lesson: CourseReachLabel;
-  openAfterGroup: boolean;
-}
-
-export interface CourseReachGroupSummary {
-  lessons: CourseReachGroupLesson[];
-  /** Per item id, the preview lessons whose shared-preview sentence the summary replaces. */
-  summarizedLessonIds: ReadonlyMap<string, ReadonlySet<string>>;
-}
+export type CourseReachGroupConflict =
+  | { kind: 'course_reach_repeated'; existingId: string }
+  | { kind: 'course_reach_shares_preview'; existingId: string }
+  | { kind: 'course_rename_after_reach'; existingId: string }
+  | { kind: 'course_reach_unreadable' };
 
 export const codeUnitOrder = (left: string, right: string): number => {
   if (left === right) return 0;
   return left < right ? -1 : 1;
 };
 
-/**
- * When a preview lesson stays open through another public course that the same group also changes, the final state of
- * the lesson is computed from the group's own items: each course keeps the page state its one reach item leaves, and a
- * course no item changes keeps the public page its recording saw. Null when an item's stored effect cannot be read.
- */
-export const courseReachGroupSummary = (
-  items: readonly GroupItem[],
-  labels: CourseReachLabels = NO_LABELS,
-): CourseReachGroupSummary | null => {
-  const reach: Array<{ item: GroupItem; facts: CourseReachFacts }> = [];
-  for (const item of items) {
-    if (!changeProposalChangesCourseReach(item)) continue;
-    const facts = courseReachFacts(item);
-    if (facts === null) return null;
-    reach.push({ item, facts });
+const readableReach = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): CourseReachFacts | null =>
+  courseReachSentences(item) === null ? null : courseReachFacts(item);
+
+const sharesPreview = (left: CourseReachFacts, right: CourseReachFacts): boolean => {
+  const previews = new Set(left.placement?.previewLessonIds ?? []);
+  return (right.placement?.previewLessonIds ?? []).some((lessonId) => previews.has(lessonId));
+};
+
+export const changeProposalCourseReachConflict = (items: readonly GroupItem[], candidate: GroupCandidate): CourseReachGroupConflict | null => {
+  const reach = items.filter((item) => changeProposalChangesCourseReach(item));
+  const sameCourse = candidate.target.id === null ? undefined : reach.find((item) => item.target.id === candidate.target.id);
+  if (!changeProposalChangesCourseReach(candidate)) {
+    if (candidate.operation === 'course.update' && sameCourse !== undefined) return { kind: 'course_rename_after_reach', existingId: sameCourse.id };
+    return null;
   }
-  const finalPage = new Map<string, boolean>();
-  for (const { item, facts } of reach) if (item.target.id !== null) finalPage.set(item.target.id, pageAfter(facts));
-  const summarized = new Map<string, Set<string>>();
-  const placing = new Map<string, Set<string>>();
-  for (const { item, facts } of reach) {
-    if (facts.placement === null || item.target.id === null) continue;
-    for (const lessonId of facts.placement.previewLessonIds) placing.set(lessonId, (placing.get(lessonId) ?? new Set()).add(item.target.id));
-    for (const { lessonId, courseId } of facts.placement.previewsOpenElsewhere) {
-      placing.set(lessonId, (placing.get(lessonId) ?? new Set()).add(courseId));
-      if (courseId !== item.target.id && finalPage.has(courseId) && (pageBefore(facts) !== pageAfter(facts))) {
-        summarized.set(item.id, (summarized.get(item.id) ?? new Set()).add(lessonId));
-      }
-    }
+  if (sameCourse !== undefined) return { kind: 'course_reach_repeated', existingId: sameCourse.id };
+  if (candidate.effect === undefined) return null;
+  const facts = readableReach({ ...candidate, effect: candidate.effect });
+  if (facts === null) return { kind: 'course_reach_unreadable' };
+  for (const item of reach) {
+    const earlier = readableReach(item);
+    if (earlier === null) return { kind: 'course_reach_unreadable' };
+    if (sharesPreview(earlier, facts)) return { kind: 'course_reach_shares_preview', existingId: item.id };
   }
-  const lessonIds = [...new Set([...summarized.values()].flatMap((ids) => [...ids]))].sort(codeUnitOrder);
-  return {
-    lessons: lessonIds.map((lessonId) => ({
-      lesson: { id: lessonId, title: titleOf(labels.lessons, lessonId) },
-      openAfterGroup: [...placing.get(lessonId) ?? []].some((courseId) => finalPage.get(courseId) ?? true),
-    })),
-    summarizedLessonIds: summarized,
-  };
+  return null;
+};
+
+export const changeProposalCourseReachConflictError = (conflict: CourseReachGroupConflict): AppError => {
+  switch (conflict.kind) {
+    case 'course_reach_repeated':
+      return changeProposalCourseReachRepeated(conflict.existingId);
+    case 'course_reach_shares_preview':
+      return changeProposalCourseReachSharesPreview(conflict.existingId);
+    case 'course_rename_after_reach':
+      return changeProposalCourseRenameAfterReach(conflict.existingId);
+    case 'course_reach_unreadable':
+      return changeProposalCourseReachUnreadable();
+  }
 };

@@ -24,7 +24,7 @@ const openGroupConfirmation: Story['play'] = async ({ canvasElement }) => {
   const group = await page.findByTestId(`proposal-group-card-${REACH_GROUP_ID}`);
   await within(group).findByTestId('proposal-group-item-proposal-reach-group-archive');
   await userEvent.click(within(group).getByTestId('proposal-group-approve'));
-  await page.findByTestId('proposal-approve-course-reach-summary-closed');
+  await page.findByTestId('proposal-approve-course-proposal-reach-group-private');
 };
 const openSingleConfirmation: Story['play'] = async ({ canvasElement }) => {
   const page = within(canvasElement.ownerDocument.body);

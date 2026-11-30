@@ -337,6 +337,51 @@ export interface CourseArchiveRepository {
   >;
 }
 
+export interface CourseFieldChanges {
+  name?: string;
+  description?: string;
+  imageUrl?: string | null;
+  salesUrl?: string | null;
+  moduleOrder?: string[];
+  publiclyVisible?: boolean;
+}
+
+export interface CourseModuleFieldChanges {
+  courseIds?: string[];
+  title?: string;
+  prefix?: string | null;
+  chapters?: CourseModule['chapters'];
+}
+
+interface CourseWriteCourses {
+  updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
+  setArchived: CourseArchiveRepository['setArchived'];
+}
+
+interface CourseWriteModules {
+  list(tenantId: string): Promise<CourseModule[]>;
+  updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
+}
+
+export interface CourseWriteRepositories {
+  courses: CourseWriteCourses;
+  modules: CourseWriteModules;
+  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+}
+
+interface CourseWriteLocks {
+  course: Course | null;
+  module: CourseModule | null;
+}
+
+export interface CourseWriteTransaction {
+  run<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
+}
+
 export interface CourseModuleRepository {
   list(tenantId: string): Promise<CourseModule[]>;
   findById(tenantId: string, id: string): Promise<CourseModule | null>;

@@ -205,6 +205,22 @@ describe('proposal display', () => {
     expect(renamedLiveCourse('$proposal:proposal-renamed-course', references)).toBeNull();
   });
 
+  it('keeps the last name a group gives a course it creates when a later item changes only its sales address', () => {
+    const [created, , final] = renamedCourseGroupProposals;
+    if (created === undefined || final === undefined) throw new Error('fixture');
+    const address = {
+      ...final,
+      id: 'proposal-renamed-course-address',
+      groupPosition: 5,
+      input: { id: '$proposal:proposal-renamed-course', salesUrl: 'https://studio.example.test/offer/ink' },
+      effect: { salesUrl: { before: null, after: 'https://studio.example.test/offer/ink' }, publiclyVisible: { before: false, after: false }, archived: { before: false, after: false } },
+    };
+    expect(referencedItem('$proposal:proposal-renamed-course', groupReferences([...renamedCourseGroupProposals, address])))
+      .toEqual({ thing: 'course', position: 1, label: 'Ink and wash', finalLabel: 'Ink and wash, final' });
+    expect(referencedItem('$proposal:proposal-renamed-course', groupReferences([created, address])))
+      .toEqual({ thing: 'course', position: 1, label: 'Ink and wash', finalLabel: 'Ink and wash' });
+  });
+
   it('gives a live course the group renames the name and step of its last rename, in step order whatever the list order', () => {
     const final = { name: 'Sketching, final', position: 2 };
     expect(renamedLiveCourse('course-studio-sketching', groupReferences(liveRenameGroupProposals))).toEqual(final);

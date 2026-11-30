@@ -72,34 +72,48 @@ describe('courseReachSentences', () => {
     expect(courseReachSentences(shown)).toContainEqual({ kind: 'page-when-restored', opens: true });
   });
 
-  it('states where the offer link sends visitors only while the page is shown, and that nobody is sent there otherwise', () => {
-    const shown = update({ salesUrl: 'https://acme.example.test/buy' }, { ...flags([true, true], [false, false]), salesUrl: { before: null, after: 'https://acme.example.test/buy' } });
-    expect(courseReachSentences(shown)).toEqual([
-      { kind: 'sales-address-active', address: { address: 'https://acme.example.test/buy', site: 'acme.example.test', writtenHost: null } },
-      { kind: 'member-access-unchanged' },
-    ]);
-    const unused = update({ salesUrl: 'https://acme.example.test/buy' }, { ...flags([false, false], [false, false]), salesUrl: { before: null, after: 'https://acme.example.test/buy' } });
-    expect(courseReachSentences(unused)).toEqual([
+  it('describes a set, changed or removed address by itself, whatever happens to the page', () => {
+    const set = update({ salesUrl: 'https://acme.example.test/buy' }, { ...flags([false, false], [false, false]), salesUrl: { before: null, after: 'https://acme.example.test/buy' } });
+    expect(courseReachSentences(set)).toEqual([
       { kind: 'no-page', archived: false },
-      { kind: 'sales-address-unused', address: { address: 'https://acme.example.test/buy', site: 'acme.example.test', writtenHost: null } },
+      { kind: 'sales-address-set', address: { address: 'https://acme.example.test/buy', site: 'acme.example.test', writtenHost: null } },
       { kind: 'member-access-unchanged' },
       { kind: 'members-without-page', archived: false },
     ]);
+    const changed = update({ salesUrl: 'https://acme.example.test/new' }, { ...flags([true, true], [false, false]), salesUrl: { before: 'https://acme.example.test/old', after: 'https://acme.example.test/new' } });
+    expect(courseReachSentences(changed)).toEqual([
+      { kind: 'sales-address-changed', before: 'https://acme.example.test/old', address: { address: 'https://acme.example.test/new', site: 'acme.example.test', writtenHost: null } },
+      { kind: 'member-access-unchanged' },
+    ]);
   });
 
-  it('names a kept address that becomes active when the page opens, and none that stays inactive', () => {
+  it('names the removed address when the page closes in the same item, and never says visitors see no change', () => {
+    const closing = update({ publiclyVisible: false, salesUrl: null }, { ...flags([true, false], [false, false]), salesUrl: { before: 'https://acme.example.test/buy', after: null }, ...placement() });
+    expect(courseReachSentences(closing)).toEqual([
+      { kind: 'page-closes', previewLessons: [] },
+      { kind: 'sales-address-removed', before: 'https://acme.example.test/buy' },
+      { kind: 'member-access-unchanged' },
+      { kind: 'members-without-page', archived: false },
+    ]);
+    expect(kinds(courseReachSentences(closing))).not.toContain('no-page');
+  });
+
+  it('opens the page and removes an old address without claiming a link leaves a page that did not exist', () => {
+    const opening = update({ publiclyVisible: true, salesUrl: null }, { ...flags([false, true], [false, false]), salesUrl: { before: 'https://acme.example.test/old', after: null }, ...placement() });
+    expect(courseReachSentences(opening)).toEqual([
+      { kind: 'page-opens', modules: [{ id: 'module-1', title: null }], previewLessons: [] },
+      { kind: 'sales-address-removed', before: 'https://acme.example.test/old' },
+      { kind: 'member-access-unchanged' },
+    ]);
+  });
+
+  it('names a kept address when the page is shown after the item, and none on a page that stays closed', () => {
     const opening = update({ publiclyVisible: true }, { ...flags([false, true], [false, false]), salesUrl: kept('https://acme.example.test/kept'), ...placement() });
-    expect(courseReachSentences(opening)).toContainEqual({ kind: 'sales-address-active', address: { address: 'https://acme.example.test/kept', site: 'acme.example.test', writtenHost: null } });
+    expect(courseReachSentences(opening)).toContainEqual({ kind: 'sales-address-kept', address: { address: 'https://acme.example.test/kept', site: 'acme.example.test', writtenHost: null } });
     const closing = update({ publiclyVisible: false }, { ...flags([true, false], [false, false]), salesUrl: kept('https://acme.example.test/kept'), ...placement() });
-    expect(kinds(courseReachSentences(closing))).not.toContain('sales-address-active');
-    expect(kinds(courseReachSentences(closing))).not.toContain('sales-address-unused');
-  });
-
-  it('says the offer link leaves a shown page when the address is removed, and that visitors see no change without a page', () => {
-    const shown = update({ salesUrl: null }, { ...flags([true, true], [false, false]), salesUrl: { before: 'https://acme.example.test/buy', after: null } });
-    expect(courseReachSentences(shown)).toContainEqual({ kind: 'sales-address-removed', pageShown: true });
-    const hidden = update({ salesUrl: null }, { ...flags([false, false], [false, false]), salesUrl: { before: 'https://acme.example.test/buy', after: null } });
-    expect(courseReachSentences(hidden)).toContainEqual({ kind: 'sales-address-removed', pageShown: false });
+    expect(kinds(courseReachSentences(closing))?.filter((kind) => kind.startsWith('sales-address'))).toEqual([]);
+    const unknown = restore({ ...flags([true, true], [true, false]), salesUrl: kept('not an address'), ...placement() });
+    expect(courseReachSentences(unknown)).toContainEqual({ kind: 'sales-address-kept', address: { address: 'not an address', site: null, writtenHost: null } });
   });
 
   it('archives with the members sentences, and closes a page only for a course that had one', () => {

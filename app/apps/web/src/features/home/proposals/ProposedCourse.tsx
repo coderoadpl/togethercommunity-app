@@ -149,10 +149,17 @@ const NamesSentence = ({ text, labels }: { text: (params: { names: string; count
   <Sentence text={(names) => text({ names, count: labels.length })} parts={[<ReachNames key="names" labels={labels} />]} />
 );
 
-const AddressSentence = ({ text, address }: { text: Messages['changeProposals']['courseReachSalesAddressActive']; address: CourseSalesAddress }) => (
+type AddressText = (params: { address: string; site: string | null; written: string | null; before: string }) => string;
+
+const AddressSentence = ({ text, address, before = '' }: { text: AddressText; address: CourseSalesAddress; before?: string }) => (
   <Sentence
-    text={(written, site, ascii) => text({ address: written, site: address.site === null ? null : site, ascii: address.writtenHost === null ? null : ascii })}
-    parts={[<bdi key="address">{address.address}</bdi>, <bdi key="site">{address.site}</bdi>, <bdi key="ascii">{address.writtenHost}</bdi>]}
+    text={(stored, site, written, earlier) => text({
+      address: stored,
+      site: address.site === null ? null : site,
+      written: address.writtenHost === null ? null : written,
+      before: earlier,
+    })}
+    parts={[<bdi key="address">{address.address}</bdi>, <bdi key="site">{address.site}</bdi>, <bdi key="written">{address.writtenHost}</bdi>, <bdi key="before">{before}</bdi>]}
   />
 );
 
@@ -166,10 +173,9 @@ const CourseReachSentenceText = ({ sentence }: { sentence: CourseReachSentence }
     case 'page-opens':
       return (
         <>
-          <Sentence
-            text={(modules, lessons) => t.courseReachPageOpens({ modules, moduleCount: sentence.modules.length, lessons, lessonCount: sentence.previewLessons.length })}
-            parts={[<ReachNames key="modules" labels={sentence.modules} />, <ReachNames key="lessons" labels={sentence.previewLessons} />]}
-          />
+          <NamesSentence text={t.courseReachPageOpens} labels={sentence.modules} />
+          {' '}
+          <NamesSentence text={t.courseReachPagePreviews} labels={sentence.previewLessons} />
           {` ${t.courseReachPageCheck}`}
         </>
       );
@@ -183,12 +189,14 @@ const CourseReachSentenceText = ({ sentence }: { sentence: CourseReachSentence }
       return <>{sentence.archived ? t.courseReachNoPageArchived : t.courseReachNoPagePrivate}</>;
     case 'page-when-restored':
       return <>{sentence.opens ? t.courseReachOpensWhenRestored : t.courseReachClosedWhenRestored}</>;
-    case 'sales-address-active':
-      return <AddressSentence text={t.courseReachSalesAddressActive} address={sentence.address} />;
-    case 'sales-address-unused':
-      return <AddressSentence text={t.courseReachSalesAddressUnused} address={sentence.address} />;
+    case 'sales-address-set':
+      return <AddressSentence text={t.courseReachSalesAddressSet} address={sentence.address} />;
+    case 'sales-address-changed':
+      return <AddressSentence text={t.courseReachSalesAddressChanged} address={sentence.address} before={sentence.before} />;
+    case 'sales-address-kept':
+      return <AddressSentence text={t.courseReachSalesAddressKept} address={sentence.address} />;
     case 'sales-address-removed':
-      return <>{sentence.pageShown ? t.courseReachSalesAddressRemovedShown : t.courseReachSalesAddressRemovedHidden}</>;
+      return <Isolated sentence={(before) => t.courseReachSalesAddressRemoved({ before })} value={sentence.before} />;
     case 'member-access-unchanged':
       return <>{t.courseReachMemberAccessUnchanged}</>;
     case 'members-without-page':
@@ -247,7 +255,7 @@ type GroupCourseItem = CourseFacts & ReachFacts & TargetFacts;
 export const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: number): boolean => {
   const item = items[index];
   return item !== undefined && item.operation === 'course.update' && items.slice(index + 1).some(
-    (later) => later.operation === 'course.update' && later.target.id === item.target.id,
+    (later) => later.operation === 'course.update' && later.target.id === item.target.id && typeof later.input['name'] === 'string',
   );
 };
 

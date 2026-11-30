@@ -205,14 +205,15 @@ const address = { address: 'https://b\u00FCcher.example/kurs', site: 'xn--bcher-
 
 describe('courseReachSentenceText', () => {
   const check = 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.';
-  const lessonRule = 'Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.';
+  const target = 'Where the course page links to an external offer, visitors are sent to this address.';
+  const lessonRule = 'Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address';
   it.each([
     [{ kind: 'renamed', before: 'A', after: 'B', publicPage: true }, 'The course name changes from "A" to "B", and its public page shows the new name.'],
     [{ kind: 'renamed', before: 'A', after: 'B', publicPage: false }, 'The course name changes from "A" to "B".'],
     [{ kind: 'page-opens', modules: [lesson('module-1', 'Basics')], previewLessons: [lesson('lesson-1', 'Taste')] },
-      `The course page becomes open to anyone on the internet: its name, description, cover and outline with the module "Basics", and the preview lesson "Taste" with its content as it is when you approve. ${check}`],
+      `The course page becomes open to anyone on the internet: its name, description, cover and outline with the module "Basics". The preview lesson "Taste" opens with it to anyone on the internet, with its content as it is when you approve and any edition of it marked for readers. ${check}`],
     [{ kind: 'page-opens', modules: [lesson('module-1', 'Basics'), lesson('module-2', 'More')], previewLessons: [lesson('lesson-1', 'Taste'), lesson('lesson-2', 'Second')] },
-      `The course page becomes open to anyone on the internet: its name, description, cover and outline with the modules "Basics", "More", and the preview lessons "Taste", "Second" with their content as they are when you approve. ${check}`],
+      `The course page becomes open to anyone on the internet: its name, description, cover and outline with the modules "Basics", "More". The preview lessons "Taste", "Second" open with it to anyone on the internet, with their content as they are when you approve and any edition of them marked for readers. ${check}`],
     [{ kind: 'page-opens', modules: [], previewLessons: [] },
       `The course page becomes open to anyone on the internet: its name, description, cover and an outline with no modules yet. No preview lesson opens with it. ${check}`],
     [{ kind: 'previews-already-open', lessons: [lesson('lesson-1', null)] }, 'The preview lesson something that no longer exists (lesson-1) is already open to anyone through another public course.'],
@@ -224,26 +225,29 @@ describe('courseReachSentenceText', () => {
     [{ kind: 'no-page', archived: false }, 'Visitors see no change: the course is not public, so it has no public page.'],
     [{ kind: 'page-when-restored', opens: true }, 'If the course is restored later, its public page opens.'],
     [{ kind: 'page-when-restored', opens: false }, 'If the course is restored later, it stays without a public page.'],
-    [{ kind: 'sales-address-active', address },
-      'Visitors who press the offer link on its public page are sent to "https://b\u00FCcher.example/kurs" (site xn--bcher-kva.example, written as b\u00FCcher.example); the page shows that link only while it offers no product of the shop.'],
-    [{ kind: 'sales-address-unused', address: { address: 'https://acme.example.test/', site: 'acme.example.test', writtenHost: null } },
-      'The sales address becomes "https://acme.example.test/" (site acme.example.test), but no page shows its offer link now: the course has no public page.'],
-    [{ kind: 'sales-address-removed', pageShown: true }, 'The offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale.'],
-    [{ kind: 'sales-address-removed', pageShown: false }, 'The sales address is removed; visitors see no change now: the course has no public page.'],
+    [{ kind: 'sales-address-set', address },
+      `The sales address is set to "https://b\u00FCcher.example/kurs" (site xn--bcher-kva.example, written as b\u00FCcher.example). ${target}`],
+    [{ kind: 'sales-address-changed', before: 'https://acme.example.test/old', address: { address: 'https://acme.example.test/', site: 'acme.example.test', writtenHost: null } },
+      `The sales address changes from "https://acme.example.test/old" to "https://acme.example.test/" (site acme.example.test). ${target}`],
+    [{ kind: 'sales-address-kept', address: { address: 'https://', site: null, writtenHost: null } },
+      `The sales address stays "https://", whose destination cannot be determined. ${target}`],
+    [{ kind: 'sales-address-removed', before: 'https://acme.example.test/old' }, 'The sales address "https://acme.example.test/old" is removed, so the course page no longer links to it.'],
     [{ kind: 'member-access-unchanged' }, 'Member access does not change.'],
-    [{ kind: 'members-without-page', archived: true }, `It is on no course list, neither the public one nor those of members. ${lessonRule}`],
-    [{ kind: 'members-without-page', archived: false }, `It is not on the public course list. ${lessonRule}`],
+    [{ kind: 'members-without-page', archived: true }, `It is on no course list, neither the public one nor those of members. ${lessonRule} can still see its name and outline.`],
+    [{ kind: 'members-without-page', archived: false },
+      `It is not on the public course list; members whose grants open one of its lessons within this course still see it in their course list. ${lessonRule} can see its name and outline.`],
     [{ kind: 'members-list-leaves' }, 'Members no longer see it in their course lists.'],
-    [{ kind: 'members-list-returns' }, 'Members who can open one of its lessons through a product they hold see it in their course list again.'],
+    [{ kind: 'members-list-returns' }, 'It returns to the course list of every member whose grants open at least one of its lessons within this course.'],
   ] satisfies Array<[CourseReachSentence, string]>)('renders %j', (sentence, text) => {
     expect(courseReachSentenceText(sentence)).toBe(text);
-    expect(text).not.toMatch(/nobody|no one/iu);
+    expect(text).not.toMatch(/nobody|no one|product/iu);
   });
 
   it('prints control and direction characters of a stored name or address as visible escapes', () => {
     expect(courseReachSentenceText({ kind: 'previews-stay-open', lessons: [lesson('lesson-1', 'Taste\u001b[2J\u202e')] })).toContain(String.raw`"Taste\u001b[2J\u202e"`);
-    expect(courseReachSentenceText({ kind: 'sales-address-active', address: { address: 'https://acme.example.test/\u202e', site: 'acme.example.test', writtenHost: null } }))
+    expect(courseReachSentenceText({ kind: 'sales-address-kept', address: { address: 'https://acme.example.test/\u202e', site: 'acme.example.test', writtenHost: null } }))
       .toContain(String.raw`"https://acme.example.test/\u202e"`);
+    expect(courseReachSentenceText({ kind: 'sales-address-removed', before: 'https://acme.example.test/\u001b[2J' })).toContain(String.raw`"https://acme.example.test/\u001b[2J"`);
   });
 });
 
@@ -270,7 +274,7 @@ describe('changeProposalCourseReachLines', () => {
         'course (now -> after approval):',
         '  publicly visible: no -> yes',
         'once you approve:',
-        '  The course page becomes open to anyone on the internet: its name, description, cover and outline with the module "Basics", and the preview lesson "Taste" with its content as it is when you approve. If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.',
+        '  The course page becomes open to anyone on the internet: its name, description, cover and outline with the module "Basics". The preview lesson "Taste" opens with it to anyone on the internet, with its content as it is when you approve and any edition of it marked for readers. If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.',
         '  Member access does not change.',
       ],
       rest: {},

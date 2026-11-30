@@ -286,7 +286,8 @@ const itemLabel = (item: LabelFacts): string | null =>
   ?? (item.operation === 'course.create' ? stringField(item.input, 'name') : null) ?? item.targetLabel;
 
 const lastCourseName = (items: readonly Pick<ChangeProposalOwnerView, 'operation' | 'input'>[], created: string): string | null => {
-  const last = items.findLast((item) => item.operation === 'course.update' && stringField(item.input, 'id') === changeProposalReference(created));
+  const last = items.findLast((item) => item.operation === 'course.update' && stringField(item.input, 'id') === changeProposalReference(created)
+    && stringField(item.input, 'name') !== null);
   return last === undefined ? null : stringField(last.input, 'name');
 };
 

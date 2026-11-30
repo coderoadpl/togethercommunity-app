@@ -2,9 +2,12 @@ import { format, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
 
-const courseSiteText = (site: string | null, ascii: string | null): string => {
-  if (site === null) return '';
-  return ascii === null ? ' (site {site})' : ' (site {site}, written as {ascii})';
+const courseAddressText = (
+  variants: { unknownSite: string; site: string; writtenSite: string },
+  { address, site, written, before = '' }: { address: string; site: string | null; written: string | null; before?: string },
+): string => {
+  const variant = site === null ? variants.unknownSite : written === null ? variants.site : variants.writtenSite;
+  return format(variant, { address, before, site: site ?? '', written: written ?? '' });
 };
 
 const checkStaffRefundInDashboard = (amount: string): string => format(
@@ -695,10 +698,11 @@ export const en: Messages = {
       'download.replace': 'New version of a download file',
       'download.remove': 'Remove a download file',
       'course.create': 'New course',
-      'course.update': 'Course change',
+      'course.update': 'New course name',
       'course.archive': 'Archive course',
       'course.restore': 'Restore course',
     },
+    courseReachUpdateTitle: 'Course change',
     unknownOperation: 'Change of an unknown kind',
     unknownOperationName: ({ operation }) => format('Technical name: {operation}', { operation }),
     unknownOperationNotApprovable: 'This version of the app cannot apply this kind of change, so it can only be rejected here.',
@@ -975,15 +979,20 @@ export const en: Messages = {
     courseReachRenamed: ({ before, after }) => format('The course name changes from “{before}” to “{after}”.', { before, after }),
     courseReachRenamedPublic: ({ before, after }) =>
       format('The course name changes from “{before}” to “{after}”, and its public page shows the new name.', { before, after }),
-    courseReachPageOpens: ({ modules, moduleCount, lessons, lessonCount }) => {
-      const outline = moduleCount === 0
-        ? 'its name, description, cover and an outline with no modules yet'
-        : plural(moduleCount, 'its name, description, cover and outline with the module {modules}', 'its name, description, cover and outline with the modules {modules}');
-      const previews = lessonCount === 0
-        ? '. No preview lesson opens with it.'
-        : plural(lessonCount, ', and the preview lesson {lessons} with its content as it is when you approve.', ', and the preview lessons {lessons} with their content as they are when you approve.');
-      return format(`The course page becomes open to anyone on the internet: ${outline}${previews}`, { modules, lessons });
-    },
+    courseReachPageOpens: ({ names, count }) => format(count === 0
+      ? 'The course page becomes open to anyone on the internet: its name, description, cover and an outline with no modules yet.'
+      : plural(
+        count,
+        'The course page becomes open to anyone on the internet: its name, description, cover and outline with the module {names}.',
+        'The course page becomes open to anyone on the internet: its name, description, cover and outline with the modules {names}.',
+      ), { names }),
+    courseReachPagePreviews: ({ names, count }) => format(count === 0
+      ? 'No preview lesson opens with it.'
+      : plural(
+        count,
+        'The preview lesson {names} opens with it to anyone on the internet, with its content as it is when you approve and any edition of it marked for readers.',
+        'The preview lessons {names} open with it to anyone on the internet, with their content as they are when you approve and any edition of them marked for readers.',
+      ), { names }),
     courseReachPageCheck: 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.',
     courseReachPreviewsAlreadyOpen: ({ names, count }) => format(plural(
       count,
@@ -1006,21 +1015,27 @@ export const en: Messages = {
     courseReachNoPagePrivate: 'Visitors see no change: the course is not public, so it has no public page.',
     courseReachOpensWhenRestored: 'If the course is restored later, its public page opens.',
     courseReachClosedWhenRestored: 'If the course is restored later, it stays without a public page.',
-    courseReachSalesAddressActive: ({ address, site, ascii }) => format(
-      `Visitors who press the offer link on its public page are sent to “{address}”${courseSiteText(site, ascii)}; the page shows that link only while it offers no product of the shop.`,
-      { address, site: site ?? '', ascii: ascii ?? '' },
-    ),
-    courseReachSalesAddressUnused: ({ address, site, ascii }) => format(
-      `The sales address becomes “{address}”${courseSiteText(site, ascii)}, but no page shows its offer link now: the course has no public page.`,
-      { address, site: site ?? '', ascii: ascii ?? '' },
-    ),
-    courseReachSalesAddressRemovedShown: 'The offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale.',
-    courseReachSalesAddressRemovedHidden: 'The sales address is removed; visitors see no change now: the course has no public page.',
+    courseReachSalesAddressSet: (params) => courseAddressText({
+      unknownSite: 'The sales address is set to “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
+      site: 'The sales address is set to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
+      writtenSite: 'The sales address is set to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+    }, params),
+    courseReachSalesAddressChanged: (params) => courseAddressText({
+      unknownSite: 'The sales address changes from “{before}” to “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
+      site: 'The sales address changes from “{before}” to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
+      writtenSite: 'The sales address changes from “{before}” to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+    }, params),
+    courseReachSalesAddressKept: (params) => courseAddressText({
+      unknownSite: 'The sales address stays “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
+      site: 'The sales address stays “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
+      writtenSite: 'The sales address stays “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+    }, params),
+    courseReachSalesAddressRemoved: ({ before }) => format('The sales address “{before}” is removed, so the course page no longer links to it.', { before }),
     courseReachMemberAccessUnchanged: 'Member access does not change.',
-    courseReachMembersArchived: 'It is on no course list, neither the public one nor those of members. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
-    courseReachMembersPrivate: 'It is not on the public course list. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
+    courseReachMembersArchived: 'It is on no course list, neither the public one nor those of members. Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address can still see its name and outline.',
+    courseReachMembersPrivate: 'It is not on the public course list; members whose grants open one of its lessons within this course still see it in their course list. Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address can see its name and outline.',
     courseReachMembersListLeaves: 'Members no longer see it in their course lists.',
-    courseReachMembersListReturns: 'Members who can open one of its lessons through a product they hold see it in their course list again.',
+    courseReachMembersListReturns: 'It returns to the course list of every member whose grants open at least one of its lessons within this course.',
     approveCourseReach: ({ course }) => format('When you approve, the course “{course}” changes as follows:', { course }),
     approveCourseReachUnnamed: 'When you approve, the course changes as follows:',
     approveConfirm: 'Approve',

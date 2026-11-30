@@ -32,7 +32,7 @@ interface CourseReachNamesParams {
 interface CourseReachAddressParams {
   address: string;
   site: string | null;
-  ascii: string | null;
+  written: string | null;
 }
 
 interface SenderSentenceParams {
@@ -690,6 +690,7 @@ export interface Messages {
     loadMoreFailed: string;
     navBadge: (params: { count: number }) => string;
     operation: Record<RegisteredChangeProposalOperation, string>;
+    courseReachUpdateTitle: string;
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
@@ -857,7 +858,8 @@ export interface Messages {
     courseReachStated: string;
     courseReachRenamed: (params: { before: string; after: string }) => string;
     courseReachRenamedPublic: (params: { before: string; after: string }) => string;
-    courseReachPageOpens: (params: { modules: string; moduleCount: number; lessons: string; lessonCount: number }) => string;
+    courseReachPageOpens: (params: CourseReachNamesParams) => string;
+    courseReachPagePreviews: (params: CourseReachNamesParams) => string;
     courseReachPageCheck: string;
     courseReachPreviewsAlreadyOpen: (params: CourseReachNamesParams) => string;
     courseReachPageCloses: (params: CourseReachNamesParams) => string;
@@ -866,10 +868,10 @@ export interface Messages {
     courseReachNoPagePrivate: string;
     courseReachOpensWhenRestored: string;
     courseReachClosedWhenRestored: string;
-    courseReachSalesAddressActive: (params: CourseReachAddressParams) => string;
-    courseReachSalesAddressUnused: (params: CourseReachAddressParams) => string;
-    courseReachSalesAddressRemovedShown: string;
-    courseReachSalesAddressRemovedHidden: string;
+    courseReachSalesAddressSet: (params: CourseReachAddressParams) => string;
+    courseReachSalesAddressChanged: (params: CourseReachAddressParams & { before: string }) => string;
+    courseReachSalesAddressKept: (params: CourseReachAddressParams) => string;
+    courseReachSalesAddressRemoved: (params: { before: string }) => string;
     courseReachMemberAccessUnchanged: string;
     courseReachMembersArchived: string;
     courseReachMembersPrivate: string;

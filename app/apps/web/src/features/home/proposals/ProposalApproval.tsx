@@ -37,7 +37,7 @@ import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
 import { COURSE_REACH_REVIEWED_FIELDS, CourseApprovalText, CourseReachApprovalText, courseReachSentencesOf, courseSummaryOf } from './ProposedCourse.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
-import { fileTypeLabel, Isolated, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
+import { fileTypeLabel, Isolated, itemOperationTitle, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
 
 export type ApprovalFacts = Pick<
   ChangeProposalOwnerView,
@@ -202,7 +202,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const operation = registeredChangeProposalOperation(proposal.operation);
-  const fallback: ApprovalSentence = { text: t.approveFallback({ operation: operationTitle(t, proposal.operation) }), names: [] };
+  const fallback: ApprovalSentence = { text: t.approveFallback({ operation: itemOperationTitle(t, proposal) }), names: [] };
   if (operation === null) return fallback;
   if (operation === 'settings.update') return { text: t.approveSettingsChange({ count: rows.length }), names: 'every-row' };
   if (operation === 'shipx.set-sender') {

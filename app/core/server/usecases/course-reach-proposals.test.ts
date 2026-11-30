@@ -456,7 +456,7 @@ describe('proposing a sales address', () => {
       archived: { before: false, after: false },
     });
     expect(courseReachSentences(h.stored(receipt.id))).toEqual([
-      { kind: 'sales-address-active', address: { address: 'https://xn--bcher-kva.example/kurs', site: 'xn--bcher-kva.example', writtenHost: null } },
+      { kind: 'sales-address-set', address: { address: 'https://xn--bcher-kva.example/kurs', site: 'xn--bcher-kva.example', writtenHost: null } },
       { kind: 'member-access-unchanged' },
     ]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
@@ -511,10 +511,10 @@ describe('proposing a sales address', () => {
     expect(h.store.proposals).toHaveLength(2);
   });
 
-  it('clears the address with null and says the offer link leaves the page', async () => {
+  it('clears the address with null and names the address it removes', async () => {
     const h = harness();
     const receipt = unwrap(await h.propose('course.update', { id: 'course-public', salesUrl: null }));
-    expect(courseReachSentences(h.stored(receipt.id))).toEqual([{ kind: 'sales-address-removed', pageShown: true }, { kind: 'member-access-unchanged' }]);
+    expect(courseReachSentences(h.stored(receipt.id))).toEqual([{ kind: 'sales-address-removed', before: STORED_URL }, { kind: 'member-access-unchanged' }]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
     expect(h.live('course-public').salesUrl).toBeNull();
   });
@@ -573,7 +573,7 @@ describe('proposing to archive or restore a course', () => {
     });
     expect(courseReachSentences(h.stored(receipt.id))).toEqual([
       { kind: 'page-opens', modules: [], previewLessons: [] },
-      { kind: 'sales-address-active', address: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null } },
+      { kind: 'sales-address-kept', address: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null } },
       { kind: 'members-list-returns' },
     ]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });

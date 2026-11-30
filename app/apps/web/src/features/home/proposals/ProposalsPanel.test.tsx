@@ -1763,7 +1763,8 @@ describe('ProposalsPanel course reach proposals', () => {
     renderPanel();
 
     const card = await screen.findByTestId(`proposal-card-${reachMakePublicProposal.id}`);
-    expect(within(card).getByText(t.operation['course.update'])).toBeInTheDocument();
+    expect(within(card).getByText(t.courseReachUpdateTitle)).toBeInTheDocument();
+    expect(within(card).queryByText(t.operation['course.update'])).toBeNull();
     const opens = within(card).getByTestId('proposal-course-reach-page-opens');
     await userEvent.click(within(card).getByTestId('proposal-approve'));
     const dialog = await screen.findByTestId('proposal-approve-dialog');
@@ -1786,6 +1787,7 @@ describe('ProposalsPanel course reach proposals', () => {
       await within(group).findByTestId('proposal-group-item-proposal-reach-group-archive');
       const stays = normalized(words.courseReachPreviewsStayOpen({ names: lessonName(words, 'A first wash'), count: 1 }));
       const closing = within(group).getByTestId('proposal-group-item-proposal-reach-group-private');
+      expect(closing).toHaveTextContent(words.groupStep({ position: 1, operation: words.courseReachUpdateTitle }));
       expect(normalized(within(closing).getByTestId('proposal-course-reach-previews-stay-open').textContent ?? '')).toBe(stays);
       const archive = within(group).getByTestId('proposal-group-item-proposal-reach-group-archive');
       expect(normalized(within(archive).getByTestId('proposal-course-reach-page-closes').textContent ?? '')).toBe(normalized(words.courseReachPageCloses({ names: '', count: 0 })));

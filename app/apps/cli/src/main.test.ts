@@ -3173,7 +3173,7 @@ describe('owner change proposal commands', () => {
       'once you approve:',
       String.raw`  The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson "Taste \u202e" stops being open to anyone on the internet.`,
       '  Members no longer see it in their course lists.',
-      '  It is on no course list, neither the public one nor those of members. Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.',
+      '  It is on no course list, neither the public one nor those of members. Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address can still see its name and outline.',
     ]);
     expect(printed).not.toContain('effect:');
     expect(printed.join('\n')).not.toContain('previewsOpenElsewhere');
@@ -3288,6 +3288,24 @@ describe('owner change proposal commands', () => {
     logSpy.mockClear();
     await run('--json', 'proposals', 'group', 'show', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{ effect: { name: { after: 'Middle' } } }, { effect: { name: { after: 'Final \u202e' } } }] } } });
+  });
+  it('keeps the audience line of a rename that only a later address change of the same course follows, and drops it before a later item that names a name', async () => {
+    const reach = { publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
+    const rename = groupItem(1, { operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', name: 'Middle' }, effect: { name: { before: 'Intro', after: 'Middle' }, ...reach } });
+    const address = (input: Record<string, unknown>, effect: Record<string, unknown>) => groupItem(2, {
+      operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', ...input },
+      effect: { ...effect, ...reach, salesUrl: { before: null, after: 'https://acme.example.test/buy' } },
+    });
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [rename, address({ salesUrl: 'https://acme.example.test/buy' }, {})]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const kept = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(kept.indexOf('    the course is public, so its public page shows the new name')).toBe(kept.indexOf('  course name (now -> after approval): "Intro" -> "Middle"') + 1);
+    logSpy.mockClear();
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [rename, address({ name: 'Final', salesUrl: 'https://acme.example.test/buy' }, { name: { before: 'Middle', after: 'Final' } })]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const dropped = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(dropped).toContain('  course name (now -> after approval): "Intro" -> "Middle"');
+    expect(dropped).not.toContain('    the course is public, so its public page shows the new name');
   });
   it('prints the course steps of a group indented, a visible new course without the private line, and a rename of the new course without a public page line', async () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [

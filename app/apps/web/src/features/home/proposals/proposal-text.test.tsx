@@ -5,7 +5,7 @@ import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { languagePreference } from '../../../theme-mode.js';
-import { enumValueLabel, fieldLabel, fileTypeLabel, Isolated, operationTitle, Sentence } from './proposal-text.js';
+import { enumValueLabel, fieldLabel, fileTypeLabel, Isolated, itemOperationTitle, operationTitle, proposalTitle, Sentence } from './proposal-text.js';
 
 describe('proposal text', () => {
   it('labels every enumerated value it knows and falls back to the raw value', () => {
@@ -95,6 +95,20 @@ describe('proposal text', () => {
       }
       expect(operationTitle(translations, 'download.rename')).toBe(translations.unknownOperation);
     }
+  });
+
+  it('titles a name-only course update as a new course name and only an update that changes who can see the course as a course change', () => {
+    const course = { kind: 'course' };
+    const rename = { operation: 'course.update', input: { id: 'course-1', name: 'B' }, target: course };
+    const reach = { operation: 'course.update', input: { id: 'course-1', salesUrl: null }, target: course };
+    const reachWithName = { operation: 'course.update', input: { id: 'course-1', name: 'B', publiclyVisible: true }, target: course };
+    expect(proposalTitle(en.changeProposals, rename)).toBe('New course name');
+    expect(proposalTitle(pl.changeProposals, rename)).toBe('Nowa nazwa kursu');
+    expect(proposalTitle(en.changeProposals, reach)).toBe('Course change');
+    expect(proposalTitle(pl.changeProposals, reach)).toBe('Zmiana kursu');
+    expect(proposalTitle(en.changeProposals, reachWithName)).toBe('Course change');
+    expect(itemOperationTitle(pl.changeProposals, reachWithName)).toBe('Zmiana kursu');
+    expect(proposalTitle(en.changeProposals, { operation: 'course.archive', input: { courseId: 'course-1' }, target: course })).toBe('Archive course');
   });
 
   it('sets the document language to the active language', () => {

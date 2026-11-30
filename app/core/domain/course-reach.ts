@@ -142,9 +142,10 @@ export type CourseReachSentence =
   | { kind: 'previews-stay-open'; lessons: CourseReachLabel[] }
   | { kind: 'no-page'; archived: boolean }
   | { kind: 'page-when-restored'; opens: boolean }
-  | { kind: 'sales-address-active'; address: CourseSalesAddress }
-  | { kind: 'sales-address-unused'; address: CourseSalesAddress }
-  | { kind: 'sales-address-removed'; pageShown: boolean }
+  | { kind: 'sales-address-set'; address: CourseSalesAddress }
+  | { kind: 'sales-address-changed'; before: string; address: CourseSalesAddress }
+  | { kind: 'sales-address-kept'; address: CourseSalesAddress }
+  | { kind: 'sales-address-removed'; before: string }
   | { kind: 'member-access-unchanged' }
   | { kind: 'members-without-page'; archived: boolean }
   | { kind: 'members-list-leaves' }
@@ -210,10 +211,11 @@ const pageSentences = (facts: CourseReachFacts, options: CourseReachSentenceOpti
 const addressSentences = (facts: CourseReachFacts): CourseReachSentence[] => {
   const { salesUrl } = facts;
   if (salesUrl === null) return [];
-  const shown = pageAfter(facts);
-  if (salesUrl.after === null) return salesUrl.before === null ? [] : [{ kind: 'sales-address-removed', pageShown: shown }];
-  if (shown) return [{ kind: 'sales-address-active', address: courseSalesAddress(salesUrl.after) }];
-  return salesUrl.before === salesUrl.after ? [] : [{ kind: 'sales-address-unused', address: courseSalesAddress(salesUrl.after) }];
+  const { before, after } = salesUrl;
+  if (after === null) return before === null ? [] : [{ kind: 'sales-address-removed', before }];
+  if (before === null) return [{ kind: 'sales-address-set', address: courseSalesAddress(after) }];
+  if (before !== after) return [{ kind: 'sales-address-changed', before, address: courseSalesAddress(after) }];
+  return pageAfter(facts) ? [{ kind: 'sales-address-kept', address: courseSalesAddress(after) }] : [];
 };
 
 const memberSentences = (facts: CourseReachFacts): CourseReachSentence[] => {

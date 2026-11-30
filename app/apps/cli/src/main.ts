@@ -4558,7 +4558,7 @@ const coursesCreatedBefore = (items: ChangeProposalGroupOwnerView['items'], inde
 const renamedLaterInGroup = (items: ChangeProposalGroupOwnerView['items'], index: number): boolean => {
   const item = items[index];
   return item !== undefined && item.operation === 'course.update'
-    && items.slice(index + 1).some((later) => later.operation === 'course.update' && later.target.id === item.target.id);
+    && items.slice(index + 1).some((later) => later.operation === 'course.update' && later.target.id === item.target.id && typeof later.input['name'] === 'string');
 };
 
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] => {

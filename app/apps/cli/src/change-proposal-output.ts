@@ -208,22 +208,28 @@ const nameList = (labels: readonly CourseReachLabel[]): string =>
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
 
 const addressText = ({ address, site, writtenHost }: CourseSalesAddress): string => {
-  const shown = site === null ? '' : ` (site ${terminalSafeText(site)}${writtenHost === null ? '' : `, written as ${terminalSafeText(writtenHost)}`})`;
-  return `${quoted(address)}${shown}`;
+  if (site === null) return `${quoted(address)}, whose destination cannot be determined`;
+  return `${quoted(address)} (site ${terminalSafeText(site)}${writtenHost === null ? '' : `, written as ${terminalSafeText(writtenHost)}`})`;
 };
+
+const ADDRESS_TARGET = 'Where the course page links to an external offer, visitors are sent to this address.';
 
 const PAGE_CHECK = 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.';
 
-const LESSON_RULE = 'Its lessons open only through a grant (a preview lesson opens to every signed-in member), and a signed-in member of this workspace who has its address can still see its name and outline.';
+const LESSON_RULE = 'Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address';
 
 const pageOpensText = (modules: readonly CourseReachLabel[], lessons: readonly CourseReachLabel[]): string => {
   const outline = modules.length === 0
-    ? 'its name, description, cover and an outline with no modules yet'
-    : `its name, description, cover and outline with ${plural(modules.length, 'the module', 'the modules')} ${nameList(modules)}`;
+    ? 'The course page becomes open to anyone on the internet: its name, description, cover and an outline with no modules yet.'
+    : `The course page becomes open to anyone on the internet: its name, description, cover and outline with ${plural(modules.length, 'the module', 'the modules')} ${nameList(modules)}.`;
   const previews = lessons.length === 0
-    ? '. No preview lesson opens with it.'
-    : plural(lessons.length, `, and the preview lesson ${nameList(lessons)} with its content as it is when you approve.`, `, and the preview lessons ${nameList(lessons)} with their content as they are when you approve.`);
-  return `The course page becomes open to anyone on the internet: ${outline}${previews} ${PAGE_CHECK}`;
+    ? 'No preview lesson opens with it.'
+    : plural(
+      lessons.length,
+      `The preview lesson ${nameList(lessons)} opens with it to anyone on the internet, with its content as it is when you approve and any edition of it marked for readers.`,
+      `The preview lessons ${nameList(lessons)} open with it to anyone on the internet, with their content as they are when you approve and any edition of them marked for readers.`,
+    );
+  return `${outline} ${previews} ${PAGE_CHECK}`;
 };
 
 const previewsText = (lessons: readonly CourseReachLabel[], one: string, other: string): string =>
@@ -251,24 +257,24 @@ export const courseReachSentenceText = (sentence: CourseReachSentence): string =
         : 'Visitors see no change: the course is not public, so it has no public page.';
     case 'page-when-restored':
       return sentence.opens ? 'If the course is restored later, its public page opens.' : 'If the course is restored later, it stays without a public page.';
-    case 'sales-address-active':
-      return `Visitors who press the offer link on its public page are sent to ${addressText(sentence.address)}; the page shows that link only while it offers no product of the shop.`;
-    case 'sales-address-unused':
-      return `The sales address becomes ${addressText(sentence.address)}, but no page shows its offer link now: the course has no public page.`;
+    case 'sales-address-set':
+      return `The sales address is set to ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
+    case 'sales-address-changed':
+      return `The sales address changes from ${quoted(sentence.before)} to ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
+    case 'sales-address-kept':
+      return `The sales address stays ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
     case 'sales-address-removed':
-      return sentence.pageShown
-        ? 'The offer link leaves the public page; while the page offers no product of the shop, it says the course is not on sale.'
-        : 'The sales address is removed; visitors see no change now: the course has no public page.';
+      return `The sales address ${quoted(sentence.before)} is removed, so the course page no longer links to it.`;
     case 'member-access-unchanged':
       return 'Member access does not change.';
     case 'members-without-page':
       return sentence.archived
-        ? `It is on no course list, neither the public one nor those of members. ${LESSON_RULE}`
-        : `It is not on the public course list. ${LESSON_RULE}`;
+        ? `It is on no course list, neither the public one nor those of members. ${LESSON_RULE} can still see its name and outline.`
+        : `It is not on the public course list; members whose grants open one of its lessons within this course still see it in their course list. ${LESSON_RULE} can see its name and outline.`;
     case 'members-list-leaves':
       return 'Members no longer see it in their course lists.';
     case 'members-list-returns':
-      return 'Members who can open one of its lessons through a product they hold see it in their course list again.';
+      return 'It returns to the course list of every member whose grants open at least one of its lessons within this course.';
   }
 };
 

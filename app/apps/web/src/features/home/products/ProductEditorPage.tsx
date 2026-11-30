@@ -286,7 +286,9 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditor
           setGalleryIssue(null);
           setGallery((current) => {
             const next = update(current.imagesDraft ?? latestStoredImages.current);
-            return { imagesDraft: next.images ?? current.imagesDraft, appendFeedback: next.appendFeedback };
+            const draft = next.images ?? current.imagesDraft;
+            const undone = draft !== null && sameImages(draft, latestStoredImages.current);
+            return { imagesDraft: undone ? null : draft, appendFeedback: next.appendFeedback };
           });
         }}
       />

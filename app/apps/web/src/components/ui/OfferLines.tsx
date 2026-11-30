@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Box, Divider, Stack, Typography } from '@mui/material';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { OfferLineGross, OfferTaxList } from '../../theme.js';
+import { OfferLineGross, OfferTaxList, WrapAnywhereText } from '../../theme.js';
 import { hasGalleryImages, ProductGalleryThumb, type GalleryImage } from './ProductGallery.js';
 
 export type OfferLine = { productId: string; name: string; grossCents: number; netCents: number; vatRate: number | 'exempt' | null; vatCents: number; vatExemptionBasis: string | null };
@@ -24,7 +24,7 @@ const BuyerOfferLines = <L extends OfferLine & BuyerLineDetails>({ lines, curren
         : t.salesLinks.lineTypes[line.type];
     const details = <>
       <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', columnGap: '1rem' }}>
-        <Typography variant="h3" component="h2">{lineName(line)}</Typography>
+        <WrapAnywhereText variant="h3" component="h2">{lineName(line)}</WrapAnywhereText>
         <OfferLineGross variant="h3" component="p" data-testid="offer-line-gross">
           {formatPrice(line.grossCents, currency, language)}
         </OfferLineGross>

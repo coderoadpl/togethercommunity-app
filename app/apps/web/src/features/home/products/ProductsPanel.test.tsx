@@ -1189,6 +1189,23 @@ describe('ProductsPanel', () => {
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
     });
 
+    it('follows a newer stored gallery after an undone edit and keeps it on a title-only save', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
+      rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second'), galleryImage('c', 'Added elsewhere')]));
+
+      await waitFor(() => expect(galleryItems()).toHaveLength(3));
+      expect(galleryAlt(3)).toHaveValue('Added elsewhere');
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ title: 'Draft Course updated' });
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
     it('shows a newer stored gallery after saving and does not overwrite it on a title-only save', async () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([galleryImage('a')]);

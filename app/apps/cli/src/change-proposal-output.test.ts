@@ -5,6 +5,7 @@ import type { ChangeProposal, CourseReachSentence, CourseStructureSentence } fro
 import {
   changeProposalAppliedLine,
   changeProposalCourseReachLines,
+  changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
   changeProposalCourseStructureLines,
   changeProposalSenderLines,
@@ -152,12 +153,12 @@ describe('changeProposalCourseReviewLines', () => {
     expect(Object.keys(review?.rest ?? {})).toEqual(['description', 'publiclyVisible', 'archived', 'moduleOrder']);
   });
 
-  it('prints control, direction and quote characters of a stored name as visible escapes', () => {
+  it('prints control characters of a stored earlier name as visible labels and those of a proposed name as escapes', () => {
     const review = changeProposalCourseReviewLines({
       operation: 'course.update', status: 'pending', input: { id: 'course-1', name: 'B' },
       effect: { name: { before: 'A\u001b[2J"\\', after: 'B\u2028' } }, targetCourse: { publiclyVisible: false, archived: false },
     });
-    expect(review?.lines).toEqual([String.raw`course name (now -> after approval): "A\u001b[2J\"\\" -> "B\u2028"`]);
+    expect(review?.lines).toEqual([String.raw`course name (now -> after approval): "A[U+001B][2J\"\\" -> "B\u2028"`]);
   });
 
   it('names the public page of a renamed public course only while pending', () => {
@@ -417,5 +418,61 @@ describe('changeProposalCourseStructureLines', () => {
     ]);
     const unread = { ...created, effect: { exists: { before: false, after: true }, name: { before: null, after: 'Ceramics' } } };
     expect(changeProposalCourseReviewLines(unread, 'gets-modules')?.lines.join('\n')).not.toContain('adds modules');
+  });
+});
+
+describe('changeProposalCourseRenameLines', () => {
+  const lesson = {
+    operation: 'lesson.update',
+    target: { kind: 'lesson', id: 'lesson-1' },
+    status: 'pending' as const,
+    input: { id: 'lesson-1', name: 'Kiln' },
+    effect: { name: { before: 'Glaze', after: 'Kiln' } },
+  };
+  const module = {
+    operation: 'module.update',
+    target: { kind: 'module', id: 'module-1' },
+    status: 'applied' as const,
+    input: { id: 'module-1', prefix: null },
+    effect: { title: { before: 'Firing', after: 'Firing' }, prefix: { before: 'Part 1\u202e\n', after: null } },
+  };
+
+  it('prints a lesson rename with the outline, the stored chapter entry names and the grants, and leaves nothing to the generic rows', () => {
+    expect(changeProposalCourseRenameLines(lesson)).toEqual({
+      lines: [
+        'lesson lesson-1:',
+        'once you approve:',
+        '  The lesson\'s name changes from "Glaze" to "Kiln".',
+        '  The course outline members see shows the new name.',
+        '  Chapter entries that already place this lesson keep their stored earlier name, which the module editor shows.',
+        "  No member's grants change.",
+      ],
+      rest: {},
+    });
+  });
+
+  it('prints the hidden characters of a stored prefix as visible labels and heads a decided proposal as what the review stated', () => {
+    const review = changeProposalCourseRenameLines(module);
+    expect(review).toEqual({
+      lines: [
+        'module module-1:',
+        'what the review stated:',
+        '  The module\'s prefix "Part 1[U+202E][U+000A]" is removed.',
+        '  It is shown as "Firing" (before: "Part 1[U+202E][U+000A] - Firing").',
+        '  The course outline members see shows the new module name.',
+        "  No member's grants change.",
+      ],
+      rest: {},
+    });
+    expect(review?.lines.join('')).not.toMatch(/[\u202e\n]/u);
+  });
+
+  it('says in words that a stored effect it cannot read follows as stored, and has no rename review for another operation', () => {
+    const unreadable = { ...lesson, effect: { name: { before: 'Glaze', after: 'Other' } } };
+    expect(changeProposalCourseRenameLines(unreadable)).toEqual({
+      lines: ['this item could not be read as a lesson or module rename; its stored changes follow as they are'],
+      rest: unreadable.effect,
+    });
+    expect(changeProposalCourseRenameLines({ ...lesson, operation: 'course.update' })).toBeNull();
   });
 });

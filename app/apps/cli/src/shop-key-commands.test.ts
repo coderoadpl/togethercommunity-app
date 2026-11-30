@@ -1901,6 +1901,51 @@ describe('shop lesson and module proposal CLI', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+  it('proposes a lesson name and a module title, prefix, both or the removal of the prefix for the id in the path', async () => {
+    await run('shop', 'lessons', 'rename', 'lesson-1', '--name', '  Glazing basics ');
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing');
+    await run('shop', 'modules', 'rename', 'module-1', '--prefix', 'Part 2');
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing', '--prefix', 'Part 2');
+    await run('shop', 'modules', 'rename', 'module-1', '--no-prefix', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1', body: { name: 'Glazing basics' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { prefix: 'Part 2' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing', prefix: 'Part 2' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { prefix: null } },
+    ]);
+    expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
+    for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
+  });
+
+  it.each([
+    ['a lesson name on two lines', ['shop', 'lessons', 'rename', 'lesson-1', '--name', 'Glazing\nbasics']],
+    ['an empty lesson name', ['shop', 'lessons', 'rename', 'lesson-1', '--name', '   ']],
+    ['a lesson id the server would refuse', ['shop', 'lessons', 'rename', 'lesson\u00001', '--name', 'Glazing']],
+    ['a module rename that names nothing', ['shop', 'modules', 'rename', 'module-1']],
+    ['a module title with a control character', ['shop', 'modules', 'rename', 'module-1', '--title', 'Firing\u0007']],
+    ['a module prefix over the limit', ['shop', 'modules', 'rename', 'module-1', '--prefix', 'p'.repeat(101)]],
+  ])('refuses %s before any request', async (_label, args) => {
+    await run(...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('tells the key what a rename lets it learn and what the owner approves', async () => {
+    const helpOf = async (group: string): Promise<string> => {
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await runPlain('shop', group, 'rename', '--help');
+      const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+      output.mockRestore();
+      return help;
+    };
+    for (const group of ['lessons', 'modules']) {
+      expect(await helpOf(group), group).toContain('refused when nothing would change; a key learns only that the id exists in its workspace and whether a proposed value equals the stored one');
+    }
+    expect(await helpOf('modules')).toContain('--no-prefix');
+    expect(calls).toEqual([]);
+  });
 });
 
 describe('shop course structure CLI', () => {

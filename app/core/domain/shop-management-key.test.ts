@@ -307,6 +307,8 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('keys issued with this scope before this release can propose all of these too');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('new lessons, by name and without content, and, in a group, new modules that place lessons proposed earlier in the same group in a course proposed earlier in the same group');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for a lesson or a new title or prefix for a module, or the removal of its prefix');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('tells the key only that the lesson or module id exists in this workspace and whether a proposed value equals the stored one');
   });
 });
 

@@ -64,8 +64,12 @@ schedule, or by a pull request never count.
 
 A daily scheduled or manual `staging-smoke` run shares the workflow's
 concurrency group and cancels a push run or re-run that is still in progress.
-Probe by hand only when no push run or re-run is in progress. Re-run a cancelled
-push run with `gh run rerun <run-id>`. Once it is green, re-run a failed
+Probe by hand only when no push run or re-run is in progress. Re-run the newest
+push run for that commit with `gh run rerun <run-id>`. A re-run keeps its run ID
+and creation time, so re-running an older push run for the same commit never
+changes the verdict. If several push runs tie at the newest creation time,
+re-run each one that is not green, one at a time, until all are green before
+re-running the guard. Once the newest push runs are green, re-run a failed
 `promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
 ready instead. A smoke re-run does not start the guard.
 
@@ -78,14 +82,17 @@ re-evaluates without a manual re-run.
 When the source, tip and freeze checks pass, the guard re-reads the runs every
 30 seconds while waiting: up to 40 minutes if any of the newest push runs of a
 required workflow is not completed, and up to 3 minutes if no push run exists
-yet. The guard does not wait on a completed run, even if it failed. After the
-wait it re-reads the staging tip and evaluates as before; the comment and the
-failure message say how long it waited and what was still unfinished. A failed
-read of the runs during the wait is logged and the next poll goes ahead while
-the bound has not passed; when the last read before the bound fails, the guard
-fails with a reason naming the API error and still updates its comment. A failed
-first read, before any wait, fails the guard as before. The job's 50-minute
-timeout covers the bound.
+yet. The guard does not wait when every required workflow has a push run and
+all of the newest push runs have completed, even if one failed. After the wait
+it re-reads the staging tip and evaluates as before; the comment and the failure
+message say how long it waited and what was still unfinished. A failed read of
+the runs during the wait is logged and the next poll goes ahead while the bound
+has not passed; when the last read before the bound fails, the guard fails with
+a reason naming the API error and still updates its comment. A failed first
+read, before any wait, fails the guard as before. The guard fails without judging
+promotion evidence from an incomplete list when the API reports more push runs
+for the commit than the one page it reads. The job's 50-minute timeout covers
+the bound.
 
 The guard comment inventories the merged pull requests between `main` and the
 promotion head, added migrations under `app/drizzle`, changed top-level areas,

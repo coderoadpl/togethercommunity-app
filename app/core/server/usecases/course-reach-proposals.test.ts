@@ -561,6 +561,14 @@ describe('reach items in a group', () => {
     ]);
     const own = unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps));
     expect(JSON.stringify(own)).not.toMatch(/lesson-shared|module-public|previewLessonIds/u);
+    expect(own.items.map((item) => Object.keys(item).sort())).toEqual([receiptKeys, receiptKeys]);
+    expect(own.items.map(({ id, operation, input, target, status, groupId: itemGroup, appliedResourceId, decisionNote, failureCode }) =>
+      ({ id, operation, input, target, status, itemGroup, appliedResourceId, decisionNote, failureCode }))).toEqual([
+      { id: closing, operation: 'course.update', input: { id: 'course-public', publiclyVisible: false }, target: { kind: 'course', id: 'course-public' },
+        status: 'pending', itemGroup: groupId, appliedResourceId: null, decisionNote: null, failureCode: null },
+      { id: expect.any(String), operation: 'course.archive', input: { courseId: 'course-sampler' }, target: { kind: 'course', id: 'course-sampler' },
+        status: 'pending', itemGroup: groupId, appliedResourceId: null, decisionNote: null, failureCode: null },
+    ]);
     expect(unwrap(await h.approveGroup(groupId)).status).toBe('applied');
     expect(h.live('course-public').publiclyVisible).toBe(false);
     expect(h.live('course-sampler').archivedAt).toBe(NOW);

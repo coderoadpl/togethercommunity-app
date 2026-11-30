@@ -3290,7 +3290,7 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'group', 'show', 'group-1');
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(group.filter((line) => line.includes('public page'))).toEqual(['    the course is public, so its public page shows the new name']);
-    expect(group.indexOf('    the course is public, so its public page shows the new name')).toBe(group.indexOf(String.raw`  course name (now -> after approval): "Middle" -> "Final \u202e"`) + 1);
+    expect(group.indexOf('    the course is public, so its public page shows the new name')).toBe(group.indexOf('  course name (now -> after approval): "Middle" -> "Final [U+202E]"') + 1);
     logSpy.mockClear();
     await run('--json', 'proposals', 'group', 'show', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{ effect: { name: { after: 'Middle' } } }, { effect: { name: { after: 'Final \u202e' } } }] } } });

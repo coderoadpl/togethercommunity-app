@@ -3,15 +3,17 @@ import { Paper, Stack } from '@mui/material';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ChangeProposalOwnerView } from '#core/domain/index.js';
 import { GroupItems } from '../features/home/proposals/ProposalCards.js';
-import { GroupCourseSentences, ProposalFieldRows } from '../features/home/proposals/ProposalChanges.js';
+import { GroupCourseSentences, ProposalFieldRows, TargetLine } from '../features/home/proposals/ProposalChanges.js';
 import { ApprovalSummary } from '../features/home/proposals/ProposalApproval.js';
 import { groupReferences } from '../features/home/proposals/proposal-display.js';
 import {
   appliedLessonRenameProposal,
+  goneLessonRenameProposal,
   hiddenCharacterRenameProposal,
   lessonRenameProposal,
   moduleRenameProposal,
   renameGroupProposals,
+  sameNameRenameGroupProposals,
 } from '../test/course-proposal-fixtures.js';
 import { withAccountPreview, withQueryClient } from './page-decorators.js';
 
@@ -25,6 +27,7 @@ const SingleRename = ({ proposal }: { proposal: ChangeProposalOwnerView }) => {
   const pending = proposal.status === 'pending';
   return (
     <Frame>
+      <TargetLine proposal={proposal} />
       <ProposalFieldRows proposal={proposal} pendingProposalId={pending ? proposal.id : null} />
       {pending ? <Stack useFlexGap spacing="0.5rem"><ApprovalSummary proposal={proposal} /></Stack> : null}
     </Frame>
@@ -51,5 +54,7 @@ export const PendingLessonRename: Story = {};
 export const PendingLessonRenamePolishMobile: Story = { parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
 export const ModuleTitleChangedAndPrefixRemoved: Story = { render: () => <SingleRename proposal={moduleRenameProposal} /> };
 export const GroupOfCourseLessonAndModuleRenames: Story = { render: () => <RenameGroup items={renameGroupProposals} /> };
+export const LessonDeletedAfterSubmission: Story = { render: () => <SingleRename proposal={goneLessonRenameProposal} /> };
+export const GroupOfTwoSameNamedLessonRenames: Story = { render: () => <RenameGroup items={sameNameRenameGroupProposals} /> };
 export const OldNameWithLineBreakAndDirectionOverride: Story = { render: () => <SingleRename proposal={hiddenCharacterRenameProposal} /> };
 export const DecidedLessonRename: Story = { render: () => <SingleRename proposal={appliedLessonRenameProposal} /> };

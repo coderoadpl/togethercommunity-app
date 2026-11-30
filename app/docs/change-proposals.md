@@ -428,9 +428,9 @@ like every other. `scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
 operation registry with its applicability checks, its reader of a stored
-proposal row, and its course review and summary; around them it models that
-build's approval step up to the target lock, its rejection of a pending row,
-and its group approval, which replays the items in one savepoint over a course
+proposal row, its decision on a single pending proposal, and its course review
+and summary; around them it models that build's approval step up to the target
+lock, the write of a rejection that decision allows, and its group approval, which replays the items in one savepoint over a course
 collection, its history count and its content version, and rolls the savepoint
 back once an item does not apply. It does not run that build. Over proposals
 this release stored, its assertions show:
@@ -451,8 +451,9 @@ this release stored, its assertions show:
   carries the effect that build stores (the name, with `publiclyVisible` and
   `archived` kept) and runs to its lock as on that build;
 - the copied reader reads every stored reach row, a `course.archive` and a
-  `course.restore` included, and the modelled rejection turns it into a
-  rejected row the copied reader reads;
+  `course.restore` included, as pending, and the copied decision allows its
+  rejection, which turns it into a rejected row the copied reader reads, and
+  refuses a second one;
 - for a group of a `course.create` and a reach `course.update` of the course
   it creates, and for a group of a rename and a reach `course.update` of
   another course, the modelled group approval runs the earlier item's write
@@ -461,7 +462,11 @@ this release stored, its assertions show:
   `course.archive` stops before any item runs.
 
 The test makes no claim about the terminal status each item of such a group
-ends with. Before such a rollback, count the pending reach proposals:
+ends with. That build lists proposals with a database query, which the test
+does not run: that it lists these rows is read from its code, whose owner
+list filters by the workspace, the status with the expiry time, the group and
+the page cursor, never by the operation, and passes each row through the copied
+reader; it is not tested. Before such a rollback, count the pending reach proposals:
 
 ```sql
 select count(*) from change_proposals where status = 'pending'

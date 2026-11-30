@@ -492,12 +492,9 @@ const changeProposalCourseSummary = (
 
 type Row = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
-const listedByBuild = (store: readonly unknown[], tenantId: string, status: string | undefined, now: string) => {
-  const wanted = status === undefined ? undefined : changeProposalDisplayStatusSchema.parse(status);
-  return store.map((stored) => storedChangeProposalSchema.parse(stored))
-    .filter((proposal) => proposal.tenantId === tenantId && (wanted === undefined || changeProposalDisplayStatus(proposal, now) === wanted))
-    .map((proposal) => ({ id: proposal.id, operation: proposal.operation, status: changeProposalDisplayStatus(proposal, now) }));
-};
+const readByBuild = (store: readonly unknown[], now: string) =>
+  store.map((stored) => storedChangeProposalSchema.parse(stored))
+    .map((proposal) => ({ id: proposal.id, operation: proposal.operation, status: changeProposalDisplayStatusSchema.parse(changeProposalDisplayStatus(proposal, now)) }));
 
 const rejectedInBuild = (store: unknown[], id: string, owner: string, now: string): ChangeProposalDecision['kind'] | 'missing' => {
   const index = store.findIndex((stored) => storedChangeProposalSchema.parse(stored).id === id);
@@ -764,7 +761,7 @@ describe('build ed68e6e77 beside reach proposals', () => {
     });
   });
 
-  it('lists every stored reach row as pending with its listing filter and lets the owner reject it with its decision', async () => {
+  it('reads every stored reach row as pending with its row reader and lets the owner reject it with its decision', async () => {
     const release = thisRelease();
     const rows = [
       await release.propose('course.update', { id: 'course-intro', publiclyVisible: true }),
@@ -774,13 +771,11 @@ describe('build ed68e6e77 beside reach proposals', () => {
     ];
     const store: unknown[] = rows.map((row): unknown => JSON.parse(JSON.stringify(row)));
     const pending = rows.map((row) => ({ id: row.id, operation: row.operation, status: 'pending' }));
-    expect(listedByBuild(store, TENANT, 'pending', NOW)).toEqual(pending);
-    expect(listedByBuild(store, TENANT, undefined, NOW)).toEqual(pending);
+    expect(readByBuild(store, NOW)).toEqual(pending);
 
     for (const row of rows) expect(rejectedInBuild(store, row.id, 'user-owner', NOW), row.operation).toBe('move');
 
-    expect(listedByBuild(store, TENANT, 'pending', NOW)).toEqual([]);
-    expect(listedByBuild(store, TENANT, 'rejected', NOW)).toEqual(rows.map((row) => ({ id: row.id, operation: row.operation, status: 'rejected' })));
+    expect(readByBuild(store, NOW)).toEqual(rows.map((row) => ({ id: row.id, operation: row.operation, status: 'rejected' })));
     expect(store.map((stored) => storedChangeProposalSchema.parse(stored))).toEqual(rows.map((row) => ({
       ...row, status: 'rejected', decidedByUserId: 'user-owner', decidedAt: NOW, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
     })));

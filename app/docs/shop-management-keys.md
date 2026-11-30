@@ -978,7 +978,7 @@ whose stored values are very large answers `409` with
 `details.changeProposalCap: 'effect_size'`
 ([Limits](change-proposals.md#limits)). The receipt is the usual one: the
 key's own validated input, the status, a generic failure code when the
-approval failed and the decision note; it never carries the stored name or
+approval failed and the decision note; it has no field for the stored name or
 the effect. From these outcomes the key learns that a lesson or module id
 exists in its workspace, whether a proposed value equals the stored one and,
 through the size refusal, that the stored values the rename would replace are

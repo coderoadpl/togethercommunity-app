@@ -1813,7 +1813,7 @@ course the group's items name: the courses that the `product.set-access` items
 name, the `product.create` items grant, the `course.update` items rename or
 change who can see, and the `course.archive` and `course.restore` items name.
 A course the group creates is not locked in advance, since no other writer can
-see it; it is locked when its item runs. It then locks the modules that the
+see it; it is locked when its item runs. The approval then locks the modules that the
 `module.update` items rename, in id order, and the lessons that the
 `lesson.update` items rename, in id order. The other target rows are then
 locked in item order, one item after the other. Two groups
@@ -4132,11 +4132,14 @@ naming the earlier item, in either order, through the same steps as the
 
 **What the key learns.** The receipt of a rename carries the key's own input,
 the status, a generic failure code and the decision note, which holds the
-note the owner writes when deciding or the reason the item ended `stale`, as
-every [receipt](#receipts). From the outcomes of its renames a
+note the owner writes when deciding or the note an approval records for an
+item it does not apply, as every [receipt](#receipts). From the outcomes of its renames a
 key learns that a lesson or module id exists in its workspace, that a
 proposed value equals the stored one, and, through the `effect_size` refusal
-of [Limits](#limits), that the stored values of the row are very large. A
+of [Limits](#limits), that the stored values the rename would replace are
+very large. The `shop:courses:read` scope that such a key holds already
+answers the names, titles and prefixes as stored
+([Course structure routes](shop-management-keys.md#course-structure-routes)). A
 lesson or module of another workspace is never read, locked or written and
 answers as an id that does not exist.
 

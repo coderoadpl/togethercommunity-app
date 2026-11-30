@@ -4,7 +4,9 @@ import {
   courseCreateProposalInputSchema,
   courseUpdateProposalBodySchema,
   lessonCreateProposalInputSchema,
+  lessonUpdateProposalBodySchema,
   moduleCreateProposalInputSchema,
+  moduleUpdateProposalBodySchema,
   shopCourseAnswerSchema,
   shopCourseCatalogIdSchema,
   shopCourseCatalogListQuerySchema,
@@ -34,6 +36,8 @@ export const SHOP_COURSE_ROUTES = {
   restoreCourse: { method: 'POST', path: '/api/m2m/shop/courses/:id/restore', scope: WRITE },
   createLesson: { method: 'POST', path: '/api/m2m/shop/lessons', scope: WRITE },
   createModule: { method: 'POST', path: '/api/m2m/shop/modules', scope: WRITE },
+  renameLesson: { method: 'POST', path: '/api/m2m/shop/lessons/:id', scope: WRITE },
+  renameModule: { method: 'POST', path: '/api/m2m/shop/modules/:id', scope: WRITE },
 } as const;
 
 const idInputSchema = z.object({ id: shopCourseCatalogIdSchema }).strict();
@@ -53,4 +57,6 @@ export const shopCourseContracts = {
   restoreCourse: { input: emptyBodySchema, output: changeProposalProposedOutputSchema },
   createLesson: { input: lessonCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
   createModule: { input: moduleCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
+  renameLesson: { input: lessonUpdateProposalBodySchema, output: changeProposalProposedOutputSchema },
+  renameModule: { input: moduleUpdateProposalBodySchema, output: changeProposalProposedOutputSchema },
 } as const;

@@ -95,6 +95,7 @@ const posted = (key: string, path: string, body: unknown, extra: Record<string, 
 const WRITE_ROUTES = [
   SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse, SHOP_COURSE_ROUTES.updateCourse,
   SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse, SHOP_COURSE_ROUTES.createLesson, SHOP_COURSE_ROUTES.createModule,
+  SHOP_COURSE_ROUTES.renameLesson, SHOP_COURSE_ROUTES.renameModule,
 ] as const;
 
 const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
@@ -969,6 +970,98 @@ describe('course write routes for a shop management key', () => {
     expect(response.status).toBe(400);
     expect((await errorOf(response)).code).toBe('validation');
     expect(await proposalCount()).toBe(count);
+  });
+
+  const storedEffectOf = async (id: string) => (await database.db.select().from(changeProposals)).find((row) => row.id === id)?.effect;
+
+  it('store a lesson rename and a module rename from the path and the body, answering the key only its own receipt and changing nothing live', async () => {
+    const history = await keyEventIds();
+    const lessonSubmitted: Submitted = { operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-extra' }, input: { id: 'lesson-extra', name: 'Glaze' }, groupId: null };
+    const lesson = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra'), { name: '  Glaze ' });
+    expect(lesson.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(lesson.generated, lessonSubmitted, PENDING) } });
+    expect(await storedEffectOf(lesson.generated.id)).toEqual({ name: { before: 'Extra lesson', after: 'Glaze' } });
+
+    const moduleSubmitted: Submitted = { operation: 'module.update', target: { kind: 'module', id: 'module-attached' }, input: { id: 'module-attached', prefix: null }, groupId: null };
+    const module = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameModule, 'module-attached'), { prefix: null });
+    expect(module.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(module.generated, moduleSubmitted, PENDING) } });
+    expect(await storedEffectOf(module.generated.id)).toEqual({ title: { before: 'Basics', after: 'Basics' }, prefix: { before: 'Part 1', after: null } });
+
+    expect((await keyEventsAfter(history)).map(({ route, resourceId }) => ({ route, resourceId })).sort((left, right) => (left.route ?? '').localeCompare(right.route ?? ''))).toEqual([
+      { route: SHOP_COURSE_ROUTES.renameLesson.path, resourceId: 'lesson-extra' },
+      { route: SHOP_COURSE_ROUTES.renameModule.path, resourceId: 'module-attached' },
+    ]);
+    expect((await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.id === 'lesson-extra')?.name).toBe('Extra lesson');
+    expect((await database.db.select().from(courseModules)).find((row) => row.tenantId === 'acme' && row.id === 'module-attached')?.prefix).toBe('Part 1');
+  });
+
+  it('answer a lesson or module of another workspace and a missing one with the same 404', async () => {
+    for (const [route, id, body, message] of [
+      [SHOP_COURSE_ROUTES.renameLesson, 'lesson-studio', { name: 'Taken over' }, 'Lesson not found'],
+      [SHOP_COURSE_ROUTES.renameLesson, 'lesson-missing', { name: 'Taken over' }, 'Lesson not found'],
+      [SHOP_COURSE_ROUTES.renameModule, 'module-studio', { title: 'Taken over' }, 'Module not found'],
+      [SHOP_COURSE_ROUTES.renameModule, 'module-missing', { title: 'Taken over' }, 'Module not found'],
+    ] as const) {
+      const count = await proposalCount();
+      const response = await posted('course-writer', pathOf(route, id), body);
+      expect(response.status, id).toBe(404);
+      expect(await errorOf(response)).toEqual({ code: 'not_found', message });
+      expect(await proposalCount()).toBe(count);
+    }
+  });
+
+  it.each([
+    ['an id in the lesson rename body', SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra', { id: 'lesson-paid', name: 'Glaze' }],
+    ['a preview flag on a lesson rename', SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra', { name: 'Glaze', isPreview: true }],
+    ['a lesson rename on two lines', SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra', { name: 'Glaze\nfiring' }],
+    ['the stored lesson name', SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra', { name: 'Extra lesson' }],
+    ['a proposal reference as the lesson id', SHOP_COURSE_ROUTES.renameLesson, '$proposal:p-lesson', { name: 'Glaze' }],
+    ['an empty module rename', SHOP_COURSE_ROUTES.renameModule, 'module-unattached', {}],
+    ['chapters on a module rename', SHOP_COURSE_ROUTES.renameModule, 'module-unattached', { title: 'Loose', chapters: [] }],
+    ['the stored module title and prefix', SHOP_COURSE_ROUTES.renameModule, 'module-unattached', { title: 'Loose', prefix: null }],
+    ['a prefix with a direction override', SHOP_COURSE_ROUTES.renameModule, 'module-unattached', { prefix: 'Part\u202e' }],
+  ])('answer 400 to %s and store nothing', async (_label, route, id, body) => {
+    const count = await proposalCount();
+    const response = await posted('course-writer', pathOf(route, id), body);
+    expect(response.status).toBe(400);
+    expect((await errorOf(response)).code).toBe('validation');
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('refuse a second rename of the same module and a course reach item in a group that renames, naming the earlier item', async () => {
+    const group = await newGroup('Renames');
+    const header = { 'x-proposal-group': group.id };
+    const first = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameModule, 'module-unattached'), { title: 'Loose ends' }, header);
+    const count = await proposalCount();
+    const again = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.renameModule, 'module-unattached'), { prefix: 'Part 3' }, header);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: first.generated.id } } });
+    const reach = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { publiclyVisible: false }, header);
+    expect(reach.status).toBe(409);
+    expect(await reach.json()).toEqual({ ok: false, error: {
+      code: 'conflict',
+      message: 'An earlier item of this group renames a lesson or module, so no item that sets the visibility or sales address of a course, archives it or restores it can join this group; propose that course change in a separate group or on its own; nothing was stored',
+      details: { changeProposalGroupItem: first.generated.id },
+    } });
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('answer the key an applied and a stale rename with its own input and status only', async () => {
+    await seedOwnCourse('course-rename-receipts');
+    const applied = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameLesson, 'course-rename-receipts-preview'), { name: 'Open preview' });
+    const stale = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameModule, 'course-rename-receipts-module'), { title: 'Renamed module' });
+    await database.db.execute(`update course_modules set prefix = 'Moved' where tenant_id = 'acme' and id = 'course-rename-receipts-module'`);
+    expect(await approveChangeProposal(ownerOf('acme'), { id: applied.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: stale.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', applied.generated.id))).toEqual({ ok: true, data: {
+      proposal: expectedReceipt(applied.generated, {
+        operation: 'lesson.update', target: { kind: 'lesson', id: 'course-rename-receipts-preview' }, input: { id: 'course-rename-receipts-preview', name: 'Open preview' }, groupId: null,
+      }, { ...PENDING, status: 'applied', appliedResourceId: 'course-rename-receipts-preview' }),
+    } });
+    expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', stale.generated.id))).toEqual({ ok: true, data: {
+      proposal: expectedReceipt(stale.generated, {
+        operation: 'module.update', target: { kind: 'module', id: 'course-rename-receipts-module' }, input: { id: 'course-rename-receipts-module', title: 'Renamed module' }, groupId: null,
+      }, { ...PENDING, status: 'stale' }),
+    } });
   });
 });
 

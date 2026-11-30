@@ -30,6 +30,12 @@ const courseUpdateInput = async (c: Context<AppVars>): Promise<Result<unknown, A
     : err(validation('Invalid course update', parsed.error.flatten()));
 };
 
+const renameInput = (contract: ZodTypeAny, message: string) =>
+  async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+    const parsed = contract.safeParse(await readJson(c.req.raw));
+    return parsed.success ? ok({ id: c.req.param('id') ?? '', ...parsed.data }) : err(validation(message, parsed.error.flatten()));
+  };
+
 const courseIdInput = (message: string) => async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
   const parsed = shopCourseContracts.archiveCourse.input.safeParse(await readJson(c.req.raw));
   return parsed.success ? ok({ courseId: c.req.param('id') ?? '' }) : err(validation(message, parsed.error.flatten()));
@@ -100,6 +106,16 @@ export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
     ...SHOP_COURSE_ROUTES.createModule,
     recordsResourceId: false,
     proposeMode: { kind: 'proposal', operation: 'module.create', toInput: structureInput(shopCourseContracts.createModule.input, 'Invalid module'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.renameLesson,
+    proposeMode: { kind: 'proposal', operation: 'lesson.update', toInput: renameInput(shopCourseContracts.renameLesson.input, 'Invalid lesson rename'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.renameModule,
+    proposeMode: { kind: 'proposal', operation: 'module.update', toInput: renameInput(shopCourseContracts.renameModule.input, 'Invalid module rename'), directMode: 'refuse' },
     handler: refusedForDirectMode,
   },
 ];

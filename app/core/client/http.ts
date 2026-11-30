@@ -3470,6 +3470,18 @@ const shopCourseMethods = (options: ApiClientOptions) => {
     if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
     return request(options, route.method, idPath(route.path, courseId.data), contracts.archiveCourse.output, {}, signal, proposalHeaders(proposal));
   };
+  const renameRequest = async (
+    route: { method: 'POST'; path: string },
+    kind: 'lesson' | 'module',
+    id: string,
+    input: unknown,
+    signal?: AbortSignal,
+    proposal?: ProposalRequestOptions,
+  ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+    const parsedId = shopCourseCatalogIdSchema.safeParse(id);
+    if (!parsedId.success) return err(validation(`Invalid ${kind} id`, parsedId.error.flatten()));
+    return request(options, route.method, idPath(route.path, parsedId.data), contracts.renameLesson.output, input, signal, proposalHeaders(proposal));
+  };
   return {
     listCourses: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
       request(options, routes.listCourses.method, withQuery(routes.listCourses.path, input), contracts.listCourses.output, undefined, signal),
@@ -3511,6 +3523,10 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       request(options, routes.createLesson.method, routes.createLesson.path, contracts.createLesson.output, input, signal, proposalHeaders(proposal)),
     proposeModule: (input: z.input<typeof contracts.createModule.input>, signal: AbortSignal | undefined, proposal: { groupId: string }) =>
       request(options, routes.createModule.method, routes.createModule.path, contracts.createModule.output, input, signal, proposalHeaders(proposal)),
+    proposeLessonRename: (id: string, input: z.input<typeof contracts.renameLesson.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.renameLesson, 'lesson', id, input, signal, proposal),
+    proposeModuleRename: (id: string, input: z.input<typeof contracts.renameModule.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.renameModule, 'module', id, input, signal, proposal),
   };
 };
 

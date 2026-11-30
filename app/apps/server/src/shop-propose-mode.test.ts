@@ -207,6 +207,8 @@ interface Fixture {
 const OWNER_FILE = { id: 'owner-workbook', key: 'acme/product-downloads/owner/workbook.pdf' };
 const ACCESS_COURSE = 'course-propose-access';
 const ARCHIVED_COURSE = 'course-propose-archived';
+const RENAMED_LESSON = 'lesson-propose-rename';
+const RENAMED_MODULE = 'module-propose-rename';
 const PDF = new TextEncoder().encode('%PDF-1.7\nworkbook\n%%EOF\n');
 
 let fixture: Fixture;
@@ -239,6 +241,8 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_COURSE_ROUTES.restoreCourse.path]: {},
   [SHOP_COURSE_ROUTES.createLesson.path]: { name: 'Proposed lesson' },
   [SHOP_COURSE_ROUTES.createModule.path]: { courseId: '$proposal:no-earlier-item', title: 'Proposed module', chapters: [] },
+  [SHOP_COURSE_ROUTES.renameLesson.path]: { name: 'Proposed lesson name' },
+  [SHOP_COURSE_ROUTES.renameModule.path]: { title: 'Proposed module title' },
 });
 
 const NEEDS_EARLIER_ITEMS = `POST ${SHOP_COURSE_ROUTES.createModule.path}`;
@@ -325,6 +329,8 @@ const salesLinkFields = () => ({ slug: 'spring', title: 'Spring', heading: 'Spri
 const salesLinkPath = (path: string): string => {
   if (path.startsWith(SHOP_ASSETS_ROUTES.listSalesLinks.path)) return path.replace(':id', fixture.salesLink);
   if (path === SHOP_COURSE_ROUTES.restoreCourse.path) return path.replace(':id', ARCHIVED_COURSE);
+  if (path === SHOP_COURSE_ROUTES.renameLesson.path) return path.replace(':id', RENAMED_LESSON);
+  if (path === SHOP_COURSE_ROUTES.renameModule.path) return path.replace(':id', RENAMED_MODULE);
   const coursePaths: readonly string[] = [SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path, SHOP_COURSE_ROUTES.archiveCourse.path];
   return coursePaths.includes(path) ? path.replace(':id', ACCESS_COURSE) : concretePath(path);
 };
@@ -386,6 +392,8 @@ beforeAll(async () => {
     { id: ACCESS_COURSE, tenantId: 'acme', name: 'Field course', description: '', createdAt: now },
     { id: ARCHIVED_COURSE, tenantId: 'acme', name: 'Archived course', description: '', archivedAt: now, createdAt: now },
   ]);
+  await database.db.insert(courseLessons).values({ id: RENAMED_LESSON, tenantId: 'acme', name: 'Field lesson', isPreview: false, contents: [], createdAt: now });
+  await database.db.insert(courseModules).values({ id: RENAMED_MODULE, tenantId: 'acme', courseIds: [ACCESS_COURSE], title: 'Field module', prefix: null, chapters: [], createdAt: now });
   await database.db.insert(productDownloadAssets).values({
     id: OWNER_FILE.id, tenantId: 'acme', productId: digital, lineageId: OWNER_FILE.id, versionNumber: 1, versionNote: null, supersededAt: null, replacesAssetId: null,
     fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: PDF.byteLength, storageKey: OWNER_FILE.key, status: 'ready', createdAt: now, sha256: null,
@@ -480,6 +488,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/courses/:id/restore': 'proposal course.restore',
       'POST /api/m2m/shop/lessons': 'proposal lesson.create',
       'POST /api/m2m/shop/modules': 'proposal module.create',
+      'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
+      'POST /api/m2m/shop/modules/:id': 'proposal module.update',
     });
   });
 
@@ -488,6 +498,7 @@ describe('shop route classification', () => {
       .map((route) => `${route.method} ${route.path}`)).toEqual([
       'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id', 'POST /api/m2m/shop/courses/:id/update',
       'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore', 'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules',
+      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id',
     ]);
   });
 
@@ -518,6 +529,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/courses/:id/restore': 'proposal course.restore',
       'POST /api/m2m/shop/lessons': 'proposal lesson.create',
       'POST /api/m2m/shop/modules': 'proposal module.create',
+      'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
+      'POST /api/m2m/shop/modules/:id': 'proposal module.update',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -584,12 +597,12 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(25);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(27);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
     expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(24);
+    expect(stored).toHaveLength(26);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
       .toEqual(['shipx.set-sender']);
   });
@@ -636,10 +649,10 @@ describe('a propose-mode key on every registered shop route', () => {
     }
     expect(await liveState()).toBe(before);
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
-    expect(proposed).toHaveLength(25);
+    expect(proposed).toHaveLength(27);
     const stored = (await database.db.select().from(changeProposals))
       .filter((row) => row.proposedByKeyId === grouper.apiKey.id || row.proposedByKeyId === senderGrouper.apiKey.id);
-    expect(stored).toHaveLength(25);
+    expect(stored).toHaveLength(27);
     expect(stored.every((row) => row.groupId !== null && row.groupPosition === 1)).toBe(true);
   });
 

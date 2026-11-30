@@ -44,9 +44,11 @@ A proposal stores two things:
   live route's validation; `course.create` takes only a name, `course.update`
   an id with a name, a visibility or a sales address, and `course.archive` and
   `course.restore` only a course id ([Courses](#courses),
-  [Course reach](#course-reach)), `lesson.create` only a name, and
+  [Course reach](#course-reach)), `lesson.create` only a name,
   `module.create` a course reference, a title, an optional prefix and its
-  chapters ([Lessons and modules](#lessons-and-modules)). The stored input is what an
+  chapters ([Lessons and modules](#lessons-and-modules)), `lesson.update` a
+  lesson id with a name, and `module.update` a module id with a title, a
+  prefix or both ([Lesson and module renames](#lesson-and-module-renames)). The stored input is what an
   approval will run, never a re-read of the original request. The list of
   operations lives in the domain (`core/domain/change-proposal.ts`); the
   database checks only the shape of the name (a lowercase family, a dot, a
@@ -73,7 +75,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the twenty-five operations below.
+holds the twenty-seven operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -111,6 +113,8 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `course.restore` | `POST /api/m2m/shop/courses/:id/restore` | course ([Course reach](#course-reach)) |
 | `lesson.create` | `POST /api/m2m/shop/lessons` | a new lesson ([Lessons and modules](#lessons-and-modules)) |
 | `module.create` | `POST /api/m2m/shop/modules` | a new module, only in a group ([Lessons and modules](#lessons-and-modules)) |
+| `lesson.update` | `POST /api/m2m/shop/lessons/:id` | lesson ([Lesson and module renames](#lesson-and-module-renames)) |
+| `module.update` | `POST /api/m2m/shop/modules/:id` | module ([Lesson and module renames](#lesson-and-module-renames)) |
 
 A draft deletion has its own effect: it lists everything the deletion
 destroys, not only the product fields. Besides the product fields it holds
@@ -571,20 +575,41 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
+Rolling back to `9bd1e113`, the release before the lesson and module
+renames, needs no migration step: that build already knows the target kinds
+`lesson` and `module`, but not the operations `lesson.update` and
+`module.update`. `scripts/change-proposal-courses-l3-rollback-9bd1e113.test.ts`
+holds literal copies from that build of the same functions as the test above
+and, over a single `lesson.update`, a single `module.update` and a group of a
+`lesson.create`, a `lesson.update` and a `module.update` that this release
+stored, shows the same guarantees: the copied reader reads every row as
+pending, the copied registry knows neither rename and each rename row carries
+the note naming its own operation, the copied decisions move a single rename
+to rejected and the whole open group to rejected or withdrawn, and the copied
+search names the `lesson.update` that follows the applicable `lesson.create`
+as the first item that does not apply. Before such a rollback, count the
+pending renames:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and operation in ('lesson.update', 'module.update')
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
 `apps/server/src/shop-machine-auth.ts`; the server refuses to start when a
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
-key is unaffected on every route except the seven course write routes, which
+key is unaffected on every route except the nine course write routes, which
 refuse it with `403` before any handler runs; the server also refuses to start
 when a route that needs `shop:courses:write`, which a direct-mode key cannot
 hold, lacks that refusal.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the twenty-six write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the twenty-eight write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
@@ -1507,7 +1532,7 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the seven course write routes refuse a direct-mode key whatever the
+live; the nine course write routes refuse a direct-mode key whatever the
 header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
 an open group (`409` otherwise).
@@ -3982,10 +4007,106 @@ terminal-safe text; the view of a single item puts `effect:` above the fields
 when there is at least one, and an output that prints the whole group lists
 them under the item without that heading.
 
+## Lesson and module renames
+
+A key with `shop:courses:write` in propose mode can propose a new name for a
+lesson, and a new title or prefix for a module or the removal of its prefix,
+of a lesson or module that exists in its workspace. Keys issued earlier with
+that scope gain both. A rename may stand alone or join a group. A direct-mode
+key gets `403` on both routes before any handler runs.
+
+| Operation | Shop route | Body | Stored input |
+|---|---|---|---|
+| `lesson.update` | `POST /api/m2m/shop/lessons/:id` | `{ "name": "Glazing" }` | `{ id, name }` |
+| `module.update` | `POST /api/m2m/shop/modules/:id` | at least one of `title` and `prefix`, for example `{ "title": "Kiln firing", "prefix": null }` | `{ id, title?, prefix? }` |
+
+**Inputs.** Both inputs are strict: an unknown key is refused with `400`. A
+name, a title and a prefix follow the rules of a new lesson or module
+([Lessons and modules](#lessons-and-modules)): one line of well-formed
+Unicode without control, bidirectional formatting or line separator
+characters, trimmed, not empty, at most 200 UTF-16 code units, a prefix at
+most 100. `prefix: null` removes the prefix; a module body that names neither
+field answers `400` "A module update names at least one of title and
+prefix". The `id` names a live lesson or module; a
+[reference](#references) there answers `400`, for example `"id" cannot hold a
+proposal reference: a lesson rename names a live lesson by its id; a lesson
+an item of a group creates is named in that item`. An id that names no lesson
+or module of the workspace answers `404` "Lesson not found" or "Module not
+found". A rename that would change nothing, compared with the values exactly
+as stored, answers `400` "Invalid lesson rename: it would change nothing the
+owner can see" (or "Invalid module rename: …"). Nothing is stored after any of
+these refusals.
+
+**Effect.** A `lesson.update` effect holds one changed entry, `name`, and no
+kept entry. A `module.update` effect holds a changed entry for each named
+column whose proposed value differs from the stored one; the column it does
+not name, and a named column equal to the stored value, is a kept entry with
+the stored value. At approval an item ends `stale` with nothing written when
+its lesson or module no longer exists, or when a column of its effect, kept
+or changed, no longer holds the value the review recorded.
+
+**Locks.** A dry run and an approval lock the renamed row `FOR UPDATE`. In a
+group the rows are taken in one order: the courses its items name, in id
+order, then the renamed modules in id order, then the renamed lessons in id
+order, then the products. No live writer takes a course after a module or a
+module after a lesson, so no two writers wait on each other in a cycle. Every
+wait is bounded as in [Lock waits](#lock-waits).
+
+**Writes.** Approval writes the one column, or the two columns of a module,
+and records the entity version that the live lesson or module editor records.
+A lesson that is a preview lesson also moves the workspace's content version,
+as its live save does. The module's display name follows from the new prefix
+and title: `<prefix> - <title>`, or the title alone. Nothing else changes; no
+member's grants change.
+
+**What a rename reaches.** The course outline and progress members see, the
+staff lesson list and editor, the public preview list and the product access
+review show the live lesson name and module name. A chapter entry stores the
+name its lesson had when the entry was written, and keeps it after a rename;
+the staff module editor and the lesson references dialog show that stored
+name. The live lesson editor saves the name it loaded, so a save from an
+editor opened before an approved rename writes the earlier name again (see
+[Residual lost update](#residual-lost-update)).
+
+**Group rules.** Each of these answers `409` with `changeProposalGroupItem`
+naming the earlier item, in either order, through the same steps as the
+[rules of new lessons and modules](#lessons-and-modules); nothing is stored:
+
+| Refused | Message |
+|---|---|
+| a second rename of the same lesson or module | An earlier item of this group already renames this lesson or module; put both changes into that item, or propose this one again in a new group once this group is approved; nothing was stored |
+| a rename after a [reach item](#course-reach) | An earlier item of this group sets the visibility or sales address of a course, archives it or restores it, so no lesson or module rename can join this group; propose the rename in a separate group or on its own; nothing was stored |
+| a reach item after a rename | An earlier item of this group renames a lesson or module, so no item that sets the visibility or sales address of a course, archives it or restores it can join this group; propose that course change in a separate group or on its own; nothing was stored |
+| a rename of a lesson or module that an earlier `product.create` or `product.set-access` names by its live id | An earlier item of this group names this lesson or module in a product access list, so its rename cannot join this group; propose the rename in a separate group or on its own; nothing was stored |
+| a `product.create` or `product.set-access` that names a lesson or module an earlier item renames | An earlier item of this group renames a lesson or module this access list names; propose the product change in a separate group or on its own; nothing was stored |
+
+**What the key learns.** The receipt of a rename carries only the key's own
+input, the status and a generic failure code, as every
+[receipt](#receipts). Its refusals tell the key only that a lesson or module
+id exists in its workspace and whether a proposed value equals the stored
+one; a lesson or module of another workspace is never read, locked or
+written and answers as an id that does not exist.
+
+**Review.** The owner CLI states the change in English, for example `The
+lesson's name changes from "Glaze" to "Glazing".`, `The course outline members
+see shows the new name.`, `Chapter entries that already place this lesson keep
+their stored earlier name, which the module editor shows.` and `No member's
+grants change.`; for a module `The module's title changes from …`, `The
+module gets the prefix …`, `The module's prefix … is removed.` and, when the
+display name changes, `It is shown as "Kiln firing" (before: "Part 1 -
+Firing").`. A stored earlier value can predate the name rule and hold control,
+line break or bidirectional formatting characters; the review shows each as a
+visible label such as `[U+202E]`, and so does the review of a course rename
+for the earlier course name. An item whose stored change the review cannot
+read as a rename prints `this item could not be read as a lesson or module
+rename; its stored changes follow as they are` and the stored fields. The
+owner panel titles the cards "Lesson rename" and "Module rename" and lists
+their stored changes field by field.
+
 ## Not yet available
 
 - **Other course changes.** The description and the image of a course,
-  renaming a lesson or a module, a new module in a course that existed before
+  a new module in a course that existed before
   its group, a lesson placed in a module that existed before its group, other
   lesson placements, lesson content and preview flags cannot be proposed; an
   owner session sets them as before.

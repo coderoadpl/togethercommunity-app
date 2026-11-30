@@ -36,7 +36,7 @@ and no session route accepts it. The shop routes look keys up only in
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
 | The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
-| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, a new lesson without content, and in a group a new module of a course the group creates, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
+| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, a new lesson without content, a new name for a lesson, a new title or prefix for a module, and in a group a new module of a course the group creates, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -81,7 +81,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix, where a refusal tells the key only that the lesson or module id exists in the workspace and whether a proposed value equals the stored one; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
@@ -203,7 +203,7 @@ A key is created in one of two modes, fixed for its lifetime:
   as described in the rest of this guide.
 - `propose`: the key's writes never change live state. A write to one of the
   eleven catalogue routes, the three sales-link write routes, the settings
-  update, the three product file write routes or the seven course write routes
+  update, the three product file write routes or the nine course write routes
   is dry-run, stored as a
   [change proposal](change-proposals.md) with its field-level effect, and
   answered `202` with a receipt; the owner then approves or rejects it in
@@ -759,8 +759,8 @@ before `6befddc8` may be a rollback target either. See [Rollback](#rollback).
 A propose-mode key with `shop:courses:write` and `shop:courses:read` proposes
 a new course, a new name for a course, and changes of who can see a course:
 making it public or private, its sales address, archiving and restoring it;
-a new lesson; and, in a group, a new module of a course the group creates.
-Keys issued with the scope before these proposals existed can propose them as
+a new lesson; a new name for a lesson and a new title or prefix for a module;
+and, in a group, a new module of a course the group creates. Keys issued with the scope before these proposals existed can propose them as
 well. Every route only ever stores a
 [change proposal](change-proposals.md#courses) and answers `202` with its
 receipt; nothing changes until the workspace owner approves it. A direct-mode
@@ -776,6 +776,8 @@ key never holds the scope and is refused on every one of these routes with
 | `POST /api/m2m/shop/courses/:id/restore` | `shop:courses:write` | `{}` | `course.restore` of the course in the path |
 | `POST /api/m2m/shop/lessons` | `shop:courses:write` | `{ "name": "…" }` | `lesson.create` |
 | `POST /api/m2m/shop/modules` | `shop:courses:write` | `courseId` (a `$proposal:` reference), `title`, an optional `prefix` and `chapters` (`[{ "name": "…", "lessons": ["$proposal:…"] }]`), only with `x-proposal-group` | `module.create` |
+| `POST /api/m2m/shop/lessons/:id` | `shop:courses:write` | `{ "name": "…" }` | `lesson.update` of the lesson in the path |
+| `POST /api/m2m/shop/modules/:id` | `shop:courses:write` | at least one of `title` and `prefix` (a prefix or `null`) | `module.update` of the module in the path |
 
 The name as sent must be well-formed Unicode on one line, without control,
 bidirectional formatting or line separator characters; it is then trimmed and
@@ -957,12 +959,51 @@ pnpm --silent run cli --tenant acme shop lessons create --name 'Clay' --group <g
 pnpm --silent run cli --tenant acme shop modules create --course '$proposal:<course-item>' --title 'Basics' --chapters-file chapters.json --group <group-id>
 ```
 
+The rename routes change a lesson or module that already exists
+([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+The id in the path names a live lesson or module of the workspace, follows
+the id rule above and is never a `$proposal:` reference (`400`). A name, a
+title and a prefix follow the rules of a new lesson or module; `prefix: null`
+removes the prefix, and a module body names at least one of `title` and
+`prefix`. An id that names no lesson or module of the workspace, one of
+another workspace included, answers `404 Lesson not found` or `404 Module not
+found`, and a rename that would change nothing, compared with the stored
+values, answers `400`. A rename may stand alone or join a group; a group
+holds one rename per lesson or module, no rename beside an item that sets the
+visibility or sales address of a course, archives it or restores it, and no
+rename beside a product item that names the same lesson or module by its id
+(`409` in either order, naming the earlier item, with nothing stored). These
+refusals tell the key only that the lesson or module id exists in its
+workspace and whether a proposed value equals the stored one. The receipt is
+the usual one: the key's own validated input, the status and, when the
+approval failed, a generic failure code; it never carries the stored name or
+the effect. Approval writes the new name, title or prefix and nothing else;
+the chapter entries that already place a lesson keep the name they stored.
+
+```bash
+curl -s -H "$KEY" -H "$JSON" -d '{"name":"Glazing"}' "$SHOP/lessons/<lesson-id>"
+curl -s -H "$KEY" -H "$JSON" -d '{"title":"Kiln firing","prefix":null}' "$SHOP/modules/<module-id>"
+```
+
+The typed client calls are `proposeLessonRename(id, { name }, signal?, options?)`
+and `proposeModuleRename(id, { title?, prefix? }, signal?, options?)`, and the
+CLI commands `shop lessons rename <id> --name <name>` and
+`shop modules rename <id> [--title <title>] [--prefix <prefix> | --no-prefix]`,
+each with `--group <id>`; `--no-prefix` proposes removing the prefix:
+
+```bash
+pnpm --silent run cli --tenant acme shop lessons rename <lesson-id> --name 'Glazing'
+pnpm --silent run cli --tenant acme shop modules rename <module-id> --title 'Kiln firing' --no-prefix
+```
+
 The owner's `api-key shop-management create` help names what a key with
 `shop:courses:write` can propose, that it needs `shop:courses:read`, who can
 see a new course, that the key can propose making a course public or private,
 its sales address, archiving and restoring it, new lessons by name and without
 content, and, in a group, new modules that place lessons proposed earlier in
-the group in a course proposed earlier in the group, that keys issued with
+the group in a course proposed earlier in the group, new names for lessons
+and new titles or prefixes for modules, what such a rename tells the key,
+that keys issued with
 the scope earlier can propose all of these too, and that nothing changes until
 the owner approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to

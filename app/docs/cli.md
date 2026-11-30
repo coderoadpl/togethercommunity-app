@@ -494,6 +494,19 @@ a later module of the group uses for it, which the `--json` receipt does not
 carry, and a standalone lesson's and a module's receipt add none, as no item
 can refer to a proposed module
 ([Lessons and modules](change-proposals.md#lessons-and-modules)).
+`shop lessons rename <id> --name <name>` proposes a new name for a lesson,
+and `shop modules rename <id> [--title <title>] [--prefix <prefix> | --no-prefix]`
+a new title, a new prefix or, with `--no-prefix`, the removal of the prefix of
+a module; both take the id of a live lesson or module, never a
+`'$proposal:<id>'`, check the input and the id before sending anything, refuse
+a module rename that names nothing, print the receipt and accept
+`--group <id>`. The server refuses an id that names no lesson or module of
+the workspace and a rename that would change nothing; such a refusal tells
+the key only that the id exists and whether a proposed value equals the
+stored one ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+The owner's `proposals show` and group outputs state a rename in English,
+with control and direction characters of a stored earlier name shown as
+`[U+XXXX]` labels.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

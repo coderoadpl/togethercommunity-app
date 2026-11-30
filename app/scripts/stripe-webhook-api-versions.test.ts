@@ -14,7 +14,7 @@ import type { CheckoutShippingSnapshot, OrderLine, OrderShipping } from '#core/d
 import { buildTenantSecret } from '#core/server/index.js';
 
 import { buildApp } from '../apps/server/src/app.js';
-import { createDeps } from '../apps/server/src/composition.js';
+import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig } from '../apps/server/src/composition.js';
 import { envSchema } from '../apps/server/src/env.js';
 
 const baseUrl = 'http://localhost:48730';
@@ -97,7 +97,7 @@ beforeAll(async () => {
     APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
     BETTER_AUTH_SECRET: 'stripe-webhook-versions-test-secret-at-least-32-characters',
   }), { db: database.db, clock: { nowIso: () => now } });
-  const stripe = createStripePaymentProvider({ resolver: deps.secretResolver });
+  const stripe = createStripePaymentProvider(stripePaymentProviderConfig(createPaymentSecretResolvers(deps.tenantSecrets, database.db, deps.secretCrypto)));
   app = buildApp({ ...deps, dispatchEmail: () => undefined, payment: { ...deps.payment, verifyWebhookEvent: stripe.verifyWebhookEvent } });
   await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Replay workspace', createdAt: now });
   await database.db.insert(products).values(Object.values(catalog).map((product) => ({

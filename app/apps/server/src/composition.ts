@@ -13,13 +13,16 @@ import {
   createOrganizationWorkspaceRepository,
   createTenantConfigSourceRepository,
 } from '#adapters/db/organizations.js';
+import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
 import type {
   OrganizationAuditRepository,
   OrganizationMemberRepository,
   OrganizationRepository,
   OrganizationSecretRepository,
   OrganizationWorkspaceRepository,
+  PaymentSourceReader,
   TenantConfigSourceRepository,
+  WorkspaceTenantSecretResolver,
 } from '#core/server/index.js';
 import type { TenantTeamRepository } from '#core/server/index.js';
 import { createProductDraftRepository } from '#adapters/db/product-drafts.js';
@@ -30,11 +33,12 @@ import { createOrderVerificationRepository } from '#adapters/db/order-verificati
 import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
+import { createShipxSenderStore } from '#adapters/db/shipx-sender.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from '#adapters/db/shipx.js';
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
-import type { OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import type { OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -43,6 +47,7 @@ import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository } f
 import { createSurveyRepository } from '#adapters/db/surveys.js';
 import type { SurveyDeps } from '#core/server/index.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from '#adapters/db/lesson-editions.js';
+import { createCourseWriteTransaction } from '#adapters/db/course-writes.js';
 import { createTelemetrySettingsRepository, createTelemetryOutbox, createTelemetryTenantDirectory } from '#adapters/db/telemetry-outbox.js';
 import { createMongoTelemetryFactory } from '#adapters/telemetry/mongodb/store.js';
 import { drainTelemetry } from '#core/server/telemetry/drain.js';
@@ -227,7 +232,7 @@ import { createKsefCredentialResolver } from '#adapters/crypto/ksef-credential-r
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
-import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
+import { createStripePaymentProvider, type StripePaymentProviderConfig } from '#adapters/payment/stripe.js';
 import { createFakePaymentProvider } from '#adapters/payment/fake.js';
 import { createFakeInvoicing } from '#adapters/invoicing/fake.js';
 import { createIfirmaInvoicing } from '#adapters/invoicing/ifirma.js';
@@ -263,6 +268,7 @@ import { createCronMarketingScheduler, createDevMarketingScheduler } from '#adap
 import type {
   LessonEditionRepository,
   LessonEditionTransaction,
+  CourseWriteTransaction,
   ActivityReportRepository,
   AccountIdentityReader,
   AccountSecurityReader,
@@ -493,6 +499,7 @@ interface ShipxIntegrationDeps {
   shipx: ShipxClients;
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
+  shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
 }
 
@@ -536,6 +543,7 @@ export interface AppDeps {
   entityVersions: EntityVersionRepository;
   lessonEditions: LessonEditionRepository;
   lessonEditionTransaction: LessonEditionTransaction;
+  courseWrites: CourseWriteTransaction;
   userDisplays: UserDisplayReader;
   avatarSources: AvatarSourceReader;
   accountAvatars: AccountAvatarRepository;
@@ -630,6 +638,7 @@ export interface AppDeps {
   tenantSecrets: TenantSecretRepository;
   secretCrypto: SecretCrypto;
   secretResolver: TenantSecretResolver;
+  paymentSource: PaymentSourceReader;
   payment: PaymentProvider;
   checkoutConsentCaptures: CheckoutConsentCaptureRepository;
   invoices: InvoiceRepository;
@@ -1010,6 +1019,19 @@ const throttledSweep = (
   };
 };
 
+export const createPaymentSecretResolvers = (
+  tenantSecrets: TenantSecretRepository,
+  db: Db,
+  secretCrypto: SecretCrypto,
+): { effective: TenantSecretResolver; workspace: WorkspaceTenantSecretResolver } => {
+  const workspace = createTenantSecretResolver(tenantSecrets, secretCrypto);
+  return { workspace, effective: createEffectiveTenantSecretResolver(workspace, createEffectiveTenantConfigReader(db), secretCrypto) };
+};
+
+export const stripePaymentProviderConfig = (
+  resolvers: ReturnType<typeof createPaymentSecretResolvers>,
+): StripePaymentProviderConfig => ({ resolver: resolvers.effective, workspaceResolver: resolvers.workspace });
+
 /**
  * Composition root — the ONLY place where env decides which adapters run.
  * Platform names (vercel, neon) may appear here and in adapters, never in core.
@@ -1057,9 +1079,8 @@ export const createDeps = (
     egress: createTelemetryEgressProbe({ declaredIp: env.PLATFORM_EGRESS_IP, endpoint: env.PLATFORM_EGRESS_ECHO_URL }),
     hidesStatistics: env.TELEMETRY_FREE_PLAN_HIDES_STATS,
   };
-  const secretResolver = createEffectiveTenantSecretResolver(
-    createTenantSecretResolver(tenantSecrets, secretCrypto), createEffectiveTenantConfigReader(db), secretCrypto,
-  );
+  const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
+  const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
   const stock = createStockRepository(db);
@@ -1105,7 +1126,7 @@ export const createDeps = (
   const dispatchKsef = () => dispatchKsefJob(ksefSubmissionDeps);
   const payment =
     env.PAYMENT_PROVIDER === 'stripe'
-      ? createStripePaymentProvider({ resolver: secretResolver })
+      ? createStripePaymentProvider(stripePaymentProviderConfig(paymentSecretResolvers))
       : createFakePaymentProvider(secretResolver);
   const devEmail = createDevEmailPort(db, clock);
   const email =
@@ -1634,6 +1655,7 @@ export const createDeps = (
     entityVersions: createEntityVersionRepository(db),
     lessonEditions: createLessonEditionRepository(db),
     lessonEditionTransaction: createLessonEditionTransaction(db),
+    courseWrites: createCourseWriteTransaction(db),
     userDisplays: createUserDisplayReader(db),
     avatarSources: createAvatarSourceReader(db),
     accountAvatars,
@@ -1687,6 +1709,7 @@ export const createDeps = (
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
+      shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     },
     pickupPoints: withPickupPointLookupBudget(
@@ -1746,6 +1769,7 @@ export const createDeps = (
     secretCrypto,
     telemetryStore,
     secretResolver,
+    paymentSource: createPaymentSourceReader(db, secretCrypto),
     payment,
     checkoutConsentCaptures: createCheckoutConsentCaptureRepository(db),
     invoices: invoiceRepository,

@@ -69,6 +69,9 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain('const nativeFrame = window.requestAnimationFrame.bind(window)');
     expect(browserSetup).toContain("window.addEventListener('visual:paint-request'");
     for (const capture of [harness, storybookCapture]) expect(capture).toContain('await waitForPaint(page)');
+    expect(browserSetup).toContain('for (const frame of page.frames()) await settleChildFrame(page, frame);');
+    expect(browserSetup).toContain("await frame.waitForLoadState('load', { timeout: 20000 });");
+    expect(browserSetup).not.toMatch(/attempt|retry/iu);
   });
 
   it('shares the request policy across capture paths', () => {
@@ -80,6 +83,8 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain('const policy = visualRequestPolicy(');
     expect(requestPolicy).toContain('API_PATHS.studentLastViewed');
     expect(requestPolicy).toContain('API_PATHS.spaceSeen');
+    expect(requestPolicy).toContain("if (resourceType === 'document') return subframe ? 'blank-frame' : 'abort';");
+    expect(browserSetup).toContain("if (policy === 'blank-frame') return route.fulfill({ contentType: 'text/html', body: blankFrameHtml });");
   });
 
   it('uses the shared screen inventory and viewport policy', () => {

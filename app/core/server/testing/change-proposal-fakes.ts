@@ -6,12 +6,16 @@ import {
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
+  changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
+  knownChangeProposalTargetKind,
   proposalImagePublicPath,
   err,
   sameProposalImage,
   QUARANTINED_IMAGE_LIMITS,
   sha256HexOfBytes,
+  storedShipxSender,
+  type ShipxStoredSender,
   notFound,
   ok,
   validation,
@@ -21,7 +25,7 @@ import {
   type ChangeProposalEvent,
   type ChangeProposalEventKind,
   type ChangeProposalGroup,
-  type ChangeProposalTarget,
+  type ChangeProposalStoredTarget,
   type ChangeProposalTargetPrice,
   type Course,
   type CourseLesson,
@@ -84,6 +88,7 @@ export interface FakeCatalogState {
   courses: Course[];
   modules: CourseModule[];
   lessons: CourseLesson[];
+  shipxSenders: Array<{ tenantId: string; stored: unknown }>;
 }
 
 export const emptyCatalogState = (): FakeCatalogState => ({
@@ -101,7 +106,11 @@ export const emptyCatalogState = (): FakeCatalogState => ({
   courses: [],
   modules: [],
   lessons: [],
+  shipxSenders: [],
 });
+
+export const storedShipxSenderOf = (value: unknown): ShipxStoredSender =>
+  storedShipxSender(value === null || value === undefined ? null : JSON.stringify(value));
 
 const unavailable = (name: string) => () => Promise.reject(new Error(`${name} is not part of the change proposal fake`));
 
@@ -224,7 +233,7 @@ interface FakeCourseLock {
 const catalogRepositoriesOver = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
-  locks: ChangeProposalTarget[],
+  locks: ChangeProposalStoredTarget[],
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
 ): ChangeProposalRepositories => {
@@ -347,10 +356,19 @@ const catalogRepositoriesOver = (
     targets: {
       lock: async (tenantId, target) => {
         locks.push(target);
-        if (target.id === null) return target.kind !== 'price';
-        if (target.kind === 'price') return state.prices.some((price) => price.tenantId === tenantId && price.id === target.id);
-        if (target.kind === 'sales-link') return state.salesLinks.some((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted);
-        return product(tenantId, target.id) !== null;
+        const kind = knownChangeProposalTargetKind(target.kind);
+        if (kind === null) return false;
+        const { id } = target;
+        switch (kind) {
+          case 'settings':
+            return true;
+          case 'price':
+            return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
+          case 'sales-link':
+            return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
+          case 'product':
+            return id === null || product(tenantId, id) !== null;
+        }
       },
       lockCourses: async (_tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });
@@ -365,6 +383,12 @@ const catalogRepositoriesOver = (
           fileName: asset.fileName, contentType: asset.contentType, sizeBytes: asset.sizeBytes, fingerprint: null, versionNote: asset.versionNote,
         })),
       lockStaged: async () => null,
+    },
+    shipxSender: {
+      read: async (tenantId) => storedShipxSenderOf(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored),
+      save: async (tenantId, sender) => {
+        state.shipxSenders = [...state.shipxSenders.filter((entry) => entry.tenantId !== tenantId), { tenantId, stored: structuredClone(sender) }];
+      },
     },
     quarantinedImages: {
       inLiveUse: async (tenantId, path) => imageInLiveUse(state, tenantId, path),
@@ -580,6 +604,8 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       if (current.items.length + 1 !== proposal.groupPosition || (first !== undefined && first.expiresAt !== proposal.expiresAt)) {
         return { kind: 'group_changed' };
       }
+      const repeated = changeProposalGroupRepeatedItem(current.items, proposal.operation);
+      if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
       const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
@@ -922,7 +948,7 @@ export const failingSalesLinkSaves = (transaction: ChangeProposalTransaction, er
 export interface FakeChangeProposalTransaction extends ChangeProposalTransaction {
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
-  locks: ChangeProposalTarget[];
+  locks: ChangeProposalStoredTarget[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
   deferredDropped: number;
@@ -937,7 +963,7 @@ export const createChangeProposalTransactionFake = (
 ): FakeChangeProposalTransaction => {
   const calls: Array<'run' | 'dryRun'> = [];
   const dryRunGroups: Array<string | null> = [];
-  const locks: ChangeProposalTarget[] = [];
+  const locks: ChangeProposalStoredTarget[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };

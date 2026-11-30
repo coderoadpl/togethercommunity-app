@@ -424,7 +424,7 @@ export const changeProposalCourseStructureLines = (
   };
 };
 
-export const courseRenameSentenceText = (sentence: CourseRenameSentence): string => {
+const courseRenameSentenceText = (sentence: CourseRenameSentence): string => {
   switch (sentence.kind) {
     case 'lesson-renamed':
       return `The lesson's name changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;

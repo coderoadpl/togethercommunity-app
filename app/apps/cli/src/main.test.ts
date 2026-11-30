@@ -3927,3 +3927,31 @@ describe('owner review of new lessons and modules', () => {
     });
   });
 });
+
+describe('owner review of a grouped lesson rename', () => {
+  const pointer = 'this item is one step of a group; read the whole group with: together proposals group show group-1';
+  const rename = groupItem(2, {
+    operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: 'Clay', input: { id: 'lesson-clay', name: 'Glaze' },
+    effect: { name: { before: 'Clay', after: 'Glaze' } },
+  });
+
+  it.each([
+    ['readable', rename, "No member's grants change."],
+    ['unreadable', { ...rename, effect: { name: { before: 'Clay', after: 'Other' } } }, 'this item could not be read as a lesson or module rename; its stored changes follow as they are'],
+  ])('points the single view of a pending %s rename to the group view, but neither a decided one nor the group view', async (_kind, proposal, last) => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal }));
+    await run('proposals', 'show', 'proposal-2');
+    const pending = String(logSpy.mock.calls[0]?.[0]).split('\n').map((line) => line.trim());
+    expect(pending[pending.indexOf(last) + 1]).toBe(pointer);
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...proposal, status: 'rejected' } }));
+    await run('proposals', 'show', 'proposal-2');
+    expect(String(logSpy.mock.calls[0]?.[0])).not.toContain(pointer);
+    logSpy.mockClear();
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [proposal]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]);
+    expect(group.split('\n').map((line) => line.trim())).toContain(last);
+    expect(group).not.toContain(pointer);
+  });
+});

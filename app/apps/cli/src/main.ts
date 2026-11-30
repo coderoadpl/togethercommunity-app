@@ -4377,7 +4377,7 @@ const changeProposalReview = (
 ): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCourseRenameLines(proposal) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
+  return changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {

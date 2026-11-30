@@ -457,16 +457,19 @@ const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or modul
 
 export const changeProposalCourseRenameLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
+  context: CourseStructureContext = null,
 ): ChangeProposalReview | null => {
   if (!changeProposalRenamesCourseStructure(proposal)) return null;
+  const pointer = context !== null && 'shownAloneFromGroup' in context && proposal.status === 'pending' ? [groupShownLine(context.shownAloneFromGroup)] : [];
   const sentences = changeProposalApplicable(proposal) ? courseRenameSentences(proposal) : null;
-  if (sentences === null) return { lines: [RENAME_UNREADABLE_LINE], rest: proposal.effect };
+  if (sentences === null) return { lines: [RENAME_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
   const id = proposal.input['id'];
   return {
     lines: [
       `${proposal.operation === 'lesson.update' ? 'lesson' : 'module'} ${typeof id === 'string' ? terminalSafeText(id) : '(unknown)'}:`,
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseRenameSentenceText(sentence)}`),
+      ...pointer,
     ],
     rest: {},
   };

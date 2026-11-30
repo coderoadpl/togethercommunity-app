@@ -5,9 +5,10 @@ import type { EmailHmac, EmailSendOwner } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
 import { erasurePlaceholder, marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
-import { campaignSends, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, members, orders, orderStaffRefunds, suppressions } from './schema.js';
+import { campaignSends, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, memberEvents, members, orders, orderStaffRefunds, suppressions, tenants } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
+export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 const refundNoticePrefix = 'order-refund-issued:';
 
@@ -106,6 +107,42 @@ const erasedAddressHmacProofs = (db: Db, tenantId: string | SendTable['tenantId'
   )).union(db.select({ hmac: suppressions.emailHmac }).from(suppressions).where(and(
     eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), inArray(suppressions.emailHmac, hashes),
   )));
+
+export const erasedAddressWithoutNewRelationship = async (
+  tx: Tx,
+  tenantId: string,
+  input: { addressHmac: string; address: string },
+): Promise<boolean> => {
+  const address = sql`lower(btrim(${input.address}::text))`;
+  const latestErasure = sql`greatest(
+    (select max(${erasedMemberImports.erasedAt}::timestamptz) from ${erasedMemberImports}
+      where ${erasedMemberImports.tenantId} = ${tenantId} and ${erasedMemberImports.emailHmac} = ${input.addressHmac}),
+    (select max(${suppressions.createdAt}) from ${suppressions}
+      where ${suppressions.tenantId} = ${tenantId} and ${suppressions.emailHmac} = ${input.addressHmac}
+        and ${suppressions.reason} = 'erasure')
+  )`;
+  const newRelationship = sql`exists (
+    select 1 from ${members}
+    where ${members.tenantId} = ${tenantId} and ${members.deletedAt} is null
+      and lower(btrim(${members.email})) = ${address}
+      and (
+        exists (select 1 from ${orders}
+          where ${orders.tenantId} = ${tenantId} and ${orders.memberId} = ${members.id}
+            and ${orders.mode} = 'live' and ${orders.paidAt} > erased.at)
+        or exists (select 1 from ${memberEvents}
+          where ${memberEvents.tenantId} = ${tenantId} and ${memberEvents.memberId} = ${members.id}
+            and ${memberEvents.type} = 'sign-in' and ${memberEvents.occurredAt}::timestamptz > erased.at)
+      )
+  )`;
+  const [row] = await tx.select({ refused: sql<boolean>`(
+    with erased as (select ${latestErasure} as at)
+    select erased.at is not null
+      and ${address} is distinct from lower(btrim(${tenants.supportEmail}))
+      and not ${newRelationship}
+    from erased
+  )` }).from(tenants).where(eq(tenants.id, tenantId));
+  return row?.refused === true;
+};
 
 export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: string[]): Promise<Set<string>> =>
   new Set(hashes.length === 0 ? [] : (await erasedAddressHmacProofs(db, tenantId, hashes)).map(({ hmac }) => hmac));

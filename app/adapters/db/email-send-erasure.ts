@@ -1,10 +1,15 @@
-import { and, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
-import { normalizeEmail, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
+import { emailEventSchema, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, isOwnerlessSend } from './email-send-ownership.js';
-import { campaignSends, emailOutbox, marketingConsents, orders, orderStaffRefunds } from './schema.js';
+import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, isOwnerlessSend, type Tx } from './email-send-ownership.js';
+import { campaignSends, emailEvents, emailOutbox, marketingConsents, orders, orderStaffRefunds, tenants } from './schema.js';
+
+type ErasedSendOwner = { memberId: string; contactIds: readonly string[]; at: string };
+
+const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
+const SKIPPED_EVENT_BATCH_SIZE = 1000;
 
 const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;
 
@@ -42,19 +47,50 @@ const redactedOutboxValues = (at: string) => ({
   payload: redactedOutboxPayload(),
 });
 
+const matchesErasedSendOwner = (
+  send: typeof emailOutbox | typeof campaignSends,
+  tenantId: string,
+  { memberId, contactIds }: ErasedSendOwner,
+) => and(
+  eq(send.tenantId, tenantId),
+  or(eq(send.ownerMemberId, memberId), contactIds.length === 0 ? undefined : inArray(send.ownerContactId, contactIds)),
+);
+
 export const markOwnerSendsRedacted = async (
   db: Db,
   tenantId: string,
-  input: { memberId: string; contactIds: string[]; at: string },
+  input: ErasedSendOwner,
 ): Promise<void> => {
-  const matches = (send: typeof emailOutbox | typeof campaignSends) => and(
-    eq(send.tenantId, tenantId), isNull(send.redactedAt), or(
-      eq(send.ownerMemberId, input.memberId),
-      input.contactIds.length === 0 ? undefined : inArray(send.ownerContactId, input.contactIds),
-    ),
-  );
+  const matches = (send: typeof emailOutbox | typeof campaignSends) => and(isNull(send.redactedAt), matchesErasedSendOwner(send, tenantId, input));
   await db.update(emailOutbox).set(redactedOutboxValues(input.at)).where(matches(emailOutbox));
   await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(matches(campaignSends));
+};
+
+export const cancelOwnedQueuedSends = async (tx: Tx, tenantId: string, input: ErasedSendOwner): Promise<number> => {
+  const supportAddress = tx.select({ email: sql`lower(btrim(${tenants.supportEmail}))` }).from(tenants).where(eq(tenants.id, tenantId));
+  const cancelled = await tx.update(emailOutbox).set({
+    status: 'failed', attempts: CANCELLED_OUTBOX_ATTEMPTS, lastErrorCode: 'suppressed', lastError: 'Recipient erased',
+    payload: redactedOutboxPayload(sql`true`),
+  }).where(and(
+    eq(emailOutbox.tenantId, tenantId),
+    or(eq(emailOutbox.ownerMemberId, input.memberId), input.contactIds.length === 0 ? undefined : and(
+      isNull(emailOutbox.ownerMemberId), inArray(emailOutbox.ownerContactId, input.contactIds),
+    )),
+    isNotNull(emailOutbox.ownerRecordedAt),
+    inArray(emailOutbox.status, ['queued', 'failed']),
+    lt(emailOutbox.attempts, CANCELLED_OUTBOX_ATTEMPTS),
+    notInArray(emailOutbox.kind, REDACTED_AUTH_EMAIL_KINDS),
+    sql`lower(btrim(${emailOutbox.to})) is distinct from (${supportAddress})`,
+  )).returning({ id: emailOutbox.id });
+
+  for (let start = 0; start < cancelled.length; start += SKIPPED_EVENT_BATCH_SIZE) {
+    const events = cancelled.slice(start, start + SKIPPED_EVENT_BATCH_SIZE).map(({ id }) => emailEventSchema.parse({
+      id: `${id}:skipped:erasure`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
+      occurredAt: input.at, createdAt: input.at, meta: { reason: 'erasure' },
+    }));
+    await tx.insert(emailEvents).values(events).onConflictDoNothing();
+  }
+  return cancelled.length;
 };
 
 export const markSendsByAddressOrConsent = async (

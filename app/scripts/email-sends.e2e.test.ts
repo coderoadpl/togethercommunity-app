@@ -202,7 +202,7 @@ describe('send subjects after member erasure', () => {
     ]);
   });
 
-  it('dispatches a queued refund with its original subject while projecting a neutral label', async () => {
+  it('cancels an erased buyer’s queued refund notice and projects a neutral label', async () => {
     const address = 'queued-refund-buyer@example.test';
     const subject = 'Your refund has been issued';
     await addMember('queued-refund-buyer', address);
@@ -221,10 +221,11 @@ describe('send subjects after member erasure', () => {
       clock: fixture.deps.clock, ids: fixture.deps.ids, runs: fixture.deps.runs, logger: console,
       batchSize: 10, attemptsCap: 3, backoffBaseMs: 1000, backoffCapMs: 10000, trigger: 'manual',
     });
-    expect(dispatched).toEqual(ok({ attemptsMade: 1, sentCount: 1, failedCount: 0 }));
-    expect(subjects).toEqual([subject]);
+    expect(dispatched).toEqual(ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 }));
+    expect(subjects).toEqual([]);
     const detail = directoryValue(await api.getEmailSend('transactional', 'order-refund-issued:queued-refund'));
-    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'sent' });
+    expect(detail.send).toMatchObject({ subject: 'm2m-transactional', subjectRedacted: true, status: 'failed', failureCode: 'suppressed' });
+    expect(detail.events).toContainEqual(expect.objectContaining({ id: 'order-refund-issued:queued-refund:skipped:erasure', type: 'skipped' }));
   });
 
   it('stores a neutral refund notice subject only for the erased order buyer', async () => {
@@ -497,7 +498,7 @@ describe('machine email read models', () => {
     } });
   });
 
-  it('accepts a transactional send after staff lifts the erasure suppression', async () => {
+  it('returns HTTP 422 for a transactional send after staff lifts the erasure suppression', async () => {
     const address = 'lifted-erasure@example.test';
     const memberId = 'lifted-erasure-member';
     await addMember(memberId, address);
@@ -512,7 +513,9 @@ describe('machine email read models', () => {
     if (suppression === null) throw new Error('Missing erasure suppression');
     expect(directoryValue(await liftMarketingSuppression(deliveryCtx(), { suppressionId: suppression.id, actorId: owner.userId }, fixture.deps)))
       .toMatchObject({ reason: 'erasure', liftedBy: owner.userId });
-    expect((await send()).status).toBe(202);
+    const refused = await send();
+    expect(refused.status).toBe(422);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
   });
 
   it('masks provider details for a machine transactional send to an erased owner’s previous address', async () => {

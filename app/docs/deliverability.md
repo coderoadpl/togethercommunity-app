@@ -13,10 +13,10 @@ timestamp and tenant member resolved from the auth user, if available. It never 
 contact owner. Erasure can set `redacted_at`. The row never contains the rendered subject, template variables, body, URL or bearer value. Its lifecycle events follow the same
 redaction rule, and member and contact histories resolve the localized kind label at read time.
 
-The platform transport currently has no tenant-bound feedback configuration set, so these rows
+The platform transport has no tenant-bound feedback configuration set, so these rows
 normally remain at `sent`. If verified feedback for the provider message id enters a tenant's
 existing inbox, the normal transactional correlation path can advance the row to delivered,
-bounced or complained. Two-factor authentication currently uses authenticator and backup codes,
+bounced or complained. Two-factor authentication uses authenticator and backup codes,
 not mailed codes; a future mailed-code flow must add its own redacted auth-message kind before it
 can send.
 
@@ -70,7 +70,9 @@ neither the address nor raw metadata in the suppression. If an erasure block
 is active, the feedback block replaces it and the old row remains as lifted
 erasure evidence. Staff can lift a permanent bounce block; complaint blocks
 remain permanent. Lifting a replacement bounce block unblocks the address and does
-not reactivate the lifted erasure block. The cleanup runs as part of a member erasure; see
+not reactivate the lifted erasure block; transactional M2M mail to an address with a
+recorded member erasure follows
+[the relationship rule](member-erasure.md#transactional-m2m-after-erasure). The cleanup runs as part of a member erasure; see
 [Member erasure](member-erasure.md), which also describes the operator backfill for completed erasures.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
@@ -102,7 +104,10 @@ The dispatcher claims one row at a time, paces it, then checks campaign state, c
 suppression, SES readiness and shared tenant quota before submitting to SES. The dispatcher also
 refuses, without contacting SES, a send whose recorded owner is erased. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
-Transactional password resets, invoices and other service messages retain their existing policy.
+Transactional password resets, invoices and other service messages use separate
+dispatch rules. The supported range for `EMAIL_DISPATCH_ATTEMPTS_CAP` is 1 to
+2147483646. The attempt count 2147483647 marks transactional outbox rows cancelled
+by [member erasure](member-erasure.md).
 
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an
@@ -187,7 +192,7 @@ SNS processing gets at most the first five seconds; bulk work shares the remaini
 across campaigns and tenants. Retention and identity/reputation maintenance use the last completed
 `marketing_maintenance` scheduler run to keep their 30-minute schedule. Overdue maintenance runs
 before campaigns so bulk sending cannot consume its entire budget. The batch budget is `min(floor(0.9 × SES rate × send seconds), daily remaining, batch cap)`.
-Delayed cron invocations still run overdue maintenance; failed or incomplete passes retry on the next tick.
+Delayed cron invocations run overdue maintenance; failed or incomplete passes retry on the next tick.
 The internal marketing tick runs SES identity refreshes, reputation alerts, outbox dispatch, retention
 and campaign dispatch through one scheduler worker context: the tenant worker identity plus the
 `operator-secret` capability set, which is the narrowest principal holding `scheduler:dispatch`. A failed
@@ -321,7 +326,7 @@ also prevents HMAC masking of the transactional send. A legacy row can be
 linked and marked in the same run. With ownership already recorded, the
 command can add a marker to marketing rows without a recorded member owner or
 live send-time campaign member when erased-member consent or address HMAC
-evidence applies. It also repairs already-marked rows that store the
+evidence applies. It also repairs already-marked rows that retain the
 original subject. The `redacted` count includes new markers and these repairs.
 
 To keep subjects neutral even for readers that ignore the marker, backfill

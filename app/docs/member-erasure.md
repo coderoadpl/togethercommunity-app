@@ -161,13 +161,22 @@ has no recorded member owner and no other live send-time campaign member.
 Owner-less and contact-only sends can qualify; a contact's current member link
 does not count. The marker assigns no owner and survives deletion of the consent
 row. Erasure scrubs delivery event metadata and linked SNS receipts for
-marketing sends newly marked by address or consent. It does not rewrite
-queued, sending or failed transactional subjects or change their attempt count
-or dispatch status. It cancels pending marketing mail.
+marketing sends newly marked by address or consent.
+
+Erasure cancels queued and failed transactional mail whose recorded member
+owner is the erased member. If no member owner is recorded, erasure cancels
+mail whose recorded contact owner is one of the contacts erased with the member.
+This includes failed sends that have exhausted their attempts. Each cancelled
+row ends as failed with code `suppressed` and a skipped event with reason
+`erasure`. Cancelled M2M and support messages replace their stored subject
+with the message-kind label. Mail that the dispatcher is handing to the
+provider can go out, including on a later retry. Erasure does not cancel mail
+without a recorded owner, auth mail or mail to the workspace support address.
+A dispatcher that finishes after erasure can overwrite the cancelled state.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
-it completed (queued, sending or failed) keeps its original stored subject if
-0.50.0 sends it. After rolling forward, rerun
+it completed (queued, sending or failed) may retain its original stored subject
+if 0.50.0 sends it. After rolling forward, rerun
 `scripts/backfill-send-ownership.ts --apply` for each workspace. It replaces
 the stored subject of marked sent rows with the message-kind label.
 
@@ -304,9 +313,18 @@ Revoke as a reducing corrective action. This is deliberately a UI-only guard:
 the server mutations are unchanged, and a tombstoned identity cannot
 authenticate because its user identifier has been severed.
 
+### Transactional M2M after erasure
+
+A recorded member erasure for an address blocks
+[transactional M2M mail](transactional-m2m-email.md) until a live member with
+that address has a live paid order or a sign-in after the latest erasure. An
+erased-member record or an erasure suppression for the address counts, whether
+or not the suppression has been lifted. The workspace support address is exempt
+from the relationship check. Active transactional suppressions apply separately.
+
 ## Consent-evidence retention policy
 
-Consent evidence rows currently retain their original `userId` and plaintext
+Consent evidence rows retain their original `userId` and plaintext
 e-mail after member erasure. This implementation behavior is pinned in
 `adapters/db/repositories.test.ts`. It supports the controller's obligation
 under GDPR Article 7(1) to demonstrate that consent was given, read with
@@ -382,7 +400,7 @@ Staff can use `deletePost` in `core/server/usecases/community.ts`, which calls
 `posts.softDelete`. Readers then receive `DELETED_POST_PLACEHOLDER` from
 `core/domain/community.ts`, and repository search excludes rows whose
 `deletedAt` is set. This is display redaction, not database erasure: the body
-column still contains the original text. There is no product surface for true
+column retains the original text. There is no product surface for true
 Article 17 erasure of a post body. It requires an owner-executed database
 intervention.
 
@@ -411,7 +429,7 @@ Never implement a ban in terms of erasure or ban a member as a step of
 erasure. The UI hides ban controls for members whose `deletedAt` is set, and
 `setMemberBanned` returns `not_found` for those members.
 
-## Out of scope and known gaps
+## Out of scope
 
 Report rows retain `post_reports.reporter_user_id` and the
 `dm_reports.reporter_user_id` / `dm_reports.reported_user_id` pair after

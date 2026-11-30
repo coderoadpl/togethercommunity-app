@@ -535,6 +535,43 @@ it('scrubs existing inbox receipts during erasure and historical repair, includi
   expect((await repairErasedEmailEvents(database.db, tenantId, hmac, true)).inbox).toEqual({ matched: 1, changed: 0 });
 });
 
+it('repairs an erased contact receipt without changing delivery events for its new owner', async () => {
+  const tenantId = 'repair-erased-contact';
+  const memberId = `${tenantId}-member`;
+  const liveId = `${tenantId}-live`;
+  const liveSendId = `${liveId}-send`;
+  const erasedSendId = `${tenantId}-send`;
+  const { db } = database;
+  await seed(tenantId);
+  await db.update(members).set({ email: 'new@example.test' }).where(eq(members.id, memberId));
+  await db.insert(marketingContacts).values({ id: `${tenantId}-contact`, tenantId, memberId, email: address,
+    emailHmac: hmac.compute(tenantId, address), createdAt: now, updatedAt: now });
+  await db.update(campaignSends).set({ ownerMemberId: memberId, ownerRecordedAt: now }).where(eq(campaignSends.id, erasedSendId));
+  await erase(tenantId);
+  await db.insert(members).values({ id: liveId, tenantId, userId: liveId, email: address, createdAt: now });
+  await db.insert(campaignSends).values({ id: liveSendId, tenantId, memberId: liveId, ownerMemberId: liveId, ownerRecordedAt: now,
+    email: address, source: 'api', subject: 'Live subject', status: 'sent', sesMessageId: `${liveId}-marketing`, sentAt: now, createdAt: now });
+  await db.update(emailOutbox).set({ ownerMemberId: liveId, ownerRecordedAt: now }).where(eq(emailOutbox.id, `${tenantId}-outbox`));
+  await db.insert(emailEvents).values({ id: `${liveId}-event`, tenantId, mailKind: 'marketing', refId: liveSendId,
+    type: 'delivered', meta, occurredAt: now, createdAt: now });
+  await db.update(emailEvents).set({ meta }).where(eq(emailEvents.tenantId, tenantId));
+  const input = receipt(liveId, 'marketing', 'delivery');
+  await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), input, inboxDeps());
+  await db.update(marketingSnsInbox).set({ rawBody: input.rawBody }).where(eq(marketingSnsInbox.tenantId, tenantId));
+  expect((await inboxRows(tenantId))[0]?.rawBody).toContain(address);
+  const liveEventsBefore = (await rows(tenantId)).filter((row) => row.refId !== erasedSendId);
+
+  expect((await repairErasedEmailEvents(db, tenantId, hmac, true)).inbox).toEqual({ matched: 1, changed: 1 });
+
+  await assertInboxScrubbed(tenantId);
+  const events = await rows(tenantId);
+  const liveEventsAfter = events.filter((row) => row.refId !== erasedSendId);
+  expect(liveEventsAfter).toHaveLength(types.length + 1);
+  expect(liveEventsAfter).toEqual(expect.arrayContaining(liveEventsBefore));
+  expect(events.find((row) => row.refId === erasedSendId && row.type === 'delivered')?.meta).not.toEqual(meta);
+  assertScrubbed(events.filter((row) => row.refId === erasedSendId));
+});
+
 it.each(['sending', 'uncertain'] as const)('reconciles an erased %s send from a verified tag before provider-id persistence', async (status) => {
   const tenantId = `tag-${status}`;
   await seed(tenantId);

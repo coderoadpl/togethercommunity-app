@@ -15,8 +15,8 @@ Production is promoted through a pull request from `staging` to `main`.
    gh variable set STAGING_FREEZE --body true
    ```
 
-2. Wait for in-flight merges to finish. Confirm `staging ci` and
-   `staging-smoke` are green on the current `staging` head.
+2. Wait for in-flight merges to finish. Confirm the newest `ci.yml` and
+   `staging-smoke.yml` push runs are green for the current `staging` head.
 
 3. Open the promotion pull request from `staging` to `main`. Use a title in the
    form `promote: ...`, and include the merged pull requests since `main`, any
@@ -58,9 +58,16 @@ The `promotion-guard` workflow rejects production promotion pull requests unless
 the head branch is `staging`, the head SHA still matches `origin/staging`, and
 `STAGING_FREEZE=true`. For `ci.yml` and `staging-smoke.yml`, only runs started
 by a `push` to `staging` count for that exact SHA, and the newest such run of
-each workflow must succeed. Runs started by hand, by a schedule, or by a pull
-request never count. A manual `staging-smoke` run cannot stand in for the push
-run.
+each workflow must complete successfully. If runs tie at the newest creation
+time, all of them must complete successfully. Runs started by hand, by a
+schedule, or by a pull request never count.
+
+A daily scheduled or manual `staging-smoke` run shares the workflow's
+concurrency group and cancels a push run or re-run that is still in progress.
+Probe by hand only when no push run or re-run is in progress. Re-run a cancelled
+push run with `gh run rerun <run-id>`. Once it is green, re-run a failed
+`promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
+ready instead. A smoke re-run does not start the guard.
 
 The guard runs when a promotion pull request is opened, reopened or receives a
 new head, and again when it leaves draft. A promotion kept as a draft while
@@ -69,8 +76,8 @@ ready: freeze `staging` first, then mark the pull request ready, and the guard
 re-evaluates without a manual re-run.
 
 When the source, tip and freeze checks pass, the guard re-reads the runs every
-30 seconds while waiting: up to 40 minutes if the newest push run of a required
-workflow is queued or in progress, and up to 3 minutes if no push run exists
+30 seconds while waiting: up to 40 minutes if any of the newest push runs of a
+required workflow is not completed, and up to 3 minutes if no push run exists
 yet. The guard does not wait on a completed run, even if it failed. After the
 wait it re-reads the staging tip and evaluates as before; the comment and the
 failure message say how long it waited and what was still unfinished. A failed

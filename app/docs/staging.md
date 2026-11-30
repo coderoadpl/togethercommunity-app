@@ -45,20 +45,26 @@ shows no build status and the `staging-smoke` run fails its `deployment-alias`
 check because the alias still serves the previous commit. Nothing in the
 repository can start a staging deployment and agents hold no hosting access, so
 the owner redeploys the `staging` branch in the hosting provider's dashboard.
-After the redeploy, re-run the failed `staging-smoke` push run with
-`gh run rerun <run-id> --failed` so it checks again that the alias serves that
+After the redeploy, re-run the newest `staging-smoke` push run for that commit
+with `gh run rerun <run-id>` so it checks again that the alias serves that
 commit. To probe by hand, use
-`gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>`.
-The promotion guard does not accept manual runs as evidence. A later push to
+`gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>` only
+when no push run or re-run is in progress. A manual probe shares the workflow's
+concurrency group and cancels an in-progress push run or re-run. Re-run a
+cancelled push run with `gh run rerun <run-id>`; a manual run cannot replace it
+as promotion evidence. Once the push run is green, re-run the failed
+`promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
+ready instead. A smoke re-run does not start the guard. A later push to
 `staging` also deploys and makes the stale commit moot.
 
 ## Promotion to Production
 
 Production promotions are pull requests from `staging` itself to `main` while
 `STAGING_FREEZE=true`. The `promotion-guard` workflow rejects retired
-`promote-*` branches, stale staging heads, unfrozen staging, and missing
-successful `ci.yml` or `staging-smoke.yml` runs for the exact staging SHA. See
-[Promotion](promotion.md) for the owner runbook.
+`promote-*` branches, stale staging heads, and unfrozen staging. The newest
+push run of each of `ci.yml` and `staging-smoke.yml` must have succeeded for the
+exact staging commit; if creation times tie, all the newest runs must succeed.
+See [Promotion](promotion.md) for the owner runbook.
 
 ## Deployed Seed Behavior
 

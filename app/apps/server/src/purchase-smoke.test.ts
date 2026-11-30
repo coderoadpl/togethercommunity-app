@@ -477,6 +477,27 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
   vi.restoreAllMocks();
 });
 
+it('records a start attempt without any value from the request body', async () => {
+  const response = await buildApp(deps).request(`${baseUrl}${PURCHASE_SMOKE_ROUTES.start.path}`, {
+    method: 'POST', headers: { host: 'acme.localhost:48730', 'x-api-key': SECRET, 'content-type': 'application/json' },
+    body: JSON.stringify({ runId: 'body-id', scenario: 'digital-course', id: '48123456789' }),
+  });
+  expect(response.status).toBe(400);
+  const requests = await database.db.query.shopManagementKeyEvents.findMany({
+    where: (table, { and, eq }) => and(eq(table.apiKeyId, key.id), eq(table.kind, 'request')),
+  });
+  expect(requests).toEqual([expect.objectContaining({ method: 'POST', route: PURCHASE_SMOKE_ROUTES.start.path, resourceId: null })]);
+});
+
+it('keeps bound values out of a failed checkout write', async () => {
+  const existing = await checkout();
+  const failure: unknown = await deps.purchaseSmoke.create(SMOKE_TENANT_ID, key.id, { ...existing, url: 'https://checkout.stripe.com/bound-value-marker' }, NOW)
+    .then(() => null, (error: unknown) => error);
+  if (!(failure instanceof Error)) throw new Error('A duplicate checkout write must fail');
+  expect(failure.message).not.toContain('bound-value-marker');
+  expect(failure.cause).toBeUndefined();
+});
+
 it('refuses an ordinary direct-mode shop key on both purchase-smoke routes', async () => {
   const { reference } = await checkout();
   paymentCreate.mockClear();

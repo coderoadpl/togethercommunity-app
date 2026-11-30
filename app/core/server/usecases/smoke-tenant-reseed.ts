@@ -13,6 +13,7 @@ import {
   type WipedTable,
 } from '#core/domain/index.js';
 
+import { safeErrorMessage } from '../log-safety.js';
 import type { Clock, IdGenerator, PlatformAuditRepository, SmokeTenantReseedPort } from '../ports.js';
 import { configureStripeSlot, type ConfigureStripeDeps } from './configure-stripe-slot.js';
 
@@ -103,7 +104,7 @@ export const reseedSmokeTenant = async (
     reseeded = await deps.reseed.run();
   } catch (error) {
     const durationMs = Math.max(0, Date.parse(deps.clock.nowIso()) - startedAt);
-    const message = error instanceof Error ? error.message : String(error);
+    const message = safeErrorMessage(error);
     await audit('failed', message, durationMs);
     return err(error instanceof SmokeTenantReseedRefused
       ? appError('conflict', message)

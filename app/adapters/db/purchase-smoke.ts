@@ -26,7 +26,12 @@ export const createPurchaseSmokeRepository = (db: Db): PurchaseSmokeRepository =
     return row?.count ?? 0;
   },
   create: async (tenantId, apiKeyId, checkout, createdAt) => {
-    await db.insert(purchaseSmokeCheckouts).values({ ...purchaseSmokeCheckoutSchema.parse(checkout), tenantId, apiKeyId, createdAt });
+    const values = { ...purchaseSmokeCheckoutSchema.parse(checkout), tenantId, apiKeyId, createdAt };
+    try {
+      await db.insert(purchaseSmokeCheckouts).values(values);
+    } catch {
+      throw new Error('Purchase smoke checkout write failed');
+    }
   },
   result: async (tenantId, apiKeyId, reference) => {
     const [checkout] = await db.select().from(purchaseSmokeCheckouts).where(and(

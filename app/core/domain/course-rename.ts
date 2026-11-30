@@ -133,7 +133,7 @@ export const changeProposalRenamesCourseStructure = (item: Pick<ChangeProposal, 
 
 type RenameTarget = { kind: 'lesson' | 'module'; id: string };
 
-type RenameItem = Pick<ChangeProposal, 'operation' | 'input'>;
+type RenameItem = Pick<ChangeProposal, 'operation' | 'input'> & { effect?: ChangeProposal['effect'] };
 
 export const changeProposalRenameTarget = (item: RenameItem): RenameTarget | null => {
   if (!changeProposalRenamesCourseStructure(item)) return null;
@@ -148,15 +148,18 @@ const stringsAt = (entry: Record<string, unknown>, field: string): string[] => {
   return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
 };
 
+const accessListsOf = (item: RenameItem): unknown[] => {
+  const change = item.effect?.['accessItems'];
+  return [item.input['accessItems'], ...(change !== undefined && 'before' in change ? [change.before, change.after] : [])];
+};
+
 const productNames = (item: RenameItem, target: RenameTarget): boolean => {
   if (!PRODUCT_ACCESS_OPERATIONS.includes(item.operation)) return false;
-  const items = item.input['accessItems'];
-  if (!Array.isArray(items)) return false;
-  return items.some((entry) => {
+  return accessListsOf(item).some((items) => Array.isArray(items) && items.some((entry) => {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false;
     const named = target.kind === 'lesson' ? stringsAt(entry, 'lessonIds') : [...stringsAt(entry, 'moduleIds'), ...stringsAt(entry, 'excludedModuleIds')];
     return named.includes(target.id);
-  });
+  }));
 };
 
 export type CourseRenameGroupConflict =

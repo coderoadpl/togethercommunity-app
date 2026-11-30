@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  changeProposalCourseGroupConflictError,
   ok,
   type AppError,
   type Course,
@@ -311,26 +312,70 @@ describe('renames in a group', () => {
     expect(h.state.courses.find((row) => row.id === 'course-intro')?.name).toBe('Ceramics');
   });
 
-  it.each([
-    ['a second rename of one lesson', [['lesson.update', { id: 'lesson-b', name: 'Wet clay' }], ['lesson.update', { id: 'lesson-b', name: 'Dry clay' }]]],
-    ['a rename after a course reach item', [['course.update', { id: 'course-intro', publiclyVisible: true }], ['module.update', { id: 'module-b', title: 'Shaping' }]]],
-    ['a course reach item after a rename', [['lesson.update', { id: 'lesson-b', name: 'Wet clay' }], ['course.update', { id: 'course-intro', publiclyVisible: true }]]],
-    ['a rename after a product naming the lesson', [['product.set-access', { id: 'product-pack', accessItems: [{ level: 'lessons', courseId: 'course-intro', lessonIds: ['lesson-b'] }] }], ['lesson.update', { id: 'lesson-b', name: 'Wet clay' }]]],
-    ['a product naming the module after its rename', [['module.update', { id: 'module-b', title: 'Shaping' }], ['product.set-access', { id: 'product-pack', accessItems: [{ level: 'modules', courseId: 'course-intro', moduleIds: ['module-b'] }] }]]],
-  ] as const)('refuses %s with a conflict naming the earlier item, storing nothing more', async (_label, [first, second]) => {
-    const h = harness();
+  const lessonGrant = () => [{ level: 'lessons' as const, courseId: 'course-intro', lessonIds: ['lesson-b'] }];
+  const moduleGrant = () => [{ level: 'modules' as const, courseId: 'course-intro', moduleIds: ['module-b'] }];
+  type Grants = Array<ReturnType<typeof lessonGrant>[number] | ReturnType<typeof moduleGrant>[number]>;
+  const renameLesson = (name: string) => ['lesson.update', { id: 'lesson-b', name }] as const;
+  const RENAME_MODULE = ['module.update', { id: 'module-b', title: 'Shaping' }] as const;
+  const REACH = ['course.update', { id: 'course-intro', publiclyVisible: true }] as const;
+  const setAccess = (accessItems: Grants) => ['product.set-access', { id: 'product-pack', accessItems }] as const;
+  const withPack = (h: ReturnType<typeof harness>, accessItems: Grants) => {
     h.state.products.push({
       id: 'product-pack', tenantId: TENANT, type: 'digital_download', slug: 'pack', title: 'Pack', description: '', coverUrl: null,
       priceCents: 0, currency: 'EUR', published: false, visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
-      accessItems: [], legacyId: null, createdAt: CREATED_AT, vatRate: null, vatExemptionBasis: null,
+      accessItems, legacyId: null, createdAt: CREATED_AT, vatRate: null, vatExemptionBasis: null,
     });
+  };
+
+  it.each([
+    ['a second rename of one lesson', 'structure_rename_repeated', [], renameLesson('Wet clay'), renameLesson('Dry clay')],
+    ['a rename after a course reach item', 'structure_rename_after_reach', [], REACH, RENAME_MODULE],
+    ['a course reach item after a rename', 'course_reach_after_structure_rename', [], renameLesson('Wet clay'), REACH],
+    ['a rename after a product naming the lesson', 'structure_rename_after_product', [], setAccess(lessonGrant()), renameLesson('Wet clay')],
+    ['a product naming the module after its rename', 'product_access_after_structure_rename', [], RENAME_MODULE, setAccess(moduleGrant())],
+    ['a rename after a product removing the last grant of the lesson', 'structure_rename_after_product', lessonGrant(), setAccess([]), renameLesson('Wet clay')],
+    ['a product removing the last grant of the lesson after its rename', 'product_access_after_structure_rename', lessonGrant(), renameLesson('Wet clay'), setAccess([])],
+    ['a rename after a product removing the last grant of the module', 'structure_rename_after_product', moduleGrant(), setAccess([]), RENAME_MODULE],
+    ['a product removing the last grant of the module after its rename', 'product_access_after_structure_rename', moduleGrant(), RENAME_MODULE, setAccess([])],
+  ] as const)('refuses %s naming the earlier item, on submission and under the group lock, storing nothing more', async (_label, kind, live, first, second) => {
+    const h = harness();
+    withPack(h, [...live]);
     const groupId = await h.group();
-    const earlier = unwrap(await h.join(groupId, first[0], first[1])).items.at(-1)?.id;
+    const earlier = unwrap(await h.join(groupId, first[0], first[1])).items.at(-1)?.id ?? '';
     const before = structuredClone(h.state);
 
-    expect(await h.join(groupId, second[0], second[1])).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: earlier } } });
+    expect(await h.join(groupId, second[0], second[1])).toEqual({ ok: false, error: changeProposalCourseGroupConflictError({ kind, existingId: earlier }) });
     expect(h.store.proposals).toHaveLength(1);
     expect(h.state).toEqual(before);
+
+    const aloneId = unwrap(await h.join(await h.group(), second[0], second[1])).items[0]?.id;
+    const alone = h.store.proposals.find((proposal) => proposal.id === aloneId);
+    if (alone === undefined) throw new Error('No proposal');
+    const candidate = { ...alone, id: 'candidate', groupId, groupPosition: 2 };
+    const event = { id: 'event-candidate', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
+    expect(await h.store.groups.addItem(TENANT, candidate, event, { nowIso: () => NOW })).toEqual({ kind, existingId: earlier });
+    expect(h.store.proposals.filter((proposal) => proposal.groupId === groupId)).toHaveLength(1);
+  });
+
+  it('keeps one of two competing appends, refusing the one that lost the race', async () => {
+    const h = harness();
+    withPack(h, []);
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, ...RENAME_MODULE));
+    const earlier = h.store.proposals[0];
+    if (earlier === undefined) throw new Error('No proposal');
+    const competitor = {
+      ...earlier, id: 'competitor', groupPosition: 2, operation: 'product.set-access', target: { kind: 'product', id: 'product-pack' },
+      input: { id: 'product-pack', accessItems: lessonGrant() }, effect: { accessItems: { before: [], after: lessonGrant() } },
+    };
+    const append = h.store.groups.addItem;
+    vi.spyOn(h.store.groups, 'addItem').mockImplementationOnce(async (...args) => {
+      expect(await append(TENANT, competitor, { id: 'event-competitor', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW }, { nowIso: () => NOW })).toMatchObject({ kind: 'created' });
+      return append(...args);
+    });
+
+    expect(await h.join(groupId, ...renameLesson('Wet clay'))).toMatchObject({ ok: false, error: { code: 'conflict', message: 'Another proposal joined this group meanwhile; nothing was stored, submit again' } });
+    expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([earlier.id, 'competitor']);
   });
 
   it('ends the group stale, applying nothing and locking the row once, when a renamed row was missing at its advance lock', async () => {

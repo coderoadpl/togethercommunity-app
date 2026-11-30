@@ -109,13 +109,30 @@ describe('workspace payment source repository', () => {
   const untilWaiting = async (url: string, count: number) => {
     await vi.waitFor(async () => { expect(await waiters(url)).toBeGreaterThanOrEqual(count); }, { timeout: 4_000, interval: 20 });
   };
+  type LockWaiter = { pid: number; blockers: number[] };
+  const lockQueue = async (url: string): Promise<LockWaiter[]> => {
+    const observer = new pg.Client({ connectionString: url });
+    await observer.connect();
+    try {
+      const waiting = await observer.query<LockWaiter>(
+        "select pid, pg_blocking_pids(pid) as blockers from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+      );
+      return waiting.rows;
+    } finally {
+      await observer.end();
+    }
+  };
+  const blockersOf = (queue: LockWaiter[]) => queue.map((waiter) => waiter.blockers);
+  const joinedAfter = (queue: LockWaiter[], earlier: LockWaiter[]) => queue.filter((waiter) => !earlier.some((other) => other.pid === waiter.pid));
   const holding = async (url: string, statements: (client: pg.Client) => Promise<void>) => {
     const client = new pg.Client({ connectionString: url });
     await client.connect();
     await client.query('begin');
+    const backend = await client.query<{ pid: number }>('select pg_backend_pid() as pid');
     await statements(client);
     return {
       client,
+      pid: backend.rows[0]?.pid ?? 0,
       commit: async () => { await client.query('commit'); await client.end(); },
       rollback: async () => { await client.query('rollback'); await client.end(); },
     };
@@ -766,18 +783,19 @@ describe('workspace payment source repository', () => {
       const blocker = await holding(database.url, async (client) => {
         await client.query("insert into tenant_config_sources (tenant_id, config_group, source, updated_at, updated_by_user_id) values ($1, 'payments_live', 'organization', $2, 'blocker')", [h.tenantId, at]);
       });
-      const order: string[] = [];
-      const switched = h.switchTo('organization').then((result) => { order.push('switch'); return result; });
+      const switched = h.switchTo('organization');
       await untilWaiting(database.url, 1);
+      const switching = await lockQueue(database.url);
       const keys = workspaceKeys('live');
       const configured = createTenantSecretRepository(database.db).upsert(h.tenantId,
-        { id: 'standby-key', tenantId: h.tenantId, key: keys.key, ...crypto.encrypt(`rk_live_standby_${h.n}`), maskedPreview: '••••', updatedAt: at })
-        .then((row) => { order.push('configuration'); return row; });
+        { id: 'standby-key', tenantId: h.tenantId, key: keys.key, ...crypto.encrypt(`rk_live_standby_${h.n}`), maskedPreview: '••••', updatedAt: at });
       await untilWaiting(database.url, 2);
+      const queued = await lockQueue(database.url);
       await blocker.rollback();
       expect(await switched).toEqual(changed);
       expect(await configured).toMatchObject({ key: keys.key });
-      expect(order).toEqual(['switch', 'configuration']);
+      expect(blockersOf(switching)).toEqual([[blocker.pid]]);
+      expect(blockersOf(joinedAfter(queued, switching))).toEqual([switching.map((waiter) => waiter.pid)]);
       expect((await h.state()).sources).toEqual(['payments_live:organization']);
     });
 
@@ -807,16 +825,17 @@ describe('workspace payment source repository', () => {
       const blocker = await holding(database.url, async (client) => {
         await client.query('select tenant_id from tenant_config_sources where tenant_id = $1 for update', [h.tenantId]);
       });
-      const order: string[] = [];
-      const switched = h.restore().then((result) => { order.push('switch'); return result; });
+      const switched = h.restore();
       await untilWaiting(database.url, 1);
-      const deleted = createTenantSecretRepository(database.db).delete(h.tenantId, 'stripe.webhookSecret')
-        .then((result) => { order.push('deletion'); return result; });
+      const switching = await lockQueue(database.url);
+      const deleted = createTenantSecretRepository(database.db).delete(h.tenantId, 'stripe.webhookSecret');
       await untilWaiting(database.url, 2);
+      const queued = await lockQueue(database.url);
       await blocker.commit();
       expect(await switched).toEqual(changed);
       expect(await deleted).toBe(true);
-      expect(order).toEqual(['switch', 'deletion']);
+      expect(blockersOf(switching)).toEqual([[blocker.pid]]);
+      expect(blockersOf(joinedAfter(queued, switching))).toEqual([switching.map((waiter) => waiter.pid)]);
     });
 
     it.each(['delete', 'deleteById', 'upsert', 'upsertMany'] as const)('lets a credential %s wait for a workspace update under a repeatable read default', async (kind) => {

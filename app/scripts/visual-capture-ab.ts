@@ -161,9 +161,9 @@ type ShotTimes = { screenshotStartMs: number; screenshotEndMs: number };
 type ReadyTimes = { navigationStartMs: number; navigationEndMs: number; readyEndMs: number };
 type FirstTimes = ReadyTimes & ShotTimes & {
   settleEndMs: number;
-  screenSettledEndMs?: number;
-  screenPaintEndMs?: number;
-  rasterizeEndMs?: number;
+  screenSettledEndMs: number | undefined;
+  screenPaintEndMs: number | undefined;
+  rasterizeEndMs: number | undefined;
 };
 type Frame = { pageIndex: number; sha256: string; golden: boolean; knownAlternative: boolean };
 type FirstFrame = Frame & { times?: FirstTimes; before?: Snapshot; after?: Snapshot; events?: TraceEvent[] };

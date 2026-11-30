@@ -402,8 +402,8 @@ own sentences ([Course reach](change-proposals.md#course-reach)).
 They print a new lesson or module as `lesson (now -> after approval):` or
 `module (now -> after approval):` with its name, title and prefix, then, under
 `once you approve:` (`what the review stated:` once decided), what is
-created: the lesson's name, that it has no content and that this step places
-it in no module, and, in `proposals group show`, when a later item places it,
+created, in the English wording of the owner panel: the lesson's name, that
+it has no content and that this step places it in no module, and, in `proposals group show`, when a later item places it,
 that a later step places it in a module; for a module, its name, the course it
 is added to (`the course created in step <n>`), each chapter with its lessons
 in order, and which earlier steps' modules it comes after; both end with

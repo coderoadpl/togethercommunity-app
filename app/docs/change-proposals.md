@@ -3855,7 +3855,9 @@ order and inserts the module with its chapters. Neither writes an entity
 version or a content version. When any item of the group cannot be applied,
 nothing of the group is written.
 
-**Review.** The owner CLI states what is created, step by step:
+**Review.** The owner panel and the owner CLI state what is created, step by
+step, from the same sentence descriptors, in English and, in the panel, in
+Polish:
 `A new lesson "Clay" is created.`, `It has no content, and this step places it
 in no module.`, and, when a later item of the group places it, `A later step
 of this group places it in a module.`; for a module `A new module "Part 1 -
@@ -3867,9 +3869,13 @@ adds.`). Both close with `No member's grants change; staff can open the new
 lessons.`, because staff can open a new lesson at once. A `course.create`
 whose modules a later step adds says that a later item adds modules to it
 instead of that it has none, in the CLI and in the owner panel. The single
-view of a pending grouped item points to the group view. The owner panel
-shows "New lesson" and "New module" items with their field-level change
-list and the generic approval sentence.
+view of a pending grouped CLI item points to the group view. The panel shows
+these sentences as a list on each "New lesson" and "New module" card, below
+the fields they do not state (a module's title and prefix, a lesson's preview
+flag), and repeats the same list in the confirmation, per step of a group;
+a decided item keeps the list under "What the review stated". A stored effect
+the panel cannot read keeps the field-level change list and the generic
+approval sentence.
 
 ## Not yet available
 

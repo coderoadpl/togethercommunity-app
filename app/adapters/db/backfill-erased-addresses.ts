@@ -1,7 +1,7 @@
 import { and, eq, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import type { MarketingSesCorrelation } from '#core/domain/marketing-sns-erasure.js';
-import type { BackfillInboxMatcher, BackfillPageMode, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
+import type { BackfillPageMode, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure, scrubInboxPage, scrubStoredEmailEvent } from './email-event-erasure.js';
@@ -95,6 +95,8 @@ const currentLiveOwners = async (db: Db, tenantId: string, kind: 'marketing' | '
   if (outbox.length === 0) return [];
   return transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, outbox.map(({ id }) => id)), live));
 };
+
+type BackfillInboxMatcher = Parameters<ErasedAddressBackfillRepository['scrubInboxPage']>[1];
 
 const matchInboxPage = async (db: Db, tenantId: string, matcher: BackfillInboxMatcher, correlations: MarketingSesCorrelation[]) => {
   const candidates = new Map(correlations.filter(matcher.matches).map((event) => [event, matcher.refsForMessage(event.messageId)]));

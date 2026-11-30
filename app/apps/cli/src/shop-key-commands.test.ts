@@ -1918,6 +1918,13 @@ describe('shop lesson and module proposal CLI', () => {
     for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
   });
 
+  it('proposes a module title together with the removal of its prefix in one request', async () => {
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing', '--no-prefix');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing', prefix: null } },
+    ]);
+  });
+
   it.each([
     ['a lesson name on two lines', ['shop', 'lessons', 'rename', 'lesson-1', '--name', 'Glazing\nbasics']],
     ['an empty lesson name', ['shop', 'lessons', 'rename', 'lesson-1', '--name', '   ']],

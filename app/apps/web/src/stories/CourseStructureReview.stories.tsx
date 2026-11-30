@@ -6,7 +6,7 @@ import { GroupItems } from '../features/home/proposals/ProposalCards.js';
 import { GroupCourseSentences, ProposalFieldRows } from '../features/home/proposals/ProposalChanges.js';
 import { ApprovalSummary } from '../features/home/proposals/ProposalApproval.js';
 import { groupReferences } from '../features/home/proposals/proposal-display.js';
-import { appliedStructureGroupProposals, lessonCreateProposal, structureGroupProposals } from '../test/course-proposal-fixtures.js';
+import { appliedStructureGroupProposals, lessonCreateProposal, structureGroupProposals, unreadableModuleStepProposals } from '../test/course-proposal-fixtures.js';
 import { withAccountPreview, withQueryClient } from './page-decorators.js';
 
 const Frame = ({ children }: { children: ReactNode }) => (
@@ -21,9 +21,9 @@ const GroupCard = ({ items, pending }: { items: readonly ChangeProposalOwnerView
   </Frame>
 );
 
-const GroupConfirmation = () => (
+const GroupConfirmation = ({ items }: { items: readonly ChangeProposalOwnerView[] }) => (
   <Frame>
-    <GroupCourseSentences items={structureGroupProposals} references={groupReferences(structureGroupProposals)} />
+    <GroupCourseSentences items={items} references={groupReferences(items)} />
   </Frame>
 );
 
@@ -47,6 +47,7 @@ type Story = StoryObj<typeof meta>;
 
 export const PendingGroup: Story = {};
 export const PendingGroupPolishMobile: Story = { parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
-export const GroupConfirmationOfSteps: Story = { render: () => <GroupConfirmation /> };
+export const GroupConfirmationOfSteps: Story = { render: () => <GroupConfirmation items={structureGroupProposals} /> };
+export const UnreadableModuleStep: Story = { render: () => <GroupConfirmation items={unreadableModuleStepProposals} /> };
 export const SingleLessonOutsideAGroup: Story = { render: () => <SingleLesson /> };
 export const DecidedGroup: Story = { render: () => <GroupCard items={appliedStructureGroupProposals} pending={false} /> };

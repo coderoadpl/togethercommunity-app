@@ -624,6 +624,18 @@ export const structureChangeProposalGroup = {
   })),
 };
 
+export const unreadableModuleStepProposals = structureGroupProposals.map((item) => (item.id === 'proposal-ceramics-basics'
+  ? {
+    ...item,
+    effect: {
+      ...item.effect,
+      title: { before: 'Basics draft', after: 'Basics' },
+      chapters: { before: null, after: [{ id: 'proposal-ceramics-basics.c1', name: '2026-11-30T10:00:00.000Z', contents: [] }] },
+      lessonCount: { delta: 2 },
+    },
+  }
+  : item));
+
 export const appliedStructureGroupProposals =structureGroupProposals.map((item, index) => ({
   ...item,
   status: 'applied' as const,

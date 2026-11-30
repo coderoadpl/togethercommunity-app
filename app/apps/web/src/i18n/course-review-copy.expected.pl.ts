@@ -45,6 +45,13 @@ export const expectedCourseReviewPl = {
     afterFiveSteps: /^Znajdzie się po modułach dodanych w krokach 2, 3, 4, 5 i 6\.$/u,
     staffOpen: /^Przyznane uczestnikom dostępy się nie zmienią; zespół może otwierać nowe lekcje\.$/u,
   },
+  storedFields: {
+    unreadable: /^Tej zmiany nie da się odczytać jako nowej lekcji ani nowego modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,
+    unreadableEmpty: /^Tej zmiany nie da się odczytać jako nowej lekcji ani nowego modułu, a nie zapisano dla niej żadnego pola\.$/u,
+    before: /^Przed: VALUE$/u,
+    after: /^Po: VALUE$/u,
+    delta: /^Zmiana o: VALUE$/u,
+  },
   structureAudience: /stron|odwiedzając|publiczn|internecie/u,
   repeatedMemberPhrase: /jako uczestnik/u,
 } as const;

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { knownChangeProposalTargetKind, type ChangeProposalOwnerView } from '#core/domain/index.js';
 
+import { expectedCourseReviewPl } from '../../../i18n/course-review-copy.expected.pl.js';
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import type { Messages } from '../../../i18n/messages.js';
@@ -11,7 +12,7 @@ import { appliedStructureGroupProposals, lessonCreateProposal, structureGroupPro
 import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { ApprovalSummary } from './ProposalApproval.js';
-import { GroupItems } from './ProposalCards.js';
+import { GroupItems, ProposalBody } from './ProposalCards.js';
 import { GroupCourseSentences, ProposalFieldRows } from './ProposalChanges.js';
 import { groupReferences } from './proposal-display.js';
 import { type CourseStructureGroup } from './ProposedCourse.js';
@@ -167,19 +168,6 @@ describe('the course structure review on the card', () => {
     expect(normalized(screen.getByTestId('proposal-course-reach-module-created').textContent)).toContain(`${stamp} - ${stamp}`);
   });
 
-  const unreadable: ReadonlyArray<readonly [string, Proposal]> = [
-    ['an effect it cannot read', { ...basics, id: 'proposal-ceramics-odd', effect: { title: { before: null, after: 'Basics' } } }],
-    ['a target kind this version does not know', { ...clay, id: 'proposal-ceramics-chapter', target: { kind: 'chapter', id: null } }],
-  ];
-
-  it.each(unreadable)('labels %s and lists its stored fields instead of any sentence', (_name, proposal) => {
-    renderCard(proposal, inGroup(proposal, [...items, proposal]));
-    expect(screen.getByTestId('proposal-structure-unreadable')).toHaveTextContent(en.changeProposals.courseStructureUnreadable);
-    expect(screen.queryByTestId('proposal-course-reach')).toBeNull();
-    expect(screen.queryAllByTestId(/^proposal-field-(?!rows)/u).length).toBeGreaterThan(0);
-    expect(document.body.textContent).not.toContain('$proposal:');
-  });
-
   it('heads the sentences of a decided item as what the review stated', () => {
     const applied: readonly Proposal[] = appliedStructureGroupProposals;
     const decided = applied[4];
@@ -245,9 +233,96 @@ describe('the course structure confirmation', () => {
     const step = screen.getByTestId(`proposal-approve-course-${odd.id}`);
     expect(normalized(step.firstElementChild?.textContent ?? null)).toBe(t.groupStep({ position: 5, operation: t.operation['module.create'] }));
     expect(within(step).getByTestId('proposal-structure-unreadable')).toHaveTextContent(t.courseStructureUnreadable);
-    expect(within(step).getByTestId('proposal-field-title')).toHaveTextContent('Basics');
+    expect(storedRowsIn(step)).toEqual([['title', t.courseStructureStoredBefore({ value: 'null' }), t.courseStructureStoredAfter({ value: '"Basics"' })]]);
     expect(within(step).queryAllByTestId(/^proposal-approve-course-reach-/u)).toEqual([]);
-    expect(document.body.textContent).not.toContain('$proposal:');
+  });
+});
+
+const STAMP = '2026-11-30T10:00:00.000Z';
+
+const lessonRows = (name: string): string[][] => [
+  ['exists', 'Before: false', 'After: true'],
+  ['name', 'Before: null', `After: ${name}`],
+  ['isPreview', 'Before: null', 'After: false'],
+  ['contentBlocks', 'Before: null', 'After: 0'],
+];
+
+const storedCases: ReadonlyArray<readonly [string, Proposal, string[][]]> = [
+  ['a creation envelope with an extra delta entry', { ...clay, effect: { ...clay.effect, stock: { delta: 3 } } }, [...lessonRows('"Clay"'), ['stock', 'Change by: 3']]],
+  [
+    'a contradictory before value',
+    { ...clay, effect: { ...clay.effect, name: { before: 'Old\u2028\u202eclay', after: 'Clay' } } },
+    lessonRows('"Clay"').map((row) => (row[0] === 'name' ? ['name', 'Before: "Old\\u2028\\u202eclay"', 'After: "Clay"'] : row)),
+  ],
+  [
+    'a chapter name shaped like a timestamp',
+    { ...basics, effect: { exists: { before: false, after: true }, title: { before: null, after: STAMP }, chapters: { before: null, after: [{ id: 'proposal-ceramics-basics.c1', name: STAMP }] } } },
+    [
+      ['exists', 'Before: false', 'After: true'],
+      ['title', 'Before: null', `After: "${STAMP}"`],
+      ['chapters', 'Before: null', `After: [{"id":"proposal-ceramics-basics.c1","name":"${STAMP}"}]`],
+    ],
+  ],
+  [
+    'a reference under a target kind this version does not know',
+    { ...clay, target: { kind: 'chapter', id: null }, effect: { ...clay.effect, name: { before: null, after: '$proposal:proposal-ceramics-glaze' } } },
+    lessonRows('"$proposal:proposal-ceramics-glaze"'),
+  ],
+];
+
+const storedRowsIn = (scope: HTMLElement): string[][] => within(scope).queryAllByTestId('proposal-stored-field').map((row) =>
+  Array.from(row.children).flatMap((cell) => (cell.tagName === 'DT' ? [normalized(cell.textContent)] : Array.from(cell.children).map((line) => normalized(line.textContent)))));
+
+const withItem = (proposal: Proposal): readonly Proposal[] => items.map((item) => (item.id === proposal.id ? proposal : item));
+
+const PLACES = ['card', 'history', 'group confirmation'] as const;
+
+const renderStored = (place: typeof PLACES[number], proposal: Proposal): HTMLElement => {
+  const members = withItem(proposal);
+  const group = inGroup(proposal, members);
+  if (place === 'card') return renderCard(proposal, group).container;
+  if (place === 'history') {
+    return renderWithProviders(<LanguageProvider><ProposalBody proposal={proposal} references={groupReferences(members)} live={false} labelComponent="h3" group={group} /></LanguageProvider>).container;
+  }
+  renderWithProviders(<LanguageProvider><GroupCourseSentences items={members} references={groupReferences(members)} /></LanguageProvider>);
+  return screen.getByTestId(`proposal-approve-course-${proposal.id}`);
+};
+
+describe('an unreadable lesson or module', () => {
+  it.each(PLACES.flatMap((place) => storedCases.map(([name, proposal, rows]) => [place, name, proposal, rows] as const)))(
+    'on the %s lists every stored entry of %s literally, with no sentence',
+    (place, _name, proposal, rows) => {
+      const scope = renderStored(place, proposal);
+      expect(within(scope).getByTestId('proposal-structure-unreadable')).toHaveTextContent(en.changeProposals.courseStructureUnreadable);
+      expect(storedRowsIn(scope)).toEqual(rows);
+      expect(within(scope).queryByTestId('proposal-course-reach')).toBeNull();
+      expect(within(scope).queryAllByTestId(/^proposal-approve-course-reach-/u)).toEqual([]);
+      expect(within(scope).queryByTestId('proposal-new-record')).toBeNull();
+      expect(within(scope).queryAllByTestId(/^proposal-field-(?!rows)/u)).toEqual([]);
+    },
+  );
+
+  it('says so in one message when no entry was stored, in both languages', () => {
+    for (const [language, t] of LANGUAGES) {
+      languagePreference.save(language);
+      const { container, unmount } = renderCard({ ...clay, effect: {} }, undefined);
+      expect(normalized(within(container).getByTestId('proposal-structure-unreadable').textContent)).toBe(t.courseStructureUnreadableEmpty);
+      expect(storedRowsIn(container)).toEqual([]);
+      unmount();
+    }
+  });
+
+  it('words the note and the stored lines in Polish', () => {
+    languagePreference.save('pl');
+    const { container } = renderCard({ ...clay, effect: { name: { before: null, after: 'Clay' }, stock: { delta: -2 } } }, undefined);
+    const polish = expectedCourseReviewPl.storedFields;
+    expect(normalized(within(container).getByTestId('proposal-structure-unreadable').textContent)).toMatch(polish.unreadable);
+    const [name, stock] = storedRowsIn(container);
+    expect(name?.[0]).toBe('name');
+    expect(name?.[1]?.replace('null', 'VALUE')).toMatch(polish.before);
+    expect(name?.[2]?.replace('"Clay"', 'VALUE')).toMatch(polish.after);
+    expect(stock?.[0]).toBe('stock');
+    expect(stock?.[1]?.replace('-2', 'VALUE')).toMatch(polish.delta);
   });
 });
 

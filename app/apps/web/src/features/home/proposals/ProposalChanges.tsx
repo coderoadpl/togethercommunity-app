@@ -260,37 +260,41 @@ const StockDeltaRow = ({
 
 interface NewRecordEntry {
   field: string;
-  label: string;
+  label: ReactNode;
   value: ReactNode;
 }
+
+const RecordList = ({ entries, testIdOf, mt = 0 }: { entries: readonly NewRecordEntry[]; testIdOf: (field: string) => string; mt?: string | number }) => (
+  <Box
+    component="dl"
+    sx={{
+      display: 'grid',
+      gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(8rem, 13rem) minmax(0, 1fr)' },
+      columnGap: '1rem',
+      rowGap: { xs: '0.15rem', sm: '0.6rem' },
+      m: 0,
+      mt,
+    }}
+  >
+    {entries.map((entry) => (
+      <Box key={entry.field} sx={{ display: 'contents' }} data-testid={testIdOf(entry.field)}>
+        <Typography component="dt" variant="body2" color="text.secondary" sx={{ pt: { xs: '0.5rem', sm: 0 }, overflowWrap: 'anywhere' }}>
+          {entry.label}
+        </Typography>
+        <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
+          {entry.value}
+        </Box>
+      </Box>
+    ))}
+  </Box>
+);
 
 const NewRecord = ({ entries, note }: { entries: readonly NewRecordEntry[]; note?: string | null }) => {
   const t = useTranslations().changeProposals;
   return (
     <Paper variant="outlined" sx={{ p: '1rem' }} data-testid="proposal-new-record">
       <FinePrint component="p">{t.newRecordCaption}</FinePrint>
-      <Box
-        component="dl"
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(8rem, 13rem) minmax(0, 1fr)' },
-          columnGap: '1rem',
-          rowGap: { xs: '0.15rem', sm: '0.6rem' },
-          m: 0,
-          mt: '0.75rem',
-        }}
-      >
-        {entries.map((entry) => (
-          <Box key={entry.field} sx={{ display: 'contents' }} data-testid={`proposal-field-${entry.field}`}>
-            <Typography component="dt" variant="body2" color="text.secondary" sx={{ pt: { xs: '0.5rem', sm: 0 } }}>
-              {entry.label}
-            </Typography>
-            <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
-              {entry.value}
-            </Box>
-          </Box>
-        ))}
-      </Box>
+      <RecordList entries={entries} testIdOf={(field) => `proposal-field-${field}`} mt="0.75rem" />
       {note === undefined || note === null ? null : <Typography variant="body2" sx={{ mt: '0.75rem' }} data-testid="proposal-new-record-note">{note}</Typography>}
     </Paper>
   );
@@ -300,6 +304,39 @@ const createdEntries = (t: ReturnType<typeof useTranslations>['changeProposals']
   rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
     ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
     : []);
+
+const SPOOFING_CHARACTERS = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
+
+const literalText = (value: unknown): string => JSON.stringify(value)
+  .replaceAll(SPOOFING_CHARACTERS, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
+
+const literalKey = (key: string): string => literalText(key).slice(1, -1);
+
+const StoredFields = ({ effect }: { effect: ChangeProposalOwnerView['effect'] }) => {
+  const t = useTranslations().changeProposals;
+  const stored = Object.entries(effect);
+  if (stored.length === 0) return <FinePrint component="p" data-testid="proposal-structure-unreadable">{t.courseStructureUnreadableEmpty}</FinePrint>;
+  const entries = stored.map(([field, change]): NewRecordEntry => {
+    const lines = 'delta' in change
+      ? [{ sentence: t.courseStructureStoredDelta, value: change.delta }]
+      : [{ sentence: t.courseStructureStoredBefore, value: change.before }, { sentence: t.courseStructureStoredAfter, value: change.after }];
+    return {
+      field,
+      label: <bdi>{literalKey(field)}</bdi>,
+      value: lines.map(({ sentence, value }, index) => (
+        <WrapAnywhereText key={index} variant="body2" component="p">
+          <Isolated sentence={(slot) => sentence({ value: slot })} value={literalText(value)} />
+        </WrapAnywhereText>
+      )),
+    };
+  });
+  return (
+    <>
+      <FinePrint component="p" data-testid="proposal-structure-unreadable">{t.courseStructureUnreadable}</FinePrint>
+      <RecordList entries={entries} testIdOf={() => 'proposal-stored-field'} />
+    </>
+  );
+};
 
 const structureTableRows = (rows: readonly DisplayRow[]): DisplayRow[] => rows.filter((row) => !COURSE_STRUCTURE_REVIEWED_FIELDS.includes(row.field));
 
@@ -347,12 +384,14 @@ export const ProposalFieldRows = ({
       </Stack>
     );
   }
-  const unreadableNote = unreadable ? <FinePrint component="p" data-testid="proposal-structure-unreadable">{t.courseStructureUnreadable}</FinePrint> : null;
+  if (unreadable) {
+    return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} /></Stack>;
+  }
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {
     return <NewRecord entries={[{ field: 'price', label: t.fields.priceCents, value: <FieldDiffText breakAnywhere>{priceTerms(t, newPrice, language)}</FieldDiffText> }]} />;
   }
-  if (rows.length === 0 && files === null && access === null && sender === null && course === null && reach === null && !unreadable) {
+  if (rows.length === 0 && files === null && access === null && sender === null && course === null && reach === null) {
     return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
   }
   if (creates) {
@@ -365,7 +404,7 @@ export const ProposalFieldRows = ({
       }]),
     ];
     if (course?.operation !== 'course.create') {
-      return unreadableNote === null ? <NewRecord entries={entries} /> : <Stack useFlexGap spacing="0.5rem">{unreadableNote}<NewRecord entries={entries} /></Stack>;
+      return <NewRecord entries={entries} />;
     }
     return (
       <NewRecord
@@ -376,7 +415,6 @@ export const ProposalFieldRows = ({
   }
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
-      {unreadableNote}
       {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
       {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} followUp={followUp} /> : null}
       {access === null ? null : (
@@ -445,7 +483,7 @@ const GroupStructureStep = ({ item, index, items, references }: {
     return (
       <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
         <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
-        <ProposalFieldRows proposal={item} {...(targetKind === undefined ? {} : { targetKind })} {...(references === undefined ? {} : { references })} labelComponent="h4" />
+        <ProposalFieldRows proposal={item} {...(targetKind === undefined ? {} : { targetKind })} {...(references === undefined ? {} : { references })} labelComponent="h4" group={{ items: steps, index }} />
       </Stack>
     );
   }

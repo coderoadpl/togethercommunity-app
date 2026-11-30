@@ -897,6 +897,10 @@ export interface Messages {
     courseStructureAfterSteps: (params: { steps: readonly number[] }) => string;
     courseStructureStaffOpen: string;
     courseStructureUnreadable: string;
+    courseStructureUnreadableEmpty: string;
+    courseStructureStoredBefore: (params: { value: string }) => string;
+    courseStructureStoredAfter: (params: { value: string }) => string;
+    courseStructureStoredDelta: (params: { value: string }) => string;
     approveCourseStructure: string;
     approveConfirm: string;
     rejectTitle: string;

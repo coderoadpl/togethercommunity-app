@@ -50,6 +50,12 @@ describe('test container images', () => {
     expect(baseImages.every((line) => /@sha256:[0-9a-f]{64}(?: AS \w+)?$/.test(line))).toBe(true);
   });
 
+  it('retries every MinIO test-image download a bounded number of times', () => {
+    const downloads = dockerfile.match(/curl --[^\n]+/g) ?? [];
+    expect(downloads).toHaveLength(4);
+    expect(downloads.every((line) => line.includes('--fail') && line.includes('--retry 5 --retry-all-errors --retry-delay 2'))).toBe(true);
+  });
+
   it('pins every CI service container image by digest', () => {
     expect([...new Set(ciServiceImages)].sort()).toEqual([
       'public.ecr.aws/docker/library/mongo:8.0.32@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c',

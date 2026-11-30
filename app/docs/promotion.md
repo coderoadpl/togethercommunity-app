@@ -63,8 +63,10 @@ time, all of them must complete successfully. Runs started by hand, by a
 schedule, or by a pull request never count.
 
 A scheduled or manual `staging-smoke` run waits behind a smoke run in progress
-without cancelling it. A push to `staging` or a re-run of a push run cancels the
-smoke in progress. Re-run the newest push run for that commit with
+without cancelling it. A scheduled or manual run can replace a push run that is
+still pending while its predecessor stops; the promotion guard rejects the
+cancelled run, so re-run the push run. A push to `staging` or a re-run of a push
+run cancels the smoke in progress. Re-run the newest push run for that commit with
 `gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
 re-running an older push run for the same commit never changes the verdict. If
 several push runs tie at the newest creation time, re-run each one that is not

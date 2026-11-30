@@ -317,16 +317,21 @@ gated on them stops running the moment that labelling changes. It runs
 `pnpm run smoke:staging` (`app/scripts/remote-smoke.ts --staging`) against
 `https://` + the `STAGING_HOST` variable (default
 `acme.staging.togethercommunity.app`) and always sends requests as the seeded
-`acme` tenant.
+`acme` tenant. A scheduled run always uses the workflow file on the default
+branch (`main`), so a change to this workflow governs scheduled runs only
+after it is promoted to `main`. A manual run uses the file on the ref it is
+dispatched from, so dispatch manual probes from `staging`.
 
 A push arrives before the deployment it will produce, so the job first waits for
 the host to serve the pushed commit: it polls `/api/health` with the bypass
 header every 20 seconds for up to 15 minutes until `data.sha` equals the
 expected commit. A host still serving the previous commit is a build in flight,
 not a regression, so those attempts only wait. When the 15 minutes pass without
-a match the job fails on `deployment-alias` with the commit it observed instead
-and sends no SMS — nothing about staging's health was measured. A dispatch with
-an empty `expected_sha`, and the scheduled run, smoke whatever the host serves.
+a match, the job fails on `deployment-alias` and reports the commit it observed
+without running the smoke. Once the monitor and that check have both been green,
+a stale alias can page on a state change if `STAGING_SMS_ALERTS` is `true`. A
+scheduled run or a manual run with an empty `expected_sha` smokes whatever the
+host serves.
 
 All runs share one concurrency group, so only one measures staging at a time.
 A push to `staging` or a re-run of a push run cancels a smoke run in progress,
@@ -337,7 +342,9 @@ as described in [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
-1. `health-attestation` — `/api/health` answers a parseable attestation.
+1. `health-attestation` — `/api/health` answers a parseable attestation. If an
+   expected commit was supplied, the attestation must report that commit when
+   the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.
 3. `database-fingerprint` — `databaseFingerprint` differs from `PRODUCTION_DATABASE_FINGERPRINT` **and** equals `STAGING_DATABASE_FINGERPRINT`.
 4. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
@@ -428,8 +435,9 @@ Staging sits behind Vercel Deployment Protection, so every request carries
 `x-vercel-protection-bypass` with the automation bypass secret. The smoke reads
 JSON APIs only, so it never needs the `x-vercel-set-bypass-cookie` companion
 header that a browser session would. The secret is sent only to
-`STAGING_HOST_URL`: a dispatch naming another host stops before the smoke with a
-notice instead of leaking the header to it.
+`STAGING_HOST_URL`. A manual dispatch targeting another host skips the smoke
+with a notice. If any other event resolves to a different host, the run fails
+with an error saying the staging deployment could not be measured.
 
 A push, scheduled or manual run targeting the staging host fails before
 installing dependencies if `VERCEL_AUTOMATION_BYPASS_SECRET` is missing. The
@@ -448,9 +456,9 @@ deployment without deployment protection.
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. A dispatch targeting another host skips the smoke and never sends the secret. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
-| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. Unset → the run passes green and prints the value to pin, without an SMS. |
+| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin without sending an SMS. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
 

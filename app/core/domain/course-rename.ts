@@ -75,13 +75,35 @@ const prefixSentences = (prefix: Change<string | null>): CourseRenameSentence[] 
 
 const shownName = (prefix: string | null, title: string): string => computeCourseModuleName(prefix, title.trim());
 
-export const courseRenameSentences = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): CourseRenameSentence[] | null => {
+type StoredRename = Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
+
+const lessonRenameChange = (item: StoredRename): z.output<typeof lessonRenameEffectSchema> | null => {
+  const effect = lessonRenameEffectSchema.safeParse(item.effect);
+  const input = lessonUpdateProposalInputSchema.safeParse(item.input);
+  if (!effect.success || !input.success) return null;
+  const { name } = effect.data;
+  return name.after !== input.data.name || name.before === name.after ? null : effect.data;
+};
+
+const moduleRenameChange = (item: StoredRename): z.output<typeof moduleRenameEffectSchema> | null => {
+  const effect = moduleRenameEffectSchema.safeParse(item.effect);
+  const input = moduleUpdateProposalInputSchema.safeParse(item.input);
+  if (!effect.success || !input.success) return null;
+  const { title, prefix } = effect.data;
+  if (!agreesWithInput(title, input.data.title) || !agreesWithInput(prefix, input.data.prefix)) return null;
+  return title.before === title.after && prefix.before === prefix.after ? null : effect.data;
+};
+
+export const changeProposalStoredRenameFits = (item: StoredRename): boolean => {
+  if (item.operation === 'lesson.update') return lessonRenameChange(item) !== null;
+  return item.operation !== 'module.update' || moduleRenameChange(item) !== null;
+};
+
+export const courseRenameSentences = (item: StoredRename): CourseRenameSentence[] | null => {
   if (item.operation === 'lesson.update') {
-    const effect = lessonRenameEffectSchema.safeParse(item.effect);
-    const input = lessonUpdateProposalInputSchema.safeParse(item.input);
-    if (!effect.success || !input.success) return null;
-    const { name } = effect.data;
-    if (name.after !== input.data.name || name.before === name.after) return null;
+    const change = lessonRenameChange(item);
+    if (change === null) return null;
+    const { name } = change;
     return [
       { kind: 'lesson-renamed', before: visibleUntrustedText(name.before), after: visibleUntrustedText(name.after) },
       { kind: 'lesson-name-shown' },
@@ -89,13 +111,9 @@ export const courseRenameSentences = (item: Pick<ChangeProposal, 'operation' | '
       NO_GRANTS_CHANGE,
     ];
   }
-  if (item.operation !== 'module.update') return null;
-  const effect = moduleRenameEffectSchema.safeParse(item.effect);
-  const input = moduleUpdateProposalInputSchema.safeParse(item.input);
-  if (!effect.success || !input.success) return null;
-  const { title, prefix } = effect.data;
-  if (!agreesWithInput(title, input.data.title) || !agreesWithInput(prefix, input.data.prefix)) return null;
-  if (title.before === title.after && prefix.before === prefix.after) return null;
+  const change = item.operation === 'module.update' ? moduleRenameChange(item) : null;
+  if (change === null) return null;
+  const { title, prefix } = change;
   const shownBefore = shownName(prefix.before, title.before);
   const shownAfter = shownName(prefix.after, title.after);
   return [

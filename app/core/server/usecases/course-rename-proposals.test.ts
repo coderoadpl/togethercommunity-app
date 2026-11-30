@@ -209,6 +209,30 @@ describe('proposing a lesson rename', () => {
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
     expect(h.state).toEqual(before);
   });
+
+  it.each([
+    ['alone', false],
+    ['in a group after a sibling rename', true],
+  ])('ends stale %s, writing no version row, content version or sibling, when the stored effect was emptied', async (_label, grouped) => {
+    const h = harness();
+    const groupId = grouped ? await h.group() : null;
+    if (groupId !== null) unwrap(await h.join(groupId, 'lesson.update', { id: 'lesson-b', name: 'Wet clay' }));
+    if (groupId === null) unwrap(await h.propose('lesson.update', { id: 'lesson-preview', name: 'Tasting' }));
+    else unwrap(await h.join(groupId, 'lesson.update', { id: 'lesson-preview', name: 'Tasting' }));
+    const stored = h.store.proposals.at(-1);
+    if (stored === undefined) throw new Error('No proposal');
+    stored.effect = {};
+    h.state.lessons[2] = lesson('lesson-preview', 'Tasting', { isPreview: true });
+    const before = structuredClone(h.state);
+
+    const status = groupId === null ? (await h.approve(stored.id)).status : (await h.approveGroup(groupId)).status;
+
+    expect(status).toBe('stale');
+    expect(h.store.proposals.map((proposal) => proposal.status)).toEqual(grouped ? ['stale', 'stale'] : ['stale']);
+    expect(h.state).toEqual(before);
+    expect(h.state.entityVersionAuthors).toEqual([]);
+    expect(h.state.contentVersionBumps).toBe(0);
+  });
 });
 
 describe('proposing a module rename', () => {

@@ -800,15 +800,34 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
   constructor(private readonly events?: InMemoryEmailEventRepository) {}
 
   async record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean> {
-    if (!sameTenant(tenantId, suppression)) return false;
-    const activeIndex = this.rows.findIndex((row) => row.tenantId === tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
-    if (activeIndex >= 0) {
-      const active = this.rows[activeIndex];
-      if (
-        active === undefined
-        || !['manual', 'unsubscribe_global'].includes(active.reason)
-        || !['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)
-      ) return false;
+    if (!sameTenant(tenantId, suppression) || !this.write(suppression)) return false;
+    if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
+    return true;
+  }
+
+  private write(input: Suppression): boolean {
+    const taken = this.rows.some((row) => row.tenantId === input.tenantId && row.id === input.id);
+    const erased = this.rows.some((row) => row.tenantId === input.tenantId && row.emailHmac === input.emailHmac && row.reason === 'erasure');
+    const suppression = erased ? { ...input, email: null, meta: null, sourceRef: input.reason === 'manual' ? null : input.sourceRef } : input;
+    if (suppression.liftedAt !== null) {
+      if (taken) return false;
+      this.rows.push(structuredClone(suppression));
+      return true;
+    }
+    const activeIndex = this.rows.findIndex((row) => row.tenantId === suppression.tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
+    const active = this.rows[activeIndex];
+    const deliveryBlock = suppression.reason === 'complaint' || suppression.reason === 'hard_bounce';
+    if (active === undefined) {
+      if (taken) return false;
+      this.rows.push(structuredClone(suppression));
+    } else if (active.reason === 'erasure' && deliveryBlock) {
+      if (taken) throw new Error('Erasure suppression has no active replacement');
+      this.rows[activeIndex] = { ...active, liftedAt: suppression.createdAt, liftedBy: 'system:erasure' };
+      this.rows.push({ ...suppression, email: null, meta: null });
+    } else {
+      const upgradeable = active.reason === 'manual' || active.reason === 'unsubscribe_global'
+        || (active.reason === 'hard_bounce' && suppression.reason === 'complaint');
+      if (!upgradeable || (!deliveryBlock && suppression.reason !== 'erasure')) return false;
       this.rows[activeIndex] = {
         ...active,
         email: suppression.email,
@@ -817,11 +836,7 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
         meta: structuredClone(suppression.meta),
         createdAt: suppression.createdAt,
       };
-      if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
-      return true;
     }
-    this.rows.push(structuredClone(suppression));
-    if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
     return true;
   }
 
@@ -839,10 +854,14 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
   }
 
   async lift(tenantId: string, suppression: Suppression): Promise<Suppression | null> {
-    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === suppression.id);
-    if (index < 0 || suppression.reason === 'complaint' || suppression.liftedAt === null || suppression.liftedBy === null) return null;
-    this.rows[index] = structuredClone(suppression);
-    return structuredClone(suppression);
+    if (suppression.reason === 'complaint' || suppression.liftedAt === null || suppression.liftedBy === null) return null;
+    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === suppression.id
+      && row.liftedAt === null && row.reason === suppression.reason);
+    const active = this.rows[index];
+    if (active === undefined) return null;
+    const lifted = { ...active, liftedAt: suppression.liftedAt, liftedBy: suppression.liftedBy };
+    this.rows[index] = lifted;
+    return structuredClone(lifted);
   }
 
   async findById(tenantId: string, suppressionId: string): Promise<Suppression | null> {

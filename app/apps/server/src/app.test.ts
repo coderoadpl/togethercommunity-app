@@ -13,6 +13,7 @@ import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/mark
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -62,6 +63,7 @@ import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/te
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
+import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
@@ -151,6 +153,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
+import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -255,6 +258,7 @@ const deps = (input: {
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
+    paymentSource: workspaceOnlyPaymentSource,
     telemetry: { recordAppError: vi.fn() },
     auth: {
       handler: async () => new Response(null, { status: 404 }),
@@ -402,8 +406,21 @@ const deps = (input: {
     changeProposalGroups: changeProposalStore.groups,
     changeProposalTransaction: createChangeProposalTransactionFake(emptyCatalogState(), changeProposalStore),
     quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
+    purchaseSmoke: {
+      hasCheckout: async () => false,
+      recordAppliedEvent: async () => undefined,
+      findRun: async () => null,
+      countSince: async () => 0,
+      create: async () => undefined,
+      result: async () => null,
+    },
+    purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
+    shopCourseCatalog: {
+      listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
+      listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
+    },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',
@@ -698,6 +715,7 @@ const deps = (input: {
     autoInvoiceDispatchSecret: 'test-auto-invoice-dispatch-secret',
     domainCheckSecret: 'test-domain-check-secret',
     operatorSecret: 'test-operator-secret',
+    erasureBackfill: makeErasureBackfillFixture().deps,
     sanitizeStagingSecrets: input.sanitizeStagingSecrets ?? {
       production: false,
       databaseFingerprint: 'staging-fingerprint',
@@ -787,6 +805,7 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
+    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -4037,7 +4056,7 @@ describe('automatic invoice dispatch route', () => {
 describe('smoke tenant reseed route', () => {
   const smokeTenantReseed = (run: SmokeTenantReseedPort['run']) => ({
     reseed: { run },
-    platformAudit: { record: vi.fn(async () => undefined) },
+    platformAudit: { record: vi.fn<NonNullable<AppDeps['smokeTenantReseed']>['platformAudit']['record']>(async () => undefined) },
     environment: 'production',
     ids: { nextId: () => 'audit-1' },
     clock: { nowIso: () => '2026-09-05T12:00:00.000Z' },
@@ -4063,9 +4082,56 @@ describe('smoke tenant reseed route', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
-      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [] },
+      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [], testPayments: 'not-configured' },
     });
     expect(composed.platformAudit.record).toHaveBeenCalledOnce();
+  });
+
+  it('answers a thrown test payments failure with a bare internal error and keeps its detail out of the audit', async () => {
+    const leaks = [
+      'params: ["9f2c4e1ab0d3"]',
+      'https://checkout.stripe.com/c/pay/cs_test_a1B2c3D4e5',
+      'https://acme.localhost/api/webhooks/stripe/tenant-acme?mode=test',
+      'Stripe request req_7Hq2LmN9xY failed',
+      `key_hash=${'5eab'.repeat(16)}`,
+    ];
+    const base = deps();
+    const composed = {
+      ...smokeTenantReseed(async () => ({ tenantId: 'tenant-acme', wiped: [] })),
+      testPayments: {
+        restrictedKey: 'rk_test_seam',
+        configure: {
+          ...base,
+          payment: {
+            ...base.payment,
+            configureWebhook: async () => ok({ webhookEndpointId: 'we_seam', webhookSecret: 'whsec_seam' }),
+            deleteWebhookEndpoint: async () => ok({ deleted: true as const }),
+          },
+          tenantSecrets: {
+            ...base.tenantSecrets,
+            upsertMany: async () => { throw new Error(`insert into tenant_secrets failed\n${leaks.join('\n')}`); },
+          },
+        },
+      },
+    };
+    const app = buildApp({ ...base, smokeTenantReseed: composed });
+
+    const response = await app.request(API_PATHS.smokeTenantReseed, {
+      method: 'POST',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    });
+
+    expect(response.status).toBe(500);
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ ok: false, error: { code: 'internal', message: expect.any(String) } });
+    const audits = JSON.stringify(composed.platformAudit.record.mock.calls);
+    for (const leak of [...leaks, 'tenant_secrets', 'rk_test_seam', 'whsec_seam']) {
+      expect(body).not.toContain(leak);
+      expect(audits).not.toContain(leak);
+    }
+    expect(composed.platformAudit.record.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ action: 'reseed-acme', status: 'succeeded', detail: 'test payments pending' }),
+    ]);
   });
 
   it('reports a deployment that composed no reseed', async () => {
@@ -9231,10 +9297,10 @@ describe('checkout consent ordering', () => {
       if (secret === undefined) throw new Error('Unknown workspace');
       return ok(secret);
     };
-    base.payment = createStripePaymentProvider({
+    base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
       resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
       clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-    });
+    }));
     base.orders.create = async (_tenantId, order) => { orders.push(order); };
     base.processedPaymentEvents = {
       claim: async (tenantId, event) => {
@@ -9361,10 +9427,10 @@ describe('checkout consent ordering', () => {
         .mockImplementation(async (_tenantId, ids) => ids.subscription === 'sub-foreign');
       const resolve = vi.fn(async () => { throw new Error('Unexpected Stripe API credentials lookup'); });
       const clientFactory = vi.fn(() => { throw new Error('Unexpected Stripe API client'); });
-      const payment = createStripePaymentProvider({
+      const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve },
         clientFactory,
-      });
+      }));
       const payload = JSON.stringify({
         id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
         data: { object: {
@@ -9477,10 +9543,10 @@ describe('checkout consent ordering', () => {
     };
     const deliver = async (signatureHeader: string | undefined, configure: (base: AppDeps) => void = () => undefined) => {
       const base = deps({ tenants: [acme] });
-      base.payment = createStripePaymentProvider({
+      base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
         clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-      });
+      }));
       base.tenantAccess = {
         ...base.tenantAccess,
         listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'en' }],
@@ -10510,7 +10576,7 @@ describe('impersonation HTTP surface', () => {
     expect(mutations.length).toBeGreaterThan(100);
     for (const route of mutations) {
       const path = route.path.replaceAll(/:[^/]+/g, 'x').replaceAll('*', 'x');
-      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
+      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorErasureBackfill, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
         ? { ...impersonated, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
         : impersonated;
       const response = await app.request(path, { method: route.method, headers: requestHeaders });
@@ -10590,16 +10656,18 @@ describe('content history HTTP surface', () => {
     const saved: Course[] = [];
     const recorded: TenantAuditEventInput[] = [];
     const base = deps();
+    const courses: AppDeps['courses'] = {
+      ...base.courses,
+      findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
+      update: async (_tenantId, course) => {
+        saved.push(course);
+        return course;
+      },
+    };
     const app = scopedApp('owner', {
       overrides: {
-        courses: {
-          ...base.courses,
-          findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
-          update: async (_tenantId, course) => {
-            saved.push(course);
-            return course;
-          },
-        },
+        courses,
+        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -11227,7 +11295,7 @@ describe('operator provisioning public-surface regression', () => {
     const base = deps();
     const publicApp = new Hono<AppVars>();
     registerPublicRoutes(publicApp, base);
-    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness]) {
+    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness, API_ROUTES.operatorErasureBackfill]) {
       expect(publicRouteManifestEntry(route)).toBeUndefined();
       expect(publicApp.routes.some((candidate) => candidate.path === route.path)).toBe(false);
       expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe('Operator secret');
@@ -11235,6 +11303,10 @@ describe('operator provisioning public-surface regression', () => {
     }
     const app = buildApp(base);
     expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect(selfAuthenticatingRouteManifestEntry(API_ROUTES.operatorErasureBackfill)).toMatchObject({ capability: 'erasure:backfill' });
+    expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    })).toHaveProperty('status', 200);
     expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'))).status).toBe(401);
   });
 });
@@ -11254,6 +11326,7 @@ it.each([undefined, 'wrong-operator-secret'])('rejects operator authentication b
     ...(secret === undefined ? {} : { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }),
   };
   expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', headers, body: '{}' })).status).toBe(401);
+  expect((await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', headers, body: '{}' })).status).toBe(401);
   expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), { headers })).status).toBe(401);
   expect(getAuthenticatedUser).not.toHaveBeenCalled();
   expect(findBySlug).not.toHaveBeenCalled();
@@ -12152,8 +12225,10 @@ describe('catalog cleanup authorization', () => {
   it.each(['archive', 'restore'] as const)('allows staff and refuses members for course %s', async (action) => {
     const base = deps();
     const setArchived = vi.fn<AppDeps['courses']['setArchived']>(async (_tenantId, _id, archivedAt) => ({ kind: 'saved', course: { ...course, archivedAt } }));
+    const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
-      courses: { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived },
+      courses,
+      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;

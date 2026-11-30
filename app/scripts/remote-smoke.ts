@@ -397,6 +397,7 @@ export interface StagingSmokeOptions {
   baseUrl: string;
   tenant: string;
   publicPagePath: string;
+  expectedSha?: string;
   member: MemberCredentials;
   /** Null for a staging target that sits behind no deployment protection. */
   bypassSecret: string | null;
@@ -415,7 +416,7 @@ export interface StagingSmokeResult extends RemoteSmokeResult {
   unpinnedOnly: boolean;
 }
 
-const HEALTH_UNREACHABLE = 'the health attestation did not answer';
+const HEALTH_ATTESTATION_FAILED = 'the health attestation did not pass';
 
 const readHealth = async (get: Get): Promise<Health> =>
   unwrap(
@@ -565,10 +566,16 @@ export const runStagingSmoke = async (
     request,
   );
 
-  const health = await run.step('health-attestation', () => readHealth(run.get));
+  const health = await run.step('health-attestation', async () => {
+    const attestation = await readHealth(run.get);
+    if (options.expectedSha !== undefined && attestation.sha !== options.expectedSha) {
+      throw new Error(`expected SHA ${options.expectedSha}, received ${attestation.sha}`);
+    }
+    return attestation;
+  });
   if (health === null) {
-    run.skip('staging-environment', HEALTH_UNREACHABLE);
-    run.skip('database-fingerprint', HEALTH_UNREACHABLE);
+    run.skip('staging-environment', HEALTH_ATTESTATION_FAILED);
+    run.skip('database-fingerprint', HEALTH_ATTESTATION_FAILED);
   } else {
     await run.step('staging-environment', () => { assertStagingIdentity(health); });
     await run.step('database-fingerprint', () => { assertStagingDatabase(health, options); });
@@ -649,10 +656,12 @@ export const stagingSmokeOptionsFromEnv = (env: Environment): StagingSmokeOption
   const bypassSecret = provided(env, 'VERCEL_AUTOMATION_BYPASS_SECRET');
   const productionFingerprint = provided(env, 'PRODUCTION_DATABASE_FINGERPRINT');
   if (baseUrl === null || productionFingerprint === null) return null;
+  const expectedSha = provided(env, 'EXPECTED_SHA');
   return {
     baseUrl,
     tenant: SMOKE_TENANT_SLUG,
     publicPagePath: provided(env, 'PUBLIC_PAGE_PATH') ?? '/',
+    ...(expectedSha === null ? {} : { expectedSha }),
     member: stagingMemberFromEnv(env),
     bypassSecret,
     operatorSecret: provided(env, 'OPERATOR_SECRET'),

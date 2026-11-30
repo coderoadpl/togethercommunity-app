@@ -34,7 +34,7 @@ import {
   updateCourse,
   updateLesson,
   updateModule,
-  type CourseManagementDeps,
+  type CourseWriteDeps,
 } from './course-management.js';
 import { updateProduct, type ProductUpdateDeps } from './products.js';
 
@@ -48,7 +48,7 @@ export interface ContentHistoryDeps {
 }
 
 export type ContentRestoreDeps = ContentHistoryDeps &
-  CourseManagementDeps &
+  CourseWriteDeps &
   ProductUpdateDeps & { auditEvents: Pick<TenantAuditEventRepository, 'record'> };
 
 export interface ContentVersionView {
@@ -207,19 +207,13 @@ export const getContentVersion = async (
   });
 };
 
-const restoreCourse = async (
+const restoreCourse = (
   ctx: Ctx,
-  tenantId: string,
   payload: unknown,
   entityId: string,
   deps: ContentRestoreDeps,
 ): Promise<Result<unknown, AppError>> => {
   const snapshot = currentSnapshotParsers.course(payload);
-  const attachedIds = new Set(
-    (await deps.modules.list(tenantId))
-      .filter((module) => module.courseIds.includes(entityId))
-      .map((module) => module.id),
-  );
   return updateCourse(
     ctx,
     {
@@ -229,9 +223,9 @@ const restoreCourse = async (
       imageUrl: snapshot.imageUrl,
       salesUrl: snapshot.salesUrl ?? null,
       publiclyVisible: snapshot.publiclyVisible,
-      moduleOrder: snapshot.moduleOrder.filter((moduleId) => attachedIds.has(moduleId)),
     },
     deps,
+    { restoredModuleOrder: snapshot.moduleOrder },
   );
 };
 
@@ -290,11 +284,7 @@ const restoreProduct = (
   );
 };
 
-/**
- * Re-applies a stored snapshot through the ordinary update use-cases, so the
- * restore is validated like any other save and appends a new version instead
- * of rewriting the trail.
- */
+/** A restore appends a new version instead of rewriting the trail. */
 export const restoreContentVersion = async (
   ctx: Ctx,
   input: unknown,
@@ -316,7 +306,7 @@ export const restoreContentVersion = async (
 
   const applied =
     record.entityKind === 'course'
-      ? await restoreCourse(ctx, tenant.value, read.value.payload, record.entityId, deps)
+      ? await restoreCourse(ctx, read.value.payload, record.entityId, deps)
       : record.entityKind === 'course_module'
         ? await restoreModule(ctx, read.value.payload, record.entityId, deps)
         : record.entityKind === 'course_lesson'

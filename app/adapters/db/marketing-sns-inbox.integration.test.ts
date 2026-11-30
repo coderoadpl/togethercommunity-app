@@ -172,13 +172,18 @@ describe('durable SNS inbox', () => {
       { id: 'live-contact', tenantId: workspaceId, email: keySample, emailHmac: deps.hmac.compute(workspaceId, keySample),
         source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW },
     ]);
-    if (status === 'processed') await db.insert(campaignSends).values({ id: 'legacy-send', tenantId: workspaceId, email: address,
+    await db.insert(campaignSends).values({ id: 'legacy-send', tenantId: workspaceId, email: address,
       source: 'api', subject: 'News', status: 'sent', sesMessageId: 'ses-1', sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
 
+    const delivery: MarketingDeliveryTransaction = status === 'processed' ? deps.delivery : {
+      run: (tenantId, operation) => deps.delivery.run(tenantId, (repos) => operation({
+        ...repos, sends: { ...repos.sends, correlateBySesMessageId: async () => null },
+      })),
+    };
     let scrubbedBody: string | null | undefined;
     let digest: string | undefined;
     const result = await processMarketingSnsInbox(deliveryWebhookCtx(), { ...worker, maxEvents: 1 }, {
-      ...deps, snsInbox: { ...deps.snsInbox, claim: async (tenantId, lease) => {
+      ...deps, delivery, snsInbox: { ...deps.snsInbox, claim: async (tenantId, lease) => {
         const claimed = await deps.snsInbox.claim(tenantId, lease);
         expect(claimed?.rawBody).toContain(address);
         expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ addressKeys: 1, receiptsToScrub: 1 });

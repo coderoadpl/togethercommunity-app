@@ -29,8 +29,8 @@ import { localizePanelError, useLanguage, useTranslations, type Messages } from 
 import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
-import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { GroupCourseSentences, type CourseStructureGroup } from './ProposedCourse.js';
+import { GroupCourseSentences, ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
+import { type CourseStructureGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -155,6 +155,10 @@ const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; refer
     }
     case 'pending':
       return target.label === null ? <>{`${kind}: ${t.targetPending}`}</> : <>{`${kind}: `}<bdi>{target.label}</bdi></>;
+    case 'created':
+      return target.label === null
+        ? <>{t.targetCreatedUnnamed({ kind })}</>
+        : <Isolated sentence={(name) => t.targetCreated({ kind, name })} value={target.label} />;
     case 'gone':
       return <>{`${kind}: ${t.targetGone}`}</>;
   }
@@ -541,6 +545,22 @@ const GroupItem = ({
   );
 };
 
+export const GroupItems = ({ items, references, live }: { items: readonly ChangeProposalOwnerView[]; references: GroupReferences; live: boolean }) => (
+  <Stack component="ol" useFlexGap spacing="1.25rem" sx={{ m: 0, p: 0 }}>
+    {items.map((item, index) => (
+      <GroupItem
+        key={item.id}
+        item={item}
+        position={item.groupPosition ?? index + 1}
+        references={references}
+        live={live}
+        followUp={courseGroupFollowUp(items, index)}
+        group={{ items, index }}
+      />
+    ))}
+  </Stack>
+);
+
 const ID_SEPARATOR = '\n';
 
 type GroupChange = 'while-reviewing' | 'while-deciding';
@@ -660,19 +680,7 @@ export const GroupProposalCard = ({
           {open ? <Typography variant="body2">{t.changeProposals.groupAllOrNothing}</Typography> : (
             <Typography variant="body2">{groupStatusLabel(t.changeProposals, group.data.group.status)}</Typography>
           )}
-          <Stack component="ol" useFlexGap spacing="1.25rem" sx={{ m: 0, p: 0 }}>
-            {items.map((item, index) => (
-              <GroupItem
-                key={item.id}
-                item={item}
-                position={item.groupPosition ?? index + 1}
-                references={references}
-                live={open}
-                followUp={courseGroupFollowUp(items, index)}
-                group={{ items, index }}
-              />
-            ))}
-          </Stack>
+          <GroupItems items={items} references={references} live={open} />
         </>
       )}
       <DecisionDialogs

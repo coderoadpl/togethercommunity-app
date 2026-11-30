@@ -55,6 +55,7 @@ import {
   senderUnreadableProposal,
 } from '../../../test/sender-proposal-fixtures.js';
 import {
+  appliedStructureGroupProposals,
   COURSE_GROUP_ID,
   courseChangeProposalGroup,
   courseCreateProposal,
@@ -1817,7 +1818,7 @@ describe('ProposalsPanel course structure proposals', () => {
 
       const group = await screen.findByTestId(`proposal-group-card-${STRUCTURE_GROUP_ID}`);
       const module = await within(group).findByTestId('proposal-group-item-proposal-ceramics-basics');
-      const chapter = normalized(words.courseStructureChapter({ position: 1, name: 'Start', lessons: ['Glaze', 'Clay'].map((name) => words.accessName({ name })).join(', ') }));
+      const chapter = normalized(words.courseStructureChapter({ position: 1, name: 'Start', lessons: ([['Glaze', 3], ['Clay', 2]] as const).map(([name, step]) => words.courseStructureChapterLessonInStep({ name, step })).join(', ') }));
       expect(module).toHaveTextContent(words.groupStep({ position: 5, operation: words.operation['module.create'] }));
       expect(within(module).getAllByTestId('proposal-course-reach-module-chapter').map((item) => normalized(item.textContent ?? ''))[0]).toBe(chapter);
       const lesson = within(group).getByTestId('proposal-group-item-proposal-ceramics-clay');
@@ -1829,6 +1830,58 @@ describe('ProposalsPanel course structure proposals', () => {
       const confirmed = within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-basics');
       expect(within(confirmed).getAllByTestId('proposal-approve-course-reach-module-chapter').map((item) => normalized(item.textContent ?? ''))[0]).toBe(chapter);
       expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-course')).toHaveTextContent(words.courseLaterStepAddsModules);
+      languagePreference.save('en');
+    },
+  );
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'opens a decided step of a group split across two history pages with the whole group, and names what was created (%s)',
+    async (language, words) => {
+      languagePreference.save(language);
+      const applied: readonly ChangeProposalOwnerView[] = appliedStructureGroupProposals;
+      const events = [{ sequence: 1, kind: 'applied' as const, actorUserId: 'owner', apiKeyId: null, note: null, at: '2026-11-30T11:00:00.000Z' }];
+      const groupReads: string[] = [];
+      usePending([]);
+      server.use(
+        http.get('/api/change-proposals', ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get('status') !== 'decided') return HttpResponse.json({ ok: true, data: { proposals: [], nextCursor: null, hasMore: false } });
+          const later = url.searchParams.get('cursor') !== null;
+          return HttpResponse.json({ ok: true, data: { proposals: later ? applied.slice(0, 4).toReversed() : applied.slice(4).toReversed(), nextCursor: later ? null : 'page-2', hasMore: !later } });
+        }),
+        http.get('/api/change-proposals/groups/:id', ({ params }) => {
+          groupReads.push(String(params['id']));
+          return HttpResponse.json({ ok: true, data: { group: { ...structureChangeProposalGroup, status: 'applied', items: applied.map((item) => ({ ...item, events })) } } });
+        }),
+        http.get('/api/change-proposals/:id', ({ params }) => {
+          const proposal = applied.find((entry) => entry.id === params['id']) ?? applied[0];
+          return HttpResponse.json({ ok: true, data: { proposal: { ...proposal, events } } });
+        }),
+      );
+
+      renderPanel('owner', {}, true);
+
+      await userEvent.click(await screen.findByRole('tab', { name: words.tabHistory }));
+      const module = await screen.findByTestId('proposal-history-proposal-ceramics-basics');
+      expect(screen.queryByTestId('proposal-history-proposal-ceramics-clay')).toBeNull();
+      const [moduleTarget] = within(module).getAllByTestId('proposal-target');
+      expect(normalized(moduleTarget?.textContent ?? '')).toBe(normalized(words.targetCreated({ kind: words.targetKind.module, name: 'Basics' })));
+      expect(module).not.toHaveTextContent(words.targetGone);
+      await userEvent.click(within(module).getByTestId('proposal-history-toggle'));
+      const stated = await within(module).findByTestId('proposal-course-reach');
+      expect(normalized(within(stated).getByTestId('proposal-course-reach-module-created').textContent ?? '')).toBe(normalized(words.courseStructureModuleCreated({ name: 'Part 1 - Basics', step: 1 })));
+      const lessons = ([['Glaze', 3], ['Clay', 2]] as const).map(([name, step]) => words.courseStructureChapterLessonInStep({ name, step })).join(', ');
+      expect(normalized(within(stated).getAllByTestId('proposal-course-reach-module-chapter')[0]?.textContent ?? '')).toBe(normalized(words.courseStructureChapter({ position: 1, name: 'Start', lessons })));
+      expect(groupReads).toEqual([STRUCTURE_GROUP_ID]);
+      expect(document.body.textContent).not.toContain('$proposal:');
+
+      await userEvent.click(screen.getByTestId('proposals-history-next'));
+      const lesson = await screen.findByTestId('proposal-history-proposal-ceramics-clay');
+      const [lessonTarget] = within(lesson).getAllByTestId('proposal-target');
+      expect(normalized(lessonTarget?.textContent ?? '')).toBe(normalized(words.targetCreated({ kind: words.targetKind.lesson, name: 'Clay' })));
+      expect(lesson).not.toHaveTextContent(words.targetGone);
+      await userEvent.click(within(lesson).getByTestId('proposal-history-toggle'));
+      expect(await within(lesson).findByTestId('proposal-course-reach-lesson-placed-later')).toHaveTextContent(words.courseStructureLessonPlacedLater);
       languagePreference.save('en');
     },
   );

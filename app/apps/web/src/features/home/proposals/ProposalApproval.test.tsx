@@ -9,8 +9,8 @@ import { pl } from '../../../i18n/pl.js';
 import { formatPrice } from '../../../lib/format.js';
 import { groupReferences } from './proposal-display.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences, type ApprovalFacts } from './ProposalApproval.js';
+import { GroupCourseSentences } from './ProposalChanges.js';
 import { AccessChangeRow } from './ProposedAccess.js';
-import { GroupCourseSentences } from './ProposedCourse.js';
 
 const t = en.changeProposals;
 
@@ -156,7 +156,7 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     input: { courseId: '$proposal:proposal-course', title: 'Basics', chapters: [] },
     effect: {
       exists: { before: false, after: true }, title: { before: null, after: 'Basics' }, name: { before: null, after: 'Basics' }, courseIds: { before: null, after: ['$proposal:proposal-course'] },
-      chapters: { before: null, after: [] }, courseModuleOrder: { before: [], after: ['$proposal:proposal-module'] },
+      chapters: { before: null, after: [] }, courseModuleOrder: { before: [], after: ['$proposal:proposal-mug'] },
     },
   },
 };
@@ -179,11 +179,13 @@ const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['p
 
 const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create']);
 
+const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
+
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(25);
     for (const operation of registeredChangeProposalOperationSchema.options) {
-      const ending = FACTS_ONLY.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
+      const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${ending}$`, 'u'));
       expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
     }

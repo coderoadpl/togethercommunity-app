@@ -1,9 +1,8 @@
 import { Paper, Stack } from '@mui/material';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ChangeProposalOwnerView } from '#core/domain/index.js';
-import { ProposalFieldRows } from '../features/home/proposals/ProposalChanges.js';
+import { GroupCourseSentences, ProposalFieldRows } from '../features/home/proposals/ProposalChanges.js';
 import { ApprovalSummary } from '../features/home/proposals/ProposalApproval.js';
-import { GroupCourseSentences } from '../features/home/proposals/ProposedCourse.js';
 import {
   reachArchivedVisibilityProposal,
   reachArchiveProposal,

@@ -56,9 +56,10 @@ const FIXTURES: SentenceFixtures = {
   'lesson-placed-later': [{ kind: 'lesson-placed-later' }],
   'module-created': [{ kind: 'module-created', name: 'Part 1 - Basics', courseStep: 1 }, { kind: 'module-created', name: 'Basics', courseStep: null }],
   'module-chapter': [
-    { kind: 'module-chapter', position: 1, name: 'Start', lessons: ['Glaze', 'Clay'] },
-    { kind: 'module-chapter', position: 2, name: 'Heat', lessons: ['Kiln'] },
-    { kind: 'module-chapter', position: 3, name: 'Empty', lessons: [] },
+    { kind: 'module-chapter', position: 1, name: 'Start', lessons: [{ name: 'Glaze', step: 3 }, { name: 'Clay', step: 2 }] },
+    { kind: 'module-chapter', position: 2, name: 'Heat', lessons: [{ name: 'Kiln', step: 4 }] },
+    { kind: 'module-chapter', position: 3, name: 'Kept', lessons: [{ name: 'Kiln', step: null }, { name: 'Glaze', step: 3 }] },
+    { kind: 'module-chapter', position: 4, name: 'Empty', lessons: [] },
   ],
   'module-no-chapters': [{ kind: 'module-no-chapters' }],
   'module-position': [
@@ -84,5 +85,19 @@ const cliText = (sentence: CourseReviewSentence): string => (isStructure(sentenc
 describe('the owner CLI course review sentences', () => {
   it.each(SENTENCES)('say in English what the panel formatter says for %j', (sentence) => {
     expect(cliText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
+  });
+});
+
+describe('a chapter of two lessons with one name', () => {
+  const chapter = (steps: readonly [number, number]): CourseStructureSentence => ({
+    kind: 'module-chapter', position: 1, name: 'Start', lessons: steps.map((step) => ({ name: 'Glaze', step })),
+  });
+
+  it.each([
+    ['the CLI', (sentence: CourseStructureSentence) => courseStructureSentenceText(sentence)],
+    ['the panel', (sentence: CourseStructureSentence) => courseReachMessageText(en.changeProposals, sentence)],
+  ])('reads differently in %s when the lessons come in the other order', (_renderer, text) => {
+    expect(straightQuotes(text(chapter([2, 3])))).toBe('Chapter 1, "Start", places in this order: "Glaze" (step 2), "Glaze" (step 3).');
+    expect(straightQuotes(text(chapter([3, 2])))).toBe('Chapter 1, "Start", places in this order: "Glaze" (step 3), "Glaze" (step 2).');
   });
 });

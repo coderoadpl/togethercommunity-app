@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import {
+  changeProposalChangesCourseStructure,
   changeProposalCreatedKind,
   changeProposalReference,
   courseReachKeptFields,
@@ -79,6 +80,8 @@ const LONG_TEXT_LENGTH = 280;
 const REFERENCE_PREFIX_LENGTH = '$proposal:'.length;
 
 const HIDDEN_FIELDS = new Set(['exists', 'revision']);
+
+const STRUCTURE_NAME_FIELDS = new Set(['title', 'prefix', 'name']);
 
 const MONEY_FIELDS = new Set(['priceCents', 'amountCents']);
 
@@ -171,6 +174,10 @@ const referenceOf = (value: string, references: GroupReferences): DisplayValue |
   return item === null ? null : { kind: 'reference', ...item };
 };
 
+const textValue = (value: string): DisplayValue => value.length === 0
+  ? { kind: 'empty' }
+  : { kind: 'text', text: value, long: value.length > LONG_TEXT_LENGTH || value.includes('\n'), breakAnywhere: !/\s/.test(value) };
+
 const stringValue = (field: string, value: string, context: ValueContext, image: boolean): DisplayValue => {
   if (value.length === 0) return { kind: 'empty' };
   const reference = referenceOf(value, context.references);
@@ -185,8 +192,7 @@ const stringValue = (field: string, value: string, context: ValueContext, image:
   }
   if (ENUM_FIELDS.has(field)) return { kind: 'enum', field, value };
   if (ISO_DATE_TIME.test(value) && !Number.isNaN(Date.parse(value))) return { kind: 'date', iso: value };
-  const breakAnywhere = !/\s/.test(value);
-  return { kind: 'text', text: value, long: value.length > LONG_TEXT_LENGTH || value.includes('\n'), breakAnywhere };
+  return textValue(value);
 };
 
 const displayValue = (
@@ -258,11 +264,14 @@ export const proposalRows = (
 ): DisplayRow[] => {
   const existence = existenceChange(proposal);
   const kept = proposal.operation === undefined ? [] : courseReachKeptFields({ operation: proposal.operation, input: proposal.input, effect: proposal.effect });
-  const contextOn = (side: Side): ValueContext => ({
-    references,
-    currency: currencyOn(proposal, side),
-    pendingProposalId: side === 'after' ? pendingProposalId : null,
-  });
+  const literalNames = proposal.operation !== undefined && changeProposalChangesCourseStructure({ operation: proposal.operation });
+  const valueOn = (side: Side, field: string, value: JsonValue | undefined): DisplayValue => literalNames && STRUCTURE_NAME_FIELDS.has(field) && typeof value === 'string'
+    ? textValue(value)
+    : displayValue(field, value, {
+      references,
+      currency: currencyOn(proposal, side),
+      pendingProposalId: side === 'after' ? pendingProposalId : null,
+    });
   return Object.entries(proposal.effect)
     .filter(([field]) => !HIDDEN_FIELDS.has(field) && !kept.includes(field))
     .sort(([left], [right]) => fieldRank(left) - fieldRank(right))
@@ -271,8 +280,8 @@ export const proposalRows = (
       : {
           kind: 'change',
           field,
-          before: existence === 'created' ? null : displayValue(field, change.before, contextOn('before')),
-          after: existence === 'removed' ? null : displayValue(field, change.after, contextOn('after')),
+          before: existence === 'created' ? null : valueOn('before', field, change.before),
+          after: existence === 'removed' ? null : valueOn('after', field, change.after),
         });
 };
 
@@ -317,6 +326,7 @@ export type TargetDisplay =
   | { kind: 'reference'; reference: GroupItemReference }
   | { kind: 'label'; label: string }
   | { kind: 'pending'; label: string | null }
+  | { kind: 'created'; label: string | null }
   | { kind: 'gone' };
 
 export const targetName = (target: TargetDisplay): string | null => {
@@ -324,6 +334,7 @@ export const targetName = (target: TargetDisplay): string | null => {
     case 'label':
       return target.label;
     case 'pending':
+    case 'created':
       return target.label;
     case 'reference':
       return target.reference.label;
@@ -343,6 +354,9 @@ export const proposalTarget = (proposal: TargetFacts, references: GroupReference
   }
   if (proposal.targetLabel !== null) return { kind: 'label', label: proposal.targetLabel };
   const created = id === null && proposal.appliedResourceId !== null;
+  if (created && proposal.operation !== undefined && changeProposalChangesCourseStructure({ operation: proposal.operation })) {
+    return { kind: 'created', label: stringField(proposal.input, 'title') ?? stringField(proposal.input, 'name') };
+  }
   if ((id !== null && !reference) || created) return { kind: 'gone' };
   return { kind: 'pending', label: itemLabel({ ...proposal, targetLabel: null }) };
 };

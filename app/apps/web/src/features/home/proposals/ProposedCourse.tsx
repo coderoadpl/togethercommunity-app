@@ -2,9 +2,9 @@ import { Fragment, type ReactNode } from 'react';
 import { Alert, Stack } from '@mui/material';
 
 import {
+  changeProposalApplicable,
   changeProposalChangesCourseReach,
   changeProposalCourseSummary,
-  courseGroupFollowUp,
   courseReachSentences,
   courseStructureSentences,
   type ChangeProposalCourseSummary,
@@ -13,6 +13,7 @@ import {
   type CourseReachLabel,
   type CourseReachSentence,
   type CourseReviewSentence,
+  type CourseStructureChapterLesson,
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
 } from '#core/domain/index.js';
@@ -20,9 +21,8 @@ import {
 import { useTranslations, type Messages } from '../../../i18n/index.js';
 import { Eyebrow, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
-import { COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage } from './course-reach-message.js';
-import { proposalTarget, targetName, type GroupReferences, type TargetFacts } from './proposal-display.js';
-import { Isolated, operationTitle, Sentence } from './proposal-text.js';
+import { chapterLessonMessage, COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage } from './course-reach-message.js';
+import { Isolated, Sentence } from './proposal-text.js';
 
 type CourseFacts = Pick<ChangeProposalOwnerView, 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'targetCourse'>>;
 
@@ -98,7 +98,7 @@ export const CourseRenameRows = ({
 
 export const courseCreateNote = (t: Messages['changeProposals'], summary: Extract<ChangeProposalCourseSummary, { operation: 'course.create' }>, followUp: CourseGroupFollowUp): string | null => {
   if (followUp === 'page-changes') return t.courseLaterStepChangesPage;
-  if (followUp === 'gets-modules') return t.courseLaterStepAddsModules;
+  if (followUp === 'gets-modules' && summary.privateAndEmpty) return t.courseLaterStepAddsModules;
   return summary.privateAndEmpty ? t.courseCreatePrivate : null;
 };
 
@@ -145,16 +145,20 @@ export const courseReachSentencesOf = (proposal: Omit<ReachFacts, 'id' | 'target
   });
 };
 
-export const COURSE_STRUCTURE_REVIEWED_FIELDS: readonly string[] = ['name', 'contentBlocks', 'courseIds', 'chapters', 'courseModuleOrder'];
+export const COURSE_STRUCTURE_REVIEWED_FIELDS: readonly string[] = ['name', 'isPreview', 'contentBlocks', 'courseIds', 'chapters', 'courseModuleOrder'];
 
 export type CourseStructureGroup = NonNullable<CourseStructureSentenceOptions['group']>;
 
-export const courseStructureSentencesOf = (
-  proposal: Pick<ChangeProposalOwnerView, 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>,
-  group?: CourseStructureGroup,
-): CourseStructureSentence[] | null => proposal.operation === undefined
-  ? null
-  : courseStructureSentences({ operation: proposal.operation, input: proposal.input, effect: proposal.effect }, group === undefined ? {} : { group });
+export type StructureFacts = Pick<ChangeProposalOwnerView, 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target'>>;
+
+export const courseStructureSentencesOf = (proposal: StructureFacts, group?: CourseStructureGroup): CourseStructureSentence[] | null => {
+  const { operation, target } = proposal;
+  if (operation === undefined || (target !== undefined && !changeProposalApplicable({ operation, target }))) return null;
+  return courseStructureSentences(
+    { operation, input: proposal.input, effect: proposal.effect, ...(proposal.id === undefined ? {} : { id: proposal.id }) },
+    group === undefined ? {} : { group },
+  );
+};
 
 const ReachName = ({ label }: { label: CourseReachLabel }) => {
   const name = courseReachNameMessage(useTranslations().changeProposals, label);
@@ -172,12 +176,38 @@ const ReachNames = ({ labels }: { labels: readonly CourseReachLabel[] }) => (
   </>
 );
 
+const ChapterLessons = ({ lessons }: { lessons: readonly CourseStructureChapterLesson[] }) => {
+  const t = useTranslations().changeProposals;
+  return (
+    <>
+      {lessons.map((lesson, index) => {
+        const name = chapterLessonMessage(t, lesson);
+        return (
+          <Fragment key={index}>
+            {index === 0 ? null : COURSE_REACH_NAME_SEPARATOR}
+            <Isolated sentence={name.sentence} value={name.value} />
+          </Fragment>
+        );
+      })}
+    </>
+  );
+};
+
 const CourseReachSentenceText = ({ sentence }: { sentence: CourseReviewSentence }) => {
   const message = courseReachMessage(useTranslations().changeProposals, sentence);
   return (
     <Sentence
       text={message.text}
-      parts={message.parts.map((part, index) => (part.kind === 'text' ? <bdi key={index}>{part.value}</bdi> : <ReachNames key={index} labels={part.labels} />))}
+      parts={message.parts.map((part, index) => {
+        switch (part.kind) {
+          case 'text':
+            return <bdi key={index}>{part.value}</bdi>;
+          case 'names':
+            return <ReachNames key={index} labels={part.labels} />;
+          case 'lessons':
+            return <ChapterLessons key={index} lessons={part.lessons} />;
+        }
+      })}
     />
   );
 };
@@ -220,39 +250,9 @@ export const CourseReachApprovalLead = ({ course }: { course: string | null }) =
 
 export const COURSE_REACH_APPROVAL_LIST = 'proposal-approve-course-reach';
 
-const CourseReachApprovalBlock = ({ sentences, lead, testId }: { sentences: readonly CourseReviewSentence[]; lead: ReactNode; testId: string }) => (
+export const CourseReachApprovalBlock = ({ sentences, lead, testId }: { sentences: readonly CourseReviewSentence[]; lead: ReactNode; testId: string }) => (
   <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
     <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
     <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />
   </Stack>
 );
-
-type GroupCourseItem = CourseFacts & ReachFacts & TargetFacts & Pick<ChangeProposalOwnerView, 'operation'> & Partial<Pick<ChangeProposalOwnerView, 'groupPosition'>>;
-
-export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => {
-  const t = useTranslations().changeProposals;
-  const steps = items.map((item) => ({ ...item, groupPosition: item.groupPosition ?? null }));
-  return (
-    <>
-      {items.flatMap((item, index) => {
-        const testId = `proposal-approve-course-${item.id}`;
-        const structure = courseStructureSentencesOf(item, { items: steps, index });
-        if (structure !== null) {
-          const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
-          return [<CourseReachApprovalBlock key={item.id} sentences={structure} lead={lead} testId={testId} />];
-        }
-        const sentences = courseReachSentencesOf(item);
-        if (sentences !== null) {
-          const lead = <CourseReachApprovalLead course={targetName(proposalTarget(item, references))} />;
-          return [<CourseReachApprovalBlock key={item.id} sentences={sentences} lead={lead} testId={testId} />];
-        }
-        const summary = courseSummaryOf(item);
-        return summary === null ? [] : [
-          <WrapAnywhereText key={item.id} variant="body2" data-testid={testId}>
-            <CourseApprovalText summary={summary} followUp={courseGroupFollowUp(items, index)} />
-          </WrapAnywhereText>,
-        ];
-      })}
-    </>
-  );
-};

@@ -29,9 +29,8 @@ import {
 } from '../../../test/course-proposal-fixtures.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
-import { ProposalFieldRows } from './ProposalChanges.js';
 import { ApprovalSummary } from './ProposalApproval.js';
-import { GroupCourseSentences } from './ProposedCourse.js';
+import { GroupCourseSentences, ProposalFieldRows } from './ProposalChanges.js';
 
 type Words = Messages['changeProposals'];
 

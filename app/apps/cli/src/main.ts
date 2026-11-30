@@ -4367,7 +4367,7 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
 
-type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
+type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
 
 const changeProposalReview = (
   proposal: ReviewedProposal,
@@ -4395,7 +4395,7 @@ const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseG
 };
 
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
-  proposal.groupId === null ? '-' : `group ${proposal.groupTitle ?? proposal.groupId} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
+  proposal.groupId === null ? '-' : `group ${terminalSafeText(proposal.groupTitle ?? proposal.groupId)} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
 
 const notApplicableLabel = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string => {
   if (changeProposalApplicable(proposal)) return '';
@@ -4553,7 +4553,7 @@ changeProposals
   );
 
 const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[] => [
-  `group ${group.id}: ${group.title} [${group.status}]`,
+  `group ${group.id}: ${terminalSafeText(group.title)} [${group.status}]`,
   `proposed by key: ${group.proposedBy.keyName ?? '(unknown)'} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,

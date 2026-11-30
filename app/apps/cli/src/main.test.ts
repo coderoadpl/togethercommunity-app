@@ -1736,6 +1736,12 @@ describe('activity report CLI parsing', () => {
     expect(help).toContain('shop:integrations:write, shop:courses:read, shop:courses:write.');
     expect(help).toContain(SHOP_COURSES_READ_DISCLOSURE);
     expect(help).toContain(SHOP_COURSES_WRITE_DISCLOSURE);
+    for (const statement of [
+      'shop:courses:write lets a propose-mode key that also holds shop:courses:read propose a new course',
+      'new lessons, by name and without content',
+      'in a group, new modules that place lessons proposed earlier in the same group in a course proposed earlier in the same group',
+      'Nothing changes until the owner approves',
+    ]) expect(help).toContain(statement);
   });
   it('states what shop:courses:write lets a propose-mode key propose, after the read note, in text and on stderr in --json mode', async () => {
     const created = { apiKey: { id: 'key', name: 'Courses', mode: 'propose', scopes: ['shop:courses:read', 'shop:courses:write'] }, secret: 'shop-secret' };
@@ -3795,5 +3801,67 @@ describe('owner change proposal group commands', () => {
     h.rejectChangeProposalGroup.mockClear();
     await run('--json', 'proposals', 'group', 'reject', 'group-1');
     expect(h.rejectChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1' });
+  });
+});
+
+describe('owner review of new lessons and modules', () => {
+  const lessonEffect = (name: string) => ({
+    exists: { before: false, after: true }, name: { before: null, after: name }, isPreview: { before: null, after: false }, contentBlocks: { before: null, after: 0 },
+  });
+  const structureGroup = ownerGroup('open', [
+    groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Ceramics' }, effect: {
+      exists: { before: false, after: true }, name: { before: null, after: 'Ceramics' }, publiclyVisible: { before: null, after: false }, moduleOrder: { before: null, after: [] },
+    } }),
+    groupItem(2, { operation: 'lesson.create', target: { kind: 'lesson', id: null }, targetLabel: null, input: { name: 'Clay' }, effect: lessonEffect('Clay') }),
+    groupItem(3, { operation: 'lesson.create', target: { kind: 'lesson', id: null }, targetLabel: null, input: { name: 'Glaze' }, effect: lessonEffect('Glaze') }),
+    groupItem(4, { operation: 'module.create', target: { kind: 'module', id: null }, targetLabel: null,
+      input: { courseId: '$proposal:proposal-1', title: 'Basics', chapters: [{ name: 'Start', lessons: ['$proposal:proposal-3', '$proposal:proposal-2'] }] },
+      effect: {
+        exists: { before: false, after: true }, title: { before: null, after: 'Basics' }, name: { before: null, after: 'Basics' },
+        courseIds: { before: null, after: ['$proposal:proposal-1'] },
+        chapters: { before: null, after: [{ id: 'proposal-4.c1', name: 'Start', contents: [
+          { id: 'proposal-4.c1.e1', name: 'Glaze', lessonId: '$proposal:proposal-3' }, { id: 'proposal-4.c1.e2', name: 'Clay', lessonId: '$proposal:proposal-2' },
+        ] }] },
+        courseModuleOrder: { before: [], after: ['$proposal:proposal-4'] },
+      } }),
+  ]);
+
+  it('prints each step of the group with the steps it names and the later-step notes', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: { ...structureGroup, title: 'Spring\u001b[2J' } }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    const lines = printed.split('\n').map((line) => line.trim());
+    expect(lines[0]).toBe(String.raw`group group-1: Spring\u001b[2J [open]`);
+    expect(lines).toEqual(expect.arrayContaining([
+      'private, not archived and not on the public course list; a later item of this group adds modules to it',
+      'A new lesson "Clay" is created.',
+      'A later step of this group places it in a module.',
+      'A new module "Basics" is added to the course created in step 1.',
+      'Chapter 1, "Start", places in this order: "Glaze" (step 3), "Clay" (step 2).',
+      'It is the first module of the course.',
+    ]));
+    expect(lines.filter((line) => line === 'A later step of this group places it in a module.')).toHaveLength(2);
+    expect(printed).not.toContain('\u001b');
+    expect(printed).not.toContain('read the whole group with');
+  });
+
+  it('points the single view of a pending grouped lesson to the group view, and drops the pointer once decided', async () => {
+    const lesson = structureGroup.items[1];
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: lesson }));
+    await run('proposals', 'show', 'proposal-2');
+    const pending = String(logSpy.mock.calls[0]?.[0]).split('\n').map((line) => line.trim());
+    expect(pending).toEqual(expect.arrayContaining([
+      'once you approve:',
+      'A new lesson "Clay" is created.',
+      'It has no content and is not a preview lesson; this step places it in no module.',
+      'this item is one step of a group; read the whole group with: together proposals group show group-1',
+    ]));
+    expect(pending).not.toContain('A later step of this group places it in a module.');
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...lesson, status: 'applied', appliedResourceId: 'lesson-9' } }));
+    await run('proposals', 'show', 'proposal-2');
+    const decided = String(logSpy.mock.calls[0]?.[0]);
+    expect(decided).toContain('what the review stated:');
+    expect(decided).not.toContain('read the whole group with');
   });
 });

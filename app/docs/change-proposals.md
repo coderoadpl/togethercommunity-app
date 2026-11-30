@@ -3858,24 +3858,35 @@ nothing of the group is written.
 **Review.** The owner panel and the owner CLI state what is created, step by
 step, from the same sentence descriptors, in English and, in the panel, in
 Polish:
-`A new lesson "Clay" is created.`, `It has no content, and this step places it
-in no module.`, and, when a later item of the group places it, `A later step
-of this group places it in a module.`; for a module `A new module "Part 1 -
-Basics" is added to the course created in step 1.`, one line per chapter
-(`Chapter 1, "Start", places in this order: "Clay", "Glaze".`, or `places no
-lesson.`, or `It has no chapters.`), and where it comes in the course (`It is
+`A new lesson "Clay" is created.`, `It has no content and is not a preview
+lesson; this step places it in no module.`, and, when a later item of the
+group places it, `A later step of this group places it in a module.`; for a
+module `A new module "Part 1 - Basics" is added to the course created in step
+1.`, one line per chapter (`Chapter 1, "Start", places in this order: "Clay"
+(step 2), "Glaze" (step 3).`, `Chapter 1, "Start", places one lesson: "Clay"
+(step 2).`, or `places no lesson.`, or `It has no chapters.`), each lesson
+named with the step that creates it, and where it comes in the course (`It is
 the first module of the course.`, or `It comes after the module that step 4
 adds.`). Both close with `No member's grants change; staff can open the new
 lessons.`, because staff can open a new lesson at once. A `course.create`
-whose modules a later step adds says that a later item adds modules to it
-instead of that it has none, in the CLI and in the owner panel. The single
-view of a pending grouped CLI item points to the group view. The panel shows
-these sentences as a list on each "New lesson" and "New module" card, below
-the fields they do not state (a module's title and prefix, a lesson's preview
-flag), and repeats the same list in the confirmation, per step of a group;
-a decided item keeps the list under "What the review stated". A stored effect
-the panel cannot read keeps the field-level change list and the generic
-approval sentence.
+that is private and empty and whose modules a later step adds says that a
+later item adds modules to it instead of that it has none, in the CLI and in
+the owner panel. The single view of a pending grouped CLI item points to the
+group view. The panel shows these sentences as a list on each "New lesson" and
+"New module" card, after a "Will be created with" table of the fields they do
+not state (a module's title and prefix, shown as the literal text), and
+repeats the same table and list in the confirmation, per step of a group; a
+decided item keeps the list under "What the review stated", and its history
+line names what it created by the name in its input, never as a record that no
+longer exists. The history builds a grouped item's sentences from the whole
+group, read with the owner's group read, so a group split across history
+pages states the same steps as the group view. An item whose stored change the
+review cannot read as a new lesson or module, or whose target kind this
+version does not know, is never shown as a normal sentence: the panel says so
+and lists its stored fields, a group confirmation shows its step with those
+fields, a single confirmation uses the generic approval sentence, and the CLI
+prints `this item could not be read as a new lesson or
+module; its stored changes follow as they are` and its raw effect.
 
 ## Not yet available
 

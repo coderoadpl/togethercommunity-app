@@ -403,11 +403,17 @@ They print a new lesson or module as `lesson (now -> after approval):` or
 `module (now -> after approval):` with its name, title and prefix, then, under
 `once you approve:` (`what the review stated:` once decided), what is
 created, in the English wording of the owner panel: the lesson's name, that
-it has no content and that this step places it in no module, and, in `proposals group show`, when a later item places it,
+it has no content and is not a preview lesson and that this step places it in
+no module, and, in `proposals group show`, when a later item places it,
 that a later step places it in a module; for a module, its name, the course it
 is added to (`the course created in step <n>`), each chapter with its lessons
-in order, and which earlier steps' modules it comes after; both end with
-`No member's grants change; staff can open the new lessons.` In `proposals
+in order, each as `"<name>" (step <n>)` with the step that creates it, and
+which earlier steps' modules it comes after; both end with
+`No member's grants change; staff can open the new lessons.` An item whose
+stored change cannot be read as a new lesson or module prints
+`this item could not be read as a new lesson or module; its stored changes
+follow as they are` and then its raw effect. Group titles are printed with
+the same escapes as stored names. In `proposals
 group show` a pending new course whose modules a later item adds prints that
 it is private, not archived and not on the public course list and that a later
 item adds modules to it, in place of the line that it has no modules or lessons
@@ -454,10 +460,14 @@ proposes, only with `--group <id>`, a new module in the course an earlier
 `shop courses create` item of the group creates; the chapters file is a JSON
 array of `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, each
 lesson an earlier `shop lessons create` item of the group, or `-` for standard
-input. Without `--group` it is refused before any request; the server makes
-the module, chapter and entry ids and adds the module after the modules earlier
-items of the group add. Both print the receipt with the `$proposal:` form of
-what the item creates
+input; at most 1 MiB of it is read, and a larger, unreadable or malformed file
+is refused before any request with a fixed message that names the path (or
+standard input) and quotes none of its content. Without `--group` it is refused before any
+request; the server makes the module, chapter and entry ids and adds the
+module after the modules earlier items of the group add. Both print the
+receipt; a grouped lesson's receipt adds the `$proposal:` form a later module
+of the group uses for it, and a module's receipt adds none, as no item can
+refer to a proposed module
 ([Lessons and modules](change-proposals.md#lessons-and-modules)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
@@ -511,8 +521,8 @@ Proposals that depend on each other go into a
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
 `$proposal:<proposal id>` (the receipt prints that form only for an item that
-creates something: a product, a price, a sales link, a course, a lesson or a
-module), quoted so the shell
+creates something a later item can name: a product, a price, a sales link, a
+course or a lesson, never a module), quoted so the shell
 leaves the `$` alone, for
 example `shop prices add --product '$proposal:<id>' --kind one_time --price 49 --group <group id>`.
 The owner runs `proposals group show <id>` (the items in order with their

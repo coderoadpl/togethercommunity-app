@@ -700,6 +700,8 @@ export interface Messages {
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
+    targetCreated: (params: { kind: string; name: string }) => string;
+    targetCreatedUnnamed: (params: { kind: string }) => string;
     targetWithPrice: (params: { product: string; price: string }) => string;
     proposedBy: (params: { key: string }) => string;
     proposedAt: (params: { date: string }) => string;
@@ -887,11 +889,14 @@ export interface Messages {
     courseStructureModuleCreatedInGroup: (params: { name: string }) => string;
     courseStructureChapter: (params: { position: number; name: string; lessons: string }) => string;
     courseStructureChapterEmpty: (params: { position: number; name: string }) => string;
+    courseStructureChapterOne: (params: { position: number; name: string; lesson: string }) => string;
+    courseStructureChapterLessonInStep: (params: { name: string; step: number }) => string;
     courseStructureNoChapters: string;
     courseStructureFirstModule: string;
     courseStructureAfterEarlierSteps: string;
     courseStructureAfterSteps: (params: { steps: readonly number[] }) => string;
     courseStructureStaffOpen: string;
+    courseStructureUnreadable: string;
     approveCourseStructure: string;
     approveConfirm: string;
     rejectTitle: string;

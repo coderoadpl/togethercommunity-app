@@ -192,20 +192,19 @@ const eventNote = (t: Translations, event: ChangeProposalEventView): string | nu
   return null;
 };
 
-const HistoryDetails = ({ proposal, siblings, besideNotApplicable }: {
+const HistoryDetails = ({ proposal, besideNotApplicable }: {
   proposal: ChangeProposalOwnerView;
-  siblings: readonly ChangeProposalOwnerView[];
   besideNotApplicable: boolean;
 }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const detail = useQuery(actions.changeProposal(proposal.id));
-  const members = siblings.filter((entry) => entry.groupId !== null && entry.groupId === proposal.groupId)
-    .toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
-  const references = proposal.groupId === null ? undefined : groupReferences(members);
+  const wholeGroup = useQuery({ ...actions.changeProposalGroup(proposal.groupId ?? ''), enabled: proposal.groupId !== null });
+  const members = (wholeGroup.data?.group.items ?? []).toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  const references = members.length === 0 ? undefined : groupReferences(members);
   const index = members.findIndex((entry) => entry.id === proposal.id);
   const group = index === -1 ? undefined : { items: members, index };
-  if (detail.isPending) return <StatusView state={{ kind: 'loading', label: t.changeProposals.detailsLoading }} />;
+  if (detail.isPending || (proposal.groupId !== null && wholeGroup.isPending)) return <StatusView state={{ kind: 'loading', label: t.changeProposals.detailsLoading }} />;
   if (detail.isError) {
     return (
       <StatusView
@@ -316,7 +315,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
     >
       {expanded ? (
         <Box id={detailsId}>
-          <HistoryDetails proposal={proposal} siblings={siblings} besideNotApplicable={besideNotApplicable} />
+          <HistoryDetails proposal={proposal} besideNotApplicable={besideNotApplicable} />
         </Box>
       ) : null}
     </PanelListRow>

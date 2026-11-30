@@ -11,8 +11,10 @@ import { appliedStructureGroupProposals, lessonCreateProposal, structureGroupPro
 import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { ApprovalSummary } from './ProposalApproval.js';
-import { ProposalFieldRows } from './ProposalChanges.js';
-import { GroupCourseSentences, type CourseStructureGroup } from './ProposedCourse.js';
+import { GroupItems } from './ProposalCards.js';
+import { GroupCourseSentences, ProposalFieldRows } from './ProposalChanges.js';
+import { groupReferences } from './proposal-display.js';
+import { type CourseStructureGroup } from './ProposedCourse.js';
 
 type Words = Messages['changeProposals'];
 
@@ -24,7 +26,8 @@ const LANGUAGES = [['en', en.changeProposals], ['pl', pl.changeProposals]] as co
 
 const normalized = (text: string | null): string => (text ?? '').replace(/\s+/gu, ' ').trim();
 
-const names = (t: Words, titles: readonly string[]): string => titles.map((name) => t.accessName({ name })).join(', ');
+const inSteps = (t: Words, lessons: ReadonlyArray<readonly [string, number]>): string =>
+  lessons.map(([name, step]) => t.courseStructureChapterLessonInStep({ name, step })).join(', ');
 
 const items: readonly Proposal[] = structureGroupProposals;
 
@@ -56,7 +59,7 @@ const lessonSentences = (t: Words, name: string, placedLater: boolean): Expected
 
 const basicsSentences = (t: Words): Expected => [
   ['module-created', t.courseStructureModuleCreated({ name: 'Part 1 - Basics', step: 1 })],
-  ['module-chapter', t.courseStructureChapter({ position: 1, name: 'Start', lessons: names(t, ['Glaze', 'Clay']) })],
+  ['module-chapter', t.courseStructureChapter({ position: 1, name: 'Start', lessons: inSteps(t, [['Glaze', 3], ['Clay', 2]]) })],
   ['module-chapter', t.courseStructureChapterEmpty({ position: 2, name: 'Empty' })],
   ['module-position', t.courseStructureFirstModule],
   ['staff-open-new-lessons', t.courseStructureStaffOpen],
@@ -64,7 +67,7 @@ const basicsSentences = (t: Words): Expected => [
 
 const firingSentences = (t: Words): Expected => [
   ['module-created', t.courseStructureModuleCreated({ name: 'Firing', step: 1 })],
-  ['module-chapter', t.courseStructureChapter({ position: 1, name: 'Heat', lessons: names(t, ['Kiln']) })],
+  ['module-chapter', t.courseStructureChapterOne({ position: 1, name: 'Heat', lesson: inSteps(t, [['Kiln', 4]]) })],
   ['module-position', t.courseStructureAfterSteps({ steps: [5] })],
   ['staff-open-new-lessons', t.courseStructureStaffOpen],
 ];
@@ -95,7 +98,7 @@ const noChapters: Proposal = {
   ...basics,
   id: 'proposal-ceramics-bare',
   input: { ...basics.input, chapters: [] },
-  effect: { ...basics.effect, chapters: { before: null, after: [] } },
+  effect: { ...basics.effect, chapters: { before: null, after: [] }, courseModuleOrder: { before: [], after: ['$proposal:proposal-ceramics-bare'] } },
 };
 
 afterEach(() => languagePreference.save('en'));
@@ -126,7 +129,7 @@ describe('the course structure review on the card', () => {
     const withoutBasics = items.filter((item) => item.id !== basics.id);
     expect(sentencesOnCard(firing, inGroup(firing, withoutBasics))).toEqual(asShown([
       ['module-created', t.courseStructureModuleCreated({ name: 'Firing', step: 1 })],
-      ['module-chapter', t.courseStructureChapter({ position: 1, name: 'Heat', lessons: names(t, ['Kiln']) })],
+      ['module-chapter', t.courseStructureChapterOne({ position: 1, name: 'Heat', lesson: inSteps(t, [['Kiln', 4]]) })],
       ['module-position', t.courseStructureAfterEarlierSteps],
       ['staff-open-new-lessons', t.courseStructureStaffOpen],
     ]));
@@ -138,16 +141,43 @@ describe('the course structure review on the card', () => {
     ]));
   });
 
-  it('shows only the fields the sentences do not state as rows', () => {
+  it('lists only the fields the sentences do not state, in the table of what is created', () => {
     const shownRows = (proposal: Proposal): string[] => {
       const { unmount } = renderCard(proposal, inGroup(proposal));
-      const rows = screen.queryAllByTestId(/^proposal-field-(?!rows)/u).map((row) => String(row.dataset['testid']));
+      const table = screen.queryByTestId('proposal-new-record');
+      const rows = table === null ? [] : within(table).queryAllByTestId(/^proposal-field-/u).map((row) => normalized(row.textContent));
+      expect(screen.queryAllByTestId(/^proposal-field-(?!rows)/u)).toHaveLength(rows.length);
       unmount();
       return rows;
     };
-    expect(shownRows(clay)).toEqual(['proposal-field-isPreview']);
-    expect(shownRows(basics)).toEqual(['proposal-field-title', 'proposal-field-prefix']);
-    expect(shownRows(firing)).toEqual(['proposal-field-title']);
+    expect(shownRows(clay)).toEqual([]);
+    expect(shownRows(basics)).toEqual([`${en.changeProposals.fields.title}Basics`, `${en.changeProposals.fields.prefix}Part 1`]);
+    expect(shownRows(firing)).toEqual([`${en.changeProposals.fields.title}Firing`]);
+  });
+
+  it('shows a timestamp-shaped title and prefix as the literal text', () => {
+    const stamp = '2026-11-30T10:00:00.000Z';
+    const stamped: Proposal = {
+      ...basics,
+      input: { ...basics.input, title: stamp, prefix: stamp },
+      effect: { ...basics.effect, title: { before: null, after: stamp }, prefix: { before: null, after: stamp }, name: { before: null, after: `${stamp} - ${stamp}` } },
+    };
+    renderCard(stamped, inGroup(stamped));
+    for (const field of ['title', 'prefix']) expect(normalized(screen.getByTestId(`proposal-field-${field}`).textContent)).toContain(stamp);
+    expect(normalized(screen.getByTestId('proposal-course-reach-module-created').textContent)).toContain(`${stamp} - ${stamp}`);
+  });
+
+  const unreadable: ReadonlyArray<readonly [string, Proposal]> = [
+    ['an effect it cannot read', { ...basics, id: 'proposal-ceramics-odd', effect: { title: { before: null, after: 'Basics' } } }],
+    ['a target kind this version does not know', { ...clay, id: 'proposal-ceramics-chapter', target: { kind: 'chapter', id: null } }],
+  ];
+
+  it.each(unreadable)('labels %s and lists its stored fields instead of any sentence', (_name, proposal) => {
+    renderCard(proposal, inGroup(proposal, [...items, proposal]));
+    expect(screen.getByTestId('proposal-structure-unreadable')).toHaveTextContent(en.changeProposals.courseStructureUnreadable);
+    expect(screen.queryByTestId('proposal-course-reach')).toBeNull();
+    expect(screen.queryAllByTestId(/^proposal-field-(?!rows)/u).length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toContain('$proposal:');
   });
 
   it('heads the sentences of a decided item as what the review stated', () => {
@@ -183,7 +213,7 @@ describe('the course structure confirmation', () => {
     expect(confirmationIn(screen.getByTestId('proposal-approve-summary'))).toEqual({
       lead: t.approveCourseStructure,
       list: lessonSentences(t, 'Wheel throwing', false).map(([, text]) => normalized(text)),
-      closing: t.approveOtherFields({ count: 1 }),
+      closing: t.approveNothingElse,
     });
   });
 
@@ -206,5 +236,83 @@ describe('the course structure confirmation', () => {
     expect(course).toContain(normalized(t.courseLaterStepAddsModules));
     expect(course).not.toContain(normalized(t.courseCreatePrivate));
     expect(screen.queryByTestId('proposal-approve-course-proposal-ceramics-pack')).toBeNull();
+  });
+
+  it.each(LANGUAGES)('leads an unreadable step with its step and lists its stored fields with no sentence (%s)', (language, t) => {
+    languagePreference.save(language);
+    const odd: Proposal = { ...basics, effect: { title: { before: null, after: 'Basics' } } };
+    renderWithProviders(<LanguageProvider><GroupCourseSentences items={items.map((item) => (item.id === odd.id ? odd : item))} /></LanguageProvider>);
+    const step = screen.getByTestId(`proposal-approve-course-${odd.id}`);
+    expect(normalized(step.firstElementChild?.textContent ?? null)).toBe(t.groupStep({ position: 5, operation: t.operation['module.create'] }));
+    expect(within(step).getByTestId('proposal-structure-unreadable')).toHaveTextContent(t.courseStructureUnreadable);
+    expect(within(step).getByTestId('proposal-field-title')).toHaveTextContent('Basics');
+    expect(within(step).queryAllByTestId(/^proposal-approve-course-reach-/u)).toEqual([]);
+    expect(document.body.textContent).not.toContain('$proposal:');
+  });
+});
+
+describe('the group card the stories render', () => {
+  it.each(LANGUAGES)('notes the later modules on the course step, names the new course of the product by its step and keeps an unknown target kind (%s)', (language, t) => {
+    languagePreference.save(language);
+    const chapter: Proposal = { ...kiln, target: { kind: 'chapter', id: null } };
+    const shown = items.map((item) => (item.id === kiln.id ? chapter : item));
+    renderWithProviders(<LanguageProvider><GroupItems items={shown} references={groupReferences(shown)} live /></LanguageProvider>);
+    const step = (id: string) => screen.getByTestId(`proposal-group-item-${id}`);
+    expect(within(step('proposal-ceramics-course')).getByTestId('proposal-new-record-note')).toHaveTextContent(t.courseLaterStepAddsModules);
+    expect(within(step('proposal-ceramics-pack')).getByTestId('proposal-field-accessItems')).toHaveTextContent(normalized(t.accessCreatedCourse({ name: 'Ceramics', position: 1 })));
+    expect(within(step(kiln.id)).getByTestId('proposal-structure-unreadable')).toHaveTextContent(t.courseStructureUnreadable);
+    expect(within(step(kiln.id)).getByTestId('proposal-target')).toHaveTextContent(normalized(t.unknownTargetKind({ kind: 'chapter' })));
+    expect(within(step(kiln.id)).queryByText(t.targetKind.course, { exact: false })).toBeNull();
+    expect(document.body.textContent).not.toContain('$proposal:');
+  });
+});
+
+describe('the follow-ups of a group step', () => {
+  const course = itemAt(0);
+  const pottery: Proposal = { ...course, id: 'proposal-pottery-course', input: { name: 'Pottery' }, effect: { ...course.effect, name: { before: null, after: 'Pottery' } } };
+  const clayRef = '$proposal:proposal-ceramics-clay';
+  const heat: Proposal = {
+    ...firing,
+    groupPosition: 5,
+    input: { courseId: '$proposal:proposal-ceramics-course', title: 'Firing', chapters: [{ name: 'Heat', lessons: [clayRef] }] },
+    effect: {
+      ...firing.effect,
+      chapters: { before: null, after: [{ id: 'proposal-ceramics-firing.c1', name: 'Heat', contents: [{ id: 'proposal-ceramics-firing.c1.e1', name: 'Clay', lessonId: clayRef }] }] },
+      courseModuleOrder: { before: [], after: ['$proposal:proposal-ceramics-firing'] },
+    },
+  };
+  const group: readonly Proposal[] = [
+    { ...pottery, groupPosition: 1 },
+    { ...course, groupPosition: 2 },
+    { ...clay, groupPosition: 3 },
+    { ...kiln, groupPosition: 4 },
+    heat,
+  ];
+
+  it.each(LANGUAGES)('notes later modules only on the course they go to, by its step, and a later placement only on the lesson placed (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><GroupCourseSentences items={group} /></LanguageProvider>);
+    const text = (id: string) => normalized(screen.getByTestId(`proposal-approve-course-${id}`).textContent);
+    expect(text(pottery.id)).toContain(normalized(t.courseCreatePrivate));
+    expect(text(pottery.id)).not.toContain(normalized(t.courseLaterStepAddsModules));
+    expect(text(course.id)).toContain(normalized(t.courseLaterStepAddsModules));
+    expect(text(course.id)).not.toContain(normalized(t.courseCreatePrivate));
+    const list = (id: string) => confirmationIn(screen.getByTestId(`proposal-approve-course-${id}`)).list;
+    expect(list(clay.id)).toEqual(lessonSentences(t, 'Clay', true).map(([, sentence]) => normalized(sentence)));
+    expect(list(kiln.id)).toEqual(lessonSentences(t, 'Kiln', false).map(([, sentence]) => normalized(sentence)));
+    expect(list(heat.id)).toEqual([
+      t.courseStructureModuleCreated({ name: 'Firing', step: 2 }),
+      t.courseStructureChapterOne({ position: 1, name: 'Heat', lesson: inSteps(t, [['Clay', 3]]) }),
+      t.courseStructureFirstModule,
+      t.courseStructureStaffOpen,
+    ].map(normalized));
+  });
+
+  it.each(LANGUAGES)('states the same follow-ups on each card of the group (%s)', (language, t) => {
+    languagePreference.save(language);
+    const at = (proposal: Proposal) => ({ items: group, index: group.findIndex((member) => member.id === proposal.id) });
+    expect(sentencesOnCard(clay, at(clay))).toEqual(asShown(lessonSentences(t, 'Clay', true)));
+    expect(sentencesOnCard(kiln, at(kiln))).toEqual(asShown(lessonSentences(t, 'Kiln', false)));
+    expect(sentencesOnCard(heat, at(heat))[0]).toEqual(['module-created', normalized(t.courseStructureModuleCreated({ name: 'Firing', step: 2 }))]);
   });
 });

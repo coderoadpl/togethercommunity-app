@@ -318,11 +318,12 @@ describe('changeProposalCourseReachLines', () => {
 describe('courseStructureSentenceText', () => {
   it.each<[CourseStructureSentence, string]>([
     [{ kind: 'lesson-created', name: 'Clay "wet"' }, 'A new lesson "Clay \\"wet\\"" is created.'],
-    [{ kind: 'lesson-unplaced' }, 'It has no content, and this step places it in no module.'],
+    [{ kind: 'lesson-unplaced' }, 'It has no content and is not a preview lesson; this step places it in no module.'],
     [{ kind: 'lesson-placed-later' }, 'A later step of this group places it in a module.'],
     [{ kind: 'module-created', name: 'Part 1 - Basics', courseStep: 1 }, 'A new module "Part 1 - Basics" is added to the course created in step 1.'],
     [{ kind: 'module-created', name: 'Basics', courseStep: null }, 'A new module "Basics" is added to the course this group creates.'],
-    [{ kind: 'module-chapter', position: 2, name: 'Start', lessons: ['Glaze', 'Clay'] }, 'Chapter 2, "Start", places in this order: "Glaze", "Clay".'],
+    [{ kind: 'module-chapter', position: 2, name: 'Start', lessons: [{ name: 'Glaze', step: 3 }, { name: 'Clay', step: null }] }, 'Chapter 2, "Start", places in this order: "Glaze" (step 3), "Clay".'],
+    [{ kind: 'module-chapter', position: 1, name: 'Heat', lessons: [{ name: 'Kiln', step: 4 }] }, 'Chapter 1, "Heat", places one lesson: "Kiln" (step 4).'],
     [{ kind: 'module-chapter', position: 1, name: 'Empty', lessons: [] }, 'Chapter 1, "Empty", places no lesson.'],
     [{ kind: 'module-no-chapters' }, 'It has no chapters.'],
     [{ kind: 'module-position', afterSteps: [] }, 'It is the first module of the course.'],
@@ -340,7 +341,7 @@ describe('courseStructureSentenceText', () => {
 });
 
 const groupItem = (id: string, position: number, operation: string, input: ChangeProposal['input'], effect: ChangeProposal['effect']) => ({
-  id, groupPosition: position, operation, input, effect, status: 'pending' as const, target: { kind: 'course', id: null },
+  id, groupPosition: position, operation, input, effect, status: 'pending' as const, target: { kind: operation.split('.')[0] ?? 'course', id: null },
 });
 
 describe('changeProposalCourseStructureLines', () => {
@@ -364,7 +365,7 @@ describe('changeProposalCourseStructureLines', () => {
       '  name: (none) -> "Clay"',
       'once you approve:',
       '  A new lesson "Clay" is created.',
-      '  It has no content, and this step places it in no module.',
+      '  It has no content and is not a preview lesson; this step places it in no module.',
       '  A later step of this group places it in a module.',
       '  No member\'s grants change; staff can open the new lessons.',
     ]);
@@ -377,7 +378,7 @@ describe('changeProposalCourseStructureLines', () => {
       '  title: (none) -> "Basics"',
       'once you approve:',
       '  A new module "Basics" is added to the course created in step 1.',
-      '  Chapter 1, "Start", places in this order: "Clay".',
+      '  Chapter 1, "Start", places one lesson: "Clay" (step 2).',
       '  It is the first module of the course.',
       '  No member\'s grants change; staff can open the new lessons.',
     ]);
@@ -388,9 +389,20 @@ describe('changeProposalCourseStructureLines', () => {
     expect(changeProposalCourseStructureLines({ ...module, status: 'applied' as const }, { items, index: 2 })?.lines).toContain('what the review stated:');
   });
 
-  it('has no structure lines for another operation or an effect it cannot read', () => {
+  it('has no structure lines for another operation', () => {
     expect(changeProposalCourseStructureLines(course)).toBeNull();
-    expect(changeProposalCourseStructureLines({ ...module, effect: {} })).toBeNull();
+  });
+
+  it.each([
+    ['an effect it cannot read', { ...module, effect: { title: { before: null, after: 'Basics' } } }],
+    ['a target kind this version does not know', { ...module, target: { kind: 'chapter', id: null } }],
+    ['a lesson effect without its preview flag', { ...lesson, effect: { exists: { before: false, after: true }, name: { before: null, after: 'Clay' } } }],
+    ['a module effect with a field no sentence states', { ...module, effect: { ...module.effect, sortKey: { before: null, after: 3 } } }],
+  ])('labels %s as unread and hands back its whole stored effect', (_name, proposal) => {
+    expect(changeProposalCourseStructureLines(proposal, { items, index: 2 })).toEqual({
+      lines: ['this item could not be read as a new lesson or module; its stored changes follow as they are'],
+      rest: proposal.effect,
+    });
   });
 
   it('replaces the private and empty note of a new course that later items give modules', () => {
@@ -401,5 +413,7 @@ describe('changeProposalCourseStructureLines', () => {
       'new course: "Ceramics"',
       '  private, not archived and not on the public course list; a later item of this group adds modules to it',
     ]);
+    const unread = { ...created, effect: { exists: { before: false, after: true }, name: { before: null, after: 'Ceramics' } } };
+    expect(changeProposalCourseReviewLines(unread, 'gets-modules')?.lines.join('\n')).not.toContain('adds modules');
   });
 });

@@ -1,11 +1,14 @@
-import type { CourseReachLabel, CourseReviewSentence, CourseSalesAddress } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseReviewSentence, CourseSalesAddress, CourseStructureChapterLesson } from '#core/domain/index.js';
 
 import type { Messages } from '../../../i18n/index.js';
 import type { CourseReachAddressParams } from '../../../i18n/messages.js';
 
 type Translations = Messages['changeProposals'];
 
-type CourseReachPart = { kind: 'text'; value: string } | { kind: 'names'; labels: readonly CourseReachLabel[] };
+type CourseReachPart =
+  | { kind: 'text'; value: string }
+  | { kind: 'names'; labels: readonly CourseReachLabel[] }
+  | { kind: 'lessons'; lessons: readonly CourseStructureChapterLesson[] };
 
 type CourseReachTemplate = (...slots: string[]) => string;
 
@@ -20,6 +23,13 @@ export const courseReachNameMessage = (t: Translations, label: CourseReachLabel)
   label.title === null
     ? { sentence: (id) => t.accessGone({ id }), value: label.id }
     : { sentence: (name) => t.accessName({ name }), value: label.title };
+
+export const chapterLessonMessage = (t: Translations, lesson: CourseStructureChapterLesson): { sentence: (slot: string) => string; value: string } => {
+  const { step } = lesson;
+  return step === null
+    ? { sentence: (name) => t.accessName({ name }), value: lesson.name }
+    : { sentence: (name) => t.courseStructureChapterLessonInStep({ name, step }), value: lesson.name };
+};
 
 const text = (value: string): CourseReachPart => ({ kind: 'text', value });
 
@@ -53,8 +63,6 @@ const addressChangeMessage = (t: Translations, before: CourseSalesAddress, after
   }),
   parts: [...addressParts(after), ...addressParts(before)],
 });
-
-const lessonLabels = (lessons: readonly string[]): CourseReachLabel[] => lessons.map((title, index) => ({ id: String(index), title }));
 
 const modulePositionMessage = (t: Translations, afterSteps: ReadonlyArray<number | null>): CourseReachMessage => {
   if (afterSteps.length === 0) return plain(t.courseStructureFirstModule);
@@ -117,10 +125,12 @@ export const courseReachMessage = (t: Translations, sentence: CourseReviewSenten
       };
     }
     case 'module-chapter': {
-      const { position } = sentence;
-      return sentence.lessons.length === 0
-        ? { text: (name = '') => t.courseStructureChapterEmpty({ position, name }), parts: [text(sentence.name)] }
-        : { text: (name = '', lessons = '') => t.courseStructureChapter({ position, name, lessons }), parts: [text(sentence.name), names(lessonLabels(sentence.lessons))] };
+      const { position, lessons } = sentence;
+      if (lessons.length === 0) return { text: (name = '') => t.courseStructureChapterEmpty({ position, name }), parts: [text(sentence.name)] };
+      const parts: CourseReachPart[] = [text(sentence.name), { kind: 'lessons', lessons }];
+      return lessons.length === 1
+        ? { text: (name = '', lesson = '') => t.courseStructureChapterOne({ position, name, lesson }), parts }
+        : { text: (name = '', list = '') => t.courseStructureChapter({ position, name, lessons: list }), parts };
     }
     case 'module-no-chapters':
       return plain(t.courseStructureNoChapters);
@@ -131,12 +141,22 @@ export const courseReachMessage = (t: Translations, sentence: CourseReviewSenten
   }
 };
 
-const plainPart = (t: Translations, part: CourseReachPart): string => part.kind === 'text'
-  ? part.value
-  : part.labels.map((label) => {
-    const name = courseReachNameMessage(t, label);
-    return name.sentence(name.value);
-  }).join(COURSE_REACH_NAME_SEPARATOR);
+const plainPart = (t: Translations, part: CourseReachPart): string => {
+  switch (part.kind) {
+    case 'text':
+      return part.value;
+    case 'names':
+      return part.labels.map((label) => {
+        const name = courseReachNameMessage(t, label);
+        return name.sentence(name.value);
+      }).join(COURSE_REACH_NAME_SEPARATOR);
+    case 'lessons':
+      return part.lessons.map((lesson) => {
+        const name = chapterLessonMessage(t, lesson);
+        return name.sentence(name.value);
+      }).join(COURSE_REACH_NAME_SEPARATOR);
+  }
+};
 
 export const courseReachMessageText = (t: Translations, sentence: CourseReviewSentence): string => {
   const message = courseReachMessage(t, sentence);

@@ -211,7 +211,7 @@ describe('the review of lessons and modules', () => {
   it('states a new module with its course step, its chapters and lessons in order and the modules it follows', () => {
     expect(courseStructureSentences(placing, { group: { items: group, index: 3 } })).toEqual([
       { kind: 'module-created', name: 'Basics', courseStep: 1 },
-      { kind: 'module-chapter', position: 1, name: 'Start', lessons: ['Clay', 'Glaze'] },
+      { kind: 'module-chapter', position: 1, name: 'Start', lessons: [{ name: 'Clay', step: 2 }, { name: 'Glaze', step: 3 }] },
       { kind: 'module-position', afterSteps: [] },
       { kind: 'staff-open-new-lessons' },
     ]);

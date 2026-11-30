@@ -3,7 +3,10 @@ import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 
 import {
   changeProposalAccessChange,
+  changeProposalChangesCourseStructure,
   changeProposalCreatedProductAccess,
+  courseGroupFollowUp,
+  knownChangeProposalTargetKind,
   stockAdjustmentEventType,
   type ChangeProposalOwnerView,
   type ChangeProposalTargetKind,
@@ -12,7 +15,7 @@ import {
 
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatFileSize, formatPrice } from '../../../lib/format.js';
-import { FinePrint, PreLineText } from '../../../theme.js';
+import { FinePrint, PreLineText, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffEmpty, FieldDiffImage, FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
 import {
   priceOf,
@@ -20,18 +23,24 @@ import {
   proposalFileChanges,
   proposalRemovesRecord,
   proposalRows,
+  proposalTarget,
   shortProposedImagePath,
   stockAdjustmentReason,
+  targetName,
   type DisplayRow,
   type DisplayValue,
   type GroupItemReference,
   type GroupReferences,
+  type TargetFacts,
 } from './proposal-display.js';
-import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-text.js';
+import { enumValueLabel, fieldLabel, Isolated, operationTitle, priceTerms } from './proposal-text.js';
 import { AccessChangeRow, AccessList } from './ProposedAccess.js';
 import {
+  CourseApprovalText,
   courseCreateNote,
   CourseName,
+  CourseReachApprovalBlock,
+  CourseReachApprovalLead,
   CourseReachRows,
   courseReachSentencesOf,
   CourseRenameRows,
@@ -287,6 +296,13 @@ const NewRecord = ({ entries, note }: { entries: readonly NewRecordEntry[]; note
   );
 };
 
+const createdEntries = (t: ReturnType<typeof useTranslations>['changeProposals'], rows: readonly DisplayRow[], targetKind: ChangeProposalTargetKind | undefined): NewRecordEntry[] =>
+  rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
+    ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
+    : []);
+
+const structureTableRows = (rows: readonly DisplayRow[]): DisplayRow[] => rows.filter((row) => !COURSE_STRUCTURE_REVIEWED_FIELDS.includes(row.field));
+
 export const ProposalFieldRows = ({
   proposal,
   targetKind,
@@ -297,7 +313,7 @@ export const ProposalFieldRows = ({
   followUp = null,
   group,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
   references?: GroupReferences;
   stockNow?: StockNow | undefined;
@@ -313,7 +329,8 @@ export const ProposalFieldRows = ({
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal);
   const structure = courseStructureSentencesOf(proposal, group);
-  const reach = courseReachSentencesOf(proposal) ?? structure;
+  const unreadable = structure === null && proposal.operation !== undefined && changeProposalChangesCourseStructure({ operation: proposal.operation });
+  const reach = courseReachSentencesOf(proposal);
   const creates = structure === null && (proposalCreatesRecord(proposal) || course?.operation === 'course.create');
   const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)
@@ -321,23 +338,35 @@ export const ProposalFieldRows = ({
       && (sender === null || !isSenderEffectField(row.field)) && (course === null || !course.reviewedFields.includes(row.field))
       && (structure === null || !COURSE_STRUCTURE_REVIEWED_FIELDS.includes(row.field)));
   const removal = proposalRemovesRecord(proposal);
+  if (structure !== null) {
+    const entries = createdEntries(t, rows, targetKind);
+    return (
+      <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+        {entries.length === 0 ? null : <NewRecord entries={entries} />}
+        <CourseReachRows sentences={structure} labelComponent={labelComponent} pending={pendingProposalId !== null} />
+      </Stack>
+    );
+  }
+  const unreadableNote = unreadable ? <FinePrint component="p" data-testid="proposal-structure-unreadable">{t.courseStructureUnreadable}</FinePrint> : null;
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {
     return <NewRecord entries={[{ field: 'price', label: t.fields.priceCents, value: <FieldDiffText breakAnywhere>{priceTerms(t, newPrice, language)}</FieldDiffText> }]} />;
   }
-  if (rows.length === 0 && files === null && access === null && sender === null && course === null && reach === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
+  if (rows.length === 0 && files === null && access === null && sender === null && course === null && reach === null && !unreadable) {
+    return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
+  }
   if (creates) {
     const entries = [
-      ...rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
-        ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
-        : []),
+      ...createdEntries(t, rows, targetKind),
       ...(grants === null ? [] : [{
         field: 'accessItems',
         label: fieldLabel(t, 'accessItems', targetKind),
         value: <AccessList items={grants} labels={proposal.accessLabels} references={references} />,
       }]),
     ];
-    if (course?.operation !== 'course.create') return <NewRecord entries={entries} />;
+    if (course?.operation !== 'course.create') {
+      return unreadableNote === null ? <NewRecord entries={entries} /> : <Stack useFlexGap spacing="0.5rem">{unreadableNote}<NewRecord entries={entries} /></Stack>;
+    }
     return (
       <NewRecord
         entries={[{ field: 'name', label: t.fields.courseName, value: <CourseName name={course.name} /> }, ...entries]}
@@ -347,6 +376,7 @@ export const ProposalFieldRows = ({
   }
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+      {unreadableNote}
       {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
       {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} followUp={followUp} /> : null}
       {access === null ? null : (
@@ -395,3 +425,57 @@ export const ProposalFieldRows = ({
     </Stack>
   );
 };
+
+type GroupCourseItem = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'input' | 'effect'> & TargetFacts
+  & Partial<Pick<ChangeProposalOwnerView, 'groupPosition' | 'accessLabels' | 'targetCourse'>>;
+
+const GroupStructureStep = ({ item, index, items, references }: {
+  item: GroupCourseItem;
+  index: number;
+  items: readonly GroupCourseItem[];
+  references: GroupReferences | undefined;
+}) => {
+  const t = useTranslations().changeProposals;
+  const testId = `proposal-approve-course-${item.id}`;
+  const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
+  const steps = items.map((entry) => ({ ...entry, groupPosition: entry.groupPosition ?? null }));
+  const sentences = courseStructureSentencesOf(item, { items: steps, index });
+  const targetKind = knownChangeProposalTargetKind(item.target.kind) ?? undefined;
+  if (sentences === null) {
+    return (
+      <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
+        <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
+        <ProposalFieldRows proposal={item} {...(targetKind === undefined ? {} : { targetKind })} {...(references === undefined ? {} : { references })} labelComponent="h4" />
+      </Stack>
+    );
+  }
+  const entries = createdEntries(t, structureTableRows(proposalRows(item, references)), targetKind);
+  return (
+    <Stack useFlexGap spacing="0.5rem">
+      <CourseReachApprovalBlock sentences={sentences} lead={lead} testId={testId} />
+      {entries.length === 0 ? null : <NewRecord entries={entries} />}
+    </Stack>
+  );
+};
+
+export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => (
+  <>
+    {items.flatMap((item, index) => {
+      if (changeProposalChangesCourseStructure(item)) {
+        return [<GroupStructureStep key={item.id} item={item} index={index} items={items} references={references} />];
+      }
+      const testId = `proposal-approve-course-${item.id}`;
+      const sentences = courseReachSentencesOf(item);
+      if (sentences !== null) {
+        const lead = <CourseReachApprovalLead course={targetName(proposalTarget(item, references))} />;
+        return [<CourseReachApprovalBlock key={item.id} sentences={sentences} lead={lead} testId={testId} />];
+      }
+      const summary = courseSummaryOf(item);
+      return summary === null ? [] : [
+        <WrapAnywhereText key={item.id} variant="body2" data-testid={testId}>
+          <CourseApprovalText summary={summary} followUp={courseGroupFollowUp(items, index)} />
+        </WrapAnywhereText>,
+      ];
+    })}
+  </>
+);

@@ -1,4 +1,5 @@
 import {
+  changeProposalApplicable,
   changeProposalChangesCourseReach,
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
@@ -20,6 +21,7 @@ import {
   type CourseReachLabels,
   type CourseGroupFollowUp,
   type CourseReachSentence,
+  type CourseStructureChapterLesson,
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
   type CourseSalesAddress,
@@ -155,7 +157,7 @@ export const changeProposalCourseReviewLines = (
   const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
   if (summary.operation === 'course.create') {
     const note = !pending ? [] : groupLine !== null ? [groupLine] : followUp === 'page-changes' ? [LATER_STEP_LINE]
-      : followUp === 'gets-modules' ? [LATER_MODULES_LINE] : summary.privateAndEmpty
+      : followUp === 'gets-modules' && summary.privateAndEmpty ? [LATER_MODULES_LINE] : summary.privateAndEmpty
       ? ['  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name']
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
@@ -334,7 +336,8 @@ export const changeProposalCourseReachLines = (
   };
 };
 
-const quotedList = (names: readonly string[]): string => names.map(quoted).join(', ');
+const chapterLessonText = (lesson: CourseStructureChapterLesson): string =>
+  lesson.step === null ? quoted(lesson.name) : `${quoted(lesson.name)} (step ${String(lesson.step)})`;
 
 const stepList = (steps: readonly number[]): string => {
   const named = steps.map(String);
@@ -354,17 +357,19 @@ export const courseStructureSentenceText = (sentence: CourseStructureSentence): 
     case 'lesson-created':
       return `A new lesson ${quoted(sentence.name)} is created.`;
     case 'lesson-unplaced':
-      return 'It has no content, and this step places it in no module.';
+      return 'It has no content and is not a preview lesson; this step places it in no module.';
     case 'lesson-placed-later':
       return 'A later step of this group places it in a module.';
     case 'module-created':
       return sentence.courseStep === null
         ? `A new module ${quoted(sentence.name)} is added to the course this group creates.`
         : `A new module ${quoted(sentence.name)} is added to the course created in step ${String(sentence.courseStep)}.`;
-    case 'module-chapter':
-      return sentence.lessons.length === 0
-        ? `Chapter ${String(sentence.position)}, ${quoted(sentence.name)}, places no lesson.`
-        : `Chapter ${String(sentence.position)}, ${quoted(sentence.name)}, places in this order: ${quotedList(sentence.lessons)}.`;
+    case 'module-chapter': {
+      const chapter = `Chapter ${String(sentence.position)}, ${quoted(sentence.name)},`;
+      if (sentence.lessons.length === 0) return `${chapter} places no lesson.`;
+      const lessons = sentence.lessons.map(chapterLessonText).join(', ');
+      return sentence.lessons.length === 1 ? `${chapter} places one lesson: ${lessons}.` : `${chapter} places in this order: ${lessons}.`;
+    }
     case 'module-no-chapters':
       return 'It has no chapters.';
     case 'module-position':
@@ -385,15 +390,17 @@ export type CourseStructureContext = CourseStructureSentenceOptions['group'] | {
 const groupShownLine = (groupId: string): string =>
   `  this item is one step of a group; read the whole group with: together proposals group show ${terminalSafeText(groupId)}`;
 
+const STRUCTURE_UNREADABLE_LINE = 'this item could not be read as a new lesson or module; its stored changes follow as they are';
+
 export const changeProposalCourseStructureLines = (
-  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>,
+  proposal: Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'>,
   context: CourseStructureContext = null,
 ): ChangeProposalReview | null => {
   if (!changeProposalChangesCourseStructure(proposal)) return null;
   const alone = context !== null && 'shownAloneFromGroup' in context ? context.shownAloneFromGroup : null;
   const group = context !== null && !('shownAloneFromGroup' in context) ? context : undefined;
-  const sentences = courseStructureSentences(proposal, group === undefined ? {} : { group });
-  if (sentences === null) return null;
+  const sentences = changeProposalApplicable(proposal) ? courseStructureSentences(proposal, group === undefined ? {} : { group }) : null;
+  if (sentences === null) return { lines: [STRUCTURE_UNREADABLE_LINE], rest: proposal.effect };
   const changed = Object.entries(STRUCTURE_FIELD_LABEL).flatMap(([field, label]) => {
     const change = proposal.effect[field];
     return change === undefined || !('before' in change) ? [] : [`  ${label}: ${reachValue(change.before)} -> ${reachValue(change.after)}`];

@@ -323,7 +323,7 @@ describe('i18n dictionaries', () => {
     const polishClaims = expectedCourseReviewPl.structureClaims;
     const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
       ['a lesson is created', (t) => t.courseStructureLessonCreated({ name: 'NAME' }), /^A new lesson .NAME. is created\.$/u, polishClaims.lessonCreated],
-      ['it is empty and unplaced', (t) => t.courseStructureLessonUnplaced, /^It has no content, and this step places it in no module\.$/u, polishClaims.lessonUnplaced],
+      ['it is empty and unplaced', (t) => t.courseStructureLessonUnplaced, /^It has no content and is not a preview lesson; this step places it in no module\.$/u, polishClaims.lessonUnplaced],
       ['a later step places it', (t) => t.courseStructureLessonPlacedLater, /^A later step of this group places it in a module\.$/u, polishClaims.lessonPlacedLater],
       ['a module is added to the course of a step', (t) => t.courseStructureModuleCreated({ name: 'NAME', step: 3 }),
         /^A new module .NAME. is added to the course created in step 3\.$/u, polishClaims.moduleCreated],
@@ -332,6 +332,9 @@ describe('i18n dictionaries', () => {
       ['a chapter lists its lessons in order', (t) => t.courseStructureChapter({ position: 2, name: 'NAME', lessons: 'LESSONS' }),
         /^Chapter 2, .NAME., places in this order: LESSONS\.$/u, polishClaims.chapter],
       ['an empty chapter', (t) => t.courseStructureChapterEmpty({ position: 2, name: 'NAME' }), /^Chapter 2, .NAME., places no lesson\.$/u, polishClaims.chapterEmpty],
+      ['a chapter of one lesson', (t) => t.courseStructureChapterOne({ position: 1, name: 'NAME', lesson: 'LESSON' }),
+        /^Chapter 1, .NAME., places one lesson: LESSON\.$/u, polishClaims.chapterOne],
+      ['a lesson named with its step', (t) => t.courseStructureChapterLessonInStep({ name: 'NAME', step: 3 }), /^.NAME. \(step 3\)$/u, polishClaims.chapterLessonInStep],
       ['no chapters', (t) => t.courseStructureNoChapters, /^It has no chapters\.$/u, polishClaims.noChapters],
       ['the first module', (t) => t.courseStructureFirstModule, /^It is the first module of the course\.$/u, polishClaims.firstModule],
       ['after the modules of earlier steps', (t) => t.courseStructureAfterEarlierSteps, /^It comes after the modules that earlier steps of this group add\.$/u, polishClaims.afterEarlierSteps],

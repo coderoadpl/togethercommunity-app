@@ -71,12 +71,17 @@ export const changeProposalCourseStructureTooLarge = (): AppError => appError(
 export const CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE =
   'With this module the course would place more modules or lessons than a proposal can review, so nothing was changed';
 
+export interface CourseStructureChapterLesson {
+  name: string;
+  step: number | null;
+}
+
 export type CourseStructureSentence =
   | { kind: 'lesson-created'; name: string }
   | { kind: 'lesson-unplaced' }
   | { kind: 'lesson-placed-later' }
   | { kind: 'module-created'; name: string; courseStep: number | null }
-  | { kind: 'module-chapter'; position: number; name: string; lessons: string[] }
+  | { kind: 'module-chapter'; position: number; name: string; lessons: CourseStructureChapterLesson[] }
   | { kind: 'module-no-chapters' }
   | { kind: 'module-position'; afterSteps: Array<number | null> }
   | { kind: 'staff-open-new-lessons' };
@@ -192,7 +197,12 @@ export const courseStructureSentences = (
     { kind: 'module-created', name: module.data.name.after, courseStep: stepOf(input.data.courseId, options) },
     ...(chapters.length === 0
       ? [{ kind: 'module-no-chapters' } as const]
-      : chapters.map((chapter, index) => ({ kind: 'module-chapter' as const, position: index + 1, name: chapter.name, lessons: chapter.contents.map((entry) => entry.name) }))),
+      : chapters.map((chapter, index) => ({
+        kind: 'module-chapter' as const,
+        position: index + 1,
+        name: chapter.name,
+        lessons: chapter.contents.map((entry) => ({ name: entry.name, step: stepOf(entry.lessonId, options) })),
+      }))),
     { kind: 'module-position', afterSteps: module.data.courseModuleOrder.before.map((reference) => stepOf(reference, options)) },
     STAFF_OPEN,
   ];

@@ -81,7 +81,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix, where a refusal tells the key only that the lesson or module id exists in the workspace and whether a proposed value equals the stored one; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix, whose outcomes tell the key that the lesson or module id exists in the workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
@@ -972,13 +972,21 @@ values, answers `400`. A rename may stand alone or join a group; a group
 holds one rename per lesson or module, no rename beside an item that sets the
 visibility or sales address of a course, archives it or restores it, and no
 rename beside a product item that names the same lesson or module by its id
-(`409` in either order, naming the earlier item, with nothing stored). These
-refusals tell the key only that the lesson or module id exists in its
-workspace and whether a proposed value equals the stored one. The receipt is
-the usual one: the key's own validated input, the status and, when the
-approval failed, a generic failure code; it never carries the stored name or
-the effect. Approval writes the new name, title or prefix and nothing else;
-the chapter entries that already place a lesson keep the name they stored.
+(`409` in either order, naming the earlier item, with nothing stored). The
+effect records the stored values the rename replaces, so a rename of a row
+whose stored values are very large answers `409` with
+`details.changeProposalCap: 'effect_size'`
+([Limits](change-proposals.md#limits)). The receipt is the usual one: the
+key's own validated input, the status, a generic failure code when the
+approval failed and the decision note; it never carries the stored name or
+the effect. From these outcomes the key learns that a lesson or module id
+exists in its workspace, whether a proposed value equals the stored one and,
+through the size refusal, that the stored values the rename would replace are
+very large. Approval writes the new name, title or prefix and records the
+entity version the live editor records; a renamed preview lesson also moves
+the workspace's content version. The chapter entries that already place a
+lesson keep the name they stored, and saved editions of a lesson keep the
+name they were saved with.
 
 ```bash
 curl -s -H "$KEY" -H "$JSON" -d '{"name":"Glazing"}' "$SHOP/lessons/<lesson-id>"
@@ -989,7 +997,11 @@ The typed client calls are `proposeLessonRename(id, { name }, signal?, options?)
 and `proposeModuleRename(id, { title?, prefix? }, signal?, options?)`, and the
 CLI commands `shop lessons rename <id> --name <name>` and
 `shop modules rename <id> [--title <title>] [--prefix <prefix> | --no-prefix]`,
-each with `--group <id>`; `--no-prefix` proposes removing the prefix:
+each with `--group <id>`; `--no-prefix` proposes removing the prefix, and
+passing both `--prefix` and `--no-prefix` is refused before any request with
+"Pass either --prefix <prefix> or --no-prefix, not both". The client and the
+CLI refuse a path id that breaks the id rule, or that is `.` or `..`, before
+any request:
 
 ```bash
 pnpm --silent run cli --tenant acme shop lessons rename <lesson-id> --name 'Glazing'
@@ -1002,8 +1014,8 @@ see a new course, that the key can propose making a course public or private,
 its sales address, archiving and restoring it, new lessons by name and without
 content, and, in a group, new modules that place lessons proposed earlier in
 the group in a course proposed earlier in the group, new names for lessons
-and new titles or prefixes for modules, what such a rename tells the key,
-that keys issued with
+and new titles or prefixes for modules, what the receipt of such a rename
+carries and what its outcomes tell the key, that keys issued with
 the scope earlier can propose all of these too, and that nothing changes until
 the owner approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to

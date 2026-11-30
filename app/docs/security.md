@@ -685,9 +685,17 @@ scopes on every shop key.
   to, and archiving or restoring it; and a new lesson by its name, without
   content, not a preview and in no module, and, in a group, a new module that
   places lessons the group creates in a course the group creates
-  ([Lessons and modules](change-proposals.md#lessons-and-modules)); keys
+  ([Lessons and modules](change-proposals.md#lessons-and-modules)), and a new
+  name for a lesson or a new title or prefix for a module, or the removal of
+  its prefix ([Lesson and module
+  renames](change-proposals.md#lesson-and-module-renames)); keys
   issued with the scope earlier can propose these too. The approving owner's session applies each, and the
-  approval of a rename writes the name and no other column. A rename of a
+  approval of a course rename writes the name and no other column. The
+  receipt of a lesson or module rename carries the key's own input, the
+  status, a generic failure code and the decision note; its outcomes tell the
+  key that the lesson or module id exists in the workspace, whether a
+  proposed value equals the stored one and, through the size refusal, that
+  the stored values the rename would replace are very large. A rename of a
   course that is publicly visible and not archived changes its public page:
   the effect records both facts as they were at submission, the review states
   the public page only then, and an approval ends `stale` when the stored
@@ -1150,7 +1158,8 @@ scopes on every shop key.
   approval and commits only when every item matches; otherwise all live work
   is rolled back and every item is recorded `stale` or `failed`. The live
   courses the items name, renamed ones included, are locked first in course-id
-  order; the other targets are then locked in item order; two groups locking the same rows in opposite orders
+  order, then the modules and then the lessons that rename items name, each
+  in id order; the other targets are then locked in item order; two groups locking the same rows in opposite orders
   end on the bounded lock wait or the database's deadlock detection and are
   answered busy with nothing applied. A grouped item cannot be decided on its
   own. A group holds at most 50 items and a key at most 20 open groups; with

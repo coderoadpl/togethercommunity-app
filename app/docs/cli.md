@@ -390,10 +390,14 @@ a later item of the group changes who can see the course, or, in `proposals
 show` of an item of a group, a line that who can see the course can depend on
 later items of its group, with the `proposals group show` command that prints
 them, as
-[Course review](change-proposals.md#course-review) describes; a stored name is
+[Course review](change-proposals.md#course-review) describes, in place of the
+fields of its raw effect that the review accounts for. A new course name is
 printed with control, direction and line separator characters and backslashes
-as escapes and a double quote as `\"`, in place of the fields of its raw
-effect that the review accounts for. They print a proposal that changes who
+as escapes and a double quote as `\"`; the earlier and the new name of a
+course rename show their control, line break, bidirectional formatting,
+invisible and tag characters as `[U+XXXX]` labels, as
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)
+describes, and then backslashes as escapes and a double quote as `\"`. They print a proposal that changes who
 can see a course as `course (now -> after approval):` with each changed entry,
 then, under `once you approve:` (`what the review stated:` once decided), one
 line per sentence of its review, in the English wording of the owner panel, and
@@ -497,16 +501,22 @@ can refer to a proposed module
 `shop lessons rename <id> --name <name>` proposes a new name for a lesson,
 and `shop modules rename <id> [--title <title>] [--prefix <prefix> | --no-prefix]`
 a new title, a new prefix or, with `--no-prefix`, the removal of the prefix of
-a module; both take the id of a live lesson or module, never a
-`'$proposal:<id>'`, check the input and the id before sending anything, refuse
-a module rename that names nothing, print the receipt and accept
-`--group <id>`. The server refuses an id that names no lesson or module of
-the workspace and a rename that would change nothing; such a refusal tells
-the key only that the id exists and whether a proposed value equals the
-stored one ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+a module; both take the id of a live lesson or module, print the receipt and
+accept `--group <id>`. Before sending anything they refuse a name, title or
+prefix that breaks the rule of the rename body, an id that breaks the id rule
+of the course reads or that is `.` or `..`, a module rename that names
+nothing, and `--prefix` together with `--no-prefix` ("Pass either --prefix
+<prefix> or --no-prefix, not both"). The server refuses a `'$proposal:<id>'`
+id, an id that names no lesson or module of the workspace, a rename that
+would change nothing, and a rename whose effect, with the stored values it
+replaces, exceeds the size limit. The receipt carries the key's own input,
+the status, a generic failure code and the decision note; from these outcomes
+the key learns that an id exists in its workspace, whether a proposed value
+equals the stored one and that the stored values the rename would replace are
+very large ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
 The owner's `proposals show` and group outputs state a rename in English,
-with control and direction characters of a stored earlier name shown as
-`[U+XXXX]` labels.
+with control, line break, bidirectional formatting, invisible and tag
+characters of the earlier and the proposed value shown as `[U+XXXX]` labels.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

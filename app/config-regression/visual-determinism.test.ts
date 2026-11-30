@@ -15,6 +15,10 @@ const storybookCapture = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'storybook-capture.ts'),
   'utf8',
 );
+const storybookFrame = readFileSync(
+  join(import.meta.dirname, '..', 'scripts', 'storybook-capture-frame.ts'),
+  'utf8',
+);
 const requestPolicy = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'visual-request-policy.ts'),
   'utf8',
@@ -50,7 +54,8 @@ describe('visual regression determinism', () => {
   });
 
   it('settles the page before every capture', () => {
-    for (const capture of [harness, storybookCapture]) {
+    expect(storybookCapture).toContain('await captureStorybookFrame(page, spec');
+    for (const capture of [harness, storybookFrame]) {
       expect(capture).toContain("from './visual-browser-setup.js'");
       expect(capture).toContain('await settlePage(page');
     }
@@ -60,7 +65,7 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain('networkIdleTrackers.get(page)');
     expect(browserSetup).toContain('const page = await context.newPage();\n  attachNetworkIdleTracker(page);');
     const screenInventory = readFileSync(join(import.meta.dirname, '..', 'scripts', 'visual-screen-inventory.ts'), 'utf8');
-    for (const source of [browserSetup, storybookCapture, harness, screenInventory]) {
+    for (const source of [browserSetup, storybookCapture, storybookFrame, harness, screenInventory]) {
       expect(source).not.toMatch(/waitForLoadState\(\s*['"]networkidle['"]/);
     }
     expect(browserSetup).toContain('document.fonts.ready');
@@ -68,7 +73,7 @@ describe('visual regression determinism', () => {
     expect(browserSetup).toContain('transition: none !important');
     expect(browserSetup).toContain('const nativeFrame = window.requestAnimationFrame.bind(window)');
     expect(browserSetup).toContain("window.addEventListener('visual:paint-request'");
-    for (const capture of [harness, storybookCapture]) expect(capture).toContain('await waitForPaint(page)');
+    for (const capture of [harness, storybookFrame]) expect(capture).toContain('await waitForPaint(page)');
     expect(browserSetup).toContain('for (const frame of page.frames()) await settleChildFrame(page, frame);');
     expect(browserSetup).toContain("await frame.waitForLoadState('load', { timeout: 20000 });");
     expect(browserSetup).not.toMatch(/attempt|retry/iu);
@@ -82,16 +87,16 @@ describe('visual regression determinism', () => {
     expect(pass).toMatch(/\{ x: scrollX, y: scrollY \}\);\n\s+await waitForPaint\(page\);\n\};/u);
     expect(pass.match(/behavior: 'instant'/gu)).toHaveLength(2);
     expect(pass).not.toMatch(/attempt|retry|screenshot/iu);
-    const settled = storybookCapture.indexOf('await spec.settled(page);');
-    const scrollPass = storybookCapture.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
-    const shot = storybookCapture.indexOf('await page.screenshot(');
+    const settled = storybookFrame.indexOf('await spec.settled(page);');
+    const scrollPass = storybookFrame.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
+    const shot = storybookFrame.indexOf('const png = await page.screenshot(');
     expect(settled).toBeGreaterThan(-1);
     expect(scrollPass).toBeGreaterThan(settled);
     expect(shot).toBeGreaterThan(scrollPass);
-    expect(storybookCapture.slice(scrollPass, shot)).toMatch(/^if \(spec\.fullPage\) await rasterizeFullDocument\(page\);\n\s+\} catch \(error\) \{ failure = String\(error\); \}\n\s+$/u);
-    expect(storybookCapture.match(/page\.screenshot\(/gu)).toHaveLength(1);
-    expect(storybookCapture).toContain('fullPage: spec.fullPage ?? false, animations');
-    expect(storybookCapture.match(/rasterizeFullDocument\(page\)/gu)).toHaveLength(1);
+    expect(storybookFrame.slice(scrollPass, shot)).toMatch(/^if \(spec\.fullPage\) await rasterizeFullDocument\(page\);\n\s+\} catch \(error\) \{ failure = String\(error\); \}\n\s+$/u);
+    expect(storybookFrame.match(/page\.screenshot\(/gu)).toHaveLength(1);
+    expect(storybookFrame).toContain('fullPage: spec.fullPage ?? false, animations');
+    expect(storybookFrame.match(/rasterizeFullDocument\(page\)/gu)).toHaveLength(1);
     expect(harness).not.toContain('rasterizeFullDocument');
     expect(harness).not.toContain('fullPage');
   });

@@ -94,6 +94,7 @@ export const CourseRenameRows = ({
 
 export const courseCreateNote = (t: Messages['changeProposals'], summary: Extract<ChangeProposalCourseSummary, { operation: 'course.create' }>, followUp: CourseGroupFollowUp): string | null => {
   if (followUp === 'page-changes') return t.courseLaterStepChangesPage;
+  if (followUp === 'gets-modules') return t.courseLaterStepAddsModules;
   return summary.privateAndEmpty ? t.courseCreatePrivate : null;
 };
 

@@ -853,6 +853,7 @@ export interface Messages {
     courseRenameMaybePublic: string;
     courseRenameReachChanged: string;
     courseLaterStepChangesPage: string;
+    courseLaterStepAddsModules: string;
     approveCourseCreate: (params: { name: string }) => string;
     approveCourseRename: (params: { before: string; after: string }) => string;
     courseReachOnceApproved: string;

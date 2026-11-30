@@ -991,6 +991,7 @@ export const en: Messages = {
     courseRenameMaybePublic: 'If this course is public and not archived when you approve, its public page shows the new name.',
     courseRenameReachChanged: 'This course was made public or private, or archived or restored, after this change was proposed, so approving it changes nothing.',
     courseLaterStepChangesPage: 'A later step of this group changes who can see this course.',
+    courseLaterStepAddsModules: 'It is private, not archived and not on the public course list. A later step of this group adds modules to it.',
     approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),
     courseReachOnceApproved: 'Once you approve',

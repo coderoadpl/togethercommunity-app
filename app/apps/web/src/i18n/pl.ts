@@ -1037,6 +1037,7 @@ export const pl: Messages = {
     courseRenameMaybePublic: 'Jeśli w chwili zatwierdzenia ten kurs będzie publiczny i nie będzie w archiwum, jego strona publiczna pokaże nową nazwę.',
     courseRenameReachChanged: 'Ten kurs ma teraz inną widoczność albo inny stan archiwum niż w chwili zgłoszenia tej zmiany, więc zatwierdzenie niczego nie zmieni.',
     courseLaterStepChangesPage: 'Późniejszy krok tej grupy zmienia, kto może zobaczyć ten kurs.',
+    courseLaterStepAddsModules: 'Jest prywatny, nie jest w archiwum i nie ma go na publicznej liście kursów. Późniejszy krok tej grupy dodaje do niego moduły.',
     approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),
     courseReachOnceApproved: 'Po zatwierdzeniu',

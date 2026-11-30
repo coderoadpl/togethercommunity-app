@@ -25,6 +25,7 @@ import {
   reachUnknownShapeProposal,
   SALES_ADDRESS,
   coursePublicRenameProposal,
+  courseCreateProposal,
 } from '../../../test/course-proposal-fixtures.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
@@ -429,5 +430,34 @@ describe('a rename followed in its group by a reach item of the same course', ()
     expect(screen.getByTestId('proposal-course-later-step')).toHaveTextContent(t.courseLaterStepChangesPage);
     expect(screen.queryByTestId('proposal-course-seen')).toBeNull();
     expect(screen.queryByTestId('proposal-course-public')).toBeNull();
+  });
+});
+
+describe('a new course followed in its group by a new module of it', () => {
+  const course = { ...courseCreateProposal, id: 'proposal-course-first', groupId: 'proposal-group-clay', groupPosition: 1 };
+  const module: Proposal = {
+    ...course,
+    id: 'proposal-module-later',
+    groupPosition: 2,
+    operation: 'module.create',
+    target: { kind: 'module', id: null },
+    input: { courseId: '$proposal:proposal-course-first', title: 'Basics', chapters: [] },
+    effect: { exists: { before: false, after: true } },
+  };
+
+  it.each(LANGUAGES)('says on the card and in the confirmation that a later step adds modules, never that the course has none (%s)', (language, t) => {
+    languagePreference.save(language);
+    const { unmount } = renderWithProviders(
+      <LanguageProvider>
+        <ProposalFieldRows proposal={course} targetKind="course" pendingProposalId={course.id} followUp="gets-modules" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByTestId('proposal-new-record-note')).toHaveTextContent(t.courseLaterStepAddsModules);
+    expect(screen.queryByText(t.courseCreatePrivate)).toBeNull();
+    unmount();
+    renderWithProviders(<LanguageProvider><GroupCourseSentences items={[course, module]} /></LanguageProvider>);
+    const confirmation = normalized(screen.getByTestId(`proposal-approve-course-${course.id}`).textContent);
+    expect(confirmation).toContain(normalized(t.courseLaterStepAddsModules));
+    expect(confirmation).not.toContain(normalized(t.courseCreatePrivate));
   });
 });

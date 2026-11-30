@@ -40,6 +40,8 @@ it('reads one sends and evidence snapshot in an inbox chunk', async () => {
   await db.insert(erasedMemberImports).values(Array.from({ length: 201 }, (_, index) => ({
     tenantId, memberId: `erased-${index}`, emailHmac: deps.hmac.compute(tenantId, `erased-${index}@example.test`), erasedAt: DELIVERY_NOW,
   })));
+  await db.insert(campaignSends).values({ id: 'scan-send', tenantId, email: 'erased-200@example.test', sesMessageId: 'ses-1',
+    source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
   const message = JSON.stringify({ eventType: 'Complaint', mail: { messageId: 'ses-1' },
     complaint: { timestamp: DELIVERY_NOW, complainedRecipients: [{ emailAddress: 'erased-200@example.test' }] } });
   const rawBody = JSON.stringify({ Message: message });
@@ -58,9 +60,13 @@ it('reads one sends and evidence snapshot in an inbox chunk', async () => {
   } finally {
     await pool.end();
   }
-  for (const table of ['campaign_sends', 'email_outbox', 'marketing_sns_inbox']) {
-    expect(queries.filter((query) => query.includes(`from "${table}"`) && !query.includes('for no key update'))).toHaveLength(1);
-  }
+  const starts = queries.flatMap((query, index) => query.startsWith('begin isolation level repeatable read') ? [index] : []);
+  expect(starts).toHaveLength(1);
+  const [start] = starts;
+  if (start === undefined) throw new Error('Expected snapshot transaction');
+  const snapshot = queries.slice(start + 1, queries.indexOf('commit', start));
+  for (const table of ['campaign_sends', 'email_outbox']) expect(snapshot.filter((query) => query.includes(`from "${table}"`))).toHaveLength(1);
+  expect(queries.filter((query) => query.includes('from "marketing_sns_inbox"'))).toHaveLength(1);
 }, 60000);
 
 it('seeks to the next event with a stable ref and event id and counts replayed updates as zero', async () => {
@@ -172,8 +178,8 @@ it.each([
   await db.insert(members).values({ id: 'live-member', tenantId, userId: 'live-user', email: linkedRecipient, createdAt: DELIVERY_NOW });
   await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased-member', emailHmac, erasedAt: DELIVERY_NOW });
   await db.insert(marketingContacts).values({ id: linkedContactId, tenantId, email: linkedRecipient, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
-  await db.insert(campaignSends).values({ id: linkedSendId, tenantId, contactId: linkedContactId, email: linkedRecipient, sesMessageId: linkedMessageId,
-    source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values({ id: linkedSendId, tenantId, contactId: linkedContactId, email: linkedRecipient,
+    sesMessageId: phase === 'inbox-by-tag' ? null : linkedMessageId, source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
   const receipt = complaintReceipt('late-linked-receipt', phase === 'inbox-by-tag' ? 'unattributed-ses' : linkedMessageId, linkedRecipient,
     phase === 'inbox-by-tag' ? linkedSendId : undefined);
   if (phase === 'events') {
@@ -236,6 +242,45 @@ it.each([
     expect(await readBody()).not.toEqual(original);
   } finally {
     await writer.end();
+  }
+}, 60000);
+
+it.each([
+  { description: 'erased send by message ID and live send by tag', messageId: 'former-ses', tag: 'holder-send', changed: 1 },
+  { description: 'live send by message ID and erased send by tag', messageId: 'holder-ses', tag: 'former-send', changed: 0 },
+  { description: 'live send by message ID matched only by address', messageId: 'holder-ses', tag: undefined, changed: 0 },
+  { description: 'unassigned message ID with no tag', messageId: 'unassigned-ses', tag: undefined, changed: 0 },
+  { description: 'unassigned message ID with a valid erased send tag', messageId: 'unassigned-ses', tag: 'pending-send', changed: 1 },
+  { description: 'unassigned message ID with a conflicting erased send tag', messageId: 'unassigned-ses', tag: 'former-send', changed: 0 },
+])('scrubs $changed receipts for $description', async ({ messageId, tag, changed }) => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'reused@example.test';
+  const emailHmac = deps.hmac.compute(tenantId, email);
+  const formerAddress = 'deleted-former@anonymized.invalid';
+  await db.insert(members).values([
+    { id: 'former', tenantId, userId: 'deleted:former', email: formerAddress, deletedAt: DELIVERY_NOW, createdAt: DELIVERY_NOW },
+    { id: 'holder', tenantId, userId: 'holder-user', email, createdAt: DELIVERY_NOW },
+  ]);
+  await db.insert(erasedMemberImports).values({ tenantId, memberId: 'former', emailHmac, erasedAt: DELIVERY_NOW });
+  await db.insert(marketingContacts).values({ id: 'holder-contact', tenantId, email, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values([
+    { id: 'former-send', tenantId, memberId: 'former', email: formerAddress, sesMessageId: 'former-ses', source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW },
+    { id: 'holder-send', tenantId, memberId: 'holder', email, sesMessageId: 'holder-ses', source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW },
+    { id: 'pending-send', tenantId, memberId: 'former', email: formerAddress, source: 'api', subject: 'News', status: 'queued', createdAt: DELIVERY_NOW },
+  ]);
+  const receipt = complaintReceipt('receipt', messageId, email, tag);
+  await db.insert(marketingSnsInbox).values(receipt);
+  const readReceipt = () => db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, receipt.id) });
+  const original = await readReceipt();
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: changed, written: changed });
+  if (changed === 0) expect(await readReceipt()).toEqual(original);
+  else expect(readStoredMarketingSesEvents((await readReceipt())?.rawBody ?? null, receipt.topicArn)).toMatchObject([{ kind: 'complaint', recipientHmac: emailHmac }]);
+
+  if (messageId === 'unassigned-ses' && tag === undefined) {
+    await db.update(campaignSends).set({ sesMessageId: messageId }).where(eq(campaignSends.id, 'pending-send'));
+    expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: 1, written: 1 });
   }
 }, 60000);
 

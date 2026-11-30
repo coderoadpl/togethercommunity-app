@@ -102,6 +102,7 @@ beforeAll(async () => {
   await db.insert(campaignSends).values([
     send('former-send', 'deleted-former@anonymized.invalid'),
     send('holder-send', address, { memberId: 'holder', createdAt: after, sentAt: after }),
+    send('address-only-send', address, { createdAt: after, sentAt: after }),
     send('event-contact-send', 'old-address@example.test', { contactId: 'event-contact' }),
     send('former-nonplaceholder-send', 'another-address@example.test', { memberId: 'former' }),
     send('holder-historic-send', address, { memberId: 'holder' }),
@@ -134,7 +135,7 @@ beforeAll(async () => {
   })));
   await db.insert(marketingSnsInbox).values([
     receipt('by-send', ['previous@example.test'], 'former-send-ses'),
-    receipt('by-recipients', [address, separateAddress]),
+    receipt('by-recipients', [address, separateAddress], 'address-only-send-ses'),
     receipt('unrelated', [sourceOnlyAddress]),
     receipt('other-receipt', [address], 'other-ses', otherTenant),
     ...unsignedReceipts.map(({ legacy }) => legacy),

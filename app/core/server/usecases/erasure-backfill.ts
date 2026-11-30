@@ -130,9 +130,10 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
         if (!keyConfirmed) return { ...page, phase: 'events-marketing', position: null };
         const result = await deps.repository.scrubInboxPage(tenantId, {
           hmac: deps.hmac,
-          refsForMessage: (id) => ({ marketing: refs.marketingByMessage.get(id), transactional: refs.transactionalByMessage.get(id) }),
-          matches: (event) => refs.marketingByMessage.has(event.messageId) || refs.transactionalByMessage.has(event.messageId)
-            || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId)) || event.recipients.some(recipients.address),
+          matches: (event, delivery) => (delivery === undefined
+            ? refs.marketingByMessage.has(event.messageId) || refs.transactionalByMessage.has(event.messageId)
+              || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId))
+            : refs[delivery.kind].has(delivery.id)) || event.recipients.some(recipients.address),
         }, mode, page.position);
         if (result.busy) return 'busy';
         summary.receiptsToScrub += result.changed;

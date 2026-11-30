@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import type { MarketingSesCorrelation } from '#core/domain/marketing-sns-erasure.js';
 import type { BackfillPageMode, BackfillPageResult, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
@@ -76,52 +76,55 @@ const readDeliveryCandidates = async (db: Db, tenantId: string) => ({
   transactional: await transactionalOwners(db, tenantId).where(eq(emailOutbox.tenantId, tenantId)),
 });
 
-const currentLiveOwners = async (db: Db, tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], messageIds: string[] = []) => {
+const lockMarketingOwners = async (db: Db, tenantId: string, refIds: string[], messageIds: string[]) => {
   if (refIds.length === 0 && messageIds.length === 0) return [];
-  const live = and(isNotNull(members.id), isNull(members.deletedAt));
-  if (kind === 'marketing') {
-    const sends = await db.select({ id: campaignSends.id, contactId: campaignSends.contactId }).from(campaignSends)
-      .where(and(eq(campaignSends.tenantId, tenantId), or(inArray(campaignSends.id, refIds), inArray(campaignSends.sesMessageId, messageIds))))
-      .orderBy(campaignSends.id).for('no key update', { noWait: true });
-    if (sends.length === 0) return [];
-    const contactIds = [...new Set(sends.flatMap(({ contactId }) => contactId === null ? [] : [contactId]))];
-    if (contactIds.length > 0) await db.select({ id: marketingContacts.id }).from(marketingContacts)
-      .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contactIds)))
-      .orderBy(marketingContacts.id).for('no key update', { noWait: true });
-    return marketingOwners(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), inArray(campaignSends.id, sends.map(({ id }) => id)), live));
-  }
+  const sends = await db.select({ id: campaignSends.id, contactId: campaignSends.contactId }).from(campaignSends)
+    .where(and(eq(campaignSends.tenantId, tenantId), or(inArray(campaignSends.id, refIds), inArray(campaignSends.sesMessageId, messageIds))))
+    .orderBy(campaignSends.id).for('no key update', { noWait: true });
+  if (sends.length === 0) return [];
+  const contactIds = [...new Set(sends.flatMap(({ contactId }) => contactId === null ? [] : [contactId]))];
+  if (contactIds.length > 0) await db.select({ id: marketingContacts.id }).from(marketingContacts)
+    .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contactIds)))
+    .orderBy(marketingContacts.id).for('no key update', { noWait: true });
+  return marketingOwners(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), inArray(campaignSends.id, sends.map(({ id }) => id))));
+};
+
+const lockTransactionalOwners = async (db: Db, tenantId: string, refIds: string[], messageIds: string[]) => {
+  if (refIds.length === 0 && messageIds.length === 0) return [];
   const outbox = await db.select({ id: emailOutbox.id }).from(emailOutbox)
     .where(and(eq(emailOutbox.tenantId, tenantId), or(inArray(emailOutbox.id, refIds), inArray(emailOutbox.sesMessageId, messageIds))))
     .orderBy(emailOutbox.id).for('no key update', { noWait: true });
   if (outbox.length === 0) return [];
-  return transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, outbox.map(({ id }) => id)), live));
+  return transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, outbox.map(({ id }) => id))));
 };
+
+const isLiveOwner = (delivery: { ownerId: string | null; ownerDeletedAt: string | null }) =>
+  delivery.ownerId !== null && delivery.ownerDeletedAt === null;
+
+const byMessageId = <Delivery extends { sesMessageId: string | null }>(rows: Delivery[]) =>
+  new Map(rows.flatMap((row) => row.sesMessageId === null ? [] : [[row.sesMessageId, row] as const]));
 
 type BackfillInboxMatcher = Parameters<ErasedAddressBackfillRepository['scrubInboxPage']>[1];
 
 const matchInboxPage = async (db: Db, tenantId: string, matcher: BackfillInboxMatcher, correlations: MarketingSesCorrelation[]) => {
-  const candidates = new Map(correlations.filter(matcher.matches).map((event) => [event, matcher.refsForMessage(event.messageId)]));
-  const messageIds = new Set<string>();
-  const marketingIds = new Set<string>();
-  const transactionalIds = new Set<string>();
-  for (const [event, refs] of candidates) {
-    messageIds.add(event.messageId);
-    if (event.campaignSendId !== undefined) marketingIds.add(event.campaignSendId);
-    if (refs.marketing !== undefined) marketingIds.add(refs.marketing);
-    if (refs.transactional !== undefined) transactionalIds.add(refs.transactional);
-  }
-  const marketing = await currentLiveOwners(db, tenantId, 'marketing', [...marketingIds], [...messageIds]);
-  const transactional = await currentLiveOwners(db, tenantId, 'transactional', [...transactionalIds], [...messageIds]);
-  const liveMarketingIds = new Set(marketing.map(({ id }) => id));
-  const liveTransactionalIds = new Set(transactional.map(({ id }) => id));
-  const liveMessageIds = new Set([...marketing, ...transactional].map(({ sesMessageId }) => sesMessageId));
-  return (event: MarketingSesCorrelation) => {
-    const refs = candidates.get(event);
-    return refs !== undefined && !liveMessageIds.has(event.messageId)
-      && (event.campaignSendId === undefined || !liveMarketingIds.has(event.campaignSendId))
-      && (refs.marketing === undefined || !liveMarketingIds.has(refs.marketing))
-      && (refs.transactional === undefined || !liveTransactionalIds.has(refs.transactional));
-  };
+  const candidates = correlations.filter((event) => matcher.matches(event));
+  const messageIds = [...new Set(candidates.map(({ messageId }) => messageId))];
+  const tagIds = [...new Set(candidates.flatMap(({ campaignSendId }) => campaignSendId === undefined ? [] : [campaignSendId]))];
+  const marketing = await lockMarketingOwners(db, tenantId, tagIds, messageIds);
+  const marketingByMessage = byMessageId(marketing);
+  const byTag = new Map(marketing.map((row) => [row.id, row]));
+  const marketingSend = (event: MarketingSesCorrelation) => marketingByMessage.get(event.messageId)
+    ?? (event.campaignSendId === undefined ? undefined : byTag.get(event.campaignSendId));
+  const unresolved = new Set(candidates.filter((event) => marketingSend(event) === undefined).map(({ messageId }) => messageId));
+  const transactionalByMessage = byMessageId(await lockTransactionalOwners(db, tenantId, [], [...unresolved]));
+  const matched = new Set(candidates.filter((event) => {
+    const send = marketingSend(event);
+    if (send !== undefined) return (send.sesMessageId === null || send.sesMessageId === event.messageId)
+      && !isLiveOwner(send) && matcher.matches(event, { kind: 'marketing', id: send.id });
+    const outbox = transactionalByMessage.get(event.messageId);
+    return outbox !== undefined && !isLiveOwner(outbox) && matcher.matches(event, { kind: 'transactional', id: outbox.id });
+  }));
+  return (event: MarketingSesCorrelation) => matched.has(event);
 };
 
 const DELIVERY_PAGE_SIZE = 500;
@@ -169,7 +172,8 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
       gt(ref, after.refId),
       after.eventId === null ? undefined : and(eq(ref, after.refId), gt(emailEvents.id, after.eventId)),
     );
-    const liveRefs = new Set((await currentLiveOwners(tx, tenantId, kind, refIds)).map(({ id }) => id));
+    const owners = kind === 'marketing' ? await lockMarketingOwners(tx, tenantId, refIds, []) : await lockTransactionalOwners(tx, tenantId, refIds, []);
+    const liveRefs = new Set(owners.filter(isLiveOwner).map(({ id }) => id));
     const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
       inArray(emailEvents.refId, refIds.filter((id) => !liveRefs.has(id))), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
     let changed = 0;

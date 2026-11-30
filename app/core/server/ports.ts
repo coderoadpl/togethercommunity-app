@@ -3620,8 +3620,7 @@ export interface ErasedAddressBackfillRepository {
     readDeliveryCandidates(): Promise<BackfillDeliveryCandidates>;
   }) => Promise<T>): Promise<T>;
   scrubInboxPage(tenantId: string, matcher: {
-    matches(event: MarketingSesCorrelation): boolean;
-    refsForMessage(messageId: string): { marketing: string | undefined; transactional: string | undefined };
+    matches(event: MarketingSesCorrelation, delivery?: { kind: 'marketing' | 'transactional'; id: string }): boolean;
     hmac: EmailHmac;
   }, mode: BackfillPageMode, afterId: string | null):
     Promise<BackfillPageResult<string>>;

@@ -991,7 +991,7 @@ current list when staff changed it since, and the key's `shop:catalog:read`
 scope returns the current list. Approval writes the new name,
 title or prefix and records the entity version the live editor records; a
 renamed preview lesson also moves the workspace's content version. Chapter
-entries keep their own staff-entered labels, and saved editions of a lesson
+entries keep their own stored labels, which staff can edit, and saved editions of a lesson
 keep the name they were saved with.
 
 ```bash

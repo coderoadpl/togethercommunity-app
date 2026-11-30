@@ -75,7 +75,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       rename: (tenantId, courseId, name, version) => courses.rename(tenantId, courseId, name, version),
       findStoredRenameState: (tenantId, courseId) => courses.findStoredRenameState(tenantId, courseId),
       findStoredReachState: (tenantId, courseId) => courseReach.findStoredReachState(tenantId, courseId),
-      lockPlacement: (tenantId, courseId, limits, facts) => courseReach.lockPlacement(tenantId, courseId, limits, facts),
+      lockPlacement: (tenantId, courseId, limits) => courseReach.lockPlacement(tenantId, courseId, limits),
       patchReach: (tenantId, courseId, changes, version) => courseReach.patchReach(tenantId, courseId, changes, version),
       setArchived: (tenantId, courseId, archivedAt, version) => courses.setArchived(tenantId, courseId, archivedAt, version),
     },

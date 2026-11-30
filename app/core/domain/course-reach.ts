@@ -64,7 +64,7 @@ const keptSchema = <T extends z.ZodTypeAny>(value: T) => z.object({ before: valu
 const placementSchema = z.object({
   placedModuleIds: keptSchema(idListSchema).optional(),
   previewLessonIds: keptSchema(idListSchema),
-  previewsOpenElsewhere: keptSchema(idListSchema),
+  previewsOpenElsewhere: keptSchema(idListSchema).optional(),
 });
 
 export interface CourseReachFacts {
@@ -76,7 +76,7 @@ export interface CourseReachFacts {
   placement: {
     placedModuleIds: string[] | null;
     previewLessonIds: string[];
-    previewsOpenElsewhere: string[];
+    previewsOpenElsewhere: string[] | null;
   } | null;
 }
 
@@ -108,7 +108,7 @@ export const courseReachFacts = (item: Pick<ChangeProposal, 'operation' | 'input
     placement: placement === null ? null : {
       placedModuleIds: placement.data.placedModuleIds?.before ?? null,
       previewLessonIds: placement.data.previewLessonIds.before,
-      previewsOpenElsewhere: placement.data.previewsOpenElsewhere.before,
+      previewsOpenElsewhere: placement.data.previewsOpenElsewhere?.before ?? null,
     },
   };
 };
@@ -151,13 +151,20 @@ export type CourseReachSentence =
   | { kind: 'members-list-leaves' }
   | { kind: 'members-list-returns' };
 
-const WRITTEN_HOST = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/?#:]*)/u;
+const WRITTEN_AUTHORITY = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]*)/u;
+
+const writtenHostOf = (address: string, parsed: URL): string | null => {
+  const authority = WRITTEN_AUTHORITY.exec(address)?.[1];
+  if (authority === undefined) return null;
+  const written = authority.slice(authority.lastIndexOf('@') + 1);
+  return parsedCourseSalesUrl(`${parsed.protocol}//${written}`)?.host === parsed.host ? written : null;
+};
 
 export const courseSalesAddress = (address: string): CourseSalesAddress => {
-  const site = parsedCourseSalesUrl(address)?.hostname ?? '';
-  if (site === '') return { address, site: null, writtenHost: null };
-  const written = WRITTEN_HOST.exec(address)?.[1] ?? null;
-  return { address, site, writtenHost: written === null || written === site ? null : written };
+  const parsed = parsedCourseSalesUrl(address);
+  if (parsed === null || parsed.hostname === '') return { address, site: null, writtenHost: null };
+  const written = writtenHostOf(address, parsed);
+  return { address, site: parsed.host, writtenHost: written === null || written === parsed.host ? null : written };
 };
 
 type TitledIds = ReadonlyArray<{ id: string; title: string | null }>;
@@ -191,7 +198,7 @@ const pageSentences = (facts: CourseReachFacts, options: CourseReachSentenceOpti
     return sentences;
   }
   const { placement } = facts;
-  if (placement === null) return null;
+  if (placement === null || placement.previewsOpenElsewhere === null) return null;
   const labels = options.labels ?? NO_LABELS;
   const openElsewhere = new Set(placement.previewsOpenElsewhere);
   const moving = placement.previewLessonIds.filter((id) => !openElsewhere.has(id));
@@ -265,9 +272,9 @@ export const codeUnitOrder = (left: string, right: string): number => {
 const readableReach = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): CourseReachFacts | null =>
   courseReachSentences(item) === null ? null : courseReachFacts(item);
 
-const sharesPreview = (left: CourseReachFacts, right: CourseReachFacts): boolean => {
-  const previews = new Set(left.placement?.previewLessonIds ?? []);
-  return (right.placement?.previewLessonIds ?? []).some((lessonId) => previews.has(lessonId));
+const previewLessonsOf = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): readonly string[] | null => {
+  const facts = readableReach(item);
+  return facts?.placement?.previewLessonIds ?? null;
 };
 
 export const changeProposalCourseReachConflict = (items: readonly GroupItem[], candidate: GroupCandidate): CourseReachGroupConflict | null => {
@@ -279,12 +286,12 @@ export const changeProposalCourseReachConflict = (items: readonly GroupItem[], c
   }
   if (sameCourse !== undefined) return { kind: 'course_reach_repeated', existingId: sameCourse.id };
   if (candidate.effect === undefined) return null;
-  const facts = readableReach({ ...candidate, effect: candidate.effect });
-  if (facts === null) return { kind: 'course_reach_unreadable' };
+  const previews = previewLessonsOf({ ...candidate, effect: candidate.effect });
+  if (previews === null) return { kind: 'course_reach_unreadable' };
   for (const item of reach) {
-    const earlier = readableReach(item);
+    const earlier = previewLessonsOf(item);
     if (earlier === null) return { kind: 'course_reach_unreadable' };
-    if (sharesPreview(earlier, facts)) return { kind: 'course_reach_shares_preview', existingId: item.id };
+    if (earlier.some((lessonId) => previews.includes(lessonId))) return { kind: 'course_reach_shares_preview', existingId: item.id };
   }
   return null;
 };

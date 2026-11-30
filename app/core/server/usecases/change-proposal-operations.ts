@@ -75,7 +75,6 @@ export interface PreparedChangeProposalOperation {
   lockPurpose: ChangeProposalTargetLockPurpose;
   lockedCourseIds: readonly string[];
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
-  /** The read after the operation ran; it may cover only the fields the operation can change. */
   snapshotAfter(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   /** Where the snapshot holds an id an earlier item of a group may have created, so it is compared in its reference form. */
   snapshotReferences: readonly ChangeProposalReferencePath[];
@@ -85,6 +84,7 @@ export interface PreparedChangeProposalOperation {
   comparable: ChangeProposalComparable;
   refusesEmptyEffect: boolean;
   exceedsBounds(snapshot: ChangeProposalSnapshot): boolean;
+  missingTarget: AppError | null;
   invalidInputMessage: string;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
@@ -114,6 +114,7 @@ interface ChangeProposalOperationDefinition<I> {
   effect?(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
   effectOf?(input: I): (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot) => ChangeProposalEffect;
   comparable?: ChangeProposalComparable;
+  missingTarget?(): AppError;
   run(ctx: Ctx, input: I, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -402,17 +403,11 @@ const courseReachPage = async (repositories: ChangeProposalRepositories, tenantI
   return stored === null ? { exists: false } : { exists: true, ...stored };
 };
 
-const courseReachSnapshot = async (
-  repositories: ChangeProposalRepositories,
-  tenantId: string,
-  courseId: string,
-  facts: 'bounds' | 'placement',
-): Promise<ChangeProposalSnapshot> => {
+const courseReachSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, courseId: string): Promise<ChangeProposalSnapshot> => {
   const page = await courseReachPage(repositories, tenantId, courseId);
   if (page['exists'] !== true) return page;
-  const placement = await repositories.courses.lockPlacement(tenantId, courseId, CHANGE_PROPOSAL_COURSE_REACH_LIMITS, facts);
+  const placement = await repositories.courses.lockPlacement(tenantId, courseId, CHANGE_PROPOSAL_COURSE_REACH_LIMITS);
   if (placement.kind === 'too_large') return { ...page, [TOO_LARGE]: true };
-  if (placement.kind === 'within_bounds') return page;
   return toSnapshot({
     ...page,
     placedModuleIds: placement.placedModuleIds,
@@ -427,8 +422,8 @@ const picked = (snapshot: ChangeProposalSnapshot, fields: readonly string[]): Ch
     return value === undefined ? [] : [[field, value]];
   }));
 
-// A kept entry is the one value read under the locks before the write, on both sides: the read after the write covers
-// only the proposed fields, so a permitted live change elsewhere between the two reads is never stored as an effect.
+// A kept entry is the one value read under the locks before the write, on both sides, and the read after the write is
+// compared on the proposed fields only, so a permitted live change between the two reads is never stored as an effect.
 const courseReachEffect = (business: readonly string[], kept: readonly string[]) =>
   (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
     const effect = changeProposalFieldDiff(picked(before, business), picked(after, business));
@@ -439,15 +434,17 @@ const courseReachEffect = (business: readonly string[], kept: readonly string[])
 
 const VISIBILITY_KEPT = ['publiclyVisible', 'archived', 'salesUrl', ...PLACEMENT_FIELDS];
 
-const SALES_ADDRESS_KEPT = ['publiclyVisible', 'archived', 'salesUrl'];
+const SALES_ADDRESS_KEPT = ['publiclyVisible', 'archived', 'salesUrl', 'previewLessonIds'];
 
 const ARCHIVE_KEPT = ['publiclyVisible', 'previewLessonIds', 'previewsOpenElsewhere'];
 
 const RESTORE_KEPT = ['publiclyVisible', 'salesUrl', ...PLACEMENT_FIELDS];
 
 // The key reads every course of its workspace, so a missing one answers the same refusal the course read does.
+const courseNotFound = (): AppError => notFound('Course not found');
+
 const courseMissingForKey = <T>(result: Result<T, AppError>): Result<T, AppError> =>
-  !result.ok && result.error.code === 'not_found' ? err(notFound('Course not found')) : result;
+  !result.ok && result.error.code === 'not_found' ? err(courseNotFound()) : result;
 
 const courseDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps) => ({
   courses: scope.repositories.courses,
@@ -498,6 +495,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     comparable: definition.comparable ?? asStored,
     refusesEmptyEffect: definition.refusesEmptyEffect === true,
     exceedsBounds: (snapshot) => snapshot[TOO_LARGE] === true,
+    missingTarget: definition.missingTarget?.() ?? null,
     invalidInputMessage: definition.invalidInputMessage,
     run: (ctx, scope, deps, proposer) => definition.run(ctx, input, scope, deps, proposer),
   });
@@ -513,26 +511,27 @@ const prepareCourseRename = define<CourseUpdateProposalInput>({
   snapshot: (repositories, tenantId, input) => courseRenameSnapshot(repositories, tenantId, input.id),
   refusesEmptyEffect: true,
   effect: courseRenameEffect,
+  missingTarget: courseNotFound,
   run: async (ctx, input, scope, deps) =>
     courseMissingForKey(resourceIdOf(await renameCourse(ctx, { id: input.id, name: input.name }, courseDeps(scope, deps)))),
 });
 
-const namesCourseReach = (rawInput: unknown): boolean => {
-  const stored = jsonRoundTrip(rawInput);
-  return stored !== null && typeof stored === 'object' && !Array.isArray(stored)
-    && (Object.hasOwn(stored, 'publiclyVisible') || Object.hasOwn(stored, 'salesUrl'));
-};
+const REACH_FIELDS: readonly string[] = ['publiclyVisible', 'salesUrl'];
+
+const namesCourseReach = (rawInput: unknown): boolean =>
+  rawInput !== null && typeof rawInput === 'object' && !Array.isArray(rawInput)
+  && Object.entries(rawInput).some(([field, value]) => REACH_FIELDS.includes(field) && value !== undefined);
 
 const prepareCourseReachUpdate = define<CourseUpdateProposalInput>({
   schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.update'],
   invalidInputMessage: 'Invalid course update',
   target: courseUpdateTarget,
   lockedCourseIds: (input) => [input.id],
-  snapshot: (repositories, tenantId, input) =>
-    courseReachSnapshot(repositories, tenantId, input.id, input.publiclyVisible === undefined ? 'bounds' : 'placement'),
+  snapshot: (repositories, tenantId, input) => courseReachSnapshot(repositories, tenantId, input.id),
   snapshotAfter: (repositories, tenantId, input) => courseReachPage(repositories, tenantId, input.id),
   orderedByCodeUnit: PLACEMENT_FIELDS,
   refusesEmptyEffect: true,
+  missingTarget: courseNotFound,
   effectOf: (input) => courseReachEffect(
     (['name', 'publiclyVisible', 'salesUrl'] as const).filter((field) => input[field] !== undefined),
     input.publiclyVisible === undefined ? SALES_ADDRESS_KEPT : VISIBILITY_KEPT,
@@ -550,10 +549,11 @@ const courseArchiveDefinition = (archived: boolean): ChangeProposalOperationDefi
   invalidInputMessage: archived ? 'Invalid course archive' : 'Invalid course restore',
   target: (input) => ({ kind: 'course', id: input.courseId }),
   lockedCourseIds: (input) => [input.courseId],
-  snapshot: (repositories, tenantId, input) => courseReachSnapshot(repositories, tenantId, input.courseId, 'placement'),
+  snapshot: (repositories, tenantId, input) => courseReachSnapshot(repositories, tenantId, input.courseId),
   snapshotAfter: (repositories, tenantId, input) => courseReachPage(repositories, tenantId, input.courseId),
   orderedByCodeUnit: PLACEMENT_FIELDS,
   refusesEmptyEffect: true,
+  missingTarget: courseNotFound,
   effect: courseReachEffect(['archived'], archived ? ARCHIVE_KEPT : RESTORE_KEPT),
   run: async (ctx, input, scope, deps) =>
     courseMissingForKey(resourceIdOf(await changeCourseArchiveInScope(ctx, { courseId: input.courseId, archived }, courseDeps(scope, deps)))),

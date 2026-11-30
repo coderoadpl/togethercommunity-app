@@ -167,9 +167,33 @@ describe('courseSalesAddress', () => {
   it('shows the host the URL parser resolves as the site, and the written host beside it only when it differs', () => {
     expect(courseSalesAddress('https://b\u00FCcher.example/kurs')).toEqual({ address: 'https://b\u00FCcher.example/kurs', site: 'xn--bcher-kva.example', writtenHost: 'b\u00FCcher.example' });
     expect(courseSalesAddress('https://xn--bcher-kva.example/kurs')).toEqual({ address: 'https://xn--bcher-kva.example/kurs', site: 'xn--bcher-kva.example', writtenHost: null });
-    expect(courseSalesAddress('https://Acme.Example.Test:8443/a?b=1#c')).toEqual({ address: 'https://Acme.Example.Test:8443/a?b=1#c', site: 'acme.example.test', writtenHost: 'Acme.Example.Test' });
-    expect(courseSalesAddress('https://checkout.example.test\\@other.example.test/buy')).toMatchObject({ site: 'checkout.example.test' });
+    expect(courseSalesAddress('https://Acme.Example.Test:8443/a?b=1#c')).toEqual({ address: 'https://Acme.Example.Test:8443/a?b=1#c', site: 'acme.example.test:8443', writtenHost: 'Acme.Example.Test:8443' });
     expect(courseSalesAddress('https://%65vil.example.test/')).toMatchObject({ site: 'evil.example.test' });
+  });
+
+  it('includes a port other than the default in the site, and shows a written default port as the written host', () => {
+    expect(courseSalesAddress('https://acme.example.test:8443/buy')).toEqual({ address: 'https://acme.example.test:8443/buy', site: 'acme.example.test:8443', writtenHost: null });
+    expect(courseSalesAddress('https://acme.example.test:443/buy')).toEqual({ address: 'https://acme.example.test:443/buy', site: 'acme.example.test', writtenHost: 'acme.example.test:443' });
+    expect(courseSalesAddress('https://acme.example.test/buy')).toEqual({ address: 'https://acme.example.test/buy', site: 'acme.example.test', writtenHost: null });
+  });
+
+  it('reads a bracketed IPv6 host with its port, showing a written form the parser shortens', () => {
+    expect(courseSalesAddress('https://[2001:db8::1]:8443/buy')).toEqual({ address: 'https://[2001:db8::1]:8443/buy', site: '[2001:db8::1]:8443', writtenHost: null });
+    expect(courseSalesAddress('https://[2001:0db8:0:0::1]/buy')).toEqual({ address: 'https://[2001:0db8:0:0::1]/buy', site: '[2001:db8::1]', writtenHost: '[2001:0db8:0:0::1]' });
+  });
+
+  it('ends the written host where the parser ends the authority, so a stored backslash never puts a path into it', () => {
+    expect(courseSalesAddress('https://checkout.example.test\\@other.example.test/buy'))
+      .toEqual({ address: 'https://checkout.example.test\\@other.example.test/buy', site: 'checkout.example.test', writtenHost: null });
+    expect(courseSalesAddress('https://Checkout.example.test\\@other.example.test/buy'))
+      .toEqual({ address: 'https://Checkout.example.test\\@other.example.test/buy', site: 'checkout.example.test', writtenHost: 'Checkout.example.test' });
+    expect(courseSalesAddress('https://agent:secret@Acme.example.test/legacy'))
+      .toEqual({ address: 'https://agent:secret@Acme.example.test/legacy', site: 'acme.example.test', writtenHost: 'Acme.example.test' });
+  });
+
+  it('shows the parser host alone when the written authority cannot be identified the way the parser reads it', () => {
+    expect(courseSalesAddress('https:/Acme.example.test/buy')).toEqual({ address: 'https:/Acme.example.test/buy', site: 'acme.example.test', writtenHost: null });
+    expect(courseSalesAddress('https:///Acme.example.test/buy')).toEqual({ address: 'https:///Acme.example.test/buy', site: 'acme.example.test', writtenHost: null });
   });
 
   it('gives no site for a stored address the URL parser cannot read, and keeps the address as stored', () => {
@@ -179,7 +203,7 @@ describe('courseSalesAddress', () => {
 
   it.each(ACCEPTED)('shows the parser host as the site of the accepted address %s', (address) => {
     expect(courseSalesUrlPassesProposalRule(address)).toBe(true);
-    expect(courseSalesAddress(address).site).toBe(parsedCourseSalesUrl(address)?.hostname);
+    expect(courseSalesAddress(address).site).toBe(parsedCourseSalesUrl(address)?.host);
   });
 });
 
@@ -227,6 +251,9 @@ describe('reach items of a group', () => {
     item(id, 'course.update', target, { id: target, publiclyVisible: false }, { ...flags([true, false], [false, false]), ...NO_ADDRESS, ...placement(previews) });
   const archiving = (target: string, previews: string[]) =>
     ({ operation: 'course.archive', input: { courseId: target }, target: { kind: 'course', id: target }, effect: { ...flags([true, true], [false, true]), ...placement(previews) } });
+  const addressing = (id: string, target: string, previews: string[] | null) => item(id, 'course.update', target, { id: target, salesUrl: null }, {
+    ...flags([true, true], [false, false]), salesUrl: { before: 'https://acme.example.test/buy', after: null }, ...(previews === null ? {} : { previewLessonIds: kept(previews) }),
+  });
 
   it('refuses a second reach item of a course by live id or reference, never counting a name-only update', () => {
     const items = [
@@ -251,6 +278,21 @@ describe('reach items of a group', () => {
     expect(changeProposalCourseReachConflict(items, archiving('course-2', ['lesson-b']))).toEqual({ kind: 'course_reach_shares_preview', existingId: 'p1' });
     expect(changeProposalCourseReachConflict(items, archiving('course-2', ['lesson-c']))).toBeNull();
     expect(changeProposalCourseReachConflict([closing('p1', 'course-1', [])], archiving('course-2', []))).toBeNull();
+  });
+
+  it('refuses an address-only item and another reach item of courses that share a preview lesson, in either order', () => {
+    expect(changeProposalCourseReachConflict([addressing('p1', 'course-1', ['lesson-a'])], archiving('course-2', ['lesson-a'])))
+      .toEqual({ kind: 'course_reach_shares_preview', existingId: 'p1' });
+    expect(changeProposalCourseReachConflict([closing('p1', 'course-1', ['lesson-a'])], addressing('p2', 'course-2', ['lesson-a'])))
+      .toEqual({ kind: 'course_reach_shares_preview', existingId: 'p1' });
+    expect(changeProposalCourseReachConflict([addressing('p1', 'course-1', ['lesson-a'])], addressing('p2', 'course-2', ['lesson-b']))).toBeNull();
+  });
+
+  it('refuses a reach item of a group when it or an earlier reach item recorded no preview list, instead of reading the list as empty', () => {
+    expect(courseReachSentences(addressing('p1', 'course-1', null))).not.toBeNull();
+    expect(changeProposalCourseReachConflict([addressing('p1', 'course-1', null)], archiving('course-2', []))).toEqual({ kind: 'course_reach_unreadable' });
+    expect(changeProposalCourseReachConflict([closing('p1', 'course-1', [])], addressing('p2', 'course-2', null))).toEqual({ kind: 'course_reach_unreadable' });
+    expect(changeProposalCourseReachConflict([], addressing('p2', 'course-2', null))).toEqual({ kind: 'course_reach_unreadable' });
   });
 
   it('refuses a reach item whose effect, or an earlier reach item\'s effect, the review cannot read', () => {

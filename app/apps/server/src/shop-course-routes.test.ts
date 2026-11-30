@@ -7,7 +7,7 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, shopManagementKeyEvents, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
 import type { Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
-import { createShopManagementKey, type Ctx } from '#core/server/index.js';
+import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, type Ctx } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -659,6 +659,69 @@ describe('course write routes for a shop management key', () => {
     const status = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id));
     expect(status.status).toBe(200);
     expect(JSON.stringify(await status.json())).not.toMatch(/module-paid|previewLessonIds|placedModuleIds|previewsOpenElsewhere/u);
+  });
+
+  const receiptSchema = z.object({ ok: z.literal(true), data: z.object({ proposal: z.record(z.unknown()) }).passthrough() });
+
+  const groupSchema = z.object({ ok: z.literal(true), data: z.object({ group: z.object({ items: z.array(z.record(z.unknown())) }).passthrough() }) });
+
+  const seedOwnCourse = async (id: string, values: { publiclyVisible?: boolean } = {}) => {
+    await database.db.insert(courses).values({ id, tenantId: 'acme', name: `Course ${id}`, description: '', publiclyVisible: values.publiclyVisible ?? false, createdAt: T0 });
+    await database.db.insert(courseLessons).values({ id: `${id}-preview`, tenantId: 'acme', name: 'Preview', isPreview: true, contents: [], createdAt: T0 });
+    await database.db.insert(courseModules).values({
+      id: `${id}-module`, tenantId: 'acme', courseIds: [id], title: 'Module', prefix: null, createdAt: T0,
+      chapters: [{ id: `${id}-chapter`, name: 'Chapter', contents: [{ id: `${id}-content`, name: 'Preview', lessonId: `${id}-preview` }] }],
+    });
+  };
+
+  const proposedBy = async (path: string, body: unknown, extra: Record<string, string> = {}) => {
+    const response = await posted('course-writer', path, body, extra);
+    expect(response.status).toBe(202);
+    return receiptSchema.parse(await response.json()).data.proposal;
+  };
+
+  it('answer a course-only key the complete envelope of its own stale and failed proposals, with no reason and no fact', async () => {
+    await seedOwnCourse('course-reach-stale');
+    await seedOwnCourse('course-reach-failed');
+    const stale = await proposedBy(pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-reach-stale'), { publiclyVisible: true });
+    const failed = await proposedBy(pathOf(SHOP_COURSE_ROUTES.archiveCourse, 'course-reach-failed'), {});
+    await database.db.execute(`update courses set archived_at = '${T1}' where tenant_id = 'acme' and id = 'course-reach-stale'`);
+    await database.db.insert(products).values({
+      id: 'product-reach-failed', tenantId: 'acme', type: 'course', slug: 'reach-failed', title: 'Secret reach bundle', description: '',
+      priceCents: 100, currency: 'pln', published: false, accessItems: [{ level: 'course', courseId: 'course-reach-failed' }], createdAt: T0,
+    });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: String(stale['id']) }, createdDeps())).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: String(failed['id']) }, createdDeps())).toMatchObject({ ok: true, value: { status: 'failed' } });
+
+    const staleRead = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', String(stale['id'])));
+    expect(staleRead.status).toBe(200);
+    expect(await staleRead.json()).toEqual({ ok: true, data: { proposal: { ...stale, status: 'stale', decisionNote: null, appliedResourceId: null, failureCode: null } } });
+    const failedRead = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', String(failed['id'])));
+    expect(failedRead.status).toBe(200);
+    expect(await failedRead.json()).toEqual({ ok: true, data: { proposal: { ...failed, status: 'failed', decisionNote: null, appliedResourceId: null, failureCode: 'validation' } } });
+  });
+
+  it('answer a course-only key the complete envelope of its own stale group, with no reason and no fact', async () => {
+    await seedOwnCourse('course-reach-group-a');
+    await seedOwnCourse('course-reach-group-b', { publiclyVisible: true });
+    const created = await posted('course-writer', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: 'Stale reach' });
+    expect(created.status).toBe(201);
+    const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
+    const header = { 'x-proposal-group': group.id };
+    await proposedBy(pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-reach-group-a'), { publiclyVisible: true }, header);
+    await proposedBy(pathOf(SHOP_COURSE_ROUTES.archiveCourse, 'course-reach-group-b'), {}, header);
+    const pending = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id));
+    const before = groupSchema.parse(await pending.json()).data.group;
+    await database.db.insert(courseModules).values({ id: 'course-reach-group-a-late', tenantId: 'acme', courseIds: ['course-reach-group-a'], title: 'Late', prefix: null, chapters: [], createdAt: T0 });
+    const approved = await approveChangeProposalGroup(ownerOf('acme'), { id: group.id, itemIds: before.items.map((item) => String(item['id'])) }, createdDeps());
+    expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+
+    const read = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id));
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({
+      ok: true,
+      data: { group: { ...before, status: 'stale', items: before.items.map((item) => ({ ...item, status: 'stale', decisionNote: null, appliedResourceId: null, failureCode: null })) } },
+    });
   });
 
   it('join a group and let a later item rename the course an earlier item creates', async () => {

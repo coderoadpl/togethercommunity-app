@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -957,6 +957,28 @@ describe('approving course reach proposals over the database', () => {
     expect(shown).toMatchObject({ ok: true, value: { events: expect.arrayContaining([expect.objectContaining({ kind: 'stale', note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE })]) } });
   }, 30_000);
 
+  it('counts the placements of the rows it locks: 200 modules holding 2,000 placements pass, one more of either and a module far over the bound answer the cap', async () => {
+    const seedBound = async (courseId: string, modules: number, placementsEach: (index: number) => number) => {
+      await database.db.insert(courses).values({ id: courseId, tenantId: TENANT, name: 'Bound', description: '', createdAt: NOW });
+      await database.db.insert(courseModules).values(Array.from({ length: modules }, (_value, index) => ({
+        id: `${courseId}-${String(index).padStart(3, '0')}`, tenantId: TENANT, courseIds: [courseId], title: 'Bound', createdAt: NOW,
+        chapters: [{ id: `${courseId}-chapter-${String(index)}`, name: 'Chapter', contents: Array.from({ length: placementsEach(index) }, (_entry, at) => ({
+          id: `${courseId}-content-${String(index)}-${String(at)}`, lessonId: `${courseId}-lesson-${String(at)}`, name: 'Lesson',
+        })) }],
+      })));
+    };
+    const propose = (courseId: string) => submitChangeProposal(keyCtx, { operation: 'course.update', input: { id: courseId, publiclyVisible: true } }, deps());
+    const cap = { ok: false, error: { code: 'conflict', details: { changeProposalCap: 'course_reach_size' } } };
+    await seedBound('reach-bound-exact', 200, () => 10);
+    expect(await propose('reach-bound-exact')).toMatchObject({ ok: true });
+    await seedBound('reach-bound-placement', 200, (index) => (index === 0 ? 11 : 10));
+    expect(await propose('reach-bound-placement')).toMatchObject(cap);
+    await seedBound('reach-bound-module', 201, () => 0);
+    expect(await propose('reach-bound-module')).toMatchObject(cap);
+    await seedBound('reach-bound-far', 1, () => 20_000);
+    expect(await propose('reach-bound-far')).toMatchObject(cap);
+  }, 60_000);
+
   it('rolls back the write of an earlier reach item when a later item of the group no longer applies', async () => {
     await seedReachCourse('reach-group-first');
     await seedReachCourse('reach-group-second', { publiclyVisible: true });
@@ -985,16 +1007,26 @@ describe('approving course reach proposals over the database', () => {
     expect(await contentVersion()).toBe(versionBefore);
   });
 
-  const liveDeps = (db: Db = database.db) => {
+  let boundedDb: Db;
+
+  beforeAll(async () => {
+    const url = new URL(database.url);
+    url.searchParams.set('options', '-c lock_timeout=5s');
+    boundedDb = createDb('node-postgres', url.toString());
+    const check = new pg.Client({ connectionString: url.toString() });
+    await check.connect();
+    try {
+      expect((await check.query<{ lock_timeout: string }>('show lock_timeout')).rows).toEqual([{ lock_timeout: '5s' }]);
+    } finally {
+      await check.end();
+    }
+  });
+
+  afterAll(async () => { await closeDb(boundedDb); });
+
+  const liveDeps = () => {
     const unused = (): never => { throw new Error('Not used by these course writes'); };
-    const bounded = new Proxy(db, {
-      get: (target, property, receiver): unknown => property === 'transaction'
-        ? (...args: Parameters<Db['transaction']>) => target.transaction(async (tx) => {
-          await tx.execute(sql`set local lock_timeout = '5s'`);
-          return args[0](tx);
-        }, args[1])
-        : Reflect.get(target, property, receiver),
-    });
+    const db = boundedDb;
     return {
       courses: createCourseRepository(db),
       modules: createCourseModuleRepository(db),
@@ -1002,7 +1034,7 @@ describe('approving course reach proposals over the database', () => {
       products: createProductRepository(db),
       progress: createMemberCourseProgressRepository(db),
       attachments: createLessonAttachmentRepository(db),
-      courseWrites: createCourseWriteTransaction(bounded),
+      courseWrites: createCourseWriteTransaction(db),
       storage: { ...storage, delete: unused },
       secretResolver: { resolve: unused },
       logger: { error: unused },
@@ -1049,24 +1081,58 @@ describe('approving course reach proposals over the database', () => {
     }
   };
 
-  const approvalDeps = () => ({
+  const approvalDeps = (clock = { nowIso: () => NOW }) => ({
     ...deps(),
+    clock,
     changeProposalTransaction: createChangeProposalTransaction(database.db, { error: vi.fn<(message: string) => void>() }, (connection) =>
       createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), { lockWaitMs: 10_000, approvalStatementMs: 15_000 }),
   });
 
-  const approveHeld = (id: string) => approveChangeProposal(ownerSession, { id }, approvalDeps());
+  const approveHeld = (id: string, clock?: { nowIso: () => string }) => approveChangeProposal(ownerSession, { id }, approvalDeps(clock));
 
   const settle = <T>(started: Promise<T>): Promise<T | 'rejected'> => started.then((value) => value, () => 'rejected' as const);
 
-  const whileApprovalHolds = async <T>(id: string, whileHeld: (approvalPid: number, observer: pg.Client) => Promise<T>) => {
-    let approving: Promise<unknown> = Promise.resolve(null);
-    const result = await holdingRow('select id from tenants where id = $1 for no key update', [TENANT], async (_holder, barrierPid, observer) => {
-      approving = settle(approveHeld(id));
-      const [approvalPid] = await untilBlockedBy(observer, barrierPid);
-      return whileHeld(approvalPid ?? 0, observer);
-    });
-    return { result, approved: await approving };
+  type Start = <S>(work: () => Promise<S>) => Promise<S | 'rejected'>;
+
+  const startedWork = () => {
+    const started: Array<Promise<unknown>> = [];
+    const start: Start = (work) => {
+      const settled = settle(work());
+      started.push(settled);
+      return settled;
+    };
+    return { start, settled: () => Promise.all(started) };
+  };
+
+  const whileApprovalHolds = async <T>(id: string, whileHeld: (approvalPid: number, observer: pg.Client, start: Start) => Promise<T>) => {
+    const work = startedWork();
+    try {
+      let approving: Promise<unknown> = Promise.resolve(null);
+      const result = await holdingRow('select id from tenants where id = $1 for no key update', [TENANT], async (_holder, barrierPid, observer) => {
+        approving = work.start(() => approveHeld(id));
+        const [approvalPid] = await untilBlockedBy(observer, barrierPid);
+        return whileHeld(approvalPid ?? 0, observer, work.start);
+      });
+      return { result, approved: await approving };
+    } finally {
+      await work.settled();
+    }
+  };
+
+  const LOCK_NOT_AVAILABLE = '55P03';
+
+  const probeOn = (probe: pg.Client) => async (statement: string, params: readonly unknown[]): Promise<'free' | 'held'> => {
+    await probe.query('begin');
+    try {
+      const selected = await probe.query(statement, [...params]);
+      if (selected.rowCount !== 1) throw new Error(`The probe selected ${String(selected.rowCount)} rows: ${statement}`);
+      return 'free';
+    } catch (error: unknown) {
+      if (error instanceof pg.DatabaseError && error.code === LOCK_NOT_AVAILABLE) return 'held';
+      throw error;
+    } finally {
+      await probe.query('rollback');
+    }
   };
 
   const staff = { identity: identity(OWNER) };
@@ -1082,8 +1148,8 @@ describe('approving course reach proposals over the database', () => {
     await database.db.insert(courseModules).values({ id: `${courseId}-spare`, tenantId: TENANT, courseIds: [], title: 'Spare', chapters: [], createdAt: NOW });
     const id = await submit('course.update', { id: courseId, publiclyVisible: true });
     let writing: Promise<unknown> = Promise.resolve(null);
-    const { approved } = await whileApprovalHolds(id, async (approvalPid, observer) => {
-      writing = settle<unknown>(write(courseId));
+    const { approved } = await whileApprovalHolds(id, async (approvalPid, observer, start) => {
+      writing = start<unknown>(() => write(courseId));
       expect(await untilBlockedBy(observer, approvalPid)).toHaveLength(1);
     });
     expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
@@ -1095,8 +1161,8 @@ describe('approving course reach proposals over the database', () => {
     await seedReachCourse('reach-preview');
     const id = await submit('course.update', { id: 'reach-preview', publiclyVisible: true });
     let flipping: Promise<unknown> = Promise.resolve(null);
-    const { approved } = await whileApprovalHolds(id, async (_approvalPid, observer) => {
-      flipping = settle(updateLesson(staff, { id: 'reach-preview-preview', isPreview: false }, liveDeps()));
+    const { approved } = await whileApprovalHolds(id, async (_approvalPid, observer, start) => {
+      flipping = start(() => updateLesson(staff, { id: 'reach-preview-preview', isPreview: false }, liveDeps()));
       const deadline = Date.now() + 10_000;
       for (;;) {
         const flag = await observer.query<{ is_preview: boolean }>('select is_preview from course_lessons where tenant_id = $1 and id = $2', [TENANT, 'reach-preview-preview']);
@@ -1114,17 +1180,7 @@ describe('approving course reach proposals over the database', () => {
     const id = await submit('course.update', { id: 'reach-modes', publiclyVisible: true });
     const probes = await whileApprovalHolds(id, async () => {
       const probe = await connectedClient();
-      const attempt = async (statement: string, params: readonly unknown[]) => {
-        await probe.query('begin');
-        try {
-          await probe.query(statement, [...params]);
-          return 'free';
-        } catch {
-          return 'held';
-        } finally {
-          await probe.query('rollback');
-        }
-      };
+      const attempt = probeOn(probe);
       try {
         return {
           courseShared: await attempt('select id from courses where tenant_id = $1 and id = $2 for key share nowait', [TENANT, 'reach-modes']),
@@ -1144,6 +1200,61 @@ describe('approving course reach proposals over the database', () => {
       courseShared: 'held', courseExclusive: 'held', moduleShared: 'free', moduleExclusive: 'held', product: 'free', lesson: 'free', foreignCourse: 'free', foreignModule: 'free',
     });
     expect(probes.approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+  }, 30_000);
+
+  it.each([
+    ['the lower id is held, the higher one stays free', 'a', 'b', 'free'],
+    ['the higher id is held, the lower one is already shared', 'b', 'a', 'held'],
+  ] as const)('shares two placed modules in id order: when %s', async (_label, held, other, expected) => {
+    const courseId = `reach-order-held-${String(++sequence)}`;
+    await database.db.insert(courses).values({ id: courseId, tenantId: TENANT, name: 'Two modules', description: '', createdAt: NOW });
+    await placeModule(`${courseId}-b`, [courseId], []);
+    await placeModule(`${courseId}-a`, [courseId], []);
+    const id = await submit('course.update', { id: courseId, publiclyVisible: true });
+    const work = startedWork();
+    try {
+      const { approving, probed } = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, `${courseId}-${held}`], async (_holder, holderPid, observer) => {
+        const started = work.start(() => approveHeld(id));
+        await untilBlockedBy(observer, holderPid);
+        const probe = await connectedClient();
+        try {
+          return { approving: started, probed: await probeOn(probe)('select id from course_modules where tenant_id = $1 and id = $2 for update nowait', [TENANT, `${courseId}-${other}`]) };
+        } finally {
+          await probe.end();
+        }
+      });
+      expect(probed).toBe(expected);
+      expect(await approving).toMatchObject({ ok: true, value: { status: 'applied' } });
+    } finally {
+      await work.settled();
+    }
+  }, 30_000);
+
+  it('records the expiry, writing nothing, when the proposal expires while the approval waits for a placed module row', async () => {
+    await seedReachCourse('reach-expiring');
+    const id = await submit('course.update', { id: 'reach-expiring', publiclyVisible: true });
+    const before = await rawColumns('reach-expiring', []);
+    const versionBefore = await contentVersion();
+    const expiry = changeProposalExpiresAt(NOW);
+    let current = NOW;
+    const work = startedWork();
+    try {
+      const approved = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, 'reach-expiring-module'], async (holder, holderPid, observer) => {
+        const approving = work.start(() => approveHeld(id, { nowIso: () => current }));
+        await untilBlockedBy(observer, holderPid);
+        current = expiry;
+        await holder.query('rollback');
+        return approving;
+      });
+      expect(approved).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalStatus: 'expired' } } });
+    } finally {
+      await work.settled();
+    }
+    expect(await rawColumns('reach-expiring', [])).toBe(before);
+    expect(await versionsOf('reach-expiring')).toEqual([]);
+    expect(await contentVersion()).toBe(versionBefore);
+    expect(await statusOf(id)).toBe('pending');
+    expect(await eventsOf(id)).toEqual(['1:proposed', '2:expired']);
   }, 30_000);
 
   it('waits for a live writer holding the course row and compares what it committed', async () => {

@@ -239,12 +239,10 @@ const fakeCoursePlacement = (
   tenantId: string,
   courseId: string,
   limits: { placedModules: number; lessonPlacements: number },
-  facts: 'bounds' | 'placement',
 ): CoursePlacementFacts => {
   const placing = (id: string) => state.modules.filter((module) => module.tenantId === tenantId && module.courseIds.includes(id));
   const placed = placing(courseId);
   if (placed.length > limits.placedModules || placed.flatMap(lessonIdsOf).length > limits.lessonPlacements) return { kind: 'too_large' };
-  if (facts === 'bounds') return { kind: 'within_bounds' };
   const placedLessons = new Set(placed.flatMap(lessonIdsOf));
   const previewLessonIds = state.lessons.filter((lesson) => lesson.tenantId === tenantId && lesson.isPreview && placedLessons.has(lesson.id)).map((lesson) => lesson.id);
   const elsewhere = new Set(state.courses
@@ -258,8 +256,28 @@ const fakeCoursePlacement = (
   };
 };
 
+const fakeTargetFound = (state: FakeCatalogState, tenantId: string, target: ChangeProposalStoredTarget): boolean => {
+  const kind = knownChangeProposalTargetKind(target.kind);
+  if (kind === null) return false;
+  const { id } = target;
+  switch (kind) {
+    case 'settings':
+      return true;
+    case 'price':
+      return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
+    case 'sales-link':
+      return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
+    case 'product':
+      return id === null || state.products.some((candidate) => candidate.tenantId === tenantId && candidate.id === id);
+    case 'course':
+      return id === null || state.courses.some((course) => course.tenantId === tenantId && course.id === id);
+  }
+};
+
 export interface FakeChangeProposalTransactionHooks {
   afterReachWrite?(tenantId: string, state: FakeCatalogState): void;
+  afterTargetLock?(tenantId: string, target: ChangeProposalStoredTarget, found: boolean, state: FakeCatalogState): void;
+  beforePlacementLock?(tenantId: string, courseId: string, state: FakeCatalogState): void;
 }
 
 const catalogRepositoriesOver = (
@@ -391,9 +409,10 @@ const catalogRepositoriesOver = (
           ? null
           : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt), salesUrl: found.salesUrl ?? null };
       },
-      lockPlacement: async (tenantId, courseId, limits, facts) => {
+      lockPlacement: async (tenantId, courseId, limits) => {
         placementLocks.push(courseId);
-        return fakeCoursePlacement(state, tenantId, courseId, limits, facts);
+        hooks.beforePlacementLock?.(tenantId, courseId, state);
+        return fakeCoursePlacement(state, tenantId, courseId, limits);
       },
       patchReach: async (tenantId, courseId, changes, version) => {
         const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
@@ -449,21 +468,9 @@ const catalogRepositoriesOver = (
     targets: {
       lock: async (tenantId, target) => {
         locks.push(target);
-        const kind = knownChangeProposalTargetKind(target.kind);
-        if (kind === null) return false;
-        const { id } = target;
-        switch (kind) {
-          case 'settings':
-            return true;
-          case 'price':
-            return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
-          case 'sales-link':
-            return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
-          case 'product':
-            return id === null || product(tenantId, id) !== null;
-          case 'course':
-            return id === null || state.courses.some((course) => course.tenantId === tenantId && course.id === id);
-        }
+        const found = fakeTargetFound(state, tenantId, target);
+        hooks.afterTargetLock?.(tenantId, target, found, state);
+        return found;
       },
       lockCourses: async (_tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });

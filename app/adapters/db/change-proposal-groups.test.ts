@@ -614,10 +614,21 @@ describe('group storage rules', () => {
       name: { before: 'A', after: 'Renamed' }, publiclyVisible: kept(true), archived: kept(false),
     }))).toEqual({ kind: 'course_rename_after_reach', existingId: 'reach-first' });
     expect(await addAt({ ...archive('reach-unreadable', 'course-c', []), effect: { archived: { before: false, after: true } } })).toEqual({ kind: 'course_reach_unreadable' });
+    const addressOnly = (id: string, courseId: string, previews: string[] | null) => item(id, 2, 'course.update', courseId, { id: courseId, salesUrl: 'https://acme.example.test/buy' }, {
+      salesUrl: { before: null, after: 'https://acme.example.test/buy' }, publiclyVisible: kept(true), archived: kept(false), ...(previews === null ? {} : { previewLessonIds: kept(previews) }),
+    });
+    expect(await addAt(addressOnly('reach-address-shared', 'course-d', ['lesson-shared']))).toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-first' });
+    expect(await addAt(addressOnly('reach-address-unlisted', 'course-d', null))).toEqual({ kind: 'course_reach_unreadable' });
     expect(await itemIdsOf(groupId)).toEqual(['reach-first']);
 
     expect(await addAt(archive('reach-apart', 'course-c', ['lesson-other']))).toMatchObject({ kind: 'created' });
     expect(await itemIdsOf(groupId)).toEqual(['reach-first', 'reach-apart']);
+
+    const addressFirst = await newGroup(keyCtx(), 'Address first');
+    expect(await addAt({ ...addressOnly('reach-address-first', 'course-e', ['lesson-shared']), groupId: addressFirst, groupPosition: 1 })).toMatchObject({ kind: 'created' });
+    expect(await addAt({ ...archive('reach-after-address', 'course-f', ['lesson-shared']), groupId: addressFirst }))
+      .toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-address-first' });
+    expect(await itemIdsOf(addressFirst)).toEqual(['reach-address-first']);
   });
 
   it('caps the open groups of a key and stops counting expired, settled and stale empty ones', async () => {

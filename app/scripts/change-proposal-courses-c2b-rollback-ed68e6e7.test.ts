@@ -1,19 +1,13 @@
-// Build ed68e6e77, the rollback target: the course shells, the release before the reach proposals. Literal copies of
-// its declarations, leaving out only `export` and comments: strictInput and the declarations it uses,
-// hasControlOrBidiCharacters, singleLine, shopCourseCatalogIdSchema, isChangeProposalReference, every declaration of its
-// course-proposal.ts, and from its change-proposal.ts the range from changeProposalTargetKindSchema to
-// changeProposalApplicable, changeProposalStatusSchema, CHANGE_PROPOSAL_LIMITS and the range from JsonValue to
-// storedChangeProposalSchema. Left out of those two ranges: knownChangeProposalTargetKind, the ChangeProposalOperation,
-// ChangeProposalInput, ChangeProposalEffect, ChangeProposalTarget and ChangeProposalStoredTarget types,
-// CHANGE_PROPOSAL_FAMILY_CAPABILITIES, changeProposalFamily, changeProposalEffectBytes, changeProposalEffectWithinLimit
-// and changeProposalTargetSchema. Not copies: Effect and OwnerView, the parts of that build's types the copies read;
-// buildPrepares, approvalUntilTheTargetLock, rejectedByBuild and groupApprovalOver, models of that build's approval step up
-// to its target lock, of its rejection and of its group approval, which replays the items in one savepoint over a course
-// collection and rolls it back once an item does not apply.
+// Pinned source: build ed68e6e77 (the course shells), the rollback target. Literal copies without `export` and comments:
+// strictInput with what it uses, hasControlOrBidiCharacters, singleLine, shopCourseCatalogIdSchema, isChangeProposalReference,
+// all of course-proposal.ts, decideSingleProposal, and from change-proposal.ts the ranges changeProposalTargetKindSchema to
+// changeProposalApplicable and JsonValue to storedChangeProposalSchema, changeProposalStatusSchema, CHANGE_PROPOSAL_LIMITS,
+// changeProposalDisplayStatusSchema, ChangeProposalDisplayStatus, changeProposalExpired and changeProposalDisplayStatus. Left
+// out of those ranges: knownChangeProposalTargetKind, five types, the family capabilities, effect size and target schema.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { changeProposalReference, ok, type ChangeProposal, type Course, type CourseLesson, type CourseModule, type Identity, type ShopManagementKey } from '#core/domain/index.js';
+import { changeProposalReference, ok, type Course, type CourseLesson, type CourseModule, type Identity, type ShopManagementKey } from '#core/domain/index.js';
 import {
   createChangeProposalGroup,
   getChangeProposalGroup,
@@ -332,6 +326,64 @@ const groupPositionNeedsGroup = (proposal: { groupId: string | null; groupPositi
 
 const storedChangeProposalSchema = z.object(changeProposalRowShape).strict().superRefine(groupPositionNeedsGroup);
 
+const changeProposalDisplayStatusSchema = z.enum([...changeProposalStatusSchema.options, 'expired']);
+
+type ChangeProposalDisplayStatus = z.output<typeof changeProposalDisplayStatusSchema>;
+
+type ChangeProposal = z.output<typeof storedChangeProposalSchema>;
+
+const changeProposalExpired = (proposal: Pick<ChangeProposal, 'status' | 'expiresAt'>, now: string): boolean =>
+  proposal.status === 'pending' && Date.parse(proposal.expiresAt) <= Date.parse(now);
+
+const changeProposalDisplayStatus = (
+  proposal: Pick<ChangeProposal, 'status' | 'expiresAt'>,
+  now: string,
+): ChangeProposalDisplayStatus => changeProposalExpired(proposal, now) ? 'expired' : proposal.status;
+
+interface IdGenerator {
+  nextId(): string;
+}
+
+interface Clock {
+  nowIso(): string;
+}
+
+interface ChangeProposalEventDraft {
+  id: string;
+  actorUserId: string | null;
+  apiKeyId: string | null;
+  note: string | null;
+  at: string;
+}
+
+interface ChangeProposalTransition {
+  status: Exclude<ChangeProposal['status'], 'pending'>;
+  decidedByUserId: string | null;
+  decidedAt: string;
+  decisionNote: string | null;
+  appliedResourceId: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+  event: ChangeProposalEventDraft;
+}
+
+type ChangeProposalDecision =
+  | { kind: 'move'; at: string; transition: ChangeProposalTransition }
+  | { kind: 'record_expiry'; at: string; event: ChangeProposalEventDraft }
+  | { kind: 'refuse'; at: string };
+
+const decideSingleProposal = (
+  locked: ChangeProposal,
+  deps: { ids: IdGenerator; clock: Clock },
+  actor: { actorUserId: string | null; apiKeyId: string | null },
+  transition: (at: string) => ChangeProposalTransition,
+): ChangeProposalDecision => {
+  const at = deps.clock.nowIso();
+  if (locked.status !== 'pending' || locked.groupId !== null) return { kind: 'refuse', at };
+  if (changeProposalExpired(locked, at)) return { kind: 'record_expiry', at, event: { id: deps.ids.nextId(), ...actor, note: null, at } };
+  return { kind: 'move', at, transition: transition(at) };
+};
+
 const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 
 const courseCreateProposalInputSchema = strictInput(z.object({ name: proposedCourseNameSchema }).strict());
@@ -440,6 +492,44 @@ const changeProposalCourseSummary = (
 
 type Row = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
+const listedByBuild = (store: readonly unknown[], tenantId: string, status: string | undefined, now: string) => {
+  const wanted = status === undefined ? undefined : changeProposalDisplayStatusSchema.parse(status);
+  return store.map((stored) => storedChangeProposalSchema.parse(stored))
+    .filter((proposal) => proposal.tenantId === tenantId && (wanted === undefined || changeProposalDisplayStatus(proposal, now) === wanted))
+    .map((proposal) => ({ id: proposal.id, operation: proposal.operation, status: changeProposalDisplayStatus(proposal, now) }));
+};
+
+const rejectedInBuild = (store: unknown[], id: string, owner: string, now: string): ChangeProposalDecision['kind'] | 'missing' => {
+  const index = store.findIndex((stored) => storedChangeProposalSchema.parse(stored).id === id);
+  const locked = index === -1 ? null : storedChangeProposalSchema.parse(store[index]);
+  if (locked === null) return 'missing';
+  const actor = { actorUserId: owner, apiKeyId: null };
+  const decision = decideSingleProposal(locked, { ids: { nextId: () => `event-${id}` }, clock: { nowIso: () => now } }, actor, (at) => ({
+    status: 'rejected',
+    decidedByUserId: owner,
+    decidedAt: at,
+    decisionNote: null,
+    appliedResourceId: null,
+    failureCode: null,
+    failureMessage: null,
+    event: { id: `event-${id}`, ...actor, note: null, at },
+  }));
+  if (decision.kind === 'move') {
+    const { transition } = decision;
+    store[index] = storedChangeProposalSchema.parse({
+      ...locked,
+      status: transition.status,
+      decidedByUserId: transition.decidedByUserId,
+      decidedAt: transition.decidedAt,
+      decisionNote: transition.decisionNote,
+      appliedResourceId: transition.appliedResourceId,
+      failureCode: transition.failureCode,
+      failureMessage: transition.failureMessage,
+    });
+  }
+  return decision.kind;
+};
+
 const buildPrepares = (operation: RegisteredChangeProposalOperation, input: unknown): boolean => {
   if (operation === 'course.update') return courseUpdateProposalInputSchema.safeParse(input).success;
   if (operation === 'course.create') return courseCreateProposalInputSchema.safeParse(input).success;
@@ -460,13 +550,6 @@ const coursesLockedBy = (row: Row): string[] => {
   if (known !== 'course.update' || !changeProposalApplicable(row) || !buildPrepares(known, row.input)) return [];
   const id = row.input['id'];
   return typeof id === 'string' && !isChangeProposalReference(id) ? [id] : [];
-};
-
-const rejectedByBuild = (stored: unknown, at: string): z.output<typeof storedChangeProposalSchema> | null => {
-  const read = storedChangeProposalSchema.safeParse(stored);
-  if (!read.success || read.data.status !== 'pending') return null;
-  const rejected = storedChangeProposalSchema.safeParse({ ...read.data, status: 'rejected', decidedByUserId: 'user-owner', decidedAt: at, decisionNote: null });
-  return rejected.success ? rejected.data : null;
 };
 
 interface CommittedState {
@@ -613,14 +696,14 @@ describe('build ed68e6e77 beside reach proposals', () => {
     }
   });
 
-  it('reviews a name with a sales address by the name and the recorded reach, leaving the sales address to the generic rows', async () => {
+  it('reviews a name with a sales address by the name and the recorded reach, leaving the sales address and the preview list to the generic rows', async () => {
     const release = thisRelease();
     const row = await release.propose('course.update', { id: 'course-intro', name: 'Intro, renamed', salesUrl: 'https://acme.example.test/intro' });
     const summary = changeProposalCourseSummary(row);
     expect(summary).toEqual({
       operation: 'course.update', nameBefore: 'Course course-intro', nameAfter: 'Intro, renamed', publicPage: 'none', reviewedFields: ['name', 'publiclyVisible', 'archived'],
     });
-    expect(genericFields(row, summary?.reviewedFields ?? [])).toEqual(['salesUrl']);
+    expect(genericFields(row, summary?.reviewedFields ?? [])).toEqual(['previewLessonIds', 'salesUrl']);
   });
 
   it('has no course review for a visibility change, an archive or a restore, so every entry, kept ones included, reaches the generic rows', async () => {
@@ -681,7 +764,7 @@ describe('build ed68e6e77 beside reach proposals', () => {
     });
   });
 
-  it('lists every stored reach row with its reader and lets the owner reject it', async () => {
+  it('lists every stored reach row as pending with its listing filter and lets the owner reject it with its decision', async () => {
     const release = thisRelease();
     const rows = [
       await release.propose('course.update', { id: 'course-intro', publiclyVisible: true }),
@@ -689,10 +772,18 @@ describe('build ed68e6e77 beside reach proposals', () => {
       await release.propose('course.archive', { courseId: 'course-public' }),
       await release.propose('course.restore', { courseId: 'course-old' }),
     ];
-    for (const row of rows) {
-      const stored: unknown = JSON.parse(JSON.stringify(row));
-      expect(storedChangeProposalSchema.safeParse(stored).success, row.operation).toBe(true);
-      expect(rejectedByBuild(stored, NOW)).toMatchObject({ id: row.id, status: 'rejected', decidedAt: NOW, effect: row.effect, input: row.input });
-    }
+    const store: unknown[] = rows.map((row): unknown => JSON.parse(JSON.stringify(row)));
+    const pending = rows.map((row) => ({ id: row.id, operation: row.operation, status: 'pending' }));
+    expect(listedByBuild(store, TENANT, 'pending', NOW)).toEqual(pending);
+    expect(listedByBuild(store, TENANT, undefined, NOW)).toEqual(pending);
+
+    for (const row of rows) expect(rejectedInBuild(store, row.id, 'user-owner', NOW), row.operation).toBe('move');
+
+    expect(listedByBuild(store, TENANT, 'pending', NOW)).toEqual([]);
+    expect(listedByBuild(store, TENANT, 'rejected', NOW)).toEqual(rows.map((row) => ({ id: row.id, operation: row.operation, status: 'rejected' })));
+    expect(store.map((stored) => storedChangeProposalSchema.parse(stored))).toEqual(rows.map((row) => ({
+      ...row, status: 'rejected', decidedByUserId: 'user-owner', decidedAt: NOW, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    })));
+    expect(rejectedInBuild(store, rows[0]?.id ?? '', 'user-owner', NOW)).toBe('refuse');
   });
 });

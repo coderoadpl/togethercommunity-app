@@ -9,12 +9,12 @@ import {
   type ChangeProposalOwnerView,
   type CourseReachLabel,
   type CourseReachSentence,
-  type CourseSalesAddress,
 } from '#core/domain/index.js';
 
 import { useTranslations, type Messages } from '../../../i18n/index.js';
 import { Eyebrow, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
+import { COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage } from './course-reach-message.js';
 import { proposalTarget, targetName, type GroupReferences, type TargetFacts } from './proposal-display.js';
 import { Isolated, Sentence } from './proposal-text.js';
 
@@ -128,84 +128,29 @@ export const courseReachSentencesOf = (proposal: Omit<ReachFacts, 'id' | 'target
 };
 
 const ReachName = ({ label }: { label: CourseReachLabel }) => {
-  const t = useTranslations().changeProposals;
-  return label.title === null
-    ? <Isolated sentence={(id) => t.accessGone({ id })} value={label.id} />
-    : <Isolated sentence={(name) => t.accessName({ name })} value={label.title} />;
+  const name = courseReachNameMessage(useTranslations().changeProposals, label);
+  return <Isolated sentence={name.sentence} value={name.value} />;
 };
 
 const ReachNames = ({ labels }: { labels: readonly CourseReachLabel[] }) => (
   <>
     {labels.map((label, index) => (
       <Fragment key={label.id}>
-        {index === 0 ? null : ', '}
+        {index === 0 ? null : COURSE_REACH_NAME_SEPARATOR}
         <ReachName label={label} />
       </Fragment>
     ))}
   </>
 );
 
-const NamesSentence = ({ text, labels }: { text: (params: { names: string; count: number }) => string; labels: readonly CourseReachLabel[] }) => (
-  <Sentence text={(names) => text({ names, count: labels.length })} parts={[<ReachNames key="names" labels={labels} />]} />
-);
-
-type AddressText = (params: { address: string; site: string | null; written: string | null; before: string }) => string;
-
-const AddressSentence = ({ text, address, before = '' }: { text: AddressText; address: CourseSalesAddress; before?: string }) => (
-  <Sentence
-    text={(stored, site, written, earlier) => text({
-      address: stored,
-      site: address.site === null ? null : site,
-      written: address.writtenHost === null ? null : written,
-      before: earlier,
-    })}
-    parts={[<bdi key="address">{address.address}</bdi>, <bdi key="site">{address.site}</bdi>, <bdi key="written">{address.writtenHost}</bdi>, <bdi key="before">{before}</bdi>]}
-  />
-);
-
 const CourseReachSentenceText = ({ sentence }: { sentence: CourseReachSentence }) => {
-  const t = useTranslations().changeProposals;
-  switch (sentence.kind) {
-    case 'renamed': {
-      const renamed = sentence.publicPage ? t.courseReachRenamedPublic : t.courseReachRenamed;
-      return <Sentence text={(before, after) => renamed({ before, after })} parts={[<bdi key="before">{sentence.before}</bdi>, <bdi key="after">{sentence.after}</bdi>]} />;
-    }
-    case 'page-opens':
-      return (
-        <>
-          <NamesSentence text={t.courseReachPageOpens} labels={sentence.modules} />
-          {' '}
-          <NamesSentence text={t.courseReachPagePreviews} labels={sentence.previewLessons} />
-          {` ${t.courseReachPageCheck}`}
-        </>
-      );
-    case 'previews-already-open':
-      return <NamesSentence text={t.courseReachPreviewsAlreadyOpen} labels={sentence.lessons} />;
-    case 'page-closes':
-      return <NamesSentence text={t.courseReachPageCloses} labels={sentence.previewLessons} />;
-    case 'previews-stay-open':
-      return <NamesSentence text={t.courseReachPreviewsStayOpen} labels={sentence.lessons} />;
-    case 'no-page':
-      return <>{sentence.archived ? t.courseReachNoPageArchived : t.courseReachNoPagePrivate}</>;
-    case 'page-when-restored':
-      return <>{sentence.opens ? t.courseReachOpensWhenRestored : t.courseReachClosedWhenRestored}</>;
-    case 'sales-address-set':
-      return <AddressSentence text={t.courseReachSalesAddressSet} address={sentence.address} />;
-    case 'sales-address-changed':
-      return <AddressSentence text={t.courseReachSalesAddressChanged} address={sentence.address} before={sentence.before} />;
-    case 'sales-address-kept':
-      return <AddressSentence text={t.courseReachSalesAddressKept} address={sentence.address} />;
-    case 'sales-address-removed':
-      return <Isolated sentence={(before) => t.courseReachSalesAddressRemoved({ before })} value={sentence.before} />;
-    case 'member-access-unchanged':
-      return <>{t.courseReachMemberAccessUnchanged}</>;
-    case 'members-without-page':
-      return <>{sentence.archived ? t.courseReachMembersArchived : t.courseReachMembersPrivate}</>;
-    case 'members-list-leaves':
-      return <>{t.courseReachMembersListLeaves}</>;
-    case 'members-list-returns':
-      return <>{t.courseReachMembersListReturns}</>;
-  }
+  const message = courseReachMessage(useTranslations().changeProposals, sentence);
+  return (
+    <Sentence
+      text={message.text}
+      parts={message.parts.map((part, index) => (part.kind === 'text' ? <bdi key={index}>{part.value}</bdi> : <ReachNames key={index} labels={part.labels} />))}
+    />
+  );
 };
 
 export const CourseReachRows = ({

@@ -76,9 +76,9 @@ const recordCreated = (group: GroupItemContext | null, resourceId: string | null
   group.references.record(group.proposalId, resourceId, kind);
 };
 
-const lockTarget = async (operation: PreparedChangeProposalOperation, tenantId: string, scope: ChangeProposalTransactionScope): Promise<void> => {
+const lockTarget = async (operation: PreparedChangeProposalOperation, tenantId: string, scope: ChangeProposalTransactionScope): Promise<boolean> => {
   if (operation.lockedCourseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, operation.lockedCourseIds);
-  await scope.repositories.targets.lock(tenantId, operation.target, operation.lockPurpose);
+  return scope.repositories.targets.lock(tenantId, operation.target, operation.lockPurpose);
 };
 
 const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'target'>): readonly string[] => {
@@ -109,7 +109,8 @@ export const previewChangeProposal = async (
   group: GroupItemContext | null,
   proposer: ChangeProposalProposer,
 ): Promise<Result<ChangeProposalEffect, AppError>> => {
-  await lockTarget(operation, tenantId, scope);
+  const locked = await lockTarget(operation, tenantId, scope);
+  if (!locked && operation.missingTarget !== null) return err(operation.missingTarget);
   const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
   if (operation.exceedsBounds(before)) return err(changeProposalCourseReachTooLarge());
   const ran = await operation.run(ctx, scope, deps, proposer);
@@ -160,10 +161,12 @@ export const applyLockedProposal = async (
   if (operation === null) return { status: 'stale', note: null, at: afterProposalLock };
   const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references };
   const { tenantId } = proposal;
-  await lockTarget(operation, tenantId, scope);
+  const locked = await lockTarget(operation, tenantId, scope);
+  const snapshot = locked || operation.missingTarget === null ? await operation.snapshot(scope.repositories, tenantId, operation.target.id) : null;
   const at = deps.clock.nowIso();
   if (changeProposalExpired(proposal, at)) return { status: 'expired', at };
-  const before = storedForm(operation, itemContext, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
+  if (snapshot === null) return { status: 'stale', note: null, at };
+  const before = storedForm(operation, itemContext, snapshot);
   if (operation.exceedsBounds(before)) return { status: 'stale', note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE, at };
   if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable)) return { status: 'stale', note: null, at };
   const effectChanged = appError('conflict', 'The live state changed since this change was proposed');

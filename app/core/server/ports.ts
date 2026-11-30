@@ -348,7 +348,6 @@ export interface CourseStoredReachState {
 
 export type CoursePlacementFacts =
   | { kind: 'too_large' }
-  | { kind: 'within_bounds' }
   | {
     kind: 'read';
     placedModuleIds: string[];
@@ -365,16 +364,7 @@ export interface CourseReachChanges {
 export interface CourseReachRepository {
   /** The columns exactly as stored, so a comparison sees every change and an untouched value is never rewritten. */
   findStoredReachState(tenantId: string, courseId: string): Promise<CourseStoredReachState | null>;
-  /**
-   * Shares the rows of the modules that place the course, in id order, until the transaction ends, and derives the facts
-   * from the rows that statement locked: `within_bounds` when only the bounds were asked for. Ids and flags only.
-   */
-  lockPlacement(
-    tenantId: string,
-    courseId: string,
-    limits: { placedModules: number; lessonPlacements: number },
-    facts: 'bounds' | 'placement',
-  ): Promise<CoursePlacementFacts>;
+  lockPlacement(tenantId: string, courseId: string, limits: { placedModules: number; lessonPlacements: number }): Promise<CoursePlacementFacts>;
   patchReach(tenantId: string, courseId: string, changes: CourseReachChanges, version: EntityVersionRecord): Promise<Course | null>;
 }
 

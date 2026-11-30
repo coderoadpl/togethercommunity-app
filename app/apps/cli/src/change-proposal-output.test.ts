@@ -153,12 +153,12 @@ describe('changeProposalCourseReviewLines', () => {
     expect(Object.keys(review?.rest ?? {})).toEqual(['description', 'publiclyVisible', 'archived', 'moduleOrder']);
   });
 
-  it('prints control characters of a stored earlier name as visible labels and those of a proposed name as escapes', () => {
+  it('prints hidden characters of a stored earlier name and of a proposed name as visible labels', () => {
     const review = changeProposalCourseReviewLines({
       operation: 'course.update', status: 'pending', input: { id: 'course-1', name: 'B' },
-      effect: { name: { before: 'A\u001b[2J"\\', after: 'B\u2028' } }, targetCourse: { publiclyVisible: false, archived: false },
+      effect: { name: { before: 'A\u001b[2J"\\', after: 'B\u2028\u200b' } }, targetCourse: { publiclyVisible: false, archived: false },
     });
-    expect(review?.lines).toEqual([String.raw`course name (now -> after approval): "A[U+001B][2J\"\\" -> "B\u2028"`]);
+    expect(review?.lines).toEqual([String.raw`course name (now -> after approval): "A[U+001B][2J\"\\" -> "B[U+2028][U+200B]"`]);
   });
 
   it('names the public page of a renamed public course only while pending', () => {

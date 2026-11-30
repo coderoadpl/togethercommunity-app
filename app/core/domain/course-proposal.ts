@@ -118,7 +118,7 @@ export const changeProposalCourseReview = (
   return {
     operation: 'course.update',
     nameBefore: visibleUntrustedText(renamed.data.before),
-    nameAfter: renamed.data.after,
+    nameAfter: visibleUntrustedText(renamed.data.after),
     publiclyVisible: proposal.targetCourse?.publiclyVisible ?? null,
   };
 };

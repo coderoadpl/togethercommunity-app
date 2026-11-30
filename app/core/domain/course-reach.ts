@@ -244,7 +244,7 @@ export const courseReachSentences = (
   if (page === null) return null;
   const renamed: CourseReachSentence[] = facts.name === null || facts.name.before === facts.name.after
     ? []
-    : [{ kind: 'renamed', before: visibleUntrustedText(facts.name.before), after: facts.name.after, publicPage: pageAfter(facts) }];
+    : [{ kind: 'renamed', before: visibleUntrustedText(facts.name.before), after: visibleUntrustedText(facts.name.after), publicPage: pageAfter(facts) }];
   return [...renamed, ...page, ...addressSentences(facts), ...memberSentences(facts)];
 };
 

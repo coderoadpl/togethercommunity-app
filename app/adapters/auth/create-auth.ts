@@ -707,8 +707,13 @@ const createAuthEmailSender = (settings: AuthSettings) => {
         return;
       }
       track((async () => {
+        let authUserId: string | null = null;
         try {
-          const authUserId = typeof input.authUserId === 'function' ? await input.authUserId() : input.authUserId;
+          authUserId = typeof input.authUserId === 'function' ? await input.authUserId() : input.authUserId;
+        } catch (cause: unknown) {
+          process.stderr.write(`[auth] Could not resolve the auth e-mail owner: ${safeErrorMessage(cause)}\n`);
+        }
+        try {
           const queued = await settings.authSendLog.queue({
             id,
             tenantId,

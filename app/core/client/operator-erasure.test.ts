@@ -7,7 +7,7 @@ import { createApiClient } from './http.js';
 const secret = 'test-operator-secret';
 const input = { apply: true, tenantId: 'workspace', cursor: 'opaque' };
 const data = { mode: 'apply', tenants: 0, unverifiedTenantIds: [], addressKeys: 2,
-  suppressionsToScrub: 1, receiptsToScrub: 1, eventsToScrub: 1, written: 3, receiptsDeferred: 2, cursor: null };
+  suppressionsToScrub: 1, receiptsToScrub: 1, eventsToScrub: 1, receiptsDeferred: 2, written: 3, cursor: null };
 
 it('sends the operator header and no secret in the URL or body, refuses redirects and parses the strict chunk', async () => {
   const requests: Request[] = [];

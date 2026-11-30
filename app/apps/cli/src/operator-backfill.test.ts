@@ -13,7 +13,7 @@ const command = ['operator', 'erasure', 'backfill-erased-addresses'];
 const secret = 'operator-test-fixture';
 const totals = {
   mode: 'apply', tenants: 1, unverifiedTenantIds: [], addressKeys: 2,
-  suppressionsToScrub: 1, receiptsToScrub: 1, eventsToScrub: 2, written: 4, receiptsDeferred: 5,
+  suppressionsToScrub: 1, receiptsToScrub: 1, eventsToScrub: 2, receiptsDeferred: 5, written: 4,
 };
 
 const launch = (

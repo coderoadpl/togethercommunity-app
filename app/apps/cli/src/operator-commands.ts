@@ -45,7 +45,7 @@ const backfillAddresses = async (
 ): Promise<Result<ErasureBackfillSummary, AppError>> => {
   const summary: ErasureBackfillSummary = {
     mode: input.apply ? 'apply' : 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
-    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, receiptsDeferred: 0,
+    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0,
   };
   const read = async (chunk: ErasureBackfillInput) => {
     try {
@@ -62,7 +62,7 @@ const backfillAddresses = async (
     }
     if (!result.ok) return result;
     const data = result.value;
-    for (const key of ['tenants', 'addressKeys', 'suppressionsToScrub', 'receiptsToScrub', 'eventsToScrub', 'written', 'receiptsDeferred'] as const) summary[key] += data[key];
+    for (const key of ['tenants', 'addressKeys', 'suppressionsToScrub', 'receiptsToScrub', 'eventsToScrub', 'receiptsDeferred', 'written'] as const) summary[key] += data[key];
     summary.unverifiedTenantIds.push(...data.unverifiedTenantIds);
     if (data.cursor === null) {
       const parsed = erasureBackfillSummarySchema.safeParse(summary);

@@ -3457,7 +3457,7 @@ describe('owner change proposal group commands', () => {
 
 const backfillArgs = ['operator', 'erasure', 'backfill-erased-addresses'];
 const backfillSummary = { mode: 'dry-run' as const, tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
-  suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, receiptsDeferred: 0 };
+  suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0 };
 const backfillSecret = 'hidden-operator-secret';
 
 describe('operator erased-address backfill', () => {
@@ -3477,7 +3477,7 @@ describe('operator erased-address backfill', () => {
     expect(h.operatorErasureBackfillChunk.mock.calls).toEqual([
       [{ apply: false }, backfillSecret], [{ apply: false, cursor: 'page-1' }, backfillSecret], [{ apply: false, cursor: 'page-2' }, backfillSecret],
     ]);
-    expect(logSpy.mock.calls).toEqual([['{"mode":"dry-run","tenants":3,"unverifiedTenantIds":["workspace-a","workspace-b"],"addressKeys":5,"suppressionsToScrub":2,"receiptsToScrub":3,"eventsToScrub":4,"written":0,"receiptsDeferred":2}']]);
+    expect(logSpy.mock.calls).toEqual([['{"mode":"dry-run","tenants":3,"unverifiedTenantIds":["workspace-a","workspace-b"],"addressKeys":5,"suppressionsToScrub":2,"receiptsToScrub":3,"eventsToScrub":4,"receiptsDeferred":2,"written":0}']]);
     expect(errorSpy).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);
   });

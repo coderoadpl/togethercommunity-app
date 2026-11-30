@@ -23,11 +23,11 @@ export const backfillChunk = async (deps: ErasureBackfillDeps, apply: boolean, t
 
 export const backfillAllChunks = async (deps: ErasureBackfillDeps, apply: boolean, tenantId?: string): Promise<ErasureBackfillSummary> => {
   const total: ErasureBackfillSummary = { mode: apply ? 'apply' : 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
-    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, receiptsDeferred: 0 };
+    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0 };
   let cursor: string | null = null;
   for (let index = 0; index < 200; index += 1) {
     const data = await backfillChunk(deps, apply, tenantId, cursor ?? undefined);
-    for (const key of ['tenants', 'addressKeys', 'suppressionsToScrub', 'receiptsToScrub', 'eventsToScrub', 'written', 'receiptsDeferred'] as const) total[key] += data[key];
+    for (const key of ['tenants', 'addressKeys', 'suppressionsToScrub', 'receiptsToScrub', 'eventsToScrub', 'receiptsDeferred', 'written'] as const) total[key] += data[key];
     total.unverifiedTenantIds.push(...data.unverifiedTenantIds);
     cursor = data.cursor;
     if (cursor === null) return total;

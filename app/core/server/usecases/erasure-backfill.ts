@@ -199,7 +199,7 @@ export const runErasureBackfillChunk = async (
     ? 'error=erasure_key_mismatch' : `${location} error=${code}`).catch(() => undefined);
   const summary: ErasureBackfillSummary = {
     mode: input.apply ? 'apply' : 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
-    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0, receiptsDeferred: 0,
+    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0,
   };
   const execute = async (): Promise<Result<ErasureBackfillChunk, AppError>> => {
     if (state === null) return err(validation('Invalid backfill cursor'));

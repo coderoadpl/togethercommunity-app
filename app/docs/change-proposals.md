@@ -588,11 +588,14 @@ single `module.update` and a group of a `lesson.create`, a `lesson.update`
 and a `module.update` that this release stored, its assertions show:
 
 - the copied reader reads every row as pending; the copied target kind list
-  accepts both kinds, the copied registry knows neither rename, and each
-  rename row carries the note naming its own operation;
-- the copied single decision moves each pending single rename when the owner
-  rejects it, and the copied group decision moves every item of the open
-  group to rejected by the owner or withdrawn by the key;
+  accepts both kinds, the copied registry knows neither rename, each rename
+  row carries the note naming its own operation, and the `lesson.create` row
+  carries none;
+- the copied single decision returns a move to rejected for each pending
+  single rename the owner rejects, and the copied group decision returns, for
+  every item of the open group, the status rejected by the owner or withdrawn
+  by the key; the test checks these returned decisions and does not apply
+  them to stored rows;
 - the copied search names the `lesson.update` that follows the applicable
   `lesson.create` as the first item of the group that does not apply, and
   finds a single `module.update` to be one that does not apply.

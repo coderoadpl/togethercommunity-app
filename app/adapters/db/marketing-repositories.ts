@@ -2,7 +2,7 @@ import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
 
 import {
   automationIdempotencyKeySchema,
@@ -53,7 +53,8 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { isSuppressionSubjectErased, scrubAddressSuppressions, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
   campaigns,
@@ -62,8 +63,6 @@ import {
   consentDefinitions,
   consentDefinitionVersions,
   emailLayouts,
-  erasedMemberImports,
-  marketingContacts,
   emailEvents,
   marketingConsents,
   marketingOutbox,
@@ -76,7 +75,6 @@ import {
   tenantDocuments,
   tenantDocumentVersions,
   tenantSesSettings,
-  tenants,
   unsubscribeTokens,
 } from './schema.js';
 import { uniqueViolation } from './pg-errors.js';
@@ -674,22 +672,19 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
 });
 
 export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
-  isErased: async (tenantId, input) => {
-    const [row] = await db.select({ erased: sql<boolean>`${or(
-      exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)))),
-      exists(db.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt), or(sql`lower(btrim(${members.email})) = ${normalizeEmail(input.email)}`, input.memberId == null ? undefined : eq(members.id, input.memberId))))),
-      exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
-        eq(marketingContacts.tenantId, tenantId),
-        marketingContactErasureProof(db, true),
-        or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId)),
-      ))),
-      exists(db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), eq(suppressions.emailHmac, input.emailHmac)))),
-    )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    return row?.erased === true;
-  },
-  record: async (tenantId, suppression, event) => {
-    const parsed = suppressionSchema.parse({ ...suppression, tenantId });
+  isErased: (tenantId, input) => isSuppressionSubjectErased(db, tenantId, input, input.email),
+  record: async (tenantId, suppression, event, subject) => {
+    const input = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const keyOnly = await isSuppressionSubjectErased(tx, tenantId, { ...subject, emailHmac: input.emailHmac });
+      const parsed = keyOnly ? scrubErasedSuppression(input) : input;
+      if (keyOnly) await scrubAddressSuppressions(tx, tenantId, [parsed.emailHmac]);
+      const activeAddress = and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt));
+      const [liftedErasure] = parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')
+        ? await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
+          .where(and(activeAddress, eq(suppressions.reason, 'erasure'))).returning({ id: suppressions.id })
+        : [];
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({
@@ -699,13 +694,17 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
             meta: parsed.meta,
             createdAt: parsed.createdAt,
           }).where(and(
-            eq(suppressions.tenantId, tenantId),
-            eq(suppressions.emailHmac, parsed.emailHmac),
-            isNull(suppressions.liftedAt),
+            activeAddress,
             inArray(suppressions.reason, parsed.reason === 'complaint' ? ['manual', 'unsubscribe_global', 'hard_bounce'] : ['manual', 'unsubscribe_global']),
           )).returning({ id: suppressions.id })
         : [];
-      if (inserted === undefined && upgraded === undefined) return false;
+      if (inserted === undefined && upgraded === undefined) {
+        if (liftedErasure !== undefined) {
+          const [active] = await tx.select({ id: suppressions.id }).from(suppressions).where(activeAddress).limit(1);
+          if (active === undefined) throw new Error('Erasure suppression has no active replacement');
+        }
+        return false;
+      }
       if (event !== undefined) {
         await appendEmailEvents(tx, [emailEventSchema.parse({ ...event, tenantId })]);
       }
@@ -719,7 +718,10 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   isSuppressed: async (tenantId, emailHmac) => (await db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt))).limit(1)).length > 0,
   lift: async (tenantId, suppression) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
-    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt))).returning();
+    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(
+      eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt),
+      eq(suppressions.reason, parsed.reason), ne(suppressions.reason, 'complaint'),
+    )).returning();
     return row === undefined ? null : parseSuppression(row);
   },
   findById: async (tenantId, id) => {

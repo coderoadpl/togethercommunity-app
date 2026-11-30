@@ -37,6 +37,10 @@ follow the same member-erasure selection as live orders.
 `adapters/db/repositories.ts` performs one transaction that:
 
 - records the erasure in `erasedMemberImports`;
+- clears the stored email address and metadata in every active or lifted
+  suppression in the workspace whose address key matches the member or a linked
+  contact. The key, reason and timestamps remain, so active suppressions still
+  block by key. References on manual blocks are cleared;
 - withdraws Meta purchase-sharing consent on the member's tenant-scoped orders,
   preserving an earlier withdrawal timestamp, and deletes their pending
   `meta_capi_outbox` rows (IP, user agent and browser identifier). Clearing the
@@ -176,6 +180,15 @@ log, detail and
 CSV keep the stored delivery address for auditing. Masked detail events omit
 personal fields such as headers and recipients.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
+
+An SES complaint or permanent bounce can replace the active erasure block by
+address HMAC. The original erasure suppression stays on record as lifted, so
+lifting a later block does not remove the evidence that keeps the address and
+metadata out of future suppressions.
+
+This suppression cleanup runs as part of a member erasure and applies to writes
+made after it. Retrying an already completed member erasure does not revisit its
+suppression rows.
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the

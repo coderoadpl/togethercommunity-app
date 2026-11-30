@@ -1,6 +1,6 @@
 {
-  "hash": "980a88ab5ab9149fd61e2fed04807c642d49073febc8c23b596e2e7d20c318e0",
-  "shortId": "980a88ab5ab9",
+  "hash": "81cd34270c4c8cf54cee6bdfb5b0b4111a9b66a1e4f3562cc393e2e969863968",
+  "shortId": "81cd34270c4c",
   "schema": {
     "constraints": [
       {
@@ -149,7 +149,7 @@
         "table": "change_proposals"
       },
       {
-        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\"]'::jsonb)))",
+        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\"]'::jsonb)))",
         "name": "shop_management_keys_scopes_check",
         "table": "shop_management_keys"
       },

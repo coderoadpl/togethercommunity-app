@@ -940,10 +940,24 @@ describe('marketing e-mail use-case integration', () => {
     }, deps)).toEqual(ok({ kind: 'applied' }));
     expect(await deps.sends.correlateBySesMessageId('tenant-1', 'fake-ses-message-2'))
       .toMatchObject({ deliveryStatus: 'delivered', deliveryOccurredAt: NOW });
-    expect(await applyVerifiedSesEvent(ctx, { topicArn: settings.snsTopicArn ?? '', messageId: 'fake-ses-message-3', kind: 'complaint', occurredAt: NOW, raw: {}, recipient: 'complaint@example.test' }, deps)).toEqual(ok({ kind: 'applied' }));
+    expect(await applyVerifiedSesEvent(ctx, { topicArn: settings.snsTopicArn ?? '', messageId: 'fake-ses-message-3', kind: 'complaint', occurredAt: NOW, raw: { mail: { destination: ['complaint@example.test'] } } }, deps)).toEqual(ok({ kind: 'applied' }));
     const complaint = await deps.suppressions.findActive('tenant-1', deps.hmac.compute('tenant-1', 'complaint@example.test'));
     expect(complaint).toMatchObject({ reason: 'complaint' });
     expect(await liftMarketingSuppression(ctx, { suppressionId: complaint?.id ?? '', actorId: 'staff-1' }, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('records a complaint with multiple destinations without suppressing the live recipient', async () => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const email = 'member@example.test';
+    const messageId = 'fake-ses-message';
+    await enqueueAndDispatchMessages(ctx, [{ to: email, memberId: 'member-1', campaignId: null, source: 'api', consentDefinitionId: definition.id, subject: 'Hi', bodyHtml: '<p>Hi</p>', data: {} }], deps);
+    expect(await applyVerifiedSesEvent(ctx, {
+      topicArn: settings.snsTopicArn ?? '', messageId, kind: 'complaint', occurredAt: NOW,
+      raw: { mail: { destination: [email, 'other@example.test'] } },
+    }, deps)).toEqual(ok({ kind: 'applied' }));
+    expect(await deps.sends.correlateBySesMessageId(tenantId, messageId)).toMatchObject({ email, deliveryStatus: 'complained' });
+    expect(await deps.suppressions.findActive(tenantId, deps.hmac.compute(tenantId, email))).toBeNull();
   });
 
   it('I9 records successful SES delivery by MessageId without suppression', async () => {
@@ -1078,8 +1092,7 @@ describe('marketing e-mail use-case integration', () => {
         topicArn: settings.snsTopicArn ?? '',
         messageId: 'transactional-ses-id',
         occurredAt: NOW,
-        raw: { event: input.name },
-        recipient: 'transactional@example.test',
+        raw: { event: input.name, mail: { destination: ['transactional@example.test'] } },
       };
       const applied =
         input.kind === 'bounce'
@@ -1825,6 +1838,67 @@ describe('marketing e-mail use-case integration', () => {
       ok: true, value: { globallySuppressed: true },
     });
     expect(deps.outbox.items).toHaveLength(0);
+  });
+
+  it.each(['complaint', 'hard_bounce'] as const)('replaces an active in-memory erasure block with %s feedback', async (reason) => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const emailHmac = deps.hmac.compute(tenantId, 'member@example.test');
+    const erasure = { id: 'erasure', tenantId, emailHmac, email: null, meta: null, sourceRef: null,
+      reason: 'erasure' as const, createdAt: '1998-07-21T00:00:00.000Z', liftedAt: null, liftedBy: null };
+    expect(await deps.suppressions.record(tenantId, erasure)).toBe(true);
+    const block = { ...erasure, id: 'feedback', reason, createdAt: NOW, email: 'member@example.test', meta: { recipient: 'member@example.test' } };
+    expect(await deps.suppressions.record(tenantId, block)).toBe(true);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual({ ...block, email: null, meta: null });
+    expect(await deps.suppressions.findById(tenantId, erasure.id)).toEqual({ ...erasure, liftedAt: NOW, liftedBy: 'system:erasure' });
+  });
+
+  it('stores an already lifted suppression without changing an active block', async () => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const email = 'member@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, email);
+    const active = { id: 'manual', tenantId, emailHmac, email, meta: null, sourceRef: null,
+      reason: 'manual' as const, createdAt: NOW, liftedAt: null, liftedBy: null };
+    const lifted = { ...active, id: 'historical', reason: 'hard_bounce' as const,
+      createdAt: '1998-07-21T00:00:00.000Z', liftedAt: NOW, liftedBy: 'staff-1' };
+    expect(await deps.suppressions.record(tenantId, active)).toBe(true);
+    expect(await deps.suppressions.record(tenantId, lifted)).toBe(true);
+    expect(await deps.suppressions.findById(tenantId, lifted.id)).toEqual(lifted);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(active);
+  });
+
+  it('scrubs historical rows for erased addresses and refuses a taken in-memory id', async () => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const email = 'member@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, email);
+    const erasure = { id: 'erasure', tenantId, emailHmac, email: null, meta: null, sourceRef: null,
+      reason: 'erasure' as const, createdAt: '1998-07-21T00:00:00.000Z', liftedAt: null, liftedBy: null };
+    expect(await deps.suppressions.record(tenantId, erasure)).toBe(true);
+    const complaint = { ...erasure, id: 'complaint', reason: 'complaint' as const, createdAt: NOW, email, meta: { recipient: email } };
+    expect(await deps.suppressions.record(tenantId, complaint)).toBe(true);
+    const lifted = { ...complaint, id: 'historical', reason: 'hard_bounce' as const, liftedAt: NOW, liftedBy: 'staff-1' };
+    expect(await deps.suppressions.record(tenantId, lifted)).toBe(true);
+    expect(await deps.suppressions.findById(tenantId, lifted.id)).toEqual({ ...lifted, email: null, meta: null });
+    expect(await deps.suppressions.record(tenantId, { ...complaint, liftedAt: NOW, liftedBy: 'staff-1' })).toBe(false);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual({ ...complaint, email: null, meta: null });
+    expect(await deps.suppressions.findById(tenantId, erasure.id)).toEqual({ ...erasure, liftedAt: NOW, liftedBy: 'system:erasure' });
+  });
+
+  it('upgrades an active in-memory hard bounce to a permanent complaint', async () => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const email = 'member@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, email);
+    const bounce = { id: 'bounce', tenantId, emailHmac, email, meta: null, sourceRef: 'bounce-send',
+      reason: 'hard_bounce' as const, createdAt: '1998-07-21T00:00:00.000Z', liftedAt: null, liftedBy: null };
+    expect(await deps.suppressions.record(tenantId, bounce)).toBe(true);
+    const complaint = { ...bounce, id: 'complaint', reason: 'complaint' as const, sourceRef: 'complaint-send', createdAt: NOW };
+    expect(await deps.suppressions.record(tenantId, complaint)).toBe(true);
+    expect(await deps.suppressions.lift(tenantId, { ...bounce, liftedAt: NOW, liftedBy: 'staff-1' })).toBeNull();
+    expect(await deps.suppressions.record(tenantId, { ...bounce, id: 'later-bounce' })).toBe(false);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual({ ...complaint, id: bounce.id });
   });
 
   it('supports suppression lifting, campaign CRUD gates, and retention orchestration', async () => {

@@ -63,7 +63,7 @@ const contentAddressCaption = (path: string): ReactNode => {
   return short === null ? undefined : <ContentAddress path={path} short={short} />;
 };
 
-export const ReferenceText = ({ reference }: { reference: GroupItemReference }) => {
+const ReferenceText = ({ reference }: { reference: GroupItemReference }) => {
   const t = useTranslations().changeProposals;
   const thing = t.referenceKind[reference.thing];
   return reference.label === null

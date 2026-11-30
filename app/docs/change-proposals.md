@@ -1557,7 +1557,12 @@ outside a group is refused with `400` before any dry run when any string of
 its validated input starts with `$proposal:`, the reference namespace, whether
 or not the rest is a valid reference, since it has no earlier item to name; a
 text that only begins with `$proposal`, such as a title "$proposal-based
-pricing", is accepted there as before. For a reference
+pricing", is accepted there as before. At approval these checks run again on
+the stored input, before it is resolved, for every operation: a grouped item
+must carry the key of its group and its references must still name earlier
+items of that group that create the expected kind, and an item outside a group
+must hold no string starting with `$proposal:`; an item that fails ends
+`stale` with nothing applied. For a reference
 in a path (`/api/m2m/shop/sales-links/:id`, `/api/m2m/shop/courses/:id`), percent-encode it
 (`%24proposal%3A…`).
 

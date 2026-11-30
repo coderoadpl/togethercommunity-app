@@ -129,6 +129,17 @@ describe('shopManagementKeySchema', () => {
     expect(shopManagementKeySchema.safeParse({ ...stored, ...overrides }).success).toBe(false);
   });
 
+  it('reads and issues a purchase-smoke key only with no scopes', () => {
+    const purchaseSmoke = { ...stored, purpose: 'purchase-smoke', scopes: [] };
+    expect(shopManagementKeySchema.safeParse(purchaseSmoke).success).toBe(true);
+    expect(issuableShopManagementKeySchema.safeParse(purchaseSmoke).success).toBe(true);
+    for (const scopes of [['shop:orders:read'], ['shop:courses:write']]) {
+      expect(shopManagementKeySchema.safeParse({ ...purchaseSmoke, scopes }).success).toBe(false);
+      expect(issuableShopManagementKeySchema.safeParse({ ...purchaseSmoke, scopes }).success).toBe(false);
+    }
+    expect(issuableShopManagementKeySchema.safeParse({ ...stored, scopes: [] }).success).toBe(false);
+  });
+
   it('reads a scope this release does not know as stored, and never issues one', () => {
     const later = shopManagementKeySchema.parse({ ...stored, scopes: ['shop:orders:read', 'shop:courses:write', 'marketing'] });
     expect(later.scopes).toEqual(['shop:orders:read', 'shop:courses:write', 'marketing']);

@@ -59,7 +59,6 @@ interface PurchaseE2eTarget {
   keys: { restricted: string; publishable: string };
   runId: string;
   databaseFingerprint: { expected: string | null; production: string | null };
-  platformDomain: string;
 }
 
 interface StagingPurchaseE2eOptions extends PurchaseE2eTarget {
@@ -164,6 +163,19 @@ const TEST_SESSION_COOKIE = 'together_stripe_test';
 
 const valueOf = <T>(result: Result<T, AppError>, name: string): T => {
   if (!result.ok) throw new Error(`${name} failed with ${result.error.code}: ${result.error.message}`);
+  return result.value;
+};
+
+export const fixtureTestEndpoints = <Endpoint extends { url: string }>(endpoints: readonly Endpoint[], origin: string): Endpoint[] => {
+  const path = API_PATHS.stripeWebhook.replace(':tenantId', encodeURIComponent(SMOKE_TENANT_ID));
+  return endpoints.filter((candidate) => {
+    const url = new URL(candidate.url);
+    return url.origin === origin && url.pathname === path && url.search === '?mode=test';
+  });
+};
+
+const credentialValueOf = <T>(result: Result<T, AppError>, name: string): T => {
+  if (!result.ok) throw new Error(`${name} failed with ${result.error.code}`);
   return result.value;
 };
 
@@ -403,9 +415,9 @@ const runStagingPurchaseE2e = async (
     if (secrets.stripeMode !== null || secrets.secrets.some((secret) => secret.key === 'stripe.restrictedKey')) {
       throw new Error('the live payment slot holds a key, so a checkout the server did not take as a test would reach it; the run stops before configuring anything');
     }
-    const result = valueOf(await api.configureStripe({ mode: 'test', restrictedKey: options.keys.restricted }), 'test slot configuration');
+    const result = credentialValueOf(await api.configureStripe({ mode: 'test', restrictedKey: options.keys.restricted }), 'test slot configuration');
     if (result.mode !== 'test') throw new Error(`the configuration landed in the ${result.mode} slot`);
-    valueOf(await api.setTenantSecret({ key: 'stripe.testWebhookSecret', value: forwardingSecret }), 'forwarding signing secret');
+    credentialValueOf(await api.setTenantSecret({ key: 'stripe.testWebhookSecret', value: forwardingSecret }), 'forwarding signing secret');
     return true;
   });
   if (configured === null) {
@@ -529,9 +541,9 @@ const runStagingPurchaseE2e = async (
   run.skip('provider-delivery', 'the protected staging host receives forwarded events');
 
   await run.step('webhook-endpoint-version', async () => {
-    const endpoint = (await listWebhookEndpoints(request, options.keys.restricted))
-      .find((candidate) => candidate.url.startsWith(webhookUrl.origin + webhookUrl.pathname) && new URL(candidate.url).searchParams.get('mode') === 'test');
-    if (endpoint === undefined) throw new Error('the provider lists no test-mode endpoint of the fixture workspace');
+    const endpoints = fixtureTestEndpoints(await listWebhookEndpoints(request, options.keys.restricted), origin);
+    const endpoint = endpoints.length === 1 ? endpoints[0] : undefined;
+    if (endpoint === undefined) throw new Error('the provider must list exactly one test-mode endpoint of the fixture workspace');
     if (endpoint.api_version !== STRIPE_WEBHOOK_API_VERSION) {
       throw new Error(`the test-mode endpoint receives API version ${String(endpoint.api_version)}, the app pins ${STRIPE_WEBHOOK_API_VERSION}`);
     }
@@ -721,9 +733,9 @@ const runProductionPurchaseE2e = async (
       ]);
       const status = valueOf(publicResult, 'public checkout status').status;
       const checkoutEvents = events.map(({ event }) => event).filter((event) =>
-        PAID_CHECKOUT_EVENT_TYPES.includes(event.type) && event.data.object.id === checkout.sessionId);
+        PAID_CHECKOUT_EVENT_TYPES.includes(event.type) && event.data.object.id === checkout.sessionId && event.data.object.payment_status === 'paid');
       const receipt = result.receipts.find((candidate) => PAID_CHECKOUT_EVENT_TYPES.includes(candidate.type)
-        && checkoutEvents.some((event) => event.id === candidate.eventId));
+        && checkoutEvents.some((event) => event.id === candidate.eventId && event.type === candidate.type));
       const event = checkoutEvents.find((candidate) => candidate.id === receipt?.eventId);
       const observed = event ?? checkoutEvents[0];
       if (observed !== undefined) observedEvents.set(scenario, observed);
@@ -739,11 +751,7 @@ const runProductionPurchaseE2e = async (
   }).join('; '), (summary) => `${summary}. pending_webhooks = 0 means the provider stopped retrying, not that the platform applied the event; the applied state is proven only by the receipt, which the server writes in the same transaction that applies the event.`);
 
   await run.step('api version', async () => {
-    const path = API_PATHS.stripeWebhook.replace(':tenantId', encodeURIComponent(SMOKE_TENANT_ID));
-    const endpoints = (await listWebhookEndpoints(request, key)).filter((candidate) => {
-      const url = new URL(candidate.url);
-      return url.origin === origin && url.pathname === path && url.searchParams.get('mode') === 'test';
-    });
+    const endpoints = fixtureTestEndpoints(await listWebhookEndpoints(request, key), origin);
     const endpoint = endpoints.length === 1 ? endpoints[0] : undefined;
     if (endpoint === undefined) throw new Error('the provider must list exactly one test-mode endpoint of the fixture workspace');
     const versions = [...results].map(([scenario, { receipt }]) => `${scenario}: ${receipt.apiVersion || 'missing'}`);
@@ -877,14 +885,14 @@ const provided = (env: Environment, name: string): string | null => {
 const DEFAULT_LOCKER_CODE = 'WAW01M';
 const DEFAULT_PLATFORM_DOMAIN = 'togethercommunity.app';
 
-const fixtureOrigin = (baseUrl: string, platformDomain: string, environment: PurchaseE2eEnvironment): boolean => {
+const fixtureOrigin = (baseUrl: string, environment: PurchaseE2eEnvironment): boolean => {
   if (!URL.canParse(baseUrl)) return false;
   const url = new URL(baseUrl);
-  const productionHost = `${SMOKE_TENANT_SLUG}.${platformDomain}`;
+  const productionHost = `${SMOKE_TENANT_SLUG}.${DEFAULT_PLATFORM_DOMAIN}`;
   if (url.protocol !== 'https:' || url.port !== '' || url.pathname !== '/') return false;
   return environment === 'production'
     ? url.hostname === productionHost && url.username === '' && url.password === '' && url.search === '' && url.hash === ''
-    : url.hostname.startsWith(`${SMOKE_TENANT_SLUG}.`) && url.hostname.endsWith(`.${platformDomain}`) && url.hostname !== productionHost;
+    : url.hostname.startsWith(`${SMOKE_TENANT_SLUG}.`) && url.hostname.endsWith(`.${DEFAULT_PLATFORM_DOMAIN}`) && url.hostname !== productionHost;
 };
 
 const hostProblem = (environment: string): string => environment === 'production'
@@ -920,8 +928,7 @@ const nonNullProblems = (problems: ReadonlyArray<string | null>): string[] =>
 const purchaseTargetProblems = (options: PurchaseE2eOptions): string[] => {
   const environment: string = options.environment;
   if (environment !== 'staging' && environment !== 'production') return ['the environment must be staging or production'];
-  const platformDomain = options.environment === 'production' ? DEFAULT_PLATFORM_DOMAIN : options.platformDomain;
-  const host = fixtureOrigin(options.baseUrl, platformDomain, options.environment) ? null : hostProblem(environment);
+  const host = fixtureOrigin(options.baseUrl, options.environment) ? null : hostProblem(environment);
   return nonNullProblems(options.environment === 'production' ? [
     host,
     shopKeyProblem(options.shopKey),
@@ -939,7 +946,7 @@ const purchaseTargetProblems = (options: PurchaseE2eOptions): string[] => {
 
 const DEFAULT_TEST_ORDER_CAP = 300;
 
-const productionOptionsFromEnv = (env: Environment, platformDomain: string): { options: ProductionPurchaseE2eOptions } | { problems: string[] } => {
+const productionOptionsFromEnv = (env: Environment): { options: ProductionPurchaseE2eOptions } | { problems: string[] } => {
   const baseUrl = provided(env, 'PURCHASE_E2E_BASE_URL');
   const shopKey = provided(env, SHOP_KEY_ENV);
   const restricted = provided(env, RUNNER_KEY_ENV);
@@ -948,7 +955,7 @@ const productionOptionsFromEnv = (env: Environment, platformDomain: string): { o
   const runId = provided(env, 'PURCHASE_E2E_RUN_ID') ?? String(Date.now());
   const problems = nonNullProblems([
     baseUrl === null ? 'PURCHASE_E2E_BASE_URL is not configured'
-      : fixtureOrigin(baseUrl, platformDomain, 'production') ? null : `PURCHASE_E2E_BASE_URL: ${hostProblem('production')}`,
+      : fixtureOrigin(baseUrl, 'production') ? null : `PURCHASE_E2E_BASE_URL: ${hostProblem('production')}`,
     shopKeyProblem(shopKey),
     productionKeyProblem(RUNNER_KEY_ENV, 'restricted', restricted),
     productionKeyProblem(PUBLISHABLE_KEY_ENV, 'publishable', publishable),
@@ -957,20 +964,19 @@ const productionOptionsFromEnv = (env: Environment, platformDomain: string): { o
   ]);
   if (problems.length > 0 || baseUrl === null || shopKey === null || restricted === null || publishable === null || production === null) return { problems };
   return { options: {
-    environment: 'production', baseUrl, shopKey, keys: { restricted, publishable }, runId, platformDomain,
+    environment: 'production', baseUrl, shopKey, keys: { restricted, publishable }, runId,
     databaseFingerprint: { expected: production, production },
   } };
 };
 
 export const purchaseE2eOptionsFromEnv = (env: Environment): { options: PurchaseE2eOptions } | { problems: string[] } => {
-  const platformDomain = provided(env, 'PURCHASE_E2E_PLATFORM_DOMAIN') ?? DEFAULT_PLATFORM_DOMAIN;
   const environment = provided(env, 'PURCHASE_E2E_ENVIRONMENT');
-  if (environment === 'production') return productionOptionsFromEnv(env, DEFAULT_PLATFORM_DOMAIN);
+  if (environment === 'production') return productionOptionsFromEnv(env);
   const problems: string[] = [];
   if (environment !== 'staging') problems.push('PURCHASE_E2E_ENVIRONMENT must be staging or production');
   const baseUrl = provided(env, 'PURCHASE_E2E_BASE_URL');
   if (baseUrl === null) problems.push('PURCHASE_E2E_BASE_URL is not configured');
-  else if (environment === 'staging' && !fixtureOrigin(baseUrl, platformDomain, environment)) problems.push(`PURCHASE_E2E_BASE_URL: ${hostProblem(environment)}`);
+  else if (environment === 'staging' && !fixtureOrigin(baseUrl, environment)) problems.push(`PURCHASE_E2E_BASE_URL: ${hostProblem(environment)}`);
   const keyOf = (name: string, kind: 'restricted' | 'publishable'): string | null => {
     const value = provided(env, name);
     const problem = testModeKeyProblem(name, kind, value);
@@ -1002,7 +1008,6 @@ export const purchaseE2eOptionsFromEnv = (env: Environment): { options: Purchase
       runId: provided(env, 'PURCHASE_E2E_RUN_ID') ?? String(Date.now()),
       testOrderCap: cap,
       databaseFingerprint: { expected: provided(env, 'PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT'), production: productionFingerprint },
-      platformDomain,
     },
   };
 };

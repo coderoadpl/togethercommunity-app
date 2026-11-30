@@ -287,6 +287,7 @@ const providerEventSchema = z.object({
     object: z.object({
       id: z.string(),
       payment_intent: z.union([z.string(), z.object({ id: z.string() })]).nullable().optional(),
+      payment_status: z.string().optional(),
     }).passthrough(),
   }),
 }).passthrough();

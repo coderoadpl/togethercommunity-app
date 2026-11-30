@@ -496,7 +496,7 @@ test mode is rate-limited more strictly than live mode
 
 1. `target` — `/api/health` reports production and the pinned database fingerprint.
 2. `start <scenario>` and `pay <scenario>` — one run ID covers `digital-course`, `parcel-courier`, `parcel-locker` and `bundle-locker`. The machine key starts each fixed test checkout; the sandbox publishable key completes it. Expected totals are 99.00, 40.99, 37.99 and 136.99 PLN respectively.
-3. `paid <scenario>` — polls the return page's public `GET /api/public/checkout/session-status?session_id=…` and the machine-key result. The public response must say `paid`; the own-checkout result must say `paid: true` and include an applied paying receipt (`checkout.session.completed`, or `checkout.session.async_payment_succeeded` when the payment settles after an unpaid completion) whose event ID matches a stored provider event for that session.
+3. `paid <scenario>` — polls the return page's public `GET /api/public/checkout/session-status?session_id=…` and the machine-key result. The public response must say `paid`; the own-checkout result must say `paid: true` and include an applied paying receipt (`checkout.session.completed`, or `checkout.session.async_payment_succeeded` when the payment settles after an unpaid completion) whose event ID and type match a stored provider event for that session that records the session as paid.
 4. `delivery` — reports `pending_webhooks` for the checkout events; the count is informational, not a pass condition.
 5. `api version` — reports the received API version recorded on each checkout receipt (missing versions fail) and the test endpoint's configured version from the provider's Webhook Endpoints API (read only).
 6. `refund full` and `refund partial` — use the provider API to refund all of the digital course and 5.00 PLN of the courier parcel. The runner re-reads the test session it paid and refuses an unrelated payment intent. The provider retry key is derived from the run ID and scenario. The own-checkout result must show the expected refund state and amount and an applied `charge.refunded` receipt for that amount.
@@ -573,9 +573,9 @@ falls back to the other environment's secrets.
 | `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
 
 `PURCHASE_E2E_RUN_ID` is optional in both modes and defaults to the current
-Unix time in milliseconds. `PURCHASE_E2E_PLATFORM_DOMAIN` applies only to staging
-and defaults to `togethercommunity.app`. Production always targets the fixture
-host `acme.togethercommunity.app`. Also optional on staging only:
+Unix time in milliseconds. Production always targets the fixture host
+`acme.togethercommunity.app`; staging targets an `acme.` host under
+`togethercommunity.app` other than that one. Also optional on staging only:
 `PURCHASE_E2E_STAFF_EMAIL`, `PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT`,
 `PURCHASE_E2E_LOCKER_CODE` (default `WAW01M`) and `PURCHASE_E2E_TEST_ORDER_CAP`.
 

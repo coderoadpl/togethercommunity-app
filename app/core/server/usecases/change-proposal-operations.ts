@@ -80,7 +80,6 @@ export interface ChangeProposalRunDeps {
 export interface ChangeProposalProposer {
   keyId: string;
   stage: 'submission' | 'approval';
-  /** The proposal's own id, the same in the dry run of its submission and at its approval; absent for a single proposal's submission. */
   proposalId?: string;
 }
 
@@ -626,8 +625,8 @@ const moduleSnapshot = async (
   });
 };
 
-// Derived from the proposal's own id and the positions, so the ids are new to the workspace and the same in the dry
-// run of the submission and at the approval, where the stored effect compares them.
+// Derived from the server-made proposal id and the positions, so they are the same in the dry run of the submission
+// and at the approval, where the stored effect compares them, and repeat no id of another proposal.
 const chapterIdsOf = (proposalId: string, input: ModuleCreateProposalInput) => input.chapters.map((chapter, chapterIndex) => ({
   id: `${proposalId}.c${String(chapterIndex + 1)}`,
   name: chapter.name,

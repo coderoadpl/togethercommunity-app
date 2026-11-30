@@ -383,14 +383,12 @@ interface CourseStructureModuleShell {
   chapters: Chapter[];
 }
 
-/** The narrow writes of the lesson and module proposals, bound to the proposal transaction. */
 export interface CourseStructureRepository {
-  /** Names and flags exactly as stored, without the lesson body. */
   lessonShells(tenantId: string, lessonIds: readonly string[]): Promise<CourseStructureLessonShell[]>;
   createLesson(tenantId: string, lesson: CourseLesson): Promise<void>;
   moduleShell(tenantId: string, moduleId: string): Promise<CourseStructureModuleShell | null>;
   storedModuleOrder(tenantId: string, courseId: string): Promise<string[] | null>;
-  /** Appends the module to the course's stored order, then inserts it; false, with nothing written, when the course is missing. */
+  /** The course row is written first so that a missing course leaves no module row behind and answers false. */
   insertModuleInCourse(tenantId: string, courseId: string, module: CourseModule): Promise<boolean>;
 }
 

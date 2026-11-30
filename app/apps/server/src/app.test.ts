@@ -13,6 +13,7 @@ import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/mark
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -151,6 +152,7 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
+import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -255,6 +257,7 @@ const deps = (input: {
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
+    paymentSource: workspaceOnlyPaymentSource,
     telemetry: { recordAppError: vi.fn() },
     auth: {
       handler: async () => new Response(null, { status: 404 }),
@@ -791,6 +794,7 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
+    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -9235,10 +9239,10 @@ describe('checkout consent ordering', () => {
       if (secret === undefined) throw new Error('Unknown workspace');
       return ok(secret);
     };
-    base.payment = createStripePaymentProvider({
+    base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
       resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
       clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-    });
+    }));
     base.orders.create = async (_tenantId, order) => { orders.push(order); };
     base.processedPaymentEvents = {
       claim: async (tenantId, event) => {
@@ -9365,10 +9369,10 @@ describe('checkout consent ordering', () => {
         .mockImplementation(async (_tenantId, ids) => ids.subscription === 'sub-foreign');
       const resolve = vi.fn(async () => { throw new Error('Unexpected Stripe API credentials lookup'); });
       const clientFactory = vi.fn(() => { throw new Error('Unexpected Stripe API client'); });
-      const payment = createStripePaymentProvider({
+      const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve },
         clientFactory,
-      });
+      }));
       const payload = JSON.stringify({
         id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
         data: { object: {
@@ -9481,10 +9485,10 @@ describe('checkout consent ordering', () => {
     };
     const deliver = async (signatureHeader: string | undefined, configure: (base: AppDeps) => void = () => undefined) => {
       const base = deps({ tenants: [acme] });
-      base.payment = createStripePaymentProvider({
+      base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
         clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-      });
+      }));
       base.tenantAccess = {
         ...base.tenantAccess,
         listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'en' }],
@@ -10594,16 +10598,18 @@ describe('content history HTTP surface', () => {
     const saved: Course[] = [];
     const recorded: TenantAuditEventInput[] = [];
     const base = deps();
+    const courses: AppDeps['courses'] = {
+      ...base.courses,
+      findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
+      update: async (_tenantId, course) => {
+        saved.push(course);
+        return course;
+      },
+    };
     const app = scopedApp('owner', {
       overrides: {
-        courses: {
-          ...base.courses,
-          findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
-          update: async (_tenantId, course) => {
-            saved.push(course);
-            return course;
-          },
-        },
+        courses,
+        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -12156,8 +12162,10 @@ describe('catalog cleanup authorization', () => {
   it.each(['archive', 'restore'] as const)('allows staff and refuses members for course %s', async (action) => {
     const base = deps();
     const setArchived = vi.fn<AppDeps['courses']['setArchived']>(async (_tenantId, _id, archivedAt) => ({ kind: 'saved', course: { ...course, archivedAt } }));
+    const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
-      courses: { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived },
+      courses,
+      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;

@@ -4,7 +4,8 @@ A change proposal is a write that a machine asked for and the workspace owner
 has not yet decided on. It comes from a [shop management key](shop-management-keys.md)
 created in **propose mode**: such a key reads what its read scopes allow, and
 every catalogue, sales-link and settings write it sends, the files of digital
-products included, is stored as a proposal instead of changing the live shop.
+products and the InPost sender included, is stored as a proposal instead of
+changing the live shop.
 The owner reads each proposal with
 a field-level before/after and approves or rejects it. An approval applies
 exactly the effect the owner saw, or applies nothing.
@@ -26,6 +27,8 @@ exactly the effect the owner saw, or applies nothing.
 | Images (product covers, branding): private upload, address checks, owner preview, publication on approval and cleanup ([Images](#images)) | Available |
 | Download files of digital products: private staging, proposed attach, replacement and removal, owner download link, review and decision in the owner panel, release on decisions ([Download files](#download-files)) | Available |
 | What a product grants: one shared check of courses, modules and lessons, proposed replacement of the whole list, course, module and lesson titles in the owner view, rows and confirmation in the owner panel ([Product access](#product-access)) | Available |
+| The InPost sender: a narrow read and the sender proposal `shipx.set-sender` for a key with `shop:integrations:write` ([Integration data](#integration-data)) | Available |
+| A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -58,7 +61,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the eighteen operations below.
+holds the nineteen operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -88,6 +91,7 @@ proposal is stored.
 | `download.add` | `POST /api/m2m/shop/products/downloads` | product |
 | `download.replace` | `POST /api/m2m/shop/products/downloads/replace` | product |
 | `download.remove` | `POST /api/m2m/shop/products/downloads/remove` | product |
+| `shipx.set-sender` | `POST /api/m2m/shop/integrations/shipx/sender` | the InPost sender, stored on the workspace row ([Integration data](#integration-data)) |
 
 A draft deletion has its own effect: it lists everything the deletion
 destroys, not only the product fields. Besides the product fields it holds
@@ -123,12 +127,15 @@ The mode is fixed at creation; `direct` is the default and keeps the existing
 behaviour. On a propose-mode key:
 
 - read scopes grant the same reads as on a direct key;
-- a write scope needs its read scope: `shop:catalog:write` needs
-  `shop:catalog:read` and `shop:settings:write` needs `shop:settings:read`.
-  Creation answers `400` without it, the database refuses such a row, and a
-  proposal is refused (`403`, before any dry run) unless the key also holds
-  the read capability of the operation's family (`product:read` for the
-  catalogue, `tenant:settings:read` for the settings);
+- a catalogue or settings write scope needs its read scope:
+  `shop:catalog:write` needs `shop:catalog:read` and `shop:settings:write`
+  needs `shop:settings:read`. Creation answers `400` without it and the
+  database refuses such a row. A proposal is refused (`403`, before any dry
+  run) unless the key also holds the read capability of the operation's family
+  (`product:read` for the catalogue, `tenant:settings:read` for the settings,
+  `integration:settings:read` for integration data); one function,
+  `authorizeProposalFamily` in `core/server/change-proposal-access.ts`, makes
+  this check for single and grouped proposals alike;
 - `shop:catalog:write` grants only `proposal:submit:catalog` and
   `proposal:asset:upload`, never `product:write`, `product:price:write` or
   `product:publish`;
@@ -136,8 +143,15 @@ behaviour. On a propose-mode key:
   `proposal:asset:upload`, never `tenant:settings:write`; the settings update
   becomes a proposal and the branding image routes upload into the key's
   private quarantine ([Images](#images));
-- `shop:fulfilment:write` and `shop:integrations:write` cannot be granted:
-  creation answers `400`;
+- `shop:integrations:write` grants only `proposal:submit:integrations` and
+  `integration:settings:read`, never `tenant:secret:read`,
+  `tenant:secret:write` or `proposal:asset:upload`. It needs no read scope: it
+  carries its own narrow read of the sender ([Integration data](#integration-data)).
+  It cannot be held together with `shop:integrations:read`, whose read lists
+  secret names and masked previews: creation answers `400` and the database
+  refuses such a row. A propose-mode key that holds `shop:integrations:read`
+  alone keeps the reads it had;
+- `shop:fulfilment:write` cannot be granted: creation answers `400`;
 - every propose-mode key holds `proposal:own:manage`, which reaches only the
   proposals that key made.
 
@@ -213,10 +227,10 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
-`6befddc8`, the release this one follows, reads such rows the same way. The
-server of a release before `6befddc8` that reads these tables checks the rows
-it reads more strictly than its clients do: a read fails when it parses a row
-that holds one of these values, whatever the status of that row:
+Every release from `6befddc8` on reads such rows the same way. The server of
+a release before `6befddc8` that reads these tables checks the rows it reads
+more strictly than its clients do: a read fails when it parses a row that
+holds one of these values, whatever the status of that row:
 
 - a key with a scope it does not know;
 - a proposal with a target kind it does not know, or with an operation it knows
@@ -241,7 +255,7 @@ proposal, and a panel tab loaded from such a release fails the same way on the
 proposal answers it reads. An image kind it does not know is no such cause:
 in these answers an image appears only as an address string. Nor is an
 operation it does not know, on a target kind it knows, nor an operation it
-knows stored with another target kind it knows: that release already reads
+knows stored with another target kind it knows: such a release already reads
 both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
 that release does not know.
@@ -260,6 +274,89 @@ production release before that promotion, may be a rollback target. A retreat
 to `6befddc8` itself needs no data step; what that release does with such a
 key is under [Rollback](shop-management-keys.md#rollback).
 
+Migration `0176_propose_integration_scope` replaces the check
+`shop_management_keys_propose_scopes_check`: a propose-mode row may now hold
+`shop:integrations:write`, and may not hold `shop:fulfilment:write` or both
+`shop:integrations:read` and `shop:integrations:write`. It sets a
+transaction-local `lock_timeout` of 5 seconds, drops the check and adds its
+replacement in the migration transaction; every row the earlier check allowed
+passes the new one. Migrations are not rolled back, so after an application
+rollback the relaxed check stays. Reverting the scope later needs a reviewed
+migration that first rewrites the scopes of the incompatible rows, revoked keys
+included, because revocation keeps a key's scopes.
+
+Rolling back to the release before this one, which carries the readers
+described under Values this release does not know, above. Read from its code:
+
+- its key schema reads a stored propose-mode key row holding
+  `shop:integrations:write`; its propose-mode mapping gives that scope no
+  capability and leaves what the key's other scopes grant as it is, so the key
+  reads and proposes nothing of the integrations there; its creation schema
+  refuses a new such key;
+- its registry has no `shipx.set-sender`, so it reads a stored sender proposal,
+  whose target kind `settings` it knows, as an [unknown operation](#approval):
+  listed, shown and counted, open to rejection and withdrawal, never applied.
+  Its approval ends the proposal `stale` with the unknown-operation note before
+  any target lock. A group that holds the sender item takes no new item, and
+  its approval, unless the group has expired, ends before any item runs, with
+  every item `stale` and nothing applied.
+
+The tests of that release, not of this one, check the same rules on other
+values: its propose-mode mapping test gives `shop:integrations:write` no
+capability, and its tests of operations it does not know (`image.attach-cover`
+alone, `course.update` in a group) end the approval `stale` with the
+unknown-operation note and change nothing. No test runs a `shipx.set-sender`
+proposal through that release.
+
+Rolling back further, to `883a763a`, the release on production when the
+sender proposal was added:
+`scripts/change-proposal-sender-rollback-883a763a.test.ts` holds copies of that
+release's key schemas and propose-mode capability mapping, its stored proposal
+and owner detail schemas, its registry lookup and the first statements of its
+approval step (up to the unknown-operation check, before any target lock),
+taken from that release as it shipped. Its assertions on those copies show the
+behaviour of that older release:
+
+- the copied key schema parses a stored propose-mode key row holding
+  `shop:integrations:write`, and the copied propose-mode mapping gives that
+  scope no capability; the copied creation schema refuses a new such key;
+- the copied stored proposal schema parses a stored `shipx.set-sender` row
+  and the copied owner detail schema parses the owner view this release builds
+  for it; the copied registry lookup finds no operation for it, so the panel,
+  which offers an approval only for a registered operation, shows it as an
+  [unknown operation](#approval) that cannot be approved;
+- the copied approval step ends it `stale` with the unknown-operation note
+  before any target lock;
+- run over a mixed group's stored items in order (a settings change, the
+  sender item and a product change), the copied approval step stops at the
+  sender item with that note, before any target lock;
+- a catalogue proposal beside the group passes the copied step, and this
+  release approves it.
+
+The rest follows from reading that release's code, not from the test. Listing,
+reading and rejecting a proposal and the summary do not depend on its
+operation, so a pending sender proposal is listed, can be rejected and is
+counted like any other pending row; the test runs the summary and the
+rejection of this release, not of that one. A `stale` decision writes the
+proposal's status and an event, never a target. Group approval runs its image
+and file checks first, and an earlier check can end the group before any item
+runs. Otherwise the items run in order inside a savepoint: an earlier item can
+end the group before the sender item is reached, and otherwise the sender item
+ends `stale`; the savepoint is then rolled back. In every case no live effect
+of the group is committed. On both earlier releases the four integration writes
+without a resource id (Stripe configuration and probe, storage configuration
+and the ShipX configuration) again record a top-level `id` or `productId` of
+the request body as the resource id in the key history, also for a request the
+route then refuses; this too is read from their code.
+
+Before either rollback, count the pending, unexpired proposals that neither
+release can apply (the summary counts a pending row only until it expires):
+
+```sql
+select count(*) from change_proposals where status = 'pending' and operation = 'shipx.set-sender'
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
@@ -270,17 +367,22 @@ key is unaffected on every route.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the eighteen write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the nineteen write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
-| `refuse`, reason `secret` | integration routes | `403 forbidden` |
+| `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
 | `refuse`, reason `side-effect` | order fulfilment and carrier shipment routes | `403 forbidden` |
 | `proposal-management` | `/api/m2m/shop/proposals` routes | the key's own proposals; a direct-mode key gets `403` |
 
 Reads (`GET`) behave as before for both modes: the staged download file list
 (`GET /api/m2m/shop/downloads/staged`) lists the calling key's own staged
-files, and a product's file list
-(`GET /api/m2m/shop/products/:productId/downloads`) is an ordinary read.
+files, a product's file list
+(`GET /api/m2m/shop/products/:productId/downloads`) is an ordinary read, and
+the narrow sender read (`GET /api/m2m/shop/integrations/shipx/sender`) answers
+only a key holding `integration:settings:read`. Among shop key scopes only the
+propose-mode `shop:integrations:write` puts that capability on a key; the owner
+role lists it so that the key's intersection with its issuing owner keeps it,
+and no owner-session route uses the narrow read.
 The order on a write route is
 unchanged: authenticate the key and its issuer, apply the rate limit and the
 scope, write the key history `request` row, then dispatch by class. A proposal
@@ -318,7 +420,8 @@ After an approval, `appliedResourceId` names the created or changed resource
 (the new product of a `product.create`, the new price of a `price.create`, the
 new sales link of a `sales-link.create`, the attached file of a `download.add`
 or `download.replace`, whose id is the staged file's id, and the product of a
-`download.remove` or a `product.set-access`; `null` for a settings change), so the key can name it in a
+`download.remove` or a `product.set-access`; `null` for a settings change and
+a sender change), so the key can name it in a
 follow-up proposal. The key already reads that family, so
 the id tells it nothing its read scope does not. A receipt never contains the
 effect, a before value, a live label or the deciding account. Whether a proposal is accepted or refused still depends on
@@ -336,15 +439,16 @@ target, the decision with the deciding account and the event history (see
 
 The typed client returns a discriminated result for the eleven catalogue
 mutations (`setProductAccess` included), for `createSalesLink`, `updateSalesLink`, `deleteSalesLink` and
-`updateSettings`, and for `addProductDownload`, `replaceProductDownload` and
-`removeProductDownload`: `{ outcome: 'applied', product }` (or `price`,
-`stock`, `salesLink`, `settings`, `asset`, `deleted`) for a direct-mode key,
+`updateSettings`, for `addProductDownload`, `replaceProductDownload` and
+`removeProductDownload`, and for `setShipxSender`: `{ outcome: 'applied', product }` (or `price`,
+`stock`, `salesLink`, `settings`, `asset`, `deleted`, `sender`) for a direct-mode key,
 except `setProductAccess`, which no direct-mode scope grants and which answers
 such a key `403`, and `{ outcome: 'proposed', proposal }` for a propose-mode key;
 `isProposedChange(value)` narrows it. The keyed CLI commands
 (`shop products|prices|stock …`, `shop settings set`,
-`shop sales-links create|update|delete`, `shop files upload|copy|remove`) print
-the receipt and exit `0` on a `202`.
+`shop sales-links create|update|delete`, `shop files upload|copy|remove`,
+`shop integrations shipx sender set`) print the receipt and exit `0` on a
+`202`.
 
 ## Routes
 
@@ -582,7 +686,9 @@ included ("New download file", "New version of a download file", "Remove a
 download file"); their file rows, download and confirmation are described under
 [Download files](#download-files). A change of what a product grants ("What a
 product grants") shows its two access lists in words; its row and confirmation
-are described under [Product access](#product-access).
+are described under [Product access](#product-access). A change of the InPost
+sender ("InPost sender") has its own review, described under
+[InPost sender review](#inpost-sender-review).
 
 A single proposal has **Approve** and **Reject**; a group has **Approve all N
 changes** ("Approve the change" for a group of one) and **Reject group**.
@@ -603,7 +709,8 @@ public at the address shown unless it is public there already, and if it no
 longer exists nothing is changed (for a group: none of the changes is applied). A file proposal, alone or as a group
 item, adds the sentences described under [Download files](#download-files),
 and a product access proposal, alone or as a group item, the sentence described
-under [Product access](#product-access).
+under [Product access](#product-access). A sender proposal has its own sentences,
+described under [InPost sender review](#inpost-sender-review).
 Reject opens a
 dialog with an optional comment that is shown to the proposer.
 
@@ -708,8 +815,70 @@ course, a course and a lesson that no longer exist; a list that lifts the
 exclusion of a module; and a list cleared to nothing,
 each in English and Polish), and in `Pages/PanelProposalAccess` (those four
 next to a group that creates a product and sets what it grants, and sets what
-an existing product grants; English and Polish, desktop and mobile). These
-stories have no committed golden.
+an existing product grants; English and Polish, desktop and mobile). InPost
+sender proposals are in `Panel/ProposalChanges` too (a first sender, a phone
+change, a removal and a stored sender that could not be read, each in English
+and Polish) and in `Pages/PanelProposalSender` (a group with a settings change,
+a sender change and a publication next to those four single proposals; English
+and Polish, desktop and mobile, and the group's confirmation open in English and
+Polish). These stories have no committed golden.
+
+### InPost sender review
+
+A `shipx.set-sender` proposal is titled "InPost sender" on its card, as a group
+step and in history, and has no target line. Its card shows all eight sender
+fields (name, company, e-mail, phone, street, building number, city and post
+code), each as one row with the value now and after approval, and the heading
+of each row names the field and its state in a word: unchanged, set, changed or
+removed. A row whose state is not unchanged is also highlighted, but the word
+carries the state. A missing value reads "— empty —" and a missing company "— no
+company —". Every value is literal text in its own `<bdi>` element: no value is
+read as a date, a reference or an image. The digest and the state of the stored
+value are not shown as rows. The rows are built only from the stored proposal
+(`shipxSenderReview` over its input and effect); the page reads no live sender to
+show them. When the stored sender could not be read when the key proposed the
+change, a warning says so, every row is marked "replaced" and its value now
+reads "— could not be read —"; while the proposal is pending, the warning adds
+that approving replaces it with the values after approval. A line under the rows
+says that the sandbox and the production connection use the same sender and
+that the InPost credentials are not part of the change. An effect field outside
+the sender review, which the server does not store for this operation, would be
+shown as a generic row after it. A group shows the rows in the sender's step;
+a group holds at most one sender item.
+
+The confirmation names the changed fields ("The InPost sender will change:
+Phone."), the whole new sender when none was stored ("The InPost sender will be
+set to …" with the name, the company when it is set, the e-mail, the phone, the
+street and building number, the post code and the city, each value in its own
+`<bdi>` element), the whole new sender in a sentence of its own when it replaces
+a stored sender that could not be read ("The stored InPost sender, which could
+not be read, will be replaced with …", followed by the same values), or the
+removal, after which InPost uses the organization's own data. An effect without
+a changed sender field, which the server refuses to store, would read "This
+proposal changes none of the InPost sender values." instead of an empty list.
+"Nothing else changes." follows under the rule above, since the sentence
+accounts for every sender field of the effect. Further sentences say that the
+change applies to every label creation that reads the sender after approval,
+that a request that has already read the sender keeps it, and that an
+unconfirmed attempt adopted later and a shipment already created at the carrier
+are not rewritten; unless the sender is removed, they add that if the carrier
+refuses the new sender, that label creation fails, and the sender has to be
+corrected for label creation to succeed. A group's confirmation adds the sender
+sentence, without "Nothing else changes.", and the further sentences once.
+
+`proposals show` and `proposals group show` in the owner CLI print the same
+review as text: a line `InPost sender (now -> after approval):`, then one line
+per field with the value now and after approval in double quotes (`(empty)`,
+`(no company)` or `(could not be read)` for a missing value) and the state in
+parentheses. A control character, a bidirectional formatting character, either
+Unicode line separator and a backslash in a value are printed as visible
+escapes (`\u{1b}`, `\u{202e}`, `\u{2028}`, `\\`), never raw, because a stored
+sender saved through the owner's configuration need not pass the proposal's
+rules; a double quote inside a value is printed as `\"`, so the quotes around
+each value stay unambiguous. When the stored sender could not be read, a line
+says so, and while the proposal is pending it adds that approving replaces it. The digest and the
+state of the stored value are not printed; any other field of the effect
+follows as a generic effect line. `--json` prints the stored values unchanged.
 
 ## Approval
 
@@ -1221,7 +1390,12 @@ refused on the owner routes.
 
 At most 50 items per group and 20 open groups per key; over a limit the
 answer is `409` with `changeProposalCap` set to `group_items` or
-`key_open_groups`. Every item counts against the proposal limits above. The
+`key_open_groups`. A group holds at most one `shipx.set-sender` item. A second
+one that the submission already sees in the group answers `409` with the
+existing item's id in `changeProposalGroupItem`; a second one appended
+concurrently, after that read, answers the general `409` that the group changed
+instead; and a full group answers the `group_items` cap first
+([Integration data](#integration-data)). Every item counts against the proposal limits above. The
 cost of the group dry runs grows with the group; the item cap, the key's rate
 limit, the one-dry-run-per-group rule and the statement time bounds of
 [Lock waits](#lock-waits) bound it.
@@ -1235,6 +1409,141 @@ in a dry run, 5 seconds in an approval) are therefore several times the whole
 replay and the whole approval, so no valid group reaches them; in a dry run
 the 2-second statement bound also ends a row lock wait before the 5-second
 `lock_timeout` would.
+
+## Integration data
+
+The only integration setting a key can propose is the InPost (ShipX)
+**sender**: the name, company, e-mail, phone, street, building number, city and
+post code printed as the sender of InPost shipments. It is one value stored on
+the workspace row (`tenants.shipx_sender`) and shared by the test and the live
+carrier connection, so a sender proposal names no connection. Secrets and
+credentials never become proposals: no proposal input has a credential field,
+and nothing is copied from secret storage into a proposal. A credential pasted
+into a text field of the sender is still text that the owner reads before
+approving.
+
+A propose-mode key needs `shop:integrations:write` for both sender routes;
+without it, the key's scope check answers `403`. Both routes answer
+`500 internal` "InPost ShipX is unavailable" when the deployment has no ShipX
+integration.
+
+**Narrow read.** `GET /api/m2m/shop/integrations/shipx/sender` answers exactly
+this success envelope:
+
+```json
+{ "ok": true,
+  "data": { "sender": { "name": "Acme Studio", "company": null, "email": "parcels@acme.example.test", "phone": "600000000",
+                        "street": "Main", "buildingNumber": "1", "city": "Warsaw", "postCode": "00-001" },
+            "connections": { "sandbox": { "configured": true }, "production": { "configured": false } } } }
+```
+
+`configured` is the same flag as in the ShipX settings view: both the
+organization id and the token are present for that connection, the earlier
+single pair included when it belongs to that connection. Nothing is decrypted,
+and the answer holds no masked preview, update time,
+organization id, secret name or Stripe setting. `sender` is `null` both when
+no sender is stored and when the stored value does not parse strictly (an
+unknown field counts as not parsing); the stored JSON is never returned. The
+read needs `integration:settings:read`. Among shop key scopes only the
+propose-mode `shop:integrations:write` puts it on a key; the owner role lists it
+so that the key's intersection with its issuing owner keeps it, and no
+owner-session route uses the narrow read. A direct-mode key gets `403` and reads
+the sender on `GET /api/m2m/shop/integrations/shipx` with
+`shop:integrations:read`.
+
+**The proposal.** `POST /api/m2m/shop/integrations/shipx/sender` with
+`{ "sender": { … } }` or `{ "sender": null }` (remove the sender, so InPost
+prints the organization's own data) stores a `shipx.set-sender` proposal for a
+propose-mode key: target `{ "kind": "settings", "id": null }`, family
+`integrations`, and the submission checks `proposal:submit:integrations` with
+`integration:settings:read`. The input is stricter than the owner's form:
+
+- `sender` is required, and an unknown property is refused at every depth;
+- every value is well-formed Unicode text (no unpaired UTF-16 surrogate) and
+  one line: no control character (a tab or line break
+  included), no bidirectional formatting character and neither Unicode line
+  separator (U+2028, U+2029). This is checked on the value as sent, so a tab or
+  line break at either end is refused rather than trimmed away; the value is
+  then trimmed of spaces. The lengths are those of the owner's form (name,
+  company, street and city 100 characters, building number 20, e-mail 200), the
+  e-mail must be an address and the post code must look like `00-000`;
+- the phone is at most 20 characters as sent, must hold a Polish 9-digit
+  number (`+48` and `0048` accepted), and is stored, shown and sent as its
+  nine digits.
+
+The adapter that builds the ShipX request splits the name into first and last
+name on whitespace, so no part of it is longer than the name; no carrier limit
+on these fields is documented in this repository, so the limits above are the
+local ones.
+
+The snapshot behind the effect is one row per field (`senderName`,
+`senderCompany`, `senderEmail`, `senderPhone`, `senderStreet`,
+`senderBuildingNumber`, `senderCity`, `senderPostCode`), the state of the
+stored value (`senderState`: `absent`, `readable` or `unreadable`) and a digest
+of the stored value's text as the database prints it (`shipx_sender::text`;
+`senderDigest`, `null` when the column is SQL `NULL`). The digest is taken over
+that text, not over the decoded value: a stored JSON `null` is `unreadable`
+with its own digest, and two stored values that decode alike, such as two
+numbers beyond the exact integer range, have different digests. A receipt never
+contains the effect, so the key sees neither the before values nor the
+digest. The owner view carries the whole proposed sender in `input` and every
+changed field with its before value, the state of the stored value included,
+in `effect`; `shipxSenderReview` in `core/domain`, exported through
+`core/client`, reads them into eight rows marked `unchanged`, `set`, `changed`
+or `removed`, and says when the stored sender was unreadable, from the stored
+proposal alone.
+
+- A proposal whose eight values equal those of a readable stored sender is
+  refused, whatever the stored form (a stored sender without a `company` key
+  reads as `company: null`): "Invalid InPost sender: it would change nothing
+  the owner can see". A removal is refused with the same
+  answer both when no sender is stored and when the stored value is
+  unreadable, so the key cannot tell the two apart.
+- A proposal that sets a sender over an unreadable stored value is accepted;
+  its effect rows hold empty before values and record the unreadable state,
+  the review shows those values as could not be read, and approving replaces
+  the stored value.
+- Approval locks the workspace row, as a settings change does, and ends
+  `stale` when the digest moved, also from one unreadable value to another, or
+  when any field moved; the run then writes the sender alone through the
+  transaction's connection. The operation is written against a narrow scope
+  holding only the sender column of the workspace: it never reaches the secret
+  resolver, object storage or a provider, and approval calls no provider.
+- A sender proposal may join a group with catalogue and settings items; a
+  group holds at most one. An intervening live change of the sender makes the
+  whole group `stale` and nothing of it is applied. The statement that the
+  sender item reaches no provider and no secret is about that item; image and
+  file items of the same group keep their storage work.
+- It counts against the [limits](#limits) like any other proposal.
+- The key history records the route with no resource id: the body of this
+  route holds none, so no value of it is ever copied into the history.
+
+**When it takes effect.** Label creation (`createInpostShipment`) reads the
+workspace settings, the sender with both sending methods, once: after it has
+loaded the order and before it resolves the credentials. It holds no lock
+across the carrier request. An approved sender is therefore used by every label
+creation that reads the workspace settings after the approval; a request that
+has already read them keeps its sender. An unconfirmed attempt that is adopted
+later and a shipment already created at the carrier are not rewritten. If the
+carrier refuses the sender, that label creation fails; the sender has to be
+corrected for label creation to succeed.
+
+**Direct-mode keys.** For a direct-mode key with `shop:integrations:write` the
+same `POST` route saves the sender alone, live, under the same input rules,
+authorized like the ShipX configuration (`tenant:secret:write` with the
+`shipx:configure` grant), and answers `{ "sender": … }` under `data`. Such a key keeps its
+existing owner-granted behaviour on the configuration routes, credentials
+included; the guarantee that secrets are typed by the owner and never proposed
+is about propose-mode keys and the proposal engine.
+
+```bash
+export TOGETHER_SHOP_KEY="$SENDER_PROPOSER_KEY"
+pnpm --silent run cli --tenant acme shop integrations shipx sender show
+pnpm --silent run cli --tenant acme shop integrations shipx sender set --json-file sender.json
+pnpm --silent run cli --tenant acme shop integrations shipx sender set --clear --group G
+```
+
+The typed client exposes `getShipxSender` and `setShipxSender`.
 
 ## Images
 
@@ -2395,11 +2704,16 @@ checked at its approval and ends `failed` when its list fails it, as does a
 `product.create` proposal stored before the check existed.
 
 The check is a point-in-time check. It reads the courses, modules and lessons
-when the list is written, and the write locks only the courses (`FOR UPDATE`)
-until it commits; modules and lessons are not locked, so nothing prevents a
-module detach, chapter edit or lesson move during or after the check, and a
-list that passed can later name a module or lesson its course no longer
-reaches. The access issues report (`GET /api/products/access-issues`)
+when the list is written. Of the rows the check reads, only the courses are
+locked (`FOR UPDATE`) until the write commits; modules and lessons are not. The
+write also locks the product row it writes. A staff module detach
+locks the course row first, so it waits while the write or an approval holds
+that course. The owner's editor runs the check before its write takes the
+course locks, so a detach can still commit between the check and the lock,
+and any detach can run after the commit. A chapter edit or lesson move takes
+no course lock, so it can run during or after the check. A list that passed
+can therefore later name a module or lesson its course no longer reaches. The
+access issues report (`GET /api/products/access-issues`)
 lists a stored module of a `modules` item or lesson of a `lessons` item that the
 item's course does not reach.
 
@@ -2678,14 +2992,23 @@ and the modules and products whose exclusions close again, with the query in
   saying that the image cannot be proposed yet. Clearing them, leaving them
   unchanged and the other appearance fields stay proposable; an owner session
   and a direct-mode key set them as before.
+- **Other integration data.** No other integration setting can be proposed:
+  credentials, clearing credentials, the Stripe mode and probe, the storage
+  connection and the invoicing secrets stay with the owner's session and with
+  direct-mode keys.
 - **Retention.** Terminal proposals and their events are kept; a retention
-  purge is a follow-up.
+  purge is a follow-up. Until then a sender proposal that sets a sender keeps
+  the whole proposed sender in its `input` and, in its `effect`, only the
+  sender fields that differ from the stored sender (with the digest and state
+  of the stored value where they changed); one that removes the sender keeps
+  `sender: null` in its `input` and, in its `effect`, the previous values of
+  the fields it clears with the state and digest of the stored value.
 
 ## Residual lost update
 
 Approval locks the target row and compares effects, so it never applies
 something different from what the owner saw. A live writer (an owner tab or a
 direct-mode key) that read the row before the approval took its lock can still
-overwrite the applied change afterwards. That lost update exists today between
-any two writers of the same row; closing it needs a revision column and is out
-of scope.
+overwrite the applied change afterwards. That lost update exists between two
+writers that replace the same field from an older read; closing it needs a
+revision column and is out of scope.

@@ -17,6 +17,7 @@ import {
   type AccessItem,
 } from './product.js';
 import { salesLinkDeleteInputSchema, salesLinkInputSchema, salesLinkUpdateSchema } from './sales-link.js';
+import { shipxSetSenderInputSchema } from './shipx-sender-proposal.js';
 import { shopSettingsPatchSchema } from './shop-settings.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from './stock.js';
 import { strictInput } from './strict-input.js';
@@ -48,6 +49,7 @@ export const CHANGE_PROPOSAL_INPUT_SCHEMAS = {
   'sales-link.delete': strictInput(salesLinkDeleteInputSchema),
   'settings.update': strictShopSettingsPatchInputSchema,
   'product.set-access': strictSetProductAccessInputSchema,
+  'shipx.set-sender': shipxSetSenderInputSchema,
   'download.add': strictInput(keyDownloadAddInputSchema),
   'download.replace': strictInput(keyDownloadReplaceInputSchema),
   'download.remove': strictInput(keyDownloadRemoveInputSchema),

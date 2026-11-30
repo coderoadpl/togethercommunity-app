@@ -88,6 +88,7 @@ describe('change proposal operations', () => {
       'lesson.create',
       'lesson.update',
       'module.update',
+      'coupon.create',
     ]);
     expect(registeredChangeProposalOperationSchema.options.filter((operation) => changeProposalNeedsGroup(operation))).toEqual(['module.create']);
   });
@@ -95,6 +96,7 @@ describe('change proposal operations', () => {
   it('submits every operation under its family\'s proposal capability', () => {
     const familyOf = (operation: string) => {
       if (operation === 'settings.update') return 'settings';
+      if (operation.startsWith('coupon.')) return 'coupons';
       if (['course.', 'lesson.', 'module.'].some((prefix) => operation.startsWith(prefix))) return 'courses';
       return operation === 'shipx.set-sender' ? 'integrations' : 'catalog';
     };
@@ -110,8 +112,10 @@ describe('change proposal operations', () => {
       settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
       integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
       courses: { submit: 'proposal:submit:courses', read: 'course:catalog:read' },
+      coupons: { submit: 'proposal:submit:coupons', read: 'coupon:catalog:read' },
     });
-    for (const capability of ['proposal:submit:integrations', 'integration:settings:read', 'proposal:submit:courses', 'course:catalog:read'] as const) {
+    const keyOnly = ['proposal:submit:integrations', 'integration:settings:read', 'proposal:submit:courses', 'course:catalog:read', 'proposal:submit:coupons', 'coupon:catalog:read'] as const;
+    for (const capability of keyOnly) {
       expect(PRINCIPALS.filter((principal) => capabilitiesForPrincipal(principal).includes(capability))).toEqual(['owner']);
     }
     expect(changeProposalTargetKind('shipx.set-sender')).toBe('settings');
@@ -119,6 +123,7 @@ describe('change proposal operations', () => {
     expect(changeProposalTargetKind('course.update')).toBe('course');
     expect(changeProposalTargetKind('lesson.create')).toBe('lesson');
     expect(changeProposalTargetKind('module.create')).toBe('module');
+    expect(changeProposalTargetKind('coupon.create')).toBe('coupon');
   });
 
   it('targets the price only when deactivating it, and the sales link or the settings for their operations', () => {
@@ -275,8 +280,14 @@ describe('change proposal limits', () => {
 
   it('answers a cap with a conflict that names the cap', () => {
     expect(changeProposalCapExceeded('key_pending')).toMatchObject({ code: 'conflict', details: { changeProposalCap: 'key_pending' } });
+    expect(changeProposalCapExceeded('key_coupons')).toMatchObject({
+      code: 'conflict',
+      message: 'This key already has 50 pending coupon proposals',
+      details: { changeProposalCap: 'key_coupons' },
+    });
     expect(CHANGE_PROPOSAL_LIMITS).toMatchObject({
       pendingPerKey: 200,
+      pendingCouponsPerKey: 50,
       pendingPerWorkspace: 1_000,
       createdPerKeyPerWindow: 500,
       creationWindowMs: 86_400_000,

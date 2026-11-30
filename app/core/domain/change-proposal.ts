@@ -5,7 +5,7 @@ import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import { appError, type AppError } from './errors.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 
-const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course', 'lesson', 'module']);
+const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course', 'lesson', 'module', 'coupon']);
 
 export type ChangeProposalTargetKind = z.output<typeof changeProposalTargetKindSchema>;
 
@@ -14,7 +14,7 @@ export const knownChangeProposalTargetKind = (kind: string): ChangeProposalTarge
   return known.success ? known.data : null;
 };
 
-export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations' | 'courses';
+export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations' | 'courses' | 'coupons';
 
 interface ChangeProposalOperationDefinition {
   operation: string;
@@ -46,6 +46,7 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'lesson.create', family: 'courses', targetKind: 'lesson' },
   { operation: 'lesson.update', family: 'courses', targetKind: 'lesson' },
   { operation: 'module.update', family: 'courses', targetKind: 'module' },
+  { operation: 'coupon.create', family: 'coupons', targetKind: 'coupon' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
@@ -133,6 +134,7 @@ export const CHANGE_PROPOSAL_FAMILY_CAPABILITIES: Readonly<Record<ChangeProposal
   settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
   integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
   courses: { submit: 'proposal:submit:courses', read: 'course:catalog:read' },
+  coupons: { submit: 'proposal:submit:coupons', read: 'coupon:catalog:read' },
 };
 
 export const changeProposalFamily = (operation: RegisteredChangeProposalOperation): ChangeProposalFamily =>
@@ -204,6 +206,7 @@ const CHANGE_PROPOSAL_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const CHANGE_PROPOSAL_LIMITS = {
   pendingPerKey: 200,
+  pendingCouponsPerKey: 50,
   pendingPerWorkspace: 1_000,
   createdPerKeyPerWindow: 500,
   creationWindowMs: 24 * 60 * 60 * 1000,
@@ -222,13 +225,14 @@ export const CHANGE_PROPOSAL_WITHDRAWAL_NOTES = {
   keyPurged: 'key_purged',
 } as const;
 
-export type ChangeProposalCap = 'key_pending' | 'workspace_pending' | 'key_daily' | 'effect_size';
+export type ChangeProposalCap = 'key_pending' | 'workspace_pending' | 'key_daily' | 'key_coupons' | 'effect_size';
 
 export type ChangeProposalCountCap = Exclude<ChangeProposalCap, 'effect_size'>;
 
 const capMessages: Record<ChangeProposalCap, string> = {
   key_pending: `This key already has ${String(CHANGE_PROPOSAL_LIMITS.pendingPerKey)} pending proposals`,
   workspace_pending: `This workspace already has ${String(CHANGE_PROPOSAL_LIMITS.pendingPerWorkspace)} pending proposals`,
+  key_coupons: `This key already has ${String(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey)} pending coupon proposals`,
   key_daily: `This key created ${String(CHANGE_PROPOSAL_LIMITS.createdPerKeyPerWindow)} proposals in the last 24 hours`,
   effect_size: `The proposed change is larger than ${String(CHANGE_PROPOSAL_LIMITS.effectMaxBytes)} bytes`,
 };

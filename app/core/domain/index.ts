@@ -94,6 +94,7 @@ export * from './order-label.js';
 export * from './product-compliance.js';
 export * from './order-vat.js';
 export * from './coupon.js';
+export * from './coupon-proposal.js';
 export * from './invoice.js';
 export * from './fa3.js';
 export * from './invoice-positions.js';

@@ -366,8 +366,10 @@ it('refuses to scrub on an invalid stored erasure timestamp', async () => {
   const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
 
   for (const apply of [false, true]) {
-    const { cursor } = await backfillChunk(backfill, apply, tenantId);
-    if (cursor === null) throw new Error('Expected continuation');
+    const { cursor: inbox } = await backfillChunk(backfill, apply, tenantId);
+    if (inbox === null) throw new Error('Expected inbox continuation');
+    const { cursor } = await backfillChunk(backfill, apply, tenantId, inbox);
+    if (cursor === null) throw new Error('Expected marketing events continuation');
     expect(await runErasureBackfillChunk(operatorCtx, { apply, tenantId, cursor }, backfill)).toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(await db.query.suppressions.findFirst(onlyBlock)).toEqual(before);
   }

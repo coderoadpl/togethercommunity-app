@@ -111,6 +111,7 @@ const pageMode = (state: ScrubCursor, audit: AuditEvent): BackfillPageMode => {
 const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps, audit: AuditEvent): Promise<Result<PhaseHandler, AppError>> => {
   const { tenantId } = state;
   const keyConfirmed = state.checkedWorkspaces.find(({ id }) => id === tenantId)?.keyConfirmed === true;
+  if (state.phase === 'inbox' && !keyConfirmed) return ok(async () => ({ ...state, phase: 'events-marketing', position: null }));
   const snapshot = await deps.repository.readSnapshot(tenantId, async (reader) => {
     const recipients = historicalRecipients(tenantId, await reader.readEvidence(), (email) => deps.hmac.compute(tenantId, email), keyConfirmed);
     if (!recipients.ok) return recipients;
@@ -123,11 +124,12 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
   const refIds = state.phase === 'events-marketing' ? [...refs.marketing].sort()
     : state.phase === 'events-transactional' ? [...refs.transactional].sort() : [];
   const keys = state.phase === 'suppressions' ? recipients.keys.sort() : [];
-  if (state.phase === 'inbox' && state.position === null) summary.addressKeys = recipients.keys.length;
+  if (state.position === null && (state.phase === 'inbox' || (!keyConfirmed && state.phase === 'events-marketing'))) {
+    summary.addressKeys = recipients.keys.length;
+  }
   return ok(async (page) => {
     switch (page.phase) {
       case 'inbox': {
-        if (!keyConfirmed) return { ...page, phase: 'events-marketing', position: null };
         const result = await deps.repository.scrubInboxPage(tenantId, {
           hmac: deps.hmac,
           matches: (event, delivery) => (delivery === undefined

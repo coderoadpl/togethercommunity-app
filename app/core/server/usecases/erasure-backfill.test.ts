@@ -113,6 +113,32 @@ it.each([250, 251])('verifies the workspace limit before any scrub page (%s work
   expect(scrubPorts[0]).toHaveBeenCalledTimes(1);
 });
 
+it('rejects a sealed verification continuation that exceeds the cursor bound', async () => {
+  const f = makeErasureBackfillFixture();
+  const seal = vi.spyOn(f.deps.cursorCodec, 'seal').mockReturnValue('a'.repeat(64 * 1024 + 1));
+  const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');
+  await expect(call(f.deps, { apply: true })).resolves.toMatchObject({ ok: false, error: { code: 'validation',
+    message: 'Too many workspaces for one backfill; run it for one workspace at a time' } });
+  expect(seal).toHaveBeenCalledOnce();
+  expect(readSnapshot).not.toHaveBeenCalled();
+});
+
+it('skips the unverified inbox without reading a snapshot and still counts address keys', async () => {
+  const f = makeErasureBackfillFixture();
+  const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');
+  const scrubInbox = vi.spyOn(f.deps.repository, 'scrubInboxPage');
+  const input = { apply: true, tenantId: 'workspace-b' };
+  const verified = await chunk(f.deps, input);
+  if (verified.cursor === null) throw new Error('Expected inbox continuation');
+  const inbox = await chunk(f.deps, { ...input, cursor: verified.cursor });
+  expect(readSnapshot).not.toHaveBeenCalled();
+  expect(scrubInbox).not.toHaveBeenCalled();
+  expect(inbox).toMatchObject({ addressKeys: 0, receiptsToScrub: 0 });
+  if (inbox.cursor === null) throw new Error('Expected marketing events continuation');
+  expect(f.cursors.get(inbox.cursor)).toMatchObject({ phase: 'events-marketing', position: null });
+  expect(await chunk(f.deps, { ...input, cursor: inbox.cursor })).toMatchObject({ addressKeys: 1 });
+});
+
 it('rejects a sealed scrub cursor for a workspace outside the checked list', async () => {
   const f = makeErasureBackfillFixture();
   const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');

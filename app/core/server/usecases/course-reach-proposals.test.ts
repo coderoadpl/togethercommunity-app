@@ -391,7 +391,7 @@ describe('the kept facts of a reach item', () => {
       comparable: (_field, value) => value,
       refusesEmptyEffect: true,
       exceedsBounds: () => false,
-      tooLarge: { error: changeProposalCourseReachTooLarge, note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE },
+      tooLarge: { error: changeProposalCourseReachTooLarge(), note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE },
       missingTarget: null,
       invalidInputMessage: 'Invalid course update',
       run: async () => ok('course-intro'),

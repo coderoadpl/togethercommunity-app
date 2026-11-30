@@ -1,4 +1,4 @@
-import type { CheckoutPersonalizationRequest, CheckoutSnapshot, CouponCheckoutSession } from '#core/domain/index.js';
+import type { CheckoutPersonalizationRequest, CheckoutSessionInput, CheckoutSnapshot, CouponCheckoutSession } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1087,11 +1087,83 @@ describe('workspace payment readiness for coupon checkout', () => {
       vi.spyOn(h.deps.payment, 'test'),
     ];
     const { createCheckoutSession } = await import('./checkout.js');
-    const start = (code = 'SAVE') => createCheckoutSession(tenant, 'https://workspace.example.com', {
-      productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: code,
+    const start = (code = 'SAVE', overrides: Partial<CheckoutSessionInput> = {}) => createCheckoutSession(tenant, 'https://workspace.example.com', {
+      productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: code, ...overrides,
     }, h.deps);
     return { ...h, start, stock, providerCalls };
   };
+
+  const omitSigningSecret = (h: Awaited<ReturnType<typeof couponCheckout>>) => {
+    const configuredFind = h.deps.tenantSecrets.findByKey;
+    h.deps.tenantSecrets.findByKey = (tenantId, key) => key === 'stripe.webhookSecret' ? Promise.resolve(null) : configuredFind(tenantId, key);
+  };
+
+  const expectNoPaymentWork = (h: Awaited<ReturnType<typeof couponCheckout>>) => {
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(0);
+    expect(h.stock.reservations).toHaveLength(0);
+  };
+
+  it.each([
+    { stored: 'restricted key', key: 'stripe.restrictedKey', discount: 'without a coupon', code: undefined },
+    { stored: 'restricted key', key: 'stripe.restrictedKey', discount: 'with a payable coupon', code: 'SAVE' },
+    { stored: 'webhook signing secret', key: 'stripe.webhookSecret', discount: 'without a coupon', code: undefined },
+    { stored: 'webhook signing secret', key: 'stripe.webhookSecret', discount: 'with a payable coupon', code: 'SAVE' },
+  ])('refuses checkout $discount when the $stored cannot be read', async ({ key, code }) => {
+    const h = await couponCheckout();
+    if (h.deps.secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const decrypt = h.deps.secretCrypto.decrypt;
+    vi.spyOn(h.deps.secretCrypto, 'decrypt').mockImplementation((stored) =>
+      stored.ciphertext === key ? err(validation('Stored value cannot be read')) : decrypt(stored));
+
+    expect(await h.start('SAVE', { couponCode: code })).toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it('refuses a fully discounted recurring checkout without configured payments', async () => {
+    const h = await couponCheckout({ value: 100 });
+    omitSigningSecret(h);
+    h.deps.prices.findById = async () => recurringPrice;
+
+    expect(await h.start('SAVE', { salesLinkId: undefined, priceId: recurringPrice.id }))
+      .toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it('refuses a fully discounted checkout with a restored delivery fee without configured payments', async () => {
+    const h = await couponCheckout({ value: 100 });
+    omitSigningSecret(h);
+    const printed = h.products[1];
+    const tenants = h.deps.tenants;
+    if (printed === undefined || tenants === undefined) throw new Error('Missing delivery fixture');
+    printed.deliveryMethod = 'shipping';
+    tenants.findSettings = async () => ({ ...h.settings, shippingRates: [
+      { id: 'courier', label: 'Courier', amountCents: 1999, freeFromCents: 7000, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+    ] });
+
+    expect(await h.start('SAVE', { shipping: { rateId: 'courier' } }))
+      .toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it('refuses a payable cart coupon checkout without configured payments', async () => {
+    const h = await couponCheckout();
+    omitSigningSecret(h);
+    const lines = h.products.map((item, index) => {
+      item.id = `00000000-0000-4000-8000-00000000000${index + 1}`;
+      if (item.type === 'physical') h.stock.track(tenant.id, item.id, 1);
+      return { productId: item.id, quantity: 1 };
+    });
+    const input = { lines, email: 'buyer@example.test', couponCode: 'SAVE' };
+    const { validateCartSelection } = await import('./checkout-cart.js');
+    const { startCheckoutSession } = await import('./checkout.js');
+    const selection = await validateCartSelection(tenant.id, input, h.deps);
+    if (!selection.ok) throw new Error(selection.error.message);
+
+    expect(await startCheckoutSession(tenant, 'https://workspace.example.com', input, selection.value, h.deps))
+      .toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
 
   it.each([
     { reason: 'the webhook signing secret is missing', keyMode: 'live', hasSigningSecret: false },

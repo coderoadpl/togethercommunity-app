@@ -95,9 +95,9 @@ const workspacePaymentsConfigured = async (tenantId: string, deps: WorkspacePaym
     deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret'),
   ]);
   if (key === null || webhookSecret === null) return false;
-  const decrypted = deps.secretCrypto?.decrypt(key);
-  const conflicts = decrypted !== undefined && decrypted.ok && stripeKeyModeConflicts(decrypted.value, mode);
-  return !conflicts;
+  if (deps.secretCrypto === undefined) return true;
+  const decryptedKey = deps.secretCrypto.decrypt(key);
+  return decryptedKey.ok && deps.secretCrypto.decrypt(webhookSecret).ok && !stripeKeyModeConflicts(decryptedKey.value, mode);
 };
 
 const paymentsConfigured = (tenantId: string, source: PaymentSource, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> =>

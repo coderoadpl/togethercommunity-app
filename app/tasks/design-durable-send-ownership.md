@@ -38,8 +38,9 @@ On `email_outbox` and on `campaign_sends`:
 ## 3. How each write path gets its owner
 
 `EmailOutboxEnqueueInput` accepts explicit nullable owner IDs or an address HMAC. Tenant enqueue is serialized with
-erasure. Address-based enqueue repeats the active hard-bounce, complaint and erasure suppression check; lifted
-suppressions do not block enqueue. `resolveAddressOwner` records one normalized live member match, or the address
+erasure. Address-based enqueue repeats the active hard-bounce, complaint and erasure suppression check and applies
+[the relationship check after a recorded member erasure](../docs/member-erasure.md#transactional-m2m-after-erasure).
+`resolveAddressOwner` records one normalized live member match, or the address
 contact's linked member if no live member matches. Multiple live matches produce no member owner. The address
 contact must have neither a `contact_erased` directory event nor a legacy tombstone address and must be unlinked
 or linked to the resolved member. The contact's source and archive state are not consulted. For other explicit

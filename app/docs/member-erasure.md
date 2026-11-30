@@ -159,18 +159,20 @@ does not count. The marker assigns no owner and survives deletion of the consent
 row. Erasure scrubs delivery event metadata and linked SNS receipts for
 marketing sends newly marked by address or consent.
 
-Erasure cancels queued and failed transactional mail whose recorded owner is the
-erased member or one of the contacts erased with the member. This includes
-failed sends that have exhausted their attempts. Each cancelled row ends as
-failed with code `suppressed` and a skipped event with reason `erasure`.
-Mail that the dispatcher is handing to the provider can go out. Erasure does
-not cancel mail without a recorded owner, auth mail or mail to the workspace
-support address. A dispatcher that finishes after erasure can overwrite the
-cancelled state.
+Erasure cancels queued and failed transactional mail whose recorded member
+owner is the erased member. If no member owner is recorded, erasure cancels
+mail whose recorded contact owner is one of the contacts erased with the member.
+This includes failed sends that have exhausted their attempts. Each cancelled
+row ends as failed with code `suppressed` and a skipped event with reason
+`erasure`. Cancelled M2M and support messages replace their stored subject
+with the message-kind label. Mail that the dispatcher is handing to the
+provider can go out, including on a later retry. Erasure does not cancel mail
+without a recorded owner, auth mail or mail to the workspace support address.
+A dispatcher that finishes after erasure can overwrite the cancelled state.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
-it completed (queued, sending or failed) keeps its original stored subject if
-0.50.0 sends it. After rolling forward, rerun
+it completed (queued, sending or failed) may retain its original stored subject
+if 0.50.0 sends it. After rolling forward, rerun
 `scripts/backfill-send-ownership.ts --apply` for each workspace. It replaces
 the stored subject of marked sent rows with the message-kind label.
 
@@ -209,11 +211,12 @@ authenticate because its user identifier has been severed.
 
 ### Transactional M2M after erasure
 
-Erasure evidence blocks [transactional M2M mail](transactional-m2m-email.md)
-until a live member with the address has a live paid order or a sign-in after
-the latest erasure. The workspace support address is exempt from this
-relationship check. Active transactional suppressions apply separately;
-lifting an erasure suppression does not remove erasure evidence.
+A recorded member erasure for an address blocks
+[transactional M2M mail](transactional-m2m-email.md) until a live member with
+that address has a live paid order or a sign-in after the latest erasure. An
+erased-member record or an erasure suppression for the address counts, whether
+or not the suppression has been lifted. The workspace support address is exempt
+from the relationship check. Active transactional suppressions apply separately.
 
 ## Consent-evidence retention policy
 

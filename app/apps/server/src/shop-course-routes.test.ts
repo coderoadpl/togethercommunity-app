@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, shopManagementKeyEvents, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
-import type { Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
+import type { ChangeProposalGroupKeyReceipt, ChangeProposalKeyReceipt, Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
 import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, type Ctx } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
@@ -661,9 +661,33 @@ describe('course write routes for a shop management key', () => {
     expect(JSON.stringify(await status.json())).not.toMatch(/module-paid|previewLessonIds|placedModuleIds|previewsOpenElsewhere/u);
   });
 
-  const receiptSchema = z.object({ ok: z.literal(true), data: z.object({ proposal: z.record(z.unknown()) }).passthrough() });
+  const generatedSchema = z.object({ id: z.string(), createdAt: z.string(), expiresAt: z.string() });
 
-  const groupSchema = z.object({ ok: z.literal(true), data: z.object({ group: z.object({ items: z.array(z.record(z.unknown())) }).passthrough() }) });
+  const generatedProposalSchema = z.object({ ok: z.literal(true), data: z.object({ proposal: generatedSchema }) });
+
+  const generatedGroupSchema = z.object({ ok: z.literal(true), data: z.object({ group: generatedSchema.extend({ items: z.array(generatedSchema) }) }) });
+
+  type Generated = z.output<typeof generatedSchema>;
+
+  type Submitted = Pick<ChangeProposalKeyReceipt, 'operation' | 'target' | 'input' | 'groupId'>;
+
+  type Outcome = Pick<ChangeProposalKeyReceipt, 'status' | 'decisionNote' | 'appliedResourceId' | 'failureCode'>;
+
+  const PENDING: Outcome = { status: 'pending', decisionNote: null, appliedResourceId: null, failureCode: null };
+
+  const expectedReceipt = (generated: Generated, submitted: Submitted, outcome: Outcome): ChangeProposalKeyReceipt => ({
+    id: generated.id,
+    status: outcome.status,
+    operation: submitted.operation,
+    target: submitted.target,
+    groupId: submitted.groupId,
+    createdAt: generated.createdAt,
+    expiresAt: generated.expiresAt,
+    input: submitted.input,
+    decisionNote: outcome.decisionNote,
+    appliedResourceId: outcome.appliedResourceId,
+    failureCode: outcome.failureCode,
+  });
 
   const seedOwnCourse = async (id: string, values: { publiclyVisible?: boolean } = {}) => {
     await database.db.insert(courses).values({ id, tenantId: 'acme', name: `Course ${id}`, description: '', publiclyVisible: values.publiclyVisible ?? false, createdAt: T0 });
@@ -677,28 +701,43 @@ describe('course write routes for a shop management key', () => {
   const proposedBy = async (path: string, body: unknown, extra: Record<string, string> = {}) => {
     const response = await posted('course-writer', path, body, extra);
     expect(response.status).toBe(202);
-    return receiptSchema.parse(await response.json()).data.proposal;
+    const raw: unknown = await response.json();
+    return { raw, generated: generatedProposalSchema.parse(raw).data.proposal };
+  };
+
+  const readOwn = async (path: string): Promise<unknown> => {
+    const response = await keyed('course-writer', path);
+    expect(response.status).toBe(200);
+    return response.json();
   };
 
   it('answer a course-only key the complete envelope of its own stale and failed proposals, with no reason and no fact', async () => {
     await seedOwnCourse('course-reach-stale');
     await seedOwnCourse('course-reach-failed');
+    const staleSubmitted: Submitted = {
+      operation: 'course.update', target: { kind: 'course', id: 'course-reach-stale' }, input: { id: 'course-reach-stale', publiclyVisible: true }, groupId: null,
+    };
+    const failedSubmitted: Submitted = {
+      operation: 'course.archive', target: { kind: 'course', id: 'course-reach-failed' }, input: { courseId: 'course-reach-failed' }, groupId: null,
+    };
     const stale = await proposedBy(pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-reach-stale'), { publiclyVisible: true });
+    expect(stale.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(stale.generated, staleSubmitted, PENDING) } });
     const failed = await proposedBy(pathOf(SHOP_COURSE_ROUTES.archiveCourse, 'course-reach-failed'), {});
+    expect(failed.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(failed.generated, failedSubmitted, PENDING) } });
     await database.db.execute(`update courses set archived_at = '${T1}' where tenant_id = 'acme' and id = 'course-reach-stale'`);
     await database.db.insert(products).values({
       id: 'product-reach-failed', tenantId: 'acme', type: 'course', slug: 'reach-failed', title: 'Secret reach bundle', description: '',
       priceCents: 100, currency: 'pln', published: false, accessItems: [{ level: 'course', courseId: 'course-reach-failed' }], createdAt: T0,
     });
-    expect(await approveChangeProposal(ownerOf('acme'), { id: String(stale['id']) }, createdDeps())).toMatchObject({ ok: true, value: { status: 'stale' } });
-    expect(await approveChangeProposal(ownerOf('acme'), { id: String(failed['id']) }, createdDeps())).toMatchObject({ ok: true, value: { status: 'failed' } });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: stale.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: failed.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'failed' } });
 
-    const staleRead = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', String(stale['id'])));
-    expect(staleRead.status).toBe(200);
-    expect(await staleRead.json()).toEqual({ ok: true, data: { proposal: { ...stale, status: 'stale', decisionNote: null, appliedResourceId: null, failureCode: null } } });
-    const failedRead = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', String(failed['id'])));
-    expect(failedRead.status).toBe(200);
-    expect(await failedRead.json()).toEqual({ ok: true, data: { proposal: { ...failed, status: 'failed', decisionNote: null, appliedResourceId: null, failureCode: 'validation' } } });
+    expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', stale.generated.id))).toEqual({ ok: true, data: {
+      proposal: expectedReceipt(stale.generated, staleSubmitted, { ...PENDING, status: 'stale' }),
+    } });
+    expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', failed.generated.id))).toEqual({ ok: true, data: {
+      proposal: expectedReceipt(failed.generated, failedSubmitted, { ...PENDING, status: 'failed', failureCode: 'validation' }),
+    } });
   });
 
   it('answer a course-only key the complete envelope of its own stale group, with no reason and no fact', async () => {
@@ -708,20 +747,34 @@ describe('course write routes for a shop management key', () => {
     expect(created.status).toBe(201);
     const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
     const header = { 'x-proposal-group': group.id };
+    const submitted: Submitted[] = [
+      { operation: 'course.update', target: { kind: 'course', id: 'course-reach-group-a' }, input: { id: 'course-reach-group-a', publiclyVisible: true }, groupId: group.id },
+      { operation: 'course.archive', target: { kind: 'course', id: 'course-reach-group-b' }, input: { courseId: 'course-reach-group-b' }, groupId: group.id },
+    ];
     await proposedBy(pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-reach-group-a'), { publiclyVisible: true }, header);
     await proposedBy(pathOf(SHOP_COURSE_ROUTES.archiveCourse, 'course-reach-group-b'), {}, header);
-    const pending = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id));
-    const before = groupSchema.parse(await pending.json()).data.group;
+    const groupPath = SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id);
+    const pendingRaw = await readOwn(groupPath);
+    const generated = generatedGroupSchema.parse(pendingRaw).data.group;
+    const expectedGroup = (status: ChangeProposalGroupKeyReceipt['status'], outcome: Outcome): ChangeProposalGroupKeyReceipt => ({
+      id: group.id,
+      title: 'Stale reach',
+      status,
+      createdAt: generated.createdAt,
+      expiresAt: generated.expiresAt,
+      items: submitted.map((item, index) => {
+        const itemGenerated = generated.items[index];
+        if (itemGenerated === undefined) throw new Error('missing group item');
+        return expectedReceipt(itemGenerated, item, outcome);
+      }),
+    });
+    expect(generated.id).toBe(group.id);
+    expect(pendingRaw).toEqual({ ok: true, data: { group: expectedGroup('open', PENDING) } });
     await database.db.insert(courseModules).values({ id: 'course-reach-group-a-late', tenantId: 'acme', courseIds: ['course-reach-group-a'], title: 'Late', prefix: null, chapters: [], createdAt: T0 });
-    const approved = await approveChangeProposalGroup(ownerOf('acme'), { id: group.id, itemIds: before.items.map((item) => String(item['id'])) }, createdDeps());
+    const approved = await approveChangeProposalGroup(ownerOf('acme'), { id: group.id, itemIds: generated.items.map((item) => item.id) }, createdDeps());
     expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
 
-    const read = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id));
-    expect(read.status).toBe(200);
-    expect(await read.json()).toEqual({
-      ok: true,
-      data: { group: { ...before, status: 'stale', items: before.items.map((item) => ({ ...item, status: 'stale', decisionNote: null, appliedResourceId: null, failureCode: null })) } },
-    });
+    expect(await readOwn(groupPath)).toEqual({ ok: true, data: { group: expectedGroup('stale', { ...PENDING, status: 'stale' }) } });
   });
 
   it('join a group and let a later item rename the course an earlier item creates', async () => {

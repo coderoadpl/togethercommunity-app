@@ -727,10 +727,10 @@ its one JSON envelope.
   and parses their scopes with a closed list, so it fails on such a key: its
   key authentication, the workspace's key list and revocation fail on that
   row;
-- `6befddc8` and the later releases that predate `d5857f06` do not know
-  `shop:courses:read`; they read a scope they do not know, keep it as stored
-  and grant nothing for it;
-- `d5857f06` and the later releases, this one included, grant
+- `6befddc8` and the later releases that predate `a4a2e295`, the release
+  before this one, do not know `shop:courses:read`; they read a scope they do
+  not know, keep it as stored and grant nothing for it;
+- `a4a2e295` and the later releases, this one included, grant
   `course:catalog:read` for `shop:courses:read`.
 
 `6befddc8` is in the history this release is built on, so this release
@@ -739,11 +739,10 @@ with `shop:courses:read` exists, no release before `6befddc8`, such as a
 production release deployed before the promotion that carries `6befddc8`, may
 be a rollback target. This release adds `shop:courses:write`, which meets the
 same ranges: a release from `0159` on that predates `6befddc8` fails on a key
-that holds it, releases from `6befddc8` up to `d5857f06` keep it as stored and
+that holds it, releases from `6befddc8` up to `a4a2e295` keep it as stored and
 grant nothing for it, and this release grants `proposal:submit:courses` for it
-on a propose-mode key. This release therefore needs the same predecessor on
-production, and once a key with `shop:courses:write` exists, no release before
-`6befddc8` may be a rollback target. See [Rollback](#rollback).
+on a propose-mode key. Once a key with `shop:courses:write` exists, no release
+before `6befddc8` may be a rollback target either. See [Rollback](#rollback).
 
 ## Course write routes
 
@@ -2350,8 +2349,9 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
-A retreat from this release to `d5857f06`, the build it was made on, needs no
-data step. Migration `0179_shop_courses_write_scope` replaces the check
+A retreat from this release to `a4a2e295`, the release before it, which holds
+the tolerant readers, the sender proposal, the atomic course writes and the
+course structure reads, needs no data step. Migration `0179_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces
@@ -2372,9 +2372,9 @@ counts of both tables on production before the promotion:
 select (select count(*) from shop_management_keys) as keys, (select count(*) from change_proposals) as proposals;
 ```
 
-The database keeps the widened checks after the retreat, so `d5857f06`
+The database keeps the widened checks after the retreat, so `a4a2e295`
 reports `schemaFingerprintMatch: false`, and the health monitor alerts once
-as the note above describes. `d5857f06` does not know `shop:courses:write`:
+as the note above describes. `a4a2e295` does not know `shop:courses:write`:
 its key schema reads a key that holds it with the scope as stored, its scope
 mapping grants nothing for it, and its key creation refuses the scope. It
 knows no course operation and no `course` target kind: its stored proposal
@@ -2385,18 +2385,20 @@ its items is replayed, so none of them applies; and, on its own, a
 `product.create` or `product.set-access` item that names a course created
 earlier in its group fails that build's reference check, whose positions do
 not include the `courseId` of an access item.
-`scripts/change-proposal-courses-c2a-rollback-d5857f06.test.ts` holds literal
+`scripts/change-proposal-courses-c2a-rollback-a4a2e295.test.ts` holds literal
 copies of the key schema, capability mapping and creation schema, the stored
 proposal schema, the registry lookup, the applicability checks, the reference
 check, the choice of a group's first item it cannot apply and the owner view,
-owner list and rejection answer schemas of `d5857f06`, and models of its
+owner list and rejection answer schemas of `a4a2e295`, taken from the earlier
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`, and
+models of its
 approval step up to the target lock and of its group approval's choice between
 ending a group `stale` and replaying its items. It asserts the statements above
 on those copies and models, over keys and proposals this release stored, and
 that the copied strict owner view schema refuses an owner view of this release
 that carries `targetCourse`; that such proposals stay listed and can be
 rejected and that a revoked key keeps the scope are shown with this release's
-use-cases over the copied schemas, not by running `d5857f06`. Before such a
+use-cases over the copied schemas, not by running `a4a2e295`. Before such a
 retreat, count the pending course proposals that can still be decided:
 
 ```sql
@@ -2404,7 +2406,8 @@ select count(*) from change_proposals where status = 'pending' and target_kind =
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-A retreat from `d5857f06` to `6befddc8` needs no data step. Migration
+A retreat further, from `a4a2e295` to `6befddc8`, needs no data step for
+`shop:courses:read`. Migration
 `0178_shop_courses_read_scope` only replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:read`; the type and non-empty conditions and every other check
@@ -2427,7 +2430,7 @@ lists, shows and withdraws its own proposal and reaches no other key's; and
 its key creation refuses the scope. Read from the source of `6befddc8`, not
 tested: it has no course structure routes (`404`), and its CLI lists the scope
 followed by `(unknown to this version, grants nothing)`. The release before
-this one also holds the sender proposal and the atomic course writes, which
+`a4a2e295` also holds the sender proposal and the atomic course writes, which
 change none of these three with respect to `shop:courses:read`: its stored key
 schema still reads any non-empty scope, its capability mapping still gives a
 scope it does not know, `shop:courses:read` included, nothing in either mode,

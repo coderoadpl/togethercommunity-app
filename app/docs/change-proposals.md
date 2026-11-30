@@ -374,8 +374,9 @@ select count(*) from change_proposals where status = 'pending' and operation = '
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `d5857f06`, the build this change was made on and the one its
-rollback test checks: migration
+Rolling back to `a4a2e295`, the release before this one, which holds the
+tolerant readers, the sender proposal, the atomic course writes and the course
+structure reads, and the one its rollback test checks: migration
 `0179_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
@@ -383,11 +384,12 @@ propose-mode row, and widens `change_proposals_target_kind_check` with
 `course`, each added `NOT VALID` and validated in the same migration
 ([Rollback](shop-management-keys.md#rollback) names the locks and the counts to
 record). Migrations are not rolled back, so the widened checks stay after an
-application rollback. `scripts/change-proposal-courses-c2a-rollback-d5857f06.test.ts`
+application rollback. `scripts/change-proposal-courses-c2a-rollback-a4a2e295.test.ts`
 holds literal copies of that build's key schemas and capability mapping, its
 stored proposal schema, its registry lookup, applicability checks and
 reference check, its choice of the first item of a group it cannot apply, and
-its owner view, owner list and rejection answer schemas;
+its owner view, owner list and rejection answer schemas, taken from the earlier
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`;
 around them it models that build's approval step up to the target lock and
 its group approval's choice between ending a group `stale` and replaying the
 items. It does not run that build. Its assertions on those copies and models,
@@ -426,7 +428,7 @@ listed, that both single course proposals can be rejected and their rows are
 still read by the copied stored proposal schema, and that a revoked key keeps
 `shop:courses:write` as stored under the copied key schema; these run this
 release's code over the copied schemas, not that build. A CLI, a typed
-client or a panel tab built from `d5857f06` parses an owner view with a strict
+client or a panel tab built from `a4a2e295` parses an owner view with a strict
 schema that has no [`targetCourse`](#courses) field, so it fails to parse an
 owner list page, a proposal or a group of this release that holds a course
 proposal whose course exists; update the CLI and the typed client, and reload

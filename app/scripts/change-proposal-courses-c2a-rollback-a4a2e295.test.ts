@@ -1,11 +1,14 @@
-// Build d5857f06, the rollback target this test checks. Literal copies of it, leaving out only `export` and comments, so they
-// must never follow the live code: every declaration from shopManagementScopeSchema to checkChangeProposalReferences,
-// firstInapplicable, and every declaration from priceKindSchema to changeProposalRejectOutputSchema. Not copies:
-// ApprovalOutcome, with a `runs` outcome the build does not have; applyLockedProposalUntilTheTargetLock, a model of that
-// build's approval step up to its target lock, in which a callback stands in for the target lock;
-// groupApprovalUntilReplay, a model of that build's choice between ending a group stale and replaying its items;
-// parseProposal; and inBuildFormat, a model of the build's owner view of a course proposal: this branch's view without
-// targetCourse and with no target label.
+// Build a4a2e295, the release before this one and the rollback target this test checks. The literal copies were taken
+// from build d5857f06, leaving out only `export` and comments. The files they come from, core/domain/shop-management-key.ts,
+// core/domain/change-proposal.ts, core/domain/change-proposal-group.ts, core/domain/commerce.ts,
+// core/contract/change-proposals.ts and core/server/usecases/change-proposal-groups.ts, are unchanged from d5857f06 in
+// a4a2e295, so they are literal copies of a4a2e295 too and must never follow the live code: every declaration from
+// shopManagementScopeSchema to checkChangeProposalReferences, firstInapplicable, and every declaration from
+// priceKindSchema to changeProposalRejectOutputSchema. Not copies: ApprovalOutcome, with a `runs` outcome the build does
+// not have; applyLockedProposalUntilTheTargetLock, a model of that build's approval step up to its target lock, in which a
+// callback stands in for the target lock; groupApprovalUntilReplay, a model of that build's choice between ending a group
+// stale and replaying its items; parseProposal; and inBuildFormat, a model of the build's owner view of a course proposal:
+// this branch's view without targetCourse and with no target label.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -657,7 +660,7 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
 
 const storedRows = async (): Promise<ChangeProposal[]> => (await database.db.select().from(changeProposals)).map(parseProposal);
 
-const neverLocks = (): ApprovalOutcome => { throw new Error('release d5857f06 locked a target of an operation it does not know'); };
+const neverLocks = (): ApprovalOutcome => { throw new Error('release a4a2e295 locked a target of an operation it does not know'); };
 
 const groupApprovalUntilReplay = (
   items: readonly ChangeProposal[],
@@ -674,14 +677,14 @@ const groupApprovalUntilReplay = (
 };
 
 const neverReplays = (item: ChangeProposal): ApprovalOutcome => {
-  throw new Error(`release d5857f06 replayed ${item.operation} of a group it cannot apply`);
+  throw new Error(`release a4a2e295 replayed ${item.operation} of a group it cannot apply`);
 };
 
 let mixedGroupId = '';
 
 beforeAll(async () => {
   database = await createTestDatabase(
-    'together_c2a_rollback_d5857f06_test',
+    'together_c2a_rollback_a4a2e295_test',
     process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres',
   );
   deps = createDeps(envSchema.parse({
@@ -716,7 +719,7 @@ beforeAll(async () => {
 
 afterAll(async () => { await database?.close(); });
 
-describe('release d5857f06 beside a key holding shop:courses:write', () => {
+describe('release a4a2e295 beside a key holding shop:courses:write', () => {
   it('reads the stored key with the copied key schema, the scopes exactly as stored, and parses this branch\'s key list with the copied public schema', async () => {
     const [row] = await database.db.query.shopManagementKeys.findMany();
     expect(shopManagementKeySchema.parse(row).scopes).toEqual(COURSE_SCOPES);
@@ -747,7 +750,7 @@ describe('release d5857f06 beside a key holding shop:courses:write', () => {
   });
 });
 
-describe('release d5857f06 beside course proposals', () => {
+describe('release a4a2e295 beside course proposals', () => {
   it('reads every stored course proposal with the copied stored schema and knows neither its operation nor its target kind under the copied registries', async () => {
     const rows = (await storedRows()).filter((row) => row.operation.startsWith('course.'));
     expect(rows.map((row) => [row.operation, row.target.kind]).sort()).toEqual([['course.create', 'course'], ['course.create', 'course'], ['course.create', 'course'], ['course.update', 'course']]);
@@ -819,7 +822,7 @@ describe('release d5857f06 beside course proposals', () => {
     targetLabel: null,
   });
 
-  it('reads both single course operations, in the answer shape of build d5857f06, with the copied owner list and rejection schemas', async () => {
+  it('reads both single course operations, in the answer shape of build a4a2e295, with the copied owner list and rejection schemas', async () => {
     const views = (await singleViews()).map(inBuildFormat);
     const listed = changeProposalsListOutputSchema.parse({ proposals: views, nextCursor: null, hasMore: false });
     expect(listed.proposals.map((view) => [view.operation, view.target.kind, view.targetLabel])).toEqual([
@@ -830,7 +833,7 @@ describe('release d5857f06 beside course proposals', () => {
     }
   });
 
-  it('refuses an owner answer of this branch that carries targetCourse under the strict owner view schema of build d5857f06, so clients update first', async () => {
+  it('refuses an owner answer of this branch that carries targetCourse under the strict owner view schema of build a4a2e295, so clients update first', async () => {
     const rename = (await singleViews())[1];
     expect(rename).toMatchObject({ operation: 'course.update', targetCourse: { publiclyVisible: false, archived: false } });
     expect(changeProposalOwnerViewSchema.safeParse(rename).success).toBe(false);

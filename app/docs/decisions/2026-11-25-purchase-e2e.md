@@ -1,12 +1,12 @@
 # Purchase end-to-end on deployed hosts (2026-11-25)
 
 **Status: Confirmed by the owner on 2026-11-29.** The owner accepted both
-decisions as recommended (the owner's wording is kept in the private notes);
-the purchase smoke key is also recorded in `app/CLAUDE.md`.
+decisions as recommended; the purchase smoke key is also recorded in
+`app/CLAUDE.md`, and the CI credentials both runs add are listed below.
 
 ## Decision 1: provider webhooks on the protected staging host
 
-The owner confirmed on 2026-11-29 (the owner's wording is kept in the private notes):
+The owner confirmed on 2026-11-29:
 
 > Yes: staging receives the provider's webhooks through forwarding from CI. The
 > deployment-protection bypass value does not reach the provider.
@@ -60,3 +60,22 @@ test sandbox. Its provider-side refund check proves inbound refund
 reconciliation (a provider-side refund reaches the order), NOT the staff refund
 flow. See [Purchase end-to-end on a deployed host](../observability.md#purchase-end-to-end-on-a-deployed-host)
 for the sandbox permissions and receipt requirements.
+
+## CI credentials (owner decision 2026-11-29)
+
+The owner's confirmation of both decisions on 2026-11-29 covers the repository
+secrets the purchase runs add. Each is read only by its purchase job and never
+by review, deployment or other smoke jobs:
+
+- Staging run: `STRIPE_TEST_RESTRICTED_KEY_STAGING` and
+  `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`, test-mode keys of the staging
+  provider sandbox, and the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for
+  the synthetic fixture staff account on staging.
+- Production run: `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of
+  Decision 2, and `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` and
+  `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY`, test-mode keys of the
+  fixture's own provider sandbox.
+
+None of them is a hosting login, session or deployment token, a production
+database credential, or a live-mode payment key. Revoke: delete the secret, or
+revoke the shop key in the owner's session.

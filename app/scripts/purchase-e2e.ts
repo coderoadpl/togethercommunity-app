@@ -919,7 +919,8 @@ const nonNullProblems = (problems: ReadonlyArray<string | null>): string[] =>
 const purchaseTargetProblems = (options: PurchaseE2eOptions): string[] => {
   const environment: string = options.environment;
   if (environment !== 'staging' && environment !== 'production') return ['the environment must be staging or production'];
-  const host = fixtureOrigin(options.baseUrl, options.platformDomain, options.environment) ? null : hostProblem(environment);
+  const platformDomain = options.environment === 'production' ? DEFAULT_PLATFORM_DOMAIN : options.platformDomain;
+  const host = fixtureOrigin(options.baseUrl, platformDomain, options.environment) ? null : hostProblem(environment);
   return nonNullProblems(options.environment === 'production' ? [
     host,
     shopKeyProblem(options.shopKey),

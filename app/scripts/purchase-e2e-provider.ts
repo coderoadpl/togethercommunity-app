@@ -334,7 +334,6 @@ export interface ReplayExpectation {
   shippingCountry: string | null;
 }
 
-/** A delivery the webhook parse cannot read must fail the run before a buyer sees it. */
 export const replayCheckoutSession = async (
   session: unknown,
   apiVersion: string,

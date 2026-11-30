@@ -930,6 +930,13 @@ describe('production purchase machine run', () => {
       .toEqual(['payment_intent=pi_2&amount=500']);
   });
 
+  it('refuses a production host outside the fixed platform domain even when the caller names that domain', async () => {
+    const { calls, request } = recordingFetch(() => jsonResponse({ ok: true, data: health('production', true, PRODUCTION_FINGERPRINT) }));
+    const result = await runPurchaseE2e({ ...productionOptions(), baseUrl: 'https://acme.example.com/', platformDomain: 'example.com' }, request, scriptedTiming());
+    expect(result.failing).toEqual(['target']);
+    expect(calls).toEqual([]);
+  });
+
   it('refuses a different production database before sending any credentials', async () => {
     const { calls, request } = recordingFetch(() => jsonResponse({ ok: true, data: health('production', true, STAGING_FINGERPRINT) }));
     const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());

@@ -70,7 +70,7 @@ import { imageUploadInput, productImagesFileOption } from './image-files.js';
 import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
 import { shipxCreateLine } from './shipx-output.js';
-import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { shipxSenderLine, shipxSenderSettingsLines, shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { formatProductStock } from './stock-commands.js';
 
 export const DEFAULT_SHOP_KEY_ENV = 'TOGETHER_SHOP_KEY';
@@ -288,6 +288,26 @@ const shipxConfigureSchema = keyOnlySchema.extend({
   tokenStdin: z.boolean().optional(),
   clearCredentials: z.boolean().optional(),
 });
+
+const shipxSenderSetSchema = keyOnlySchema.extend({ jsonFile: z.string().min(1).optional(), clear: z.boolean().optional() });
+
+const shipxSenderSetInput = async (options: z.output<typeof shipxSenderSetSchema>) => {
+  if ((options.jsonFile === undefined) === (options.clear !== true)) return err(validation('Provide exactly one of --json-file and --clear'));
+  if (options.jsonFile === undefined) return contractInput(shopIntegrationContracts.shipxSetSender.input, { sender: null }, 'Invalid InPost sender');
+  let raw: string;
+  try {
+    raw = options.jsonFile === '-' ? await readStdin() : await readFile(options.jsonFile, 'utf8');
+  } catch (cause) {
+    return err(validation(`Could not read the sender JSON from "${options.jsonFile}": ${String(cause)}`));
+  }
+  let sender: unknown;
+  try {
+    sender = JSON.parse(raw);
+  } catch {
+    return err(validation('The sender file is not valid JSON'));
+  }
+  return contractInput(shopIntegrationContracts.shipxSetSender.input, { sender }, 'Invalid InPost sender');
+};
 
 const shipxConfigureInput = async (options: z.output<typeof shipxConfigureSchema>) => {
   if (options.senderJsonFile !== undefined && options.clearSender === true) return err(validation('Provide only one of --sender-json-file and --clear-sender'));
@@ -1037,4 +1057,14 @@ export const registerShopKeyCommands = (
       const input = await shipxConfigureInput(options);
       return input.ok ? client.configureShipx(input.value) : input;
     }, shipxSettingsLines));
+  const sender = shipxSettings.command('sender').description('The InPost sender alone, shared by both connections; a propose-mode key with shop:integrations:write reads and proposes it here');
+  keyed(sender.command('show').description('Show the sender and whether each connection is configured, without any credential'))
+    .action(run(z.tuple([keyOnlySchema]), (client) => client.getShipxSender(), shipxSenderSettingsLines));
+  proposableKeyed(sender.command('set').description('Replace the whole sender from a JSON object, or remove it with --clear; a propose-mode key proposes the change and the owner approves it')
+    .option('--json-file <path>', 'JSON file with the whole sender (name, company, email, phone, street, buildingNumber, city, postCode), or - for stdin')
+    .option('--clear', 'remove the sender; InPost then uses the organization data'))
+    .action(runProposable(z.tuple([shipxSenderSetSchema]), async (client, [options], proposal) => {
+      const input = await shipxSenderSetInput(options);
+      return input.ok ? client.setShipxSender(input.value, undefined, proposal) : input;
+    }, (data) => shipxSenderLine(data.sender)));
 };

@@ -7,6 +7,7 @@ export const BACKFILL_NOW = '2026-10-10T12:00:00.000Z';
 
 export const makeErasureBackfillFixture = (overrides: Partial<ErasedAddressBackfillRepository> = {}) => {
   const workspaceIds = ['workspace-a', 'workspace-b'];
+  let nextId = 0;
   const audits: PlatformAuditEvent[] = [];
   const cursors = new Map<string, ErasureBackfillCursor>();
   const repository: ErasedAddressBackfillRepository = {
@@ -35,7 +36,7 @@ export const makeErasureBackfillFixture = (overrides: Partial<ErasedAddressBackf
     },
     hmac: { compute: (tenantId, email) => `${tenantId}:${email}` },
     clock: { nowIso: () => BACKFILL_NOW },
-    ids: { nextId: () => `audit-${audits.length}` },
+    ids: { nextId: () => `audit-${nextId++}` },
     platformAudit: { record: async (event) => { audits.push(event); } },
     environment: 'test',
   };

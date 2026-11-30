@@ -34,6 +34,7 @@ const cursorBase = z.object({
   mode,
   tenantFilter: tenantId.nullable(),
   runStartedAt: z.string().datetime(),
+  runId: z.string().min(1),
   checked: z.boolean(),
   checkedWorkspaces: z.array(checkedWorkspace).max(ERASURE_BACKFILL_MAX_WORKSPACES),
   tenantId,

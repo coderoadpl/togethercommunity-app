@@ -158,10 +158,10 @@ it('previews and applies the same tenant-scoped redactions without removing a li
   expect(await database.db.select().from(platformAuditEvents)).toEqual([]);
   expect(await run(true, tenantId)).toEqual({ ...preview, mode: 'apply', written: 17 });
   const audit = await database.db.select().from(platformAuditEvents);
-  expect(audit).toHaveLength(5);
-  expect(audit.find(({ detail }) => detail?.includes('phase=inbox'))).toMatchObject({
+  expect(audit).toHaveLength(10);
+  expect(audit.find(({ detail }) => detail?.includes('phase=inbox page=true'))).toMatchObject({
     actorUserId: 'operator-secret', action: 'erasure-backfill', status: 'succeeded',
-    detail: `tenant=${tenantId} phase=inbox receipts=5 events=0 suppressions=0`,
+    detail: expect.stringContaining(`tenant=${tenantId} phase=inbox page=true receipts=5`),
   });
   expect(JSON.stringify(audit)).not.toMatch(/@example.test|former-send|former-contact/);
   expect(JSON.stringify(audit)).not.toContain(emailHmac);

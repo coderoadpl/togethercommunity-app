@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterEach, expect, it } from 'vitest';
 
-import { runErasureBackfillChunk } from '#core/server/index.js';
+import { runErasureBackfillChunk, type BackfillPageMode } from '#core/server/index.js';
 import { operatorCtx } from '#core/server/testing/operator-tenant-fakes.js';
 
 import { createEmailHmac } from '../crypto/email-hmac.js';
@@ -65,10 +65,17 @@ it('seeks to the next event with a stable ref and event id and counts replayed u
   await db.insert(emailEvents).values(rows);
   const repository = createErasedAddressBackfillRepository(db);
   const refs = ['ref-a', 'ref-b'];
-  const first = await repository.scrubEventPage(tenantId, 'marketing', refs, null, false);
+  const write: BackfillPageMode = { apply: true, audit: (changed) => ({ id: crypto.randomUUID(), action: 'erasure-backfill',
+    actorUserId: 'operator-secret', actorEmail: 'operator@example.test', environment: 'test', status: 'succeeded',
+    detail: `events=${String(changed)}`, durationMs: 0, createdAt: DELIVERY_NOW }) };
+  const first = await repository.scrubEventPage(tenantId, 'marketing', refs, null, { apply: false });
   expect(first).toEqual({ changed: 500, next: { refId: 'ref-b', eventId: 'event-499' } });
-  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, true)).toEqual({ changed: 1, next: null });
-  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, true)).toEqual({ changed: 0, next: null });
+  const failure = new Error('Audit unavailable');
+  await expect(repository.scrubEventPage(tenantId, 'marketing', refs, first.next, {
+    apply: true, audit: () => { throw failure; },
+  })).rejects.toBe(failure);
+  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write)).toEqual({ changed: 1, next: null });
+  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write)).toEqual({ changed: 0, next: null });
 }, 60000);
 
 it('does not scrub a workspace created after verification started', async () => {
@@ -206,4 +213,46 @@ it('refuses to scrub on an invalid stored erasure timestamp', async () => {
     expect(await runErasureBackfillChunk(operatorCtx, { apply, tenantId, cursor }, backfill)).toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(await db.query.suppressions.findFirst(onlyBlock)).toEqual(before);
   }
+}, 60000);
+
+it('audits committed pages when a later page fails, without double counting a retry', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const rows = Array.from({ length: 101 }, (_, index) => {
+    const id = `erasure-${String(index).padStart(3, '0')}`;
+    const email = `${id}@example.test`;
+    return { id, tenantId, emailHmac: deps.hmac.compute(tenantId, email), email, reason: 'erasure' as const, createdAt: DELIVERY_NOW };
+  });
+  await db.insert(schema.suppressions).values(rows);
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  let cursor: string | undefined;
+  for (let index = 0; index < 4; index += 1) {
+    const data = await backfillChunk(backfill, true, tenantId, cursor);
+    if (data.cursor === null) throw new Error('Expected continuation');
+    cursor = data.cursor;
+  }
+  if (cursor === undefined) throw new Error('Expected continuation');
+  const input = { apply: true, tenantId, cursor };
+  const scrub = backfill.repository.scrubSuppressionKeys;
+  const failure = new Error('Page unavailable');
+  let shouldFail = true;
+  let pages = 0;
+  backfill.repository.scrubSuppressionKeys = async (...args) => {
+    pages += 1;
+    if (shouldFail && pages === 2) throw failure;
+    return scrub(...args);
+  };
+  const audited = async () => {
+    const events = await db.query.platformAuditEvents.findMany();
+    return events.reduce((total, { detail }) => total + Number(detail?.match(/\bsuppressions=(\d+)/)?.[1] ?? 0), 0);
+  };
+  await expect(runErasureBackfillChunk(operatorCtx, input, backfill)).rejects.toBe(failure);
+  expect(await audited()).toBe(100);
+  expect((await db.query.suppressions.findMany()).filter(({ email }) => email === null)).toHaveLength(100);
+
+  shouldFail = false;
+  expect(await runErasureBackfillChunk(operatorCtx, input, backfill)).toMatchObject({ ok: true, value: { written: 1, cursor: null } });
+  const changed = (await db.query.suppressions.findMany()).filter(({ email }) => email === null);
+  expect(changed).toHaveLength(rows.length);
+  expect(await audited()).toBe(changed.length);
 }, 60000);

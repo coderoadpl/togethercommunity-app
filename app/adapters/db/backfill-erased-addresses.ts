@@ -1,11 +1,12 @@
 import { and, eq, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
-import type { EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
+import type { BackfillPageMode, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure, scrubInboxPage, scrubStoredEmailEvent } from './email-event-erasure.js';
 import { buyerNoticeOrderId, buyerRefundNoticeMatch, erasurePlaceholder } from './email-send-ownership.js';
 import { contactErasureEventMatch, lockErasureAddresses, scrubAddressSuppressions } from './marketing-suppression-privacy.js';
+import { createPlatformAuditRepository } from './platform-audit.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, suppressions, tenants } from './schema.js';
 
 const KEY_CHECK_SAMPLE_SIZE = 10;
@@ -83,6 +84,10 @@ const currentLiveOwnerRefs = async (db: Db, tenantId: string, kind: 'marketing' 
 
 const DELIVERY_PAGE_SIZE = 500;
 
+const auditChangedPage = async (tx: Db, mode: BackfillPageMode, changed: number) => {
+  if (mode.apply && changed > 0) await createPlatformAuditRepository(tx).record(mode.audit(changed));
+};
+
 export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBackfillRepository => ({
   listTenantIds: async ({ tenantId, afterId, createdAtOrBefore, limit }) => {
     const rows = await db.select({ id: tenants.id }).from(tenants).where(and(
@@ -97,12 +102,13 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     readEvidence: () => readEvidence(tx, tenantId),
     readDeliveryCandidates: () => readDeliveryCandidates(tx, tenantId),
   }), { isolationLevel: 'repeatable read', accessMode: 'read only' }),
-  scrubInboxPage: (tenantId, matcher, apply, afterId) => db.transaction(async (tx) => {
+  scrubInboxPage: (tenantId, matcher, mode, afterId) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
-    const { changed, next } = await scrubInboxPage(tx, tenantId, matcher.matches, apply, matcher.hmac, afterId ?? undefined);
+    const { changed, next } = await scrubInboxPage(tx, tenantId, matcher.matches, mode.apply, matcher.hmac, afterId ?? undefined);
+    await auditChangedPage(tx, mode, changed);
     return { changed, next: next ?? null };
   }),
-  scrubEventPage: (tenantId, kind, refIds, after, apply) => db.transaction(async (tx) => {
+  scrubEventPage: (tenantId, kind, refIds, after, mode) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
     const ref = sql<string>`${emailEvents.refId} collate "C"`;
     const seek = after === null ? undefined : or(
@@ -113,13 +119,16 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
       inArray(emailEvents.refId, refIds.filter((id) => !liveRefs.has(id))), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
     let changed = 0;
-    for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, apply)) changed += 1;
+    for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, mode.apply)) changed += 1;
+    await auditChangedPage(tx, mode, changed);
     const last = rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1) : undefined;
     return { changed, next: last === undefined ? null : { refId: last.refId, eventId: last.id } };
   }),
-  scrubSuppressionKeys: (tenantId, keys, apply) => db.transaction(async (tx) => {
+  scrubSuppressionKeys: (tenantId, keys, mode) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
     await lockErasureAddresses(tx, tenantId, keys);
-    return scrubAddressSuppressions(tx, tenantId, keys, apply);
+    const changed = await scrubAddressSuppressions(tx, tenantId, keys, mode.apply);
+    await auditChangedPage(tx, mode, changed);
+    return changed;
   }),
 });

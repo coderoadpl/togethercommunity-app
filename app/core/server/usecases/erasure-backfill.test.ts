@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
-import { type ErasureBackfillChunk, type ErasureBackfillInput } from '#core/domain/index.js';
+import { type ErasureBackfillChunk, type ErasureBackfillCursor, type ErasureBackfillInput } from '#core/domain/index.js';
 
 import type { ErasedAddressBackfillRepository } from '../ports.js';
 import { BACKFILL_NOW, makeErasureBackfillFixture } from '../testing/erasure-backfill-fakes.js';
@@ -39,18 +39,18 @@ it('verifies every workspace before scrubbing and runs each phase in workspace o
         },
       }),
       scrubInboxPage: async (id, matcher, write) => {
-        expect(write).toBe(apply);
+        expect(write.apply).toBe(apply);
         expect(matcher.matches({ messageId: 'ses', recipients: ['hidden-address@example.test'] })).toBe(true);
         phases.push(`inbox:${id}`);
         return { changed: 2, next: null };
       },
       scrubEventPage: async (id, kind, refs, _after, write) => {
-        expect(write).toBe(apply);
+        expect(write.apply).toBe(apply);
         expect(refs).toEqual(['send']);
         phases.push(`${kind}:${id}`);
         return { changed: 3, next: null };
       },
-      scrubSuppressionKeys: async (id, _keys, write) => { expect(write).toBe(apply); phases.push(`suppressions:${id}`); return 4; },
+      scrubSuppressionKeys: async (id, _keys, write) => { expect(write.apply).toBe(apply); phases.push(`suppressions:${id}`); return 4; },
     });
     const chunks = await collect(f.deps, apply);
     expect(phases).toEqual([...f.workspaceIds.map((id) => `verify:${id}`), ...f.workspaceIds.flatMap((id) =>
@@ -117,7 +117,7 @@ it('stops at a page boundary after 20 seconds and resumes after the last id', as
 
 it('rejects an unchecked scrub cursor and rejects callers without the operator capability', async () => {
   const f = makeErasureBackfillFixture();
-  const state = { v: 1, mode: 'dry-run', tenantFilter: null, runStartedAt: BACKFILL_NOW, checked: false, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'inbox', tenantId: 'workspace-a', position: null } as const;
+  const state = { v: 1, mode: 'dry-run', tenantFilter: null, runStartedAt: BACKFILL_NOW, runId: 'test-run', checked: false, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'inbox', tenantId: 'workspace-a', position: null } satisfies ErasureBackfillCursor;
   await expect(call(f.deps, { apply: false, cursor: f.deps.cursorCodec.seal(state) })).resolves.toMatchObject({ ok: false, error: { code: 'validation' } });
   await expect(runErasureBackfillChunk({ ...operatorCtx, capabilities: [] }, { apply: true }, f.deps)).resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } });
   expect(f.audits).toEqual([]);
@@ -131,8 +131,8 @@ it('bounds suppression chunks to 2000 keys and seeks by key when earlier evidenc
     readEvidence: async () => evidence,
     readDeliveryCandidates: async () => ({ marketing: [], transactional: [] }),
   }) });
-  const initial = { v: 1, mode: 'dry-run', tenantFilter: 'workspace-a', runStartedAt: BACKFILL_NOW,
-    checked: true, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'suppressions', tenantId: 'workspace-a', position: null } as const;
+  const initial = { v: 1, mode: 'dry-run', tenantFilter: 'workspace-a', runStartedAt: BACKFILL_NOW, runId: 'test-run',
+    checked: true, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'suppressions', tenantId: 'workspace-a', position: null } satisfies ErasureBackfillCursor;
   const input = { apply: false, tenantId: 'workspace-a' };
   const first = await chunk(f.deps, { ...input, cursor: f.deps.cursorCodec.seal(initial) });
   expect(first.suppressionsToScrub).toBe(2000);
@@ -142,4 +142,17 @@ it('bounds suppression chunks to 2000 keys and seeks by key when earlier evidenc
   evidence.unshift({ ...firstEvidence, emailHmac: '00000' });
   expect(await chunk(f.deps, { ...input, cursor: first.cursor })).toMatchObject({ suppressionsToScrub: 1, cursor: null });
   expect(scrubSuppressionKeys.mock.calls.at(-1)?.[1]).toEqual(['02001']);
+});
+
+it('does not replace an infrastructure failure when its failed audit cannot be recorded', async () => {
+  const failure = new Error('Original failure');
+  const f = makeErasureBackfillFixture({ checkAddressKey: async () => { throw failure; } });
+  f.deps.platformAudit.record = async () => { throw new Error('Audit failure'); };
+  await expect(call(f.deps, { apply: true })).rejects.toBe(failure);
+});
+
+it('does not replace a domain failure when its failed audit cannot be recorded', async () => {
+  const f = makeErasureBackfillFixture({ checkAddressKey: async () => 'mismatch' });
+  f.deps.platformAudit.record = async () => { throw new Error('Audit failure'); };
+  await expect(call(f.deps, { apply: true })).resolves.toMatchObject({ ok: false, error: { code: 'erasure_key_mismatch' } });
 });

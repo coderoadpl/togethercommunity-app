@@ -70,10 +70,13 @@ it('rejects invalid, tampered, expired, mode-bound and filter-bound cursors', as
 it('caps receipt work at 20 pages, repeats the same chunk idempotently and records only apply counts', async () => {
   const h = harness();
   const scrubbed = new Set<number>();
-  h.deps.repository.scrubInboxPage = vi.fn(async (_id, _matcher, apply, position) => {
+  h.deps.repository.scrubInboxPage = vi.fn(async (_id, _matcher, mode, position) => {
     const page = Number(position ?? '0') + 1;
     const changed = scrubbed.has(page) ? 0 : 500;
-    if (apply) scrubbed.add(page);
+    if (mode.apply) {
+      if (changed > 0) await h.deps.platformAudit.record(mode.audit(changed));
+      scrubbed.add(page);
+    }
     return { changed, next: page < 21 ? String(page) : null };
   });
   for (const apply of [false, true]) {
@@ -90,12 +93,14 @@ it('caps receipt work at 20 pages, repeats the same chunk idempotently and recor
     expect(diagnostic).not.toMatch(/hidden-address|hidden-member|backfill-test-secret/);
     if (!apply) expect(h.audits).toEqual([]);
   }
-  expect(h.audits.map(({ action, actorUserId, environment, status, detail }) => ({ action, actorUserId, environment, status, detail }))).toEqual([
-    'tenant=- phase=verify receipts=0 events=0 suppressions=0',
-    'tenant=workspace-a phase=inbox receipts=10000 events=0 suppressions=0',
-    'tenant=workspace-a phase=inbox receipts=0 events=0 suppressions=0',
-    'tenant=workspace-a phase=inbox receipts=500 events=0 suppressions=0',
-  ].map((detail) => ({ action: 'erasure-backfill', actorUserId: 'operator-secret', environment: 'test', status: 'succeeded', detail })));
+  const pages = h.audits.filter(({ detail }) => detail?.includes('page=true'));
+  const chunks = h.audits.filter(({ detail }) => detail?.includes('chunk=true'));
+  expect(pages).toHaveLength(21);
+  expect(chunks).toHaveLength(4);
+  for (const entry of pages) {
+    expect(entry).toMatchObject({ action: 'erasure-backfill', actorUserId: 'operator-secret', environment: 'test', status: 'succeeded' });
+    expect(entry.detail).toMatch(/^run=\S+ tenant=workspace-a phase=inbox page=true receipts=500$/);
+  }
   expect(h.logger.error).not.toHaveBeenCalled();
 });
 

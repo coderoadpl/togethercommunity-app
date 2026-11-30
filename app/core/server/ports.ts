@@ -3607,6 +3607,8 @@ export interface BackfillDeliveryCandidates {
   transactional: BackfillDeliveryCandidate[];
 }
 
+export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number): PlatformAuditEvent };
+
 export interface ErasedAddressBackfillRepository {
   listTenantIds(input: { tenantId: string | null; afterId: string | null; createdAtOrBefore: string; limit: number }): Promise<string[]>;
   checkAddressKey(tenantId: string, hmac: EmailHmac): Promise<'matches' | 'mismatch' | 'unverified'>;
@@ -3614,11 +3616,11 @@ export interface ErasedAddressBackfillRepository {
     readEvidence(): Promise<ErasedAddressEvidence[]>;
     readDeliveryCandidates(): Promise<BackfillDeliveryCandidates>;
   }) => Promise<T>): Promise<T>;
-  scrubInboxPage(tenantId: string, matcher: { matches(event: MarketingSesCorrelation): boolean; hmac: EmailHmac }, apply: boolean, afterId: string | null):
+  scrubInboxPage(tenantId: string, matcher: { matches(event: MarketingSesCorrelation): boolean; hmac: EmailHmac }, mode: BackfillPageMode, afterId: string | null):
     Promise<{ changed: number; next: string | null }>;
-  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, apply: boolean):
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode):
     Promise<{ changed: number; next: ErasureBackfillEventPosition | null }>;
-  scrubSuppressionKeys(tenantId: string, keys: string[], apply: boolean): Promise<number>;
+  scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
 }
 
 export interface BackfillCursorCodec {

@@ -175,6 +175,8 @@ anything. Workspaces without a usable sample are included in
 Because one master key serves every workspace, a match in any selected workspace
 confirms the key for the entire run; to exclude a workspace that cannot be
 verified, apply to the other workspaces one at a time with `--tenant`.
+If every selected workspace is listed in `unverifiedTenantIds`, confirm the
+original key independently before adding `--apply`.
 
 The command defaults to a dry run and prints one JSON summary with workspace
 and address-key counts and the number of suppression rows, SNS receipts, and

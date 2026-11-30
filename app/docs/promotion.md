@@ -27,7 +27,10 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge. Then clear the freeze:
+6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
+   commit, follow
+   [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   Then clear the freeze:
 
    ```bash
    gh variable set STAGING_FREEZE --body false
@@ -51,6 +54,49 @@ Production is promoted through a pull request from `staging` to `main`.
    before this workflow file has been promoted to `main`, the only ways to
    refresh the check on open pull requests are `gh run rerun` or pushing a new
    commit to the pull request branch.
+
+## Recovery: the merge commit is on `main` but nothing ran
+
+GitHub can create the merge commit and still deliver no push event, for example
+when the merge request itself answers with a server error. No workflow starts
+and the hosting provider builds nothing; `main-watchdog` reports `main-delivery`
+failing on its ci run part 10 minutes after the commit, and on its deployment
+part too from 30 minutes. That is one incident: one FAILED SMS, and nothing more
+while the owner fixes one part after the other.
+
+1. Confirm on the commit page
+   (`https://github.com/<owner>/<repo>/commit/<commit>`) that the merge commit
+   has no checks and no deployment, or from the command line:
+
+   ```bash
+   gh run list --commit <commit>
+   gh api "repos/{owner}/{repo}/deployments?sha=<commit>&environment=Production"
+   ```
+
+   No run with event `push` and an empty list confirm it.
+
+2. The owner creates a production deployment of that commit in the hosting
+   provider's dashboard. Agents hold no hosting access.
+
+3. Once production serves the commit, smoke it explicitly:
+
+   ```bash
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   ```
+
+4. The owner sets the repository Actions variable
+   `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` to the full commit. The watchdog's ci run
+   part then passes as "acknowledged by the owner", and the next run that also
+   sees production serving the commit sends `RECOVERED`. The variable covers
+   only that commit; it can stay set, because the next head of `main` is judged
+   normally.
+
+What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
+`ci` run on `main` and its release tag are not produced until the next push to
+`main`; without the acknowledgement `main-watchdog` keeps reporting the ci run
+part until then. That release number is never tagged: the next promotion
+derives the next minor version, because the untagged promotion still counts,
+and its changelog starts at the last existing tag, so it lists both promotions.
 
 ## Promotion Guard
 

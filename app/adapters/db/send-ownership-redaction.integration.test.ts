@@ -122,9 +122,9 @@ it('scrubs delivery payloads and neutralizes the stored subject of cancelled mai
   expect(byId.get('scrub-sending')?.payload).toEqual({ ...sending, shipment: { ...shipment.shipment, delivery: scrubbedDelivery } });
   expect(byId.get('scrub-failed')).toMatchObject({ status: 'failed', attempts: 2147483647, to: email, redactedAt: expect.any(String), payload: { ...receipt, subject: receipt.kind } });
   expect(renderEmailOutboxPayload(byId.get('scrub-queued')?.payload)).toMatchObject({ success: true });
-  await markSent('scrub-failed');
+  await markSent('scrub-sending');
   const event = await fixture.db.query.memberEvents.findFirst({ where: and(eq(memberEvents.tenantId, tenantId), eq(memberEvents.memberId, owner)) });
-  expect(event).toMatchObject({ type: 'email-sent', payload: { sendId: 'scrub-failed', subject: receipt.kind } });
+  expect(event).toMatchObject({ type: 'email-sent', payload: { sendId: 'scrub-sending', subject: sending.kind } });
 });
 
 it('uses erased owner state without a marker and masks legacy sends and timeline events only in person views', async () => {

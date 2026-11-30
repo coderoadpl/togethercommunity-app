@@ -31,6 +31,7 @@ exactly the effect the owner saw, or applies nothing.
 | A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
 | Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
 | Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, and the review sentences in the owner panel and the owner CLI ([Course reach](#course-reach)) | Available |
+| Lessons and modules: a new lesson without content, and a new module with its chapters and lessons in a course created earlier in the same group, with chapter ids made by the server ([Lessons and modules](#lessons-and-modules)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -43,7 +44,9 @@ A proposal stores two things:
   live route's validation; `course.create` takes only a name, `course.update`
   an id with a name, a visibility or a sales address, and `course.archive` and
   `course.restore` only a course id ([Courses](#courses),
-  [Course reach](#course-reach)). The stored input is what an
+  [Course reach](#course-reach)), `lesson.create` only a name, and
+  `module.create` a course reference, a title, an optional prefix and its
+  chapters ([Lessons and modules](#lessons-and-modules)). The stored input is what an
   approval will run, never a re-read of the original request. The list of
   operations lives in the domain (`core/domain/change-proposal.ts`); the
   database checks only the shape of the name (a lowercase family, a dot, a
@@ -70,7 +73,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the twenty-three operations below.
+holds the twenty-five operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -106,6 +109,8 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `course.update` | `POST /api/m2m/shop/courses/:id` (a name) and `POST /api/m2m/shop/courses/:id/update` | course ([Courses](#courses), [Course reach](#course-reach)) |
 | `course.archive` | `POST /api/m2m/shop/courses/:id/archive` | course ([Course reach](#course-reach)) |
 | `course.restore` | `POST /api/m2m/shop/courses/:id/restore` | course ([Course reach](#course-reach)) |
+| `lesson.create` | `POST /api/m2m/shop/lessons` | a new lesson ([Lessons and modules](#lessons-and-modules)) |
+| `module.create` | `POST /api/m2m/shop/modules` | a new module, only in a group ([Lessons and modules](#lessons-and-modules)) |
 
 A draft deletion has its own effect: it lists everything the deletion
 destroys, not only the product fields. Besides the product fields it holds
@@ -505,20 +510,72 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
+Migration `0180_change_proposal_structure_targets` lets the check on
+`change_proposals.target_kind` also allow `lesson` and `module` for the
+[lesson and module proposals](#lessons-and-modules). It sets
+`lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
+transaction, drops the old check, adds the new one `NOT VALID` and then
+validates it. A lock wait longer than 5 seconds fails the migration with
+nothing changed. The statement timeout bounds each statement, not the
+migration as a whole. Dropping the old check takes `ACCESS EXCLUSIVE` on
+`change_proposals`, and the migrator runs every migration in one transaction,
+so that lock is held until the transaction commits, the validating scan
+included. The new check allows every kind the old one allowed, so no stored
+row can fail it; a test pins every other check of both tables and every
+stored row as they were.
+
+Rolling back to `bdb6f525`, the release before the lesson and module
+proposals: the migration is not rolled back and the widened check stays.
+That build does not know `lesson.create` or `module.create`, nor the target
+kinds `lesson` and `module`. What is guaranteed there is that such rows stay
+readable, listed, rejectable and withdrawable, and that no business write of a
+group holding one survives; which terminal status each item ends with is not
+part of the guarantee. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
+holds literal copies from that build of its target kind list, its operation
+registry with its applicability checks and unknown-operation note, its stored
+proposal reader, its statuses, its decision on a single pending proposal, and
+its decision on an open group and the search for its first item that does
+not apply. It does not run that build. Over a single `lesson.create` and a
+group of a `course.create`, a `lesson.create` and a `module.create` that this
+release stored, its assertions show:
+
+- the copied reader reads every row, as pending; the copied registry knows
+  neither operation, the copied target kind list refuses both kinds, and
+  each such row carries the note "This release does not know the operation
+  "lesson.create", so the proposal cannot be applied; nothing was changed";
+- the copied single decision lets the owner reject the lesson row, and the
+  copied group decision lets the owner reject, or the key withdraw, the whole
+  group, every item of it included;
+- the first item of the group that does not apply is the `lesson.create`,
+  so the group approval of that build applies no item, and the same check
+  finds a single `lesson.create` to be one that does not apply.
+
+That build lists proposals with a database query that filters by the
+workspace, the status with the expiry time, the group and the page cursor,
+never by the operation or the target kind; that it lists these rows is read
+from its code, not tested. Before such a rollback, count the pending lesson
+and module proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and target_kind in ('lesson', 'module')
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
 `apps/server/src/shop-machine-auth.ts`; the server refuses to start when a
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
-key is unaffected on every route except the five course write routes, which
+key is unaffected on every route except the seven course write routes, which
 refuse it with `403` before any handler runs; the server also refuses to start
 when a route that needs `shop:courses:write`, which a direct-mode key cannot
 hold, lacks that refusal.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the twenty-four write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the twenty-six write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
@@ -604,17 +661,20 @@ mutations (`setProductAccess` included), for `createSalesLink`, `updateSalesLink
 except `setProductAccess`, which no direct-mode scope grants and which answers
 such a key `403`, and `{ outcome: 'proposed', proposal }` for a propose-mode key;
 `isProposedChange(value)` narrows it. `proposeCourse`, `proposeCourseRename`,
-`proposeCourseUpdate`, `proposeCourseArchive` and `proposeCourseRestore` never
+`proposeCourseUpdate`, `proposeCourseArchive`, `proposeCourseRestore`,
+`proposeLesson` and `proposeModule` never
 apply: each resolves to a `Result` whose
 `value` on success is `{ outcome: 'proposed', proposal, group? }`, `group`
-being the group receipt of a grouped submission; each of them but
-`proposeCourse` answers
+being the group receipt of a grouped submission; each of them that takes a
+course id in its path (`proposeCourseRename`, `proposeCourseUpdate`,
+`proposeCourseArchive` and `proposeCourseRestore`) answers
 an id that breaks the id rule of the course read routes with a `validation`
 error and sends no request
 ([Course write routes](shop-management-keys.md#course-write-routes)). The
 keyed CLI commands (`shop products|prices|stock …`, `shop settings set`,
 `shop sales-links create|update|delete`, `shop files upload|copy|remove`,
-`shop integrations shipx sender set`, `shop courses create|rename|update|archive|restore`)
+`shop integrations shipx sender set`, `shop courses create|rename|update|archive|restore`,
+`shop lessons create`, `shop modules create`)
 print the receipt and exit `0` on a `202`.
 
 ## Routes
@@ -1438,7 +1498,7 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the five course write routes refuse a direct-mode key whatever the
+live; the seven course write routes refuse a direct-mode key whatever the
 header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
 an open group (`409` otherwise).
@@ -1463,15 +1523,19 @@ resource:
 | `sales-link.update` | `id` (a sales link), each entry of `productIds` (a product) |
 | `sales-link.delete` | `id` (a sales link) |
 | `download.add`, `download.replace`, `download.remove` | `productId` (a product) |
+| `module.create` | `courseId` (a course) and each lesson of each chapter, `chapters.*.lessons.*` (a lesson); both must be references ([Lessons and modules](#lessons-and-modules)) |
 
 Products are created by `product.create`, prices by `price.create`, sales
-links by `sales-link.create` and courses by `course.create`. The positions are
+links by `sales-link.create`, courses by `course.create`, lessons by
+`lesson.create` and modules by `module.create`; no position of the table
+takes a module, and no product item names a created lesson or module. The positions are
 typed paths per operation: of an access item only the `courseId` accepts a
 reference, and a reference in its `moduleIds`, `excludedModuleIds` or
 `lessonIds`, or in any other field of it, is refused. An access item whose
 `courseId` is a reference to a course the group creates may only grant the
 whole course: its level must be `course` and it may name no excluded module,
-because the new course has no modules or lessons yet; such an item with
+so that what it grants never depends on modules or lessons that only later
+items of the group add; such an item with
 another level or with excluded modules answers `400` when it is submitted. A file operation creates nothing a later item
 names: the attached file's id is the staged file's id, known when it is
 proposed. A reference resolves only to an earlier item of
@@ -1561,7 +1625,9 @@ not fit beside the earlier item named: a second item of an operation a group
 holds once, a second item of the same course that changes who can see it, a
 name-only `course.update` after the reach item of its course, or a reach item
 of a course that shares a preview lesson with the course of another reach item
-of the group. The earlier items still apply, so the key need not withdraw the
+of the group, or one of the four rules that keep the modules of a course apart
+from who can see it and from what grants it
+([Lessons and modules](#lessons-and-modules)). The earlier items still apply, so the key need not withdraw the
 group: it can keep it as it is and propose the new change in a separate group,
 which the message about a shared preview lesson asks for, or, to combine the
 new change with the named item as the messages about the same course ask
@@ -1586,7 +1652,9 @@ holding the workspace lock with several long replays.
 **Stable effects.** The ids an item creates differ between a dry run and the
 approval. Where such an id appears in an effect at a position that holds an id
 of its kind (the course of an access item, the product of a price, the
-products of a sales link, the prices of a deleted draft), it is stored as the
+products of a sales link, the prices of a deleted draft, the course of a new
+module, the lessons its chapters place and the modules in that course's module
+order), it is stored as the
 creating item's reference, both when the effect is stored and when it is
 recomputed at approval, so the two compare equal; because the reference
 names the item, a reference moved to another item no longer matches. A string
@@ -3690,11 +3758,126 @@ In the panel's sentences every name, title and address is literal text in its
 own `<bdi>` element and is shown whole; the CLI prints control, bidirectional
 formatting and line separator characters in them as visible escapes.
 
+## Lessons and modules
+
+A key with `shop:courses:write` in propose mode can propose new lessons, and
+new modules in a course that an earlier item of the same group creates. Keys
+issued earlier with that scope gain both. Nothing here changes a lesson, a
+module or a course that existed before the group: no live module gains a
+lesson and no live course gains a module. A direct-mode key gets `403` on
+both routes before any handler runs.
+
+| Operation | Shop route | Input |
+|---|---|---|
+| `lesson.create` | `POST /api/m2m/shop/lessons` | `{ "name": "Clay" }` |
+| `module.create` | `POST /api/m2m/shop/modules`, only with `x-proposal-group` | `{ "courseId": "$proposal:<course item>", "title": "Basics", "prefix": "Part 1", "chapters": [{ "name": "Start", "lessons": ["$proposal:<lesson item>"] }] }` |
+
+**Inputs.** Both inputs are strict: an unknown key at any depth, and any id
+of the lesson, the module, a chapter or a chapter entry, is refused with
+`400`. A lesson name, a module title and a chapter name are one line of at
+most 200 characters, and a prefix one line of at most 100 characters, with
+no control and no bidirectional formatting characters, the rule of a course
+name. A module has at most 50 chapters in order, each with its lessons in
+order, and places at most 200 lessons in all, each lesson at most once.
+`prefix` is optional; the module's display name is `<prefix> - <title>`, or
+the title alone. Lesson content, duration, the preview flag and attachments
+cannot be proposed, nor attaching, detaching, reordering or removing anything.
+
+**Only in a group, only of what the group creates.** A `module.create` sent
+without `x-proposal-group` answers `400` "A module.create proposal needs a
+group: its course and its lessons are created by earlier items of the same
+group" before any dry run, and nothing is stored. Its `courseId` must be a
+[reference](#references) to a `course.create` item, and each lesson of each
+chapter a reference to a `lesson.create` item, of the same group, key and
+workspace, earlier in the group; a literal id there answers `400`, for
+example `"courseId" must name the course an earlier item of this group
+creates, as $proposal:<item id>; a new module goes only into a course
+proposed in the same group`. A `lesson.create` may stand alone or in a group;
+alone it creates a lesson that no module places.
+
+**At approval.** The stored input is checked again before it is resolved: the
+same positions must still hold references to earlier items of the same group,
+key and workspace, of the expected kind. A stored input that fails this check
+ends `stale` with nothing applied, as does an ungrouped `module.create`.
+
+**Ids.** A key supplies no id. The lesson and module ids are made when they
+are created, as for every created resource; a chapter id is
+`<proposal id>.c<n>` and the id of its entries `<proposal id>.c<n>.e<m>`,
+counted from 1 in input order. They derive from the proposal's own id, so they
+are new to the workspace and identical in the dry run of the submission and
+at the approval. Each entry stores the lesson's name as read in the same
+transaction.
+
+**Effect.** A `lesson.create` effect holds `exists`, `name`, `isPreview`
+(`false`) and `contentBlocks` (`0`). A `module.create` effect holds `exists`,
+`title`, `prefix` when one is given, `name`, `courseIds` (the course
+reference), `chapters` (each with its id, name and entries, each entry with
+its id, the lesson's name and the lesson reference) and `courseModuleOrder`,
+the course's module order before and after, with each module the group creates
+written as its reference ([stable effects](#group-dry-run)). The module is
+appended to the course's module order after the modules earlier items of the
+group add; the course is new, so no other module is in it.
+
+**Bounds.** A `module.create` is refused at submission with `409` and
+`changeProposalCap: "course_structure_size"` when the course would then place
+more than 200 modules or more than 2,000 lessons in them, counted in the dry
+run from the rows of the transaction under the lock of the course; these are
+the bounds of the [reach proposals](#course-reach), so a course built by
+proposals stays one whose reach can be proposed. Nothing is stored. At
+approval the same bound ends the item `stale` with the note "With this module
+the course would place more modules or lessons than a proposal can review, so
+nothing was changed". With the 50-item limit of a group, one group cannot
+reach either bound.
+
+**Group rules.** Each of these answers `409` with `changeProposalGroupItem`
+naming the earlier item, in both ways of adding an item to a group, before
+and after the dry run and again under the lock of the group; nothing is
+stored, and the earlier items still apply:
+
+| Refused | Message |
+|---|---|
+| a `module.create` of a course after an item that changes who can see it | An earlier item of this group changes who can see this course; propose its modules in a separate group, or put the modules first and change who can see the course in a later group; nothing was stored |
+| an item that changes who can see a course after a `module.create` of it | An earlier item of this group adds a module to this course; change who can see the course in a separate group once this one is approved; nothing was stored |
+| a `module.create` of a course after a `product.create` or `product.set-access` that names it | An earlier item of this group grants this course through a product; propose the modules of the course before any product that grants it; nothing was stored |
+| a `product.set-access` that names a course after a `module.create` of it | An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored |
+
+A `product.create` that grants the whole created course after its modules is
+allowed; a product item names no created module or lesson. These refusals
+depend only on the key's own group (the order of its items, its references
+and the size of the course it creates), so they tell the key nothing about
+data it did not submit.
+
+**Writes.** Approval applies the group in order in one transaction. A
+`lesson.create` inserts a lesson with no content, not a preview and without a
+duration. A `module.create` reads the names of its lessons, refuses a lesson
+of another workspace, appends the new module's id to the course's module
+order and inserts the module with its chapters. Neither writes an entity
+version or a content version. When any item of the group cannot be applied,
+nothing of the group is written.
+
+**Review.** The owner CLI states what is created, step by step:
+`A new lesson "Clay" is created.`, `It has no content, and this step places it
+in no module.`, and, when a later item of the group places it, `A later step
+of this group places it in a module.`; for a module `A new module "Part 1 -
+Basics" is added to the course created in step 1.`, one line per chapter
+(`Chapter 1, "Start", places in this order: "Clay", "Glaze".`, or `places no
+lesson.`, or `It has no chapters.`), and where it comes in the course (`It is
+the first module of the course.`, or `It comes after the module that step 4
+adds.`). Both close with `No member's grants change; staff can open the new
+lessons.`, because staff can open a new lesson at once. A `course.create`
+whose modules a later step adds says that a later item adds modules to it
+instead of that it has none, in the CLI and in the owner panel. The single
+view of a pending grouped item points to the group view. The owner panel
+shows "New lesson" and "New module" items with their field-level change
+list and the generic approval sentence.
+
 ## Not yet available
 
-- **Other course changes.** The description and the image of a course, and
-  modules, lesson placements and preview flags cannot be proposed; an owner
-  session sets them as before.
+- **Other course changes.** The description and the image of a course,
+  renaming a lesson or a module, a new module in a course that existed before
+  its group, a lesson placed in a module that existed before its group, other
+  lesson placements, lesson content and preview flags cannot be proposed; an
+  owner session sets them as before.
 - **Product gallery images.** The product gallery image upload and completion
   routes refuse a propose-mode key. A `product.create` or `product.update` that
   sets `images` may reorder, remove or re-describe images already in the live

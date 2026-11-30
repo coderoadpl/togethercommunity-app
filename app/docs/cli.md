@@ -302,9 +302,11 @@ created private, not archived, without modules or lessons and off the public
 course list, staff see it in the panel at once, and a signed-in member of the
 workspace who has its id can read its name; the key can also propose making a
 course public or private, a new sales address for a course or its removal, and
-archiving or restoring a course, and keys issued with the scope earlier can
-propose these too; nothing changes until the owner approves; the `--scope`
-help says the same.
+archiving or restoring a course, new lessons by name and without content, and,
+in a group, new modules that place lessons proposed earlier in the group in a
+course proposed earlier in the group, and keys issued with the scope earlier
+can propose all of these too; nothing changes until the owner approves; the
+`--scope` help says the same.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
@@ -397,6 +399,19 @@ then, under `once you approve:` (`what the review stated:` once decided), one
 line per sentence of its review, in the English wording of the owner panel, and
 no kept entry as a change; in `proposals group show` each such item prints its
 own sentences ([Course reach](change-proposals.md#course-reach)).
+They print a new lesson or module as `lesson (now -> after approval):` or
+`module (now -> after approval):` with its name, title and prefix, then, under
+`once you approve:` (`what the review stated:` once decided), what is
+created: the lesson's name, that it has no content and that this step places
+it in no module, and, in `proposals group show`, when a later item places it,
+that a later step places it in a module; for a module, its name, the course it
+is added to (`the course created in step <n>`), each chapter with its lessons
+in order, and which earlier steps' modules it comes after; both end with
+`No member's grants change; staff can open the new lessons.` In `proposals
+group show` a pending new course whose modules a later item adds prints that
+it is private, not archived and not on the public course list and that a later
+item adds modules to it, in place of the line that it has no modules or lessons
+([Lessons and modules](change-proposals.md#lessons-and-modules)).
 With a key holding `shop:courses:read`, in either mode,
 `shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
 `shop modules list [--cursor <cursor>] [--limit <n>]`,
@@ -432,6 +447,18 @@ course, while the course holds a stored sales address that fails the rule for a
 proposed one, unless the update itself passes `--sales-url` with a valid
 address or `--clear-sales-url`. They print the receipt and
 accept `--group <id>` ([Course reach](change-proposals.md#course-reach)).
+`shop lessons create --name <name>` proposes a new lesson, created without
+content, not a preview and placed in no module. `shop modules create --course
+'$proposal:<id>' --title <title> [--prefix <prefix>] --chapters-file <path>`
+proposes, only with `--group <id>`, a new module in the course an earlier
+`shop courses create` item of the group creates; the chapters file is a JSON
+array of `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, each
+lesson an earlier `shop lessons create` item of the group, or `-` for standard
+input. Without `--group` it is refused before any request; the server makes
+the module, chapter and entry ids and adds the module after the modules earlier
+items of the group add. Both print the receipt with the `$proposal:` form of
+what the item creates
+([Lessons and modules](change-proposals.md#lessons-and-modules)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
@@ -484,7 +511,8 @@ Proposals that depend on each other go into a
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
 `$proposal:<proposal id>` (the receipt prints that form only for an item that
-creates something: a product, a price, a sales link or a course), quoted so the shell
+creates something: a product, a price, a sales link, a course, a lesson or a
+module), quoted so the shell
 leaves the `$` alone, for
 example `shop prices add --product '$proposal:<id>' --kind one_time --price 49 --group <group id>`.
 The owner runs `proposals group show <id>` (the items in order with their

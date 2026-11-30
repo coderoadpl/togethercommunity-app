@@ -36,7 +36,7 @@ and no session route accepts it. The shop routes look keys up only in
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
 | The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
-| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
+| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, a new lesson without content, and in a group a new module of a course the group creates, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -81,7 +81,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it, which keys issued with the scope before these proposals existed can propose too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
@@ -203,7 +203,7 @@ A key is created in one of two modes, fixed for its lifetime:
   as described in the rest of this guide.
 - `propose`: the key's writes never change live state. A write to one of the
   eleven catalogue routes, the three sales-link write routes, the settings
-  update, the three product file write routes or the five course write routes
+  update, the three product file write routes or the seven course write routes
   is dry-run, stored as a
   [change proposal](change-proposals.md) with its field-level effect, and
   answered `202` with a receipt; the owner then approves or rejects it in
@@ -598,9 +598,10 @@ propose-mode key and an owner's approval, or in an owner's or admin's session. `
 and `withdrawProposal` reach the key's own proposals. Each of these nineteen
 writes takes, after its input and an optional `AbortSignal`, an optional third
 argument `{ groupId }` that sends the `x-proposal-group` header, and its
-proposed outcome then also carries the `group` receipt. Five more calls only
+proposed outcome then also carries the `group` receipt. Seven more calls only
 ever propose, `proposeCourse`, `proposeCourseRename`, `proposeCourseUpdate`,
-`proposeCourseArchive` and `proposeCourseRestore`; they take the same
+`proposeCourseArchive`, `proposeCourseRestore`, `proposeLesson` and
+`proposeModule`; they take the same
 options as their last argument ([Course write routes](#course-write-routes)).
 `createProposalGroup`, `getProposalGroup` and `withdrawProposalGroup` reach
 the key's own groups.
@@ -755,8 +756,9 @@ before `6befddc8` may be a rollback target either. See [Rollback](#rollback).
 
 A propose-mode key with `shop:courses:write` and `shop:courses:read` proposes
 a new course, a new name for a course, and changes of who can see a course:
-making it public or private, its sales address, archiving and restoring it.
-Keys issued with the scope before the last three existed can propose them as
+making it public or private, its sales address, archiving and restoring it;
+a new lesson; and, in a group, a new module of a course the group creates.
+Keys issued with the scope before these proposals existed can propose them as
 well. Every route only ever stores a
 [change proposal](change-proposals.md#courses) and answers `202` with its
 receipt; nothing changes until the workspace owner approves it. A direct-mode
@@ -770,6 +772,8 @@ key never holds the scope and is refused on every one of these routes with
 | `POST /api/m2m/shop/courses/:id/update` | `shop:courses:write` | at least one of `name`, `publiclyVisible` (`true` or `false`) and `salesUrl` (an address or `null`) | `course.update` of the course in the path |
 | `POST /api/m2m/shop/courses/:id/archive` | `shop:courses:write` | `{}` | `course.archive` of the course in the path |
 | `POST /api/m2m/shop/courses/:id/restore` | `shop:courses:write` | `{}` | `course.restore` of the course in the path |
+| `POST /api/m2m/shop/lessons` | `shop:courses:write` | `{ "name": "…" }` | `lesson.create` |
+| `POST /api/m2m/shop/modules` | `shop:courses:write` | `courseId` (a `$proposal:` reference), `title`, an optional `prefix` and `chapters` (`[{ "name": "…", "lessons": ["$proposal:…"] }]`), only with `x-proposal-group` | `module.create` |
 
 The name as sent must be well-formed Unicode on one line, without control,
 bidirectional formatting or line separator characters; it is then trimmed and
@@ -886,12 +890,56 @@ pnpm --silent run cli --tenant acme shop courses update <course-id> --public --s
 pnpm --silent run cli --tenant acme shop courses archive <course-id>
 ```
 
+The lesson and module routes create only what did not exist before their
+group ([Lessons and modules](change-proposals.md#lessons-and-modules)). A new
+lesson is created with no content, not a preview, and placed in no module. A
+new module is proposed only as an item of a group (`400` without
+`x-proposal-group`, before any dry run): its `courseId` is a `$proposal:`
+reference to an earlier `course.create` item of the group, and each lesson of
+each chapter a reference to an earlier `lesson.create` item, never a literal
+id. A key sends no id of the lesson, the module, a chapter or an entry, and
+any other key is refused with `400`; the server makes the chapter ids from
+the proposal id and the positions. A name, a title and a chapter name are one
+line of at most 200 characters, a prefix of at most 100; a module has at most
+50 chapters and places at most 200 lessons, each once. The module is added
+after the modules earlier items of the group add. A group must keep the
+modules of a course before any product item that names the course and apart
+from any change of who can see it, and a `product.set-access` may not name a
+course after its module; each such order answers `409` naming the earlier
+item. A module that would bring the course past 200 modules or 2,000 lesson
+placements answers `409` with `details.changeProposalCap`
+`course_structure_size`. The receipt is the usual one and never carries the
+effect.
+
+```bash
+curl -s -H "$KEY" -H "$JSON" -H "x-proposal-group: <group-id>" -d '{"name":"Clay"}' "$SHOP/lessons"
+curl -s -H "$KEY" -H "$JSON" -H "x-proposal-group: <group-id>" \
+  -d '{"courseId":"$proposal:<course-item>","title":"Basics","chapters":[{"name":"Start","lessons":["$proposal:<lesson-item>"]}]}' "$SHOP/modules"
+```
+
+The typed client calls are `proposeLesson(input, signal?, options?)`, with
+`input` `{ name }`, and `proposeModule(input, signal?, options?)`, with
+`input` `{ courseId, title, prefix?, chapters }`; `options` is `{ groupId }`,
+as above. The CLI commands are `shop lessons create --name <name>` and
+`shop modules create --course <reference> --title <title> [--prefix <prefix>] --chapters-file <path>`,
+each with `--group <id>`. The chapters file is a JSON array of
+`{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, or `-` for
+standard input; `shop modules create` without `--group` is refused before any
+request:
+
+```bash
+pnpm --silent run cli --tenant acme shop lessons create --name 'Clay' --group <group-id>
+pnpm --silent run cli --tenant acme shop modules create --course '$proposal:<course-item>' --title 'Basics' --chapters-file chapters.json --group <group-id>
+```
+
 The owner's `api-key shop-management create` help names what a key with
 `shop:courses:write` can propose, that it needs `shop:courses:read`, who can
 see a new course, that the key can propose making a course public or private,
-its sales address, archiving and restoring it, that keys issued with the scope
-earlier can propose these too, and that nothing changes until the owner
-approves; its text output repeats it after the
+its sales address, archiving and restoring it, new lessons by name and without
+content, and, in a group, new modules that place lessons proposed earlier in
+the group in a course proposed earlier in the group, that keys issued with
+the scope earlier can propose all of these too, and that nothing changes until
+the owner approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to
 standard error.
 
@@ -2430,7 +2478,18 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
-A retreat from this release to `4c7512f0`, the release before it, which holds
+A retreat from this release to `bdb6f525`, the release before it, needs no
+data step. Migration `0180_change_proposal_structure_targets`, which lets the
+target kind check allow `lesson` and `module`, is not rolled back. `bdb6f525`
+grants `shop:courses:write` exactly what this release grants. It does not know
+`lesson.create` and `module.create`: it reads and lists such rows as pending,
+lets the owner reject them and the key withdraw them, and applies no item of
+a group that holds one. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
+asserts this on literal copies of that build's code
+([Rolling back](change-proposals.md#rolling-back) lists what it copies and the
+query that counts the pending lesson and module proposals).
+
+A retreat from the reach proposals to `4c7512f0`, the release before them, which holds
 the course shells, needs no data step and no migration step: the
 [proposals of who can see a course](change-proposals.md#course-reach) add none.
 `4c7512f0` grants `shop:courses:write` exactly what this release grants: the

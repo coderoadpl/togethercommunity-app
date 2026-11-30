@@ -1868,6 +1868,24 @@ describe('marketing e-mail use-case integration', () => {
     expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(active);
   });
 
+  it('scrubs historical rows for erased addresses and refuses a taken in-memory id', async () => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const email = 'member@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, email);
+    const erasure = { id: 'erasure', tenantId, emailHmac, email: null, meta: null, sourceRef: null,
+      reason: 'erasure' as const, createdAt: '1998-07-21T00:00:00.000Z', liftedAt: null, liftedBy: null };
+    expect(await deps.suppressions.record(tenantId, erasure)).toBe(true);
+    const complaint = { ...erasure, id: 'complaint', reason: 'complaint' as const, createdAt: NOW, email, meta: { recipient: email } };
+    expect(await deps.suppressions.record(tenantId, complaint)).toBe(true);
+    const lifted = { ...complaint, id: 'historical', reason: 'hard_bounce' as const, liftedAt: NOW, liftedBy: 'staff-1' };
+    expect(await deps.suppressions.record(tenantId, lifted)).toBe(true);
+    expect(await deps.suppressions.findById(tenantId, lifted.id)).toEqual({ ...lifted, email: null, meta: null });
+    expect(await deps.suppressions.record(tenantId, { ...complaint, liftedAt: NOW, liftedBy: 'staff-1' })).toBe(false);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual({ ...complaint, email: null, meta: null });
+    expect(await deps.suppressions.findById(tenantId, erasure.id)).toEqual({ ...erasure, liftedAt: NOW, liftedBy: 'system:erasure' });
+  });
+
   it('upgrades an active in-memory hard bounce to a permanent complaint', async () => {
     const deps = await setup();
     const tenantId = 'tenant-1';

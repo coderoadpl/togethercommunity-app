@@ -277,7 +277,7 @@ it('keeps the erasure block active when a replacement cannot be inserted', async
   const erasure = await deps.suppressions.findActive(tenantId, emailHmac);
   if (erasure === null) throw new Error('Expected an active erasure suppression');
 
-  await expect(deps.suppressions.record(tenantId, { ...erasure, reason: 'complaint' })).rejects.toThrow();
+  await expect(deps.suppressions.record(tenantId, { ...erasure, reason: 'complaint' })).rejects.toThrow('Erasure suppression has no active replacement');
 
   expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(erasure);
 });

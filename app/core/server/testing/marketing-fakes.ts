@@ -805,8 +805,12 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
     return true;
   }
 
-  private write(suppression: Suppression): boolean {
+  private write(input: Suppression): boolean {
+    const taken = this.rows.some((row) => row.tenantId === input.tenantId && row.id === input.id);
+    const erased = this.rows.some((row) => row.tenantId === input.tenantId && row.emailHmac === input.emailHmac && row.reason === 'erasure');
+    const suppression = erased ? { ...input, email: null, meta: null, sourceRef: input.reason === 'manual' ? null : input.sourceRef } : input;
     if (suppression.liftedAt !== null) {
+      if (taken) return false;
       this.rows.push(structuredClone(suppression));
       return true;
     }
@@ -814,8 +818,10 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
     const active = this.rows[activeIndex];
     const deliveryBlock = suppression.reason === 'complaint' || suppression.reason === 'hard_bounce';
     if (active === undefined) {
+      if (taken) return false;
       this.rows.push(structuredClone(suppression));
     } else if (active.reason === 'erasure' && deliveryBlock) {
+      if (taken) throw new Error('Erasure suppression has no active replacement');
       this.rows[activeIndex] = { ...active, liftedAt: suppression.createdAt, liftedBy: 'system:erasure' };
       this.rows.push({ ...suppression, email: null, meta: null });
     } else {

@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1831,7 +1832,7 @@ describe('shop lesson and module proposal CLI', () => {
       'Propose, as an item of a group, a new module in the course an earlier item of the group creates',
       'chapters that place lessons earlier items of the group create',
       'the course an earlier item of the group creates, as $proposal:<proposal id>',
-      'or - for stdin; at most 1 MiB',
+      'or - for stdin; a payload of at most 1 MiB is accepted',
     ]],
   ] as const)('states in the %s create help, without a request, the scope, the owner approval and what the item may name', async (noun, statements) => {
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
@@ -1848,19 +1849,47 @@ describe('shop lesson and module proposal CLI', () => {
 
   const secretLike = 'chapter-secret-token';
   const oversized = `[{"name":"${secretLike}","lessons":[]}${' '.repeat(1024 * 1024)}]`;
+  const chaptersOfBytes = (size: number) => {
+    const head = `[{"name":"${secretLike}","lessons":[]}`;
+    return `${head}${' '.repeat(size - head.length - 1)}]`;
+  };
+
+  it.each(['file', 'stdin'] as const)('accepts a payload of exactly 1 MiB from a %s and refuses one byte more', async (source) => {
+    for (const [size, accepted] of [[1024 * 1024, true], [1024 * 1024 + 1, false]] as const) {
+      logSpy.mockClear();
+      calls = [];
+      const content = chaptersOfBytes(size);
+      expect(Buffer.byteLength(content)).toBe(size);
+      if (source === 'stdin') stdinOf(content);
+      await withChapters([], async (file) => {
+        if (source === 'file') await writeFile(file, content);
+        await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', source === 'stdin' ? '-' : file);
+      });
+      if (accepted) expect(calls.map((call) => call.body)).toEqual([{ courseId: '$proposal:proposal-1', title: 'Basics', chapters: [{ name: secretLike, lessons: [] }] }]);
+      else {
+        expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringMatching(/is larger than 1 MiB; at most 1 MiB is accepted$/u) } });
+        expect(calls).toEqual([]);
+      }
+    }
+  });
 
   it.each([
-    ['a file over 1 MiB', 'file', oversized, 'is larger than 1 MiB'],
+    ['a file over 1 MiB', 'file', oversized, 'is larger than 1 MiB; at most 1 MiB is accepted'],
     ['malformed JSON in a file', 'file', `[{"name":"${secretLike}",`, 'is not valid JSON'],
-    ['stdin over 1 MiB', 'stdin', oversized, 'The chapters JSON from stdin is larger than 1 MiB'],
+    ['invalid UTF-8 in a file', 'file', Buffer.concat([Buffer.from(`[{"name":"${secretLike}`), Buffer.from([0xc3, 0x28]), Buffer.from('","lessons":[]}]')]), 'is not valid UTF-8'],
+    ['stdin over 1 MiB', 'stdin', oversized, 'The chapters JSON from stdin is larger than 1 MiB; at most 1 MiB is accepted'],
     ['malformed JSON on stdin', 'stdin', `{${secretLike}`, 'The chapters JSON from stdin is not valid JSON'],
     ['a missing file', 'missing', '', 'Could not read the chapters JSON from'],
+    ['a directory', 'directory', '', 'is not a regular file'],
+    ['a FIFO, without opening it', 'fifo', '', 'is not a regular file'],
   ] as const)('refuses %s with a fixed message that echoes none of its content', async (_name, source, content, message) => {
     const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-\u001b[31m'));
     try {
       const file = join(directory, 'chapters.json');
       if (source === 'file') await writeFile(file, content);
-      if (source === 'stdin') stdinOf(content);
+      if (source === 'directory') await mkdir(file);
+      if (source === 'fifo') execFileSync('mkfifo', [file]);
+      if (source === 'stdin' && typeof content === 'string') stdinOf(content);
       await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', source === 'stdin' ? '-' : file);
       const printed = printedOutput();
       expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining(message) } });

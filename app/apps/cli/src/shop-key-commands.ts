@@ -1,5 +1,5 @@
 import { createReadStream, openAsBlob } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
 import type { Command } from 'commander';
@@ -223,13 +223,20 @@ const moduleChaptersInput = async (source: string): Promise<Result<unknown, AppE
   const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
   let raw: Buffer | null;
   try {
+    if (source !== '-' && !(await stat(source)).isFile()) return err(validation(`The chapters JSON path ${where} is not a regular file`));
     raw = await readAtMost(source === '-' ? process.stdin : createReadStream(source, { end: CHAPTERS_MAX_BYTES }), CHAPTERS_MAX_BYTES);
   } catch {
     return err(validation(`Could not read the chapters JSON from ${where}`));
   }
-  if (raw === null) return err(validation(`The chapters JSON from ${where} is larger than 1 MiB`));
+  if (raw === null) return err(validation(`The chapters JSON from ${where} is larger than 1 MiB; at most 1 MiB is accepted`));
+  let text: string;
   try {
-    return ok(JSON.parse(raw.toString('utf8')));
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+  } catch {
+    return err(validation(`The chapters JSON from ${where} is not valid UTF-8`));
+  }
+  try {
+    return ok(JSON.parse(text));
   } catch {
     return err(validation(`The chapters JSON from ${where} is not valid JSON`));
   }
@@ -1091,7 +1098,7 @@ export const registerShopKeyCommands = (
     .requiredOption('--course <reference>', 'the course an earlier item of the group creates, as $proposal:<proposal id>')
     .requiredOption('--title <title>', 'the module title, one line')
     .option('--prefix <prefix>', 'shown before the title as "<prefix> - <title>", one line')
-    .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin; at most 1 MiB'))
+    .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin; a payload of at most 1 MiB is accepted'))
     .action(run(z.tuple([keyOnlySchema.extend({ course: z.string(), title: z.string(), prefix: z.string().optional(), chaptersFile: z.string().min(1) })]), async (client, [options], proposal) => {
       const { groupId } = proposal;
       if (groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));

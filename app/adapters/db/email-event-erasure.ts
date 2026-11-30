@@ -19,8 +19,16 @@ const scrubRow = (row: typeof emailEvents.$inferSelect) => scrubErasedEmailEvent
   ...row, occurredAt: new Date(row.occurredAt).toISOString(), createdAt: new Date(row.createdAt).toISOString(),
 }));
 
-const scrubInbox = async (
+export const scrubStoredEmailEvent = async (db: Db, tenantId: string, row: typeof emailEvents.$inferSelect, apply: boolean): Promise<boolean> => {
+  const scrubbed = scrubRow(row);
+  if (snapshotPayloadsEqual(scrubbed.meta, row.meta)) return false;
+  if (apply) await db.update(emailEvents).set({ meta: scrubbed.meta }).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, row.id)));
+  return true;
+};
+
+export const scrubStoredEmailInbox = async (
   db: Db, tenantId: string, matches: (event: MarketingSesCorrelation) => boolean, apply: boolean, hmac: EmailHmac,
+  options: { matchingOnly?: boolean; counted?: Set<string> } = {},
 ): Promise<{ matched: number; changed: number }> => {
   const totals = { matched: 0, changed: 0 };
   let cursor: string | undefined;
@@ -29,16 +37,19 @@ const scrubInbox = async (
       cursor === undefined ? undefined : gt(marketingSnsInbox.id, cursor))).orderBy(asc(marketingSnsInbox.id)).limit(500);
     if (rows.length === 0) break;
     for (const row of rows) {
+      if (options.counted?.has(row.id)) continue;
       const canonical = storedCanonicalSnsEnvelopeSchema.safeParse(marketingSnsJsonValue(row.rawBody ?? ''));
       const canonicalBody = canonical.success ? JSON.stringify(canonical.data) : row.rawBody;
-      const bodySha256 = canonical.success ? createContentHash().sha256(canonicalBody ?? '') : row.bodySha256;
       const recipientErased = row.messageType === 'Notification' && readStoredMarketingSesCorrelations(canonicalBody, row.topicArn).some(matches);
+      if (options.matchingOnly && !recipientErased) continue;
+      const bodySha256 = canonical.success ? createContentHash().sha256(canonicalBody ?? '') : row.bodySha256;
       const rawBody = recipientErased ? scrubErasedMarketingSnsBody(canonicalBody, row.topicArn, (email) => hmac.compute(tenantId, email)) : canonicalBody;
       const changed = rawBody !== row.rawBody || bodySha256 !== row.bodySha256;
       if (!recipientErased && !changed) continue;
       totals.matched += 1;
       if (!changed) continue;
       totals.changed += 1;
+      options.counted?.add(row.id);
       if (apply) await db.update(marketingSnsInbox).set({ rawBody, bodySha256 }).where(and(eq(marketingSnsInbox.tenantId, tenantId), eq(marketingSnsInbox.id, row.id)));
     }
     cursor = rows.at(-1)?.id;
@@ -63,16 +74,14 @@ export const scrubMemberEmailEvents = async (
     .where(and(eq(emailOutbox.tenantId, tenantId), sql`lower(btrim(${emailOutbox.to})) = ${address}`));
   const sendIds = new Set(sends.map((row) => row.id));
   const messageIds = new Set([...sends, ...outbox].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
-  await scrubInbox(db, tenantId, (event) => messageIds.has(event.messageId)
+  await scrubStoredEmailInbox(db, tenantId, (event) => messageIds.has(event.messageId)
     || (event.campaignSendId !== undefined && sendIds.has(event.campaignSendId))
     || event.recipients.some((email) => normalizeEmail(email) === address), true, hmac);
   const rows = await db.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), or(
     and(eq(emailEvents.mailKind, 'marketing'), inArray(emailEvents.refId, [...sendIds])),
     and(eq(emailEvents.mailKind, 'transactional'), inArray(emailEvents.refId, outbox.map((row) => row.id))),
   )));
-  for (const row of rows) {
-    await db.update(emailEvents).set({ meta: scrubRow(row).meta }).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, row.id)));
-  }
+  for (const row of rows) await scrubStoredEmailEvent(db, tenantId, row, true);
 };
 
 export const repairErasedEmailEvents = async (
@@ -116,16 +125,14 @@ export const repairErasedEmailEvents = async (
       if (!(row.mailKind === 'marketing' ? knownSends : knownOutbox).has(row.refId)) unlinked += 1;
       if (!(row.mailKind === 'marketing' ? erasedSends : erasedOutbox).has(row.refId)) continue;
       matched[row.type] = (matched[row.type] ?? 0) + 1;
-      const scrubbed = scrubRow(row);
-      if (snapshotPayloadsEqual(scrubbed.meta, row.meta)) continue;
+      if (!await scrubStoredEmailEvent(tx, tenantId, row, apply)) continue;
       changed[row.type] = (changed[row.type] ?? 0) + 1;
-      if (apply) await tx.update(emailEvents).set({ meta: scrubbed.meta }).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, row.id)));
     }
     cursor = rows.at(-1)?.id;
   }
   const messageIds = new Set([...sends.filter((row) => erasedSends.has(row.id)), ...outbox.filter((row) => erasedOutbox.has(row.id))]
     .flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
-  const inbox = await scrubInbox(tx, tenantId, (event) => messageIds.has(event.messageId)
+  const inbox = await scrubStoredEmailInbox(tx, tenantId, (event) => messageIds.has(event.messageId)
     || (event.campaignSendId !== undefined && erasedSends.has(event.campaignSendId))
     || event.recipients.some(erasedAddress), apply, hmac);
   return { matched, changed, unlinked, inbox };

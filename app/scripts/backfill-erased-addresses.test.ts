@@ -1,0 +1,148 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import { createContentHash } from '#adapters/crypto/content-hash.js';
+import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
+import { createEmailSendRepository } from '#adapters/db/email-sends.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingSnsInbox, members, suppressions, tenants } from '#adapters/db/schema.js';
+import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
+
+const execute = promisify(execFile);
+const key = Buffer.alloc(32, 7).toString('base64');
+const hmac = createEmailHmac(key);
+const tenantId = 'backfill';
+const otherTenant = 'other-workspace';
+const address = 'reused@example.test';
+const separateAddress = 'former-contact@example.test';
+const sourceOnlyAddress = 'editable-source@example.test';
+const before = '2026-10-01T12:00:00.000Z';
+const erased = '2026-10-02T12:00:00.000Z';
+const after = '2026-10-03T12:00:00.000Z';
+const emailHmac = hmac.compute(tenantId, address);
+const eventContactHmac = hmac.compute(tenantId, separateAddress);
+const legacyContactHmac = hmac.compute(tenantId, 'legacy@example.test');
+const sourceOnlyHmac = hmac.compute(tenantId, sourceOnlyAddress);
+const suppressionOnlyHmac = hmac.compute(tenantId, 'block@example.test');
+const delivery = { rawProviderPayload: { delivery: { timestamp: after, recipients: [address] }, mail: { commonHeaders: { to: ['Recipient'] } } } };
+const scrubbedDelivery = { rawProviderPayload: { delivery: { timestamp: after }, mail: {} } };
+const reportSchema = z.object({ mode: z.enum(['dry-run', 'apply']), tenants: z.number(), addressKeys: z.number(), suppressionsToScrub: z.number(), receiptsToScrub: z.number(), eventsToScrub: z.number(), written: z.number() }).strict();
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+
+const block = (id: string, key: string, email: string, overrides?: Partial<typeof suppressions.$inferInsert>): typeof suppressions.$inferInsert => ({
+  id, tenantId, emailHmac: key, email, reason: 'manual', sourceRef: 'Staff note', meta: { address: email }, createdAt: before, ...overrides,
+});
+const contact = (id: string, email: string, key: string, source = 'import'): typeof marketingContacts.$inferInsert => ({
+  id, tenantId, email, emailHmac: key, source, createdAt: before, updatedAt: erased,
+});
+const send = (id: string, email: string, overrides?: Partial<typeof campaignSends.$inferInsert>): typeof campaignSends.$inferInsert => ({
+  id, tenantId, email, source: 'api', subject: 'News', status: 'sent', sesMessageId: `${id}-ses`, sentAt: before, createdAt: before, ...overrides,
+});
+const receipt = (id: string, recipients: string[], messageId = id, workspace = tenantId): typeof marketingSnsInbox.$inferInsert => {
+  const message = JSON.stringify({ eventType: 'Complaint', mail: { messageId, destination: recipients, commonHeaders: { to: recipients } },
+    complaint: { timestamp: after, complaintFeedbackType: 'abuse', complainedRecipients: [{ emailAddress: recipients[0] }] } });
+  const rawBody = JSON.stringify({ Type: 'Notification', MessageId: id, TopicArn: 'topic', Timestamp: after, Message: message });
+  return { id, tenantId: workspace, topicArn: 'topic', snsMessageId: id, messageType: 'Notification', rawBody, bodySha256: createContentHash().sha256(rawBody),
+    verifiedAt: after, receivedAt: after, status: 'pending', nextAttemptAt: after };
+};
+
+beforeAll(async () => {
+  database = await createTestDatabase('together_address_backfill', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+  const db = database.db;
+  await db.insert(tenants).values([tenantId, otherTenant].map((id) => ({ id, slug: id, name: 'Example', createdAt: before })));
+  await db.insert(members).values([
+    { id: 'former', tenantId, userId: 'deleted:former', email: 'deleted-former@anonymized.invalid', deletedAt: erased, createdAt: before },
+    { id: 'holder', tenantId, userId: 'holder-user', email: address, createdAt: after },
+  ]);
+  await db.insert(erasedMemberImports).values([
+    { tenantId, memberId: 'former', emailHmac, erasedAt: erased },
+    { tenantId: otherTenant, memberId: 'former-elsewhere', emailHmac, erasedAt: erased },
+    ...Array.from({ length: 101 }, (_, index) => ({ tenantId, memberId: `padding-${index}`, emailHmac: `8${String(index).padStart(63, '0')}`, erasedAt: erased })),
+  ]);
+  await db.insert(marketingContacts).values([
+    contact('event-contact', 'event-placeholder@example.invalid', eventContactHmac),
+    contact('legacy-contact', 'deleted-legacy@anonymized.invalid', legacyContactHmac),
+    contact('source-only', sourceOnlyAddress, sourceOnlyHmac, 'erasure'),
+  ]);
+  await db.insert(marketingDirectoryEvents).values({ id: 'erased-contact-event', tenantId, subjectKind: 'contact', subjectId: 'event-contact',
+    sequence: 1, type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: erased, createdAt: erased });
+  await db.insert(suppressions).values([
+    block('replaced-erasure', emailHmac, address, { reason: 'erasure', sourceRef: 'former', createdAt: erased, liftedAt: after, liftedBy: 'system:erasure' }),
+    block('holder-complaint', emailHmac, address, { reason: 'complaint', sourceRef: 'holder-send', createdAt: after }),
+    block('lifted-manual', emailHmac, address, { liftedAt: erased, liftedBy: 'staff' }),
+    block('event-contact-block', eventContactHmac, separateAddress, { email: null, meta: null }),
+    block('legacy-contact-block', legacyContactHmac, 'legacy@example.test'),
+    block('suppression-evidence', suppressionOnlyHmac, 'block@example.test', { reason: 'erasure', sourceRef: null, createdAt: erased }),
+    block('source-only-block', sourceOnlyHmac, sourceOnlyAddress),
+    block('other-workspace-block', emailHmac, address, { tenantId: otherTenant }),
+  ]);
+  await db.insert(campaignSends).values([
+    send('former-send', 'deleted-former@anonymized.invalid'),
+    send('holder-send', address, { memberId: 'holder', createdAt: after, sentAt: after }),
+    send('event-contact-send', 'old-address@example.test', { contactId: 'event-contact' }),
+    send('source-only-send', sourceOnlyAddress, { contactId: 'source-only' }),
+  ]);
+  await db.insert(emailOutbox).values({ id: 'former-outbox', tenantId, kind: 'verify-email', to: address,
+    payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' }, status: 'sent', nextAttemptAt: before, createdAt: before });
+  await db.insert(emailEvents).values(['former-send', 'holder-send', 'event-contact-send', 'source-only-send', 'former-outbox'].map<typeof emailEvents.$inferInsert>((id) => ({
+    id: `${id}-event`, tenantId, mailKind: id.endsWith('outbox') ? 'transactional' : 'marketing', refId: id,
+    type: 'delivered', meta: delivery, occurredAt: after, createdAt: after,
+  })));
+  await db.insert(marketingSnsInbox).values([
+    receipt('by-send', ['previous@example.test'], 'former-send-ses'),
+    receipt('by-recipients', [address, separateAddress]),
+    receipt('unrelated', [sourceOnlyAddress]),
+    receipt('other-receipt', [address], 'other-ses', otherTenant),
+  ]);
+}, 60000);
+afterAll(async () => { await database?.close(); });
+
+const run = async (...args: string[]) => {
+  const { stdout, stderr } = await execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-erased-addresses.ts', ...args], {
+    env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: key },
+  });
+  expect(stderr).toBe('');
+  expect(stdout.trimEnd().split('\n')).toHaveLength(1);
+  return reportSchema.parse(JSON.parse(stdout));
+};
+
+const snapshot = async () => ({
+  blocks: await database.db.query.suppressions.findMany({ orderBy: suppressions.id }),
+  events: await database.db.query.emailEvents.findMany({ orderBy: emailEvents.id }),
+  receipts: await database.db.query.marketingSnsInbox.findMany({ orderBy: marketingSnsInbox.id }),
+});
+
+it('previews and applies the same tenant-scoped redactions without removing a live block or touching a live send', async () => {
+  const seeded = await snapshot();
+  const preview = await run('--tenant', tenantId);
+  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 2, eventsToScrub: 3, written: 0 });
+  expect(await snapshot()).toEqual(seeded);
+  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 11 });
+  const result = await snapshot();
+  const findBlock = (id: string) => result.blocks.find((row) => row.id === id);
+  expect(findBlock('holder-complaint')).toMatchObject({ email: null, meta: null, emailHmac, reason: 'complaint', sourceRef: 'holder-send', liftedAt: null });
+  expect(findBlock('replaced-erasure')).toMatchObject({ email: null, meta: null, reason: 'erasure', sourceRef: 'former', liftedBy: 'system:erasure' });
+  for (const id of ['lifted-manual', 'event-contact-block', 'legacy-contact-block']) expect(findBlock(id)).toMatchObject({ email: null, meta: null, sourceRef: null });
+  for (const id of ['source-only-block', 'other-workspace-block']) expect(findBlock(id)).toEqual(seeded.blocks.find((row) => row.id === id));
+  expect(await createEmailSendRepository(database.db).findById(tenantId, 'marketing', 'holder-send')).toMatchObject({ subject: 'News', recipient: address });
+  for (const id of ['former-send', 'event-contact-send', 'former-outbox']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
+  for (const id of ['holder-send', 'source-only-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
+  for (const id of ['by-send', 'by-recipients']) {
+    const row = result.receipts.find((value) => value.id === id);
+    expect(row?.rawBody).not.toContain('@example.test');
+    expect(row?.bodySha256).toBe(seeded.receipts.find((value) => value.id === id)?.bodySha256);
+    expect(readStoredMarketingSesEvents(row?.rawBody ?? null, 'topic')[0]).toMatchObject({ kind: 'complaint', recipientHmac: id === 'by-recipients' ? emailHmac : hmac.compute(tenantId, 'previous@example.test') });
+  }
+  for (const id of ['unrelated', 'other-receipt']) expect(result.receipts.find((row) => row.id === id)).toEqual(seeded.receipts.find((row) => row.id === id));
+  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0 });
+  expect(await snapshot()).toEqual(result);
+}, 60000);
+
+it('defaults to all workspaces and reports request failures on one stderr line without stdout', async () => {
+  expect(await run()).toMatchObject({ mode: 'dry-run', tenants: 2, addressKeys: 106, written: 0 });
+  await expect(execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-erased-addresses.ts', '--tenant', 'missing'], {
+    env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: key },
+  })).rejects.toMatchObject({ code: 1, stdout: '', stderr: 'backfill-erased-addresses: Tenant id was not found\n' });
+}, 60000);

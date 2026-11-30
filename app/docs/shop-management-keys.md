@@ -274,7 +274,7 @@ and sends each proposal with the header `x-proposal-group: <group id>` (CLI
 `--group <id>` on every proposing command). Only the key that created a group
 can add to it, read it or withdraw it; for any other key the group answers
 `404`. A direct-mode key's writes that its scopes allow ignore the header and
-stay live; the five [course write routes](#course-write-routes) refuse a
+stay live; the seven [course write routes](#course-write-routes) refuse a
 direct-mode key whatever the header.
 
 A receipt carries the submitted input, the target id and the status, and after
@@ -602,7 +602,8 @@ proposed outcome then also carries the `group` receipt. Seven more calls only
 ever propose, `proposeCourse`, `proposeCourseRename`, `proposeCourseUpdate`,
 `proposeCourseArchive`, `proposeCourseRestore`, `proposeLesson` and
 `proposeModule`; they take the same
-options as their last argument ([Course write routes](#course-write-routes)).
+options as their last argument, which `proposeModule` requires
+([Course write routes](#course-write-routes)).
 `createProposalGroup`, `getProposalGroup` and `withdrawProposalGroup` reach
 the key's own groups.
 
@@ -781,8 +782,10 @@ must not be empty, the live course name rule. The rename body is checked with
 the same schema as the body of a new course. The id in the path of a rename
 follows the id rule of the course read routes (at most 200 characters, no
 NUL, well-formed Unicode) and answers `400` otherwise. The rename body takes
-`name` and nothing else (`400` otherwise); a description, an image or the
-modules of a course cannot be proposed on any of these routes. A new course is created private, not archived,
+`name` and nothing else (`400` otherwise); a description or an image cannot
+be proposed on any of these routes, and the body of a new course, a rename or
+an update names no module: modules are proposed only as new modules of a
+course a group creates (`module.create`, below). A new course is created private, not archived,
 with no modules or lessons, no description, no image and no sales address, and
 is not on the public course list; staff see it in the panel at once, and a
 signed-in member of the workspace who has its id can read its name. A rename
@@ -898,18 +901,24 @@ new module is proposed only as an item of a group (`400` without
 reference to an earlier `course.create` item of the group, and each lesson of
 each chapter a reference to an earlier `lesson.create` item, never a literal
 id. A key sends no id of the lesson, the module, a chapter or an entry, and
-any other key is refused with `400`; the server makes the chapter ids from
-the proposal id and the positions. A name, a title and a chapter name are one
-line of at most 200 characters, a prefix of at most 100; a module has at most
-50 chapters and places at most 200 lessons, each once. The module is added
+any other key is refused with `400`; the server makes the chapter and entry
+ids from the proposal id and the positions. A name, a title and a chapter name
+are one line of at most 200 UTF-16 code units after trimming, a prefix of at
+most 100, and the prefix may be left out or `null`; a module has at most 50
+chapters and places at most 200 lessons, each once. The module is added
 after the modules earlier items of the group add. A group must keep the
 modules of a course before any product item that names the course and apart
 from any change of who can see it, and a `product.set-access` may not name a
 course after its module; each such order answers `409` naming the earlier
-item. A module that would bring the course past 200 modules or 2,000 lesson
-placements answers `409` with `details.changeProposalCap`
-`course_structure_size`. The receipt is the usual one and never carries the
-effect.
+item, stores nothing and leaves the earlier items as they were, and its
+message says how to propose the change instead. A module that would bring the
+course past 200 modules or 2,000 lesson placements answers `409` with
+`details.changeProposalCap` `course_structure_size`. The receipt is the usual
+one: the input as submitted, the status, the error code in `failureCode` when
+the approval failed, the owner's note in `decisionNote` when the owner
+rejected it with one, and, once applied, the id of the created lesson or
+module in `appliedResourceId`; a `stale` receipt carries no reason, and no
+receipt carries the effect.
 
 ```bash
 curl -s -H "$KEY" -H "$JSON" -H "x-proposal-group: <group-id>" -d '{"name":"Clay"}' "$SHOP/lessons"
@@ -918,9 +927,10 @@ curl -s -H "$KEY" -H "$JSON" -H "x-proposal-group: <group-id>" \
 ```
 
 The typed client calls are `proposeLesson(input, signal?, options?)`, with
-`input` `{ name }`, and `proposeModule(input, signal?, options?)`, with
-`input` `{ courseId, title, prefix?, chapters }`; `options` is `{ groupId }`,
-as above. The CLI commands are `shop lessons create --name <name>` and
+`input` `{ name }` and `options` `{ groupId }` as above, and
+`proposeModule(input, signal, { groupId })`, with `input`
+`{ courseId, title, prefix?, chapters }`, whose signal argument (an
+`AbortSignal` or `undefined`) and group id are required. The CLI commands are `shop lessons create --name <name>` and
 `shop modules create --course <reference> --title <title> [--prefix <prefix>] --chapters-file <path>`,
 each with `--group <id>`. The chapters file is a JSON array of
 `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, or `-` for
@@ -2480,14 +2490,17 @@ release before this one included, reads them this way.
 
 A retreat from this release to `bdb6f525`, the release before it, needs no
 data step. Migration `0180_change_proposal_structure_targets`, which lets the
-target kind check allow `lesson` and `module`, is not rolled back. `bdb6f525`
-grants `shop:courses:write` exactly what this release grants. It does not know
-`lesson.create` and `module.create`: it reads and lists such rows as pending,
-lets the owner reject them and the key withdraw them, and applies no item of
-a group that holds one. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
-asserts this on literal copies of that build's code
-([Rolling back](change-proposals.md#rolling-back) lists what it copies and the
-query that counts the pending lesson and module proposals).
+target kind check allow `lesson` and `module`, is not rolled back. In
+`bdb6f525` `shop:courses:write` carries the same capabilities as in this
+release, and that build has no lesson or module write route. It does not know
+`lesson.create` and `module.create`: it reads such rows with their stored
+status, lets the owner reject and the key withdraw a pending single proposal
+and an open group through the usual routes, and applies no item of a group
+that holds one. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
+asserts the reading, the decisions and the refusal to apply on literal copies
+of that build's code; that the build lists such rows is read from its list
+query ([Rolling back](change-proposals.md#rolling-back) lists what the test
+copies and the query that counts the pending lesson and module proposals).
 
 A retreat from the reach proposals to `4c7512f0`, the release before them, which holds
 the course shells, needs no data step and no migration step: the

@@ -682,8 +682,11 @@ scopes on every shop key.
   its id can read its name. It also proposes who can see a course: making it
   public, which, unless the course is archived, opens its page, outline and
   preview lessons to anyone on the internet, or private, a sales address the page's offer link sends visitors
-  to, and archiving or restoring it; keys issued with the scope earlier can
-  propose these too. The approving owner's session applies each, and the
+  to, and archiving or restoring it; and a new lesson by its name, without
+  content, not a preview and in no module, and, in a group, a new module that
+  places lessons the group creates in a course the group creates
+  ([Lessons and modules](change-proposals.md#lessons-and-modules)); keys
+  issued with the scope earlier can propose these too. The approving owner's session applies each, and the
   approval of a rename writes the name and no other column. A rename of a
   course that is publicly visible and not archived changes its public page:
   the effect records both facts as they were at submission, the review states
@@ -1190,7 +1193,9 @@ scopes on every shop key.
   ([Rolling back](change-proposals.md#rolling-back)). `bdb6f525`, the
   release before the lesson and module proposals, does not know
   `lesson.create` and `module.create`, so it applies no item of a group that
-  holds one; such rows stay readable, rejectable and withdrawable there.
+  holds one; such rows keep their stored status there, and a pending single
+  proposal or an open group holding one can still be rejected by the owner
+  or withdrawn by its key.
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

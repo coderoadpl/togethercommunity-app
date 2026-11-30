@@ -515,8 +515,9 @@ Migration `0180_change_proposal_structure_targets` lets the check on
 [lesson and module proposals](#lessons-and-modules). It sets
 `lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
 transaction, drops the old check, adds the new one `NOT VALID` and then
-validates it. A lock wait longer than 5 seconds fails the migration with
-nothing changed. The statement timeout bounds each statement, not the
+validates it. A lock wait longer than 5 seconds fails the statement, and the
+transaction that applies the migration rolls back, so the old check stays.
+The statement timeout bounds each statement, not the
 migration as a whole. Dropping the old check takes `ACCESS EXCLUSIVE` on
 `change_proposals`, and the migrator runs every migration in one transaction,
 so that lock is held until the transaction commits, the validating scan
@@ -527,10 +528,11 @@ stored row as they were.
 Rolling back to `bdb6f525`, the release before the lesson and module
 proposals: the migration is not rolled back and the widened check stays.
 That build does not know `lesson.create` or `module.create`, nor the target
-kinds `lesson` and `module`. What is guaranteed there is that such rows stay
-readable, listed, rejectable and withdrawable, and that no business write of a
-group holding one survives; which terminal status each item ends with is not
-part of the guarantee. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
+kinds `lesson` and `module`. There such rows keep their stored status, a
+pending single proposal can still be rejected by the owner or withdrawn by
+its key and an open group rejected or withdrawn as a whole through the usual
+routes, and no business write of a group holding one survives; which terminal
+status each item ends with is not part of the guarantee. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
 holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
@@ -539,13 +541,16 @@ not apply. It does not run that build. Over a single `lesson.create` and a
 group of a `course.create`, a `lesson.create` and a `module.create` that this
 release stored, its assertions show:
 
-- the copied reader reads every row, as pending; the copied registry knows
-  neither operation, the copied target kind list refuses both kinds, and
-  each such row carries the note "This release does not know the operation
+- the copied reader reads every row with its stored status, pending in
+  these rows; the copied registry knows neither operation, the copied target
+  kind list refuses both kinds, and each such row carries the note naming its
+  own operation, for a lesson "This release does not know the operation
   "lesson.create", so the proposal cannot be applied; nothing was changed";
-- the copied single decision lets the owner reject the lesson row, and the
-  copied group decision lets the owner reject, or the key withdraw, the whole
-  group, every item of it included;
+- the copied single decision, which that build uses for the owner's
+  rejection and the key's withdrawal of a single proposal, moves the pending
+  lesson row (asserted with a rejection), and the copied group decision
+  moves the whole open group, every item of it included, to rejected by the
+  owner or withdrawn by the key;
 - the first item of the group that does not apply is the `lesson.create`,
   so the group approval of that build applies no item, and the same check
   finds a single `lesson.create` to be one that does not apply.
@@ -726,7 +731,7 @@ the panel reads one page and makes no further call per item:
 | Field | Meaning |
 |---|---|
 | `operation`, `target` | what the proposal changes, with the target kind and id (a `$proposal:` reference inside a group) |
-| `targetLabel` | the target's title read from live state at read time: the product title, the product title of a price, the sales link title, the course name; for a creation, the created resource once applied (for an applied `price.create`, the product of the created price, also when the product was a `$proposal:` reference in a group); `null` when the target does not exist (yet) and always `null` for a settings change, which the page names in the viewer's language |
+| `targetLabel` | the target's title read from live state at read time: the product title, the product title of a price, the sales link title, the course name; for a creation, the created resource once applied (for an applied `price.create`, the product of the created price, also when the product was a `$proposal:` reference in a group); `null` when the target does not exist (yet), always `null` for a settings change, which the page names in the viewer's language, and always `null` for a `lesson.create` or `module.create`, whose history line names what was created by the name or title in its input |
 | `targetPrice` | for a price target, and for an applied `price.create`, the live terms of that price as data: `kind`, `interval`, `intervalCount`, `amountCents`, `currency`, so a card tells a monthly from a yearly price of the same product; `null` otherwise |
 | `effect`, `input` | the stored before/after and command |
 | `groupId`, `groupTitle`, `groupPosition` | the group, when the proposal belongs to one |
@@ -1627,12 +1632,16 @@ name-only `course.update` after the reach item of its course, or a reach item
 of a course that shares a preview lesson with the course of another reach item
 of the group, or one of the four rules that keep the modules of a course apart
 from who can see it and from what grants it
-([Lessons and modules](#lessons-and-modules)). The earlier items still apply, so the key need not withdraw the
-group: it can keep it as it is and propose the new change in a separate group,
-which the message about a shared preview lesson asks for, or, to combine the
-new change with the named item as the messages about the same course ask
-(every change of one course in one item, a new name in that reach item),
-withdraw the group and propose it again with the combined item. A `409` that
+([Lessons and modules](#lessons-and-modules)). The earlier items stay as they
+were; the refusal says nothing about whether they apply later. The key can
+keep the group and propose the new change in a separate group, which the
+messages about a shared preview lesson and about a change of who can see a
+course after its module ask for, or withdraw the group and propose it again
+in the order or with the combined item the message names: every change of one
+course in one item, a new name in that reach item, the modules of a course
+before any product that grants it, and, for a module after a change of who
+can see its course, the course, its lessons and its modules in a new group
+without that change. A `409` that
 says the review of who can see the course cannot be built from what the
 submission recorded carries no `changeProposalGroupItem` and leaves the group
 as it is too. An earlier item whose replay meets an error that
@@ -3427,8 +3436,10 @@ every other family, for a single and a grouped proposal alike.
 
 This section describes `course.update` with a name alone, a rename; with a
 visibility or a sales address it is a [reach item](#course-reach). The input
-is strict: any other key is refused with `400`, so a proposal can never set
-the description, the image or the modules of a course. The name as sent must be
+is strict: any other key is refused with `400`, so a `course.create` or
+`course.update` can never set the description, the image or the modules of a
+course; a course a group creates gets new modules from
+[`module.create`](#lessons-and-modules) items of that group. The name as sent must be
 well-formed Unicode on one line, without control, bidirectional formatting or
 line separator characters, as the fields of a sender proposal; it is then
 trimmed and must not be empty, the live course name rule, and it follows the
@@ -3774,13 +3785,14 @@ both routes before any handler runs.
 
 **Inputs.** Both inputs are strict: an unknown key at any depth, and any id
 of the lesson, the module, a chapter or a chapter entry, is refused with
-`400`. A lesson name, a module title and a chapter name are one line of at
-most 200 characters, and a prefix one line of at most 100 characters, with
-no control and no bidirectional formatting characters, the rule of a course
-name. A module has at most 50 chapters in order, each with its lessons in
-order, and places at most 200 lessons in all, each lesson at most once.
-`prefix` is optional; the module's display name is `<prefix> - <title>`, or
-the title alone. Lesson content, duration, the preview flag and attachments
+`400`. A lesson name, a module title, a chapter name and a prefix as sent
+must be well-formed Unicode on one line, without control, bidirectional
+formatting or line separator characters, the checks of a course name; each is
+then trimmed and must not be empty, and holds at most 200 UTF-16 code units, a
+prefix at most 100. A module has at most 50 chapters in order, each with its
+lessons in order, and places at most 200 lessons in all, each lesson at most
+once. `prefix` may be left out or `null`, which both mean no prefix; the
+module's display name is `<prefix> - <title>`, or the title alone. Lesson content, duration, the preview flag and attachments
 cannot be proposed, nor attaching, detaching, reordering or removing anything.
 
 **Only in a group, only of what the group creates.** A `module.create` sent
@@ -3795,18 +3807,20 @@ creates, as $proposal:<item id>; a new module goes only into a course
 proposed in the same group`. A `lesson.create` may stand alone or in a group;
 alone it creates a lesson that no module places.
 
-**At approval.** The stored input is checked again before it is resolved: the
-same positions must still hold references to earlier items of the same group,
-key and workspace, of the expected kind. A stored input that fails this check
-ends `stale` with nothing applied, as does an ungrouped `module.create`.
+**At approval.** Before its stored input is resolved, the item must carry the
+key of its group, and the same positions must still hold references to
+earlier items of that group, read by workspace and group id, that create the
+expected kind. An item that fails this check ends `stale` with nothing
+applied, as does an ungrouped `module.create`.
 
 **Ids.** A key supplies no id. The lesson and module ids are made when they
-are created, as for every created resource; a chapter id is
-`<proposal id>.c<n>` and the id of its entries `<proposal id>.c<n>.e<m>`,
-counted from 1 in input order. They derive from the proposal's own id, so they
-are new to the workspace and identical in the dry run of the submission and
-at the approval. Each entry stores the lesson's name as read in the same
-transaction.
+are created, as for every created resource, so the dry run of the submission
+and the approval make different ones. A chapter id is `<proposal id>.c<n>` and
+the id of its entries `<proposal id>.c<n>.e<m>`, counted from 1 in input
+order. They derive from the server-made proposal id and the positions, so
+they are the same in the dry run and at the approval and repeat no id that
+another proposal makes. Each entry stores the lesson's name as read in the
+same transaction.
 
 **Effect.** A `lesson.create` effect holds `exists`, `name`, `isPreview`
 (`false`) and `contentBlocks` (`0`). A `module.create` effect holds `exists`,
@@ -3820,32 +3834,42 @@ group add; the course is new, so no other module is in it.
 
 **Bounds.** A `module.create` is refused at submission with `409` and
 `changeProposalCap: "course_structure_size"` when the course would then place
-more than 200 modules or more than 2,000 lessons in them, counted in the dry
-run from the rows of the transaction under the lock of the course; these are
-the bounds of the [reach proposals](#course-reach), so a course built by
-proposals stays one whose reach can be proposed. Nothing is stored. At
+more than 200 modules or more than 2,000 lesson placements, each placement of
+a lesson in a chapter counted once. The dry run and the approval count the
+module rows that place the course, which earlier items inserted in the same
+transaction, and read those rows `FOR SHARE`; these are the bounds of the
+[reach proposals](#course-reach), so a course built by proposals stays within
+the size a reach proposal accepts. Nothing is stored. At
 approval the same bound ends the item `stale` with the note "With this module
 the course would place more modules or lessons than a proposal can review, so
 nothing was changed". With the 50-item limit of a group, one group cannot
 reach either bound.
 
 **Group rules.** Each of these answers `409` with `changeProposalGroupItem`
-naming the earlier item, in both ways of adding an item to a group, before
-and after the dry run and again under the lock of the group; nothing is
-stored, and the earlier items still apply:
+naming the earlier item. Every item joins a group through the same steps: an
+order these rules refuse is refused before the dry run when the inputs show
+it, checked again after a successful dry run and once more under the lock of
+the group. Nothing is stored and the earlier items stay as they were; the
+refusal says nothing about whether they apply later:
 
 | Refused | Message |
 |---|---|
-| a `module.create` of a course after an item that changes who can see it | An earlier item of this group changes who can see this course; propose its modules in a separate group, or put the modules first and change who can see the course in a later group; nothing was stored |
-| an item that changes who can see a course after a `module.create` of it | An earlier item of this group adds a module to this course; change who can see the course in a separate group once this one is approved; nothing was stored |
+| a `module.create` of a course after an item that changes who can see it | An earlier item of this group changes who can see this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose who can see the course once that group is approved; nothing was stored |
+| an item that changes who can see a course after a `module.create` of it | An earlier item of this group adds a module to this course; propose who can see the course once this group is approved; nothing was stored |
 | a `module.create` of a course after a `product.create` or `product.set-access` that names it | An earlier item of this group grants this course through a product; propose the modules of the course before any product that grants it; nothing was stored |
 | a `product.set-access` that names a course after a `module.create` of it | An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored |
 
 A `product.create` that grants the whole created course after its modules is
-allowed; a product item names no created module or lesson. These refusals
-depend only on the key's own group (the order of its items, its references
-and the size of the course it creates), so they tell the key nothing about
-data it did not submit.
+allowed; a product item names no created module or lesson. The refusals
+that `lesson.create` and `module.create` bring (the input of such a proposal,
+a module outside a group, the references of a module to earlier items of its
+own group, the order of a group's items around a module, and the number of
+modules and lesson placements of the course that group creates) depend only on
+what the key submitted and tell it nothing about data it did not submit. As
+for every proposal, a submission can also be refused by the
+[count limits](#limits), the pending proposals of the whole workspace
+included, and a grouped one when an earlier item of its group no longer
+applies in the replay.
 
 **Writes.** Approval applies the group in order in one transaction. A
 `lesson.create` inserts a lesson with no content, not a preview and without a
@@ -3853,7 +3877,8 @@ duration. A `module.create` reads the names of its lessons, refuses a lesson
 of another workspace, appends the new module's id to the course's module
 order and inserts the module with its chapters. Neither writes an entity
 version or a content version. When any item of the group cannot be applied,
-nothing of the group is written.
+no business write of the group survives; the statuses of its items and the
+decision history are still written.
 
 **Review.** The owner panel and the owner CLI state what is created, step by
 step, from the same sentence descriptors, in English and, in the panel, in
@@ -3877,7 +3902,7 @@ group view. The panel shows these sentences as a list on each "New lesson" and
 not state (a module's title and prefix, shown as the literal text), and
 repeats the same table and list in the confirmation, per step of a group; a
 decided item keeps the list under "What the review stated", and its history
-line names what it created by the name in its input, never as a record that no
+line names what it created by the title or name in its input, never as a record that no
 longer exists. The history builds a grouped item's sentences from the whole
 group, read with the owner's group read, so a group split across history
 pages states the same steps as the group view. An item whose stored change the

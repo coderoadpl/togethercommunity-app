@@ -445,7 +445,7 @@ const clock = { nowIso: () => NOW };
 const ids = { nextId: () => 'event-id' };
 
 describe('build bdb6f525 beside lesson and module proposals', () => {
-  it('reads and lists a lesson row and every row of a group that builds a course, and knows neither new operation nor target kind', async () => {
+  it('reads a lesson row and every row of a group that builds a course as pending with the copied reader, and the copied registry and target kind list know neither new operation nor kind', async () => {
     const release = thisRelease();
     const rows = [await release.lesson(), ...(await release.courseGroup()).items];
     expect(rows.map((row) => ({ operation: row.operation, kind: row.target.kind, status: changeProposalDisplayStatusSchema.parse(changeProposalDisplayStatus(row, NOW)) }))).toEqual([
@@ -461,7 +461,7 @@ describe('build bdb6f525 beside lesson and module proposals', () => {
     }
   });
 
-  it('lets the owner reject a single lesson row and the owner or the key reject or withdraw a whole group that holds one', async () => {
+  it('moves a pending single lesson row to rejected with the copied single decision, and an open group that holds one to rejected or withdrawn with the copied group decision', async () => {
     const release = thisRelease();
     const lesson = await release.lesson();
     const owner = { actorUserId: 'user-owner', apiKeyId: null };
@@ -476,7 +476,7 @@ describe('build bdb6f525 beside lesson and module proposals', () => {
     }
   });
 
-  it('applies no item of a group that holds one, ends a single lesson row stale before any lock and accepts no item after one', async () => {
+  it('finds the lesson the first item of a group that does not apply, after an applicable course, and finds a single lesson row one that does not apply', async () => {
     const release = thisRelease();
     const group = await release.courseGroup();
     const [course, lesson] = group.items;

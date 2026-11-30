@@ -258,8 +258,16 @@ const unproposableGalleryImages = (operation: string, effect: ChangeProposalEffe
   return galleryAddresses(change.after).filter((url) => !live.includes(url)).map((url) => ({ field: 'images', name: url }));
 };
 
+const SALES_LINK_COVER_OPERATIONS: ReadonlySet<string> = new Set(['sales-link.create', 'sales-link.update']);
+
+const unproposableSalesLinkCovers = (operation: string, effect: ChangeProposalEffect): Array<{ field: string; name: string }> => {
+  const change = effect['coverUrl'];
+  if (!SALES_LINK_COVER_OPERATIONS.has(operation) || change === undefined || !('after' in change)) return [];
+  return typeof change.after === 'string' && change.after.length > 0 && change.after !== change.before ? [{ field: 'coverUrl', name: change.after }] : [];
+};
+
 export const changeProposalUnproposableImageChanges = (operation: string, effect: ChangeProposalEffect): Array<{ field: string; name: string }> =>
-  [...nestedUnproposableImages(operation, effect), ...unproposableGalleryImages(operation, effect)];
+  [...nestedUnproposableImages(operation, effect), ...unproposableGalleryImages(operation, effect), ...unproposableSalesLinkCovers(operation, effect)];
 
 const NOT_PROPOSABLE_REASONS: Readonly<Record<string, string>> = {
   images: 'only an image already in the live gallery can be kept, reordered, re-described or removed',

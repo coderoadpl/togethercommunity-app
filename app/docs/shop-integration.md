@@ -403,6 +403,17 @@ session route then answers `sold_out` (409). The sales-link offer carries
 `available` (whole sets left) and `lines[].maxQuantity` and buys one set per
 checkout; see [Sales links: public offer](sales-links.md#public-offer).
 
+Each `salesLinks[]` entry carries `soldOut` and `available`, the number of full
+sets that can still be bought, or `null` when none of the link’s products track
+stock. Use these fields to mark sold-out or low-stock entries; the offer ETag
+covers them too, including products sold only through sales links.
+
+To show several sales links as one catalogue entry, group `salesLinks[]` by a
+non-null `variantGroup`; links with a null group stay separate. Use each link's
+`variantLabel` for its chip and `coverUrl` for its image, and send the buyer to
+that link's hosted `/offer/<slug>`. The per-link public GET returns the same
+three fields in `salesLink`. See [Catalogue variants](sales-links.md#catalogue-variants).
+
 For the smallest custom UI, read the public offer, render its cover and active
 prices, then navigate the browser to the workspace's `/checkout/<product-id>`.
 For a fixed sales-link bundle use `/offer/<slug>?checkout=together`. For a cart

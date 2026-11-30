@@ -2,18 +2,19 @@
 
 **Status: Decision 2 confirmed by the owner on 2026-11-29 and recorded in
 `app/CLAUDE.md` (Purchase smoke key). Decision 1 and the staging CI credentials
-below are proposed, pending an owner decision recorded in `app/CLAUDE.md`.**
+below confirmed by the owner on 2026-11-30 and recorded in `app/CLAUDE.md`
+(Staging purchase run).**
 
-## Decision 1 (proposed): provider webhooks on the protected staging host
+## Decision 1: provider webhooks on the protected staging host
 
-Proposed: staging receives the provider's webhooks through forwarding from CI,
-and the deployment-protection bypass value never reaches the provider. Until
-the owner records this decision in `app/CLAUDE.md`, no CI job runs the staging
-purchase mode; the owner may run it by hand from their own machine. The staging
-workflow that would run it is delivered separately (`app/docs/observability.md`,
-Purchase end-to-end on a deployed host).
+Confirmed by the owner on 2026-11-30. Staging receives the provider's webhooks
+through forwarding from CI, and the deployment-protection bypass value never
+reaches the provider. One CI job may run the staging purchase mode; the owner
+may also run it by hand from their own machine. The staging workflow that runs it
+is delivered separately (`app/docs/observability.md`, Purchase end-to-end on a
+deployed host).
 
-Would grant:
+Grants:
 
 - The staging purchase run stores a signing secret of its own as the
   `tenant-acme` test-slot webhook secret through the owner's tenant secret API,
@@ -22,7 +23,7 @@ Would grant:
   staging bypass header (`app/docs/observability.md`, Purchase end-to-end on a
   deployed host).
 
-Would not grant:
+Does not grant:
 
 - Any change to how the application registers webhook endpoints, any bypass
   value in a URL registered with the provider, or the bypass value in any job
@@ -69,7 +70,7 @@ job and never by review, deployment or other smoke jobs.
   fixture's own provider sandbox, both recorded in `app/CLAUDE.md`, and
   `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY`, that sandbox's publishable
   `pk_test_` key.
-- Staging run (proposed with Decision 1, pending an owner decision recorded in
+- Staging run (confirmed with Decision 1 on 2026-11-30, recorded in
   `app/CLAUDE.md`): `STRIPE_TEST_RESTRICTED_KEY_STAGING` and
   `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`, test-mode keys of the staging
   provider sandbox, the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the

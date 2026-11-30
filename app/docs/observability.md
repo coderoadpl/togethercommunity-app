@@ -540,10 +540,9 @@ same payment naming the staff refund job.
 
 Running the staging mode from CI (the bypass value in a staging purchase job,
 CI writing the fixture's test webhook secret and the staging secrets below) is
-proposed in Decision 1 of
-[the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md) and is
-not approved until the owner records it in `app/CLAUDE.md`; until then the
-staging mode runs only by hand from the owner's machine.
+Decision 1 of [the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md),
+confirmed by the owner and recorded in `app/CLAUDE.md` (Staging purchase run).
+The owner may also run the staging mode by hand from their own machine.
 
 The provider cannot deliver to staging behind deployment protection. The
 runner generates a signing secret, stores it as `stripe.testWebhookSecret`,
@@ -565,8 +564,8 @@ endpoints for the workspace and slot in its sandbox.
 
 The staging and production credentials are independent. Neither environment
 falls back to the other environment's secrets. The staging values are read from
-the environment of a run started by hand; as CI secrets they are proposed, not
-approved (see Staging checks and forwarding).
+the environment of a run started by hand or from the staging purchase job's
+repository secrets (see Staging checks and forwarding).
 
 | Variable | staging | production |
 | --- | --- | --- |
@@ -576,7 +575,7 @@ approved (see Staging checks and forwarding).
 | `STRIPE_TEST_RESTRICTED_KEY_STAGING` | staging sandbox restricted test key | not read |
 | `STRIPE_TEST_PUBLISHABLE_KEY_STAGING` | staging sandbox publishable test key | not read |
 | `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional; defaults to the seeded demo password | not read |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | the staging bypass value (in CI only after the owner records Decision 1) | not read |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | the staging bypass value (in CI read only by the staging smoke and the staging purchase job) | not read |
 | `PURCHASE_E2E_PRODUCTION_SHOP_KEY` | not read | exclusive purchase-smoke machine key issued by the fixture workspace's verified owner |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` | not read | runner restricted `rk_test_` key of the dedicated production fixture sandbox |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
@@ -633,8 +632,8 @@ and its staff refunds may wake the shared refund dispatcher. Production orders
 are removed by the next fixture reseed and staging orders stay until the next
 database branch reset. A test-mode purchase never sends Together e-mail.
 
-The planned workflows are separate from this runner. A staging run would
-follow the staging smoke, once the owner records Decision 1. A production run
+The planned workflows are separate from this runner. A staging run
+would follow the staging smoke, as Decision 1 allows. A production run
 would follow a successful `prod-smoke` after the fixture reseed, remaining
 observe-only until first green and paging only through
 `.github/actions/alert-gate`.

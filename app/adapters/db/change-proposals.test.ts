@@ -29,6 +29,7 @@ import {
   shopManagementKeys,
   tenants,
 } from './schema.js';
+import { createCourseModuleRepository } from './repositories.js';
 import { createShopManagementKeyRepository } from './shop-management-keys.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -571,7 +572,7 @@ describe('change proposal target labels of courses, lessons and modules', () => 
       { id: 'lesson-shared', tenantId: NEIGHBOUR, name: 'Studio lesson', createdAt: CREATED },
     ]);
     await database.db.insert(courseModules).values([
-      { id: 'module-shared', tenantId: TENANT, title: 'Basics', prefix: 'Part 1', createdAt: CREATED },
+      { id: 'module-shared', tenantId: TENANT, title: '  Basics\t', prefix: 'Part 1', createdAt: CREATED },
       { id: 'module-shared', tenantId: NEIGHBOUR, title: 'Studio module', createdAt: CREATED },
       { id: 'module-studio-only', tenantId: NEIGHBOUR, title: 'Studio only module', createdAt: CREATED },
     ]);
@@ -587,6 +588,7 @@ describe('change proposal target labels of courses, lessons and modules', () => 
       { kind: 'lesson', id: 'lesson-shared', label: 'Acme lesson', price: null, course: null },
       { kind: 'module', id: 'module-shared', label: 'Part 1 - Basics', price: null, course: null },
     ]);
+    expect((await createCourseModuleRepository(database.db).findByIds(TENANT, ['module-shared'])).map((row) => row.name)).toEqual(['Part 1 - Basics']);
     expect(JSON.stringify(labels)).not.toContain('Studio');
   });
 });

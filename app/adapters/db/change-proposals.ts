@@ -505,7 +505,7 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
         course: { publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null },
       })),
       ...lessonRows.map((row) => ({ kind: 'lesson' as const, ...row, price: null, course: null })),
-      ...moduleRows.map((row) => ({ kind: 'module' as const, id: row.id, label: computeCourseModuleName(row.prefix, row.title), price: null, course: null })),
+      ...moduleRows.map((row) => ({ kind: 'module' as const, id: row.id, label: computeCourseModuleName(row.prefix, row.title.trim()), price: null, course: null })),
     ];
   },
   accessTitles: async (tenantId, ids) => ({

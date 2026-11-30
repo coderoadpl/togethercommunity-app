@@ -34,6 +34,16 @@ export type VerifiedSesEvent = {
     action: string | null;
   }
 );
+const singleSesDestinationSchema = z.object({ mail: z.object({ destination: z.tuple([z.string().email()]) }) });
+
+export const sesFeedbackRecipient = (event: VerifiedSesEvent): string | undefined => {
+  if (event.recipient !== undefined || event.recipientHmac !== undefined || (event.kind !== 'complaint' && event.kind !== 'bounce')) {
+    return event.recipient;
+  }
+  const destination = singleSesDestinationSchema.safeParse(event.raw);
+  return destination.success ? destination.data.mail.destination[0] : undefined;
+};
+
 export const storedSnsEnvelopeSchema = z.object({ Message: z.string() });
 export const storedSnsSubscriptionSchema = storedSnsEnvelopeSchema.extend({ SubscribeURL: z.string().optional() });
 const canonicalSnsEnvelopeSchema = z.object({

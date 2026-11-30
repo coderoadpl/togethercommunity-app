@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { emailEventSchema } from './email-event.js';
 import { scrubErasedEmailEvent } from './email-event-erasure.js';
 import { classifySesEvent } from './marketing-email.js';
-import { marketingSnsJsonValue, parseMarketingSesEvents, storedSnsEnvelopeSchema, type VerifiedSesEvent } from './marketing-sns-inbox.js';
+import { marketingSnsJsonValue, parseMarketingSesEvents, sesFeedbackRecipient, storedSnsEnvelopeSchema, type VerifiedSesEvent } from './marketing-sns-inbox.js';
 
 const erasedEventSchema = z.object({
   kind: z.enum(['delivery', 'bounce', 'complaint', 'open', 'click']),
@@ -72,7 +72,8 @@ export const scrubErasedMarketingSnsBody = (rawBody: string | null, topicArn: st
       type, occurredAt: event.occurredAt, createdAt: event.occurredAt,
       meta: { rawProviderPayload: event.raw, classification, ...(event.kind === 'click' ? { linkUrl: event.linkUrl } : {}) },
     }));
-    const recipientHmac = event.recipient === undefined ? event.recipientHmac : hashRecipient(event.recipient);
+    const recipient = sesFeedbackRecipient(event);
+    const recipientHmac = event.recipientHmac ?? (recipient === undefined ? undefined : hashRecipient(recipient));
     return { kind: event.kind, recipientHmac, messageId: event.messageId, campaignSendId: event.campaignSendId, occurredAt: event.occurredAt,
       raw: scrubbed.meta?.['rawProviderPayload'], classification, ...(event.kind === 'click' ? { linkUrl: scrubbed.meta?.linkUrl } : {}) };
   }) });

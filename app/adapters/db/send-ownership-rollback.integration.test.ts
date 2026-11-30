@@ -6,7 +6,7 @@ import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
 import { DELETED_MEMBER_DISPLAY, emailOutboxPayloadSchema, memberTombstone, renderEmailOutboxPayload } from '#core/domain/index.js';
 
 import { createEmailOutboxRepository } from './email-outbox.js';
-import { markOwnerlessSendsRedacted } from './email-send-erasure.js';
+import { markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { campaignSends, campaigns, consentDefinitions, emailOutbox, marketingConsents, members, schedulerRuns, suppressions, tenants, user } from './schema.js';
 import { backfillSendOwnership } from './send-ownership-backfill.js';
@@ -176,7 +176,7 @@ describe('send ownership schema compatibility', () => {
     const { db } = database;
     await db.insert(campaignSends).values({ ...campaignRow, id: 'redacted-marketing', memberId: null, ownerRecordedAt: at });
     await db.insert(emailOutbox).values({ ...outboxRow, id: 'redacted-transactional', status: 'sent', ownerRecordedAt: at });
-    await markOwnerlessSendsRedacted(db, tenantId, { memberId: 'buyer', email, at });
+    await markSendsByAddressOrConsent(db, tenantId, { memberId: 'buyer', email, at });
     const [campaign] = await db.select().from(previousCampaignSends).where(and(
       eq(previousCampaignSends.tenantId, tenantId), eq(previousCampaignSends.id, 'redacted-marketing'),
     )).limit(1);
@@ -237,7 +237,7 @@ describe('send ownership schema compatibility', () => {
     const to = 'rollback-recipient@example.test';
     const hmac = createEmailHmac(Buffer.alloc(32, 4).toString('base64'));
     await db.insert(emailOutbox).values({ ...outboxRow, id, to, ownerRecordedAt: at });
-    await markOwnerlessSendsRedacted(db, tenantId, { memberId: 'buyer', email: to, at });
+    await markSendsByAddressOrConsent(db, tenantId, { memberId: 'buyer', email: to, at });
     expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) })).toMatchObject({
       status: 'queued', payload, redactedAt: expect.any(String),
     });

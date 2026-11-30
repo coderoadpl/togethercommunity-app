@@ -1,9 +1,9 @@
-import { and, eq, exists, inArray, isNull, not, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 
 import { normalizeEmail, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { buyerRefundNoticeMatch, erasedConsentRedaction, hasLiveCampaignRecipient, isOwnerlessSend } from './email-send-ownership.js';
+import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, isOwnerlessSend } from './email-send-ownership.js';
 import { campaignSends, emailOutbox, marketingConsents, orders, orderStaffRefunds } from './schema.js';
 
 const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;
@@ -57,33 +57,30 @@ export const markOwnerSendsRedacted = async (
   await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(matches(campaignSends));
 };
 
-export const markOwnerlessSendsRedacted = async (
+export const markSendsByAddressOrConsent = async (
   db: Db,
   tenantId: string,
   input: { memberId: string; email: string; at: string },
 ): Promise<void> => {
   const address = normalizeEmail(input.email);
-  const ownerless = (send: typeof emailOutbox | typeof campaignSends) => and(
-    eq(send.tenantId, tenantId), isNull(send.redactedAt), isOwnerlessSend(send),
+  const campaignEligible = and(
+    eq(campaignSends.tenantId, tenantId), isNull(campaignSends.redactedAt), campaignSendMayUseIndirectErasure(db, input.memberId),
   );
   const memberConsents = db.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
     eq(marketingConsents.tenantId, tenantId), eq(marketingConsents.memberId, input.memberId),
   ));
   await db.update(emailOutbox).set(redactedOutboxValues(input.at)).where(and(
-    ownerless(emailOutbox), sql`lower(btrim(${emailOutbox.to})) = ${address}`,
+    eq(emailOutbox.tenantId, tenantId), isNull(emailOutbox.redactedAt), isOwnerlessSend(emailOutbox), sql`lower(btrim(${emailOutbox.to})) = ${address}`,
   ));
   await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
-    ownerless(campaignSends), eq(campaignSends.email, address), not(hasLiveCampaignRecipient(db, input.memberId)),
-  ));
-  await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
-    ownerless(campaignSends), inArray(campaignSends.consentRowId, memberConsents), not(hasLiveCampaignRecipient(db, input.memberId)),
+    campaignEligible, or(eq(campaignSends.email, address), inArray(campaignSends.consentRowId, memberConsents)),
   ));
 };
 
 export const persistErasedConsentSendRedactions = async (db: Db, tenantId: string, consentIds: string[], at: string): Promise<void> => {
   if (consentIds.length === 0) return;
   await db.update(campaignSends).set(redactedCampaignValues(at)).where(and(
-    eq(campaignSends.tenantId, tenantId), isNull(campaignSends.redactedAt), isOwnerlessSend(campaignSends),
+    eq(campaignSends.tenantId, tenantId), isNull(campaignSends.redactedAt),
     sql`${campaignSends.consentRowId} = any(${sql.param(consentIds)}::text[])`, erasedConsentRedaction(db),
   ));
 };

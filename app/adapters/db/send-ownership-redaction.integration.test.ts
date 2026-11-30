@@ -7,7 +7,7 @@ import { exportEmailSends, getEmailSend, listMemberEmailSends, listMemberTimelin
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
-import { markOwnerlessSendsRedacted, markOwnerSendsRedacted } from './email-send-erasure.js';
+import { markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { sendBuyerOrders } from './email-send-ownership.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
@@ -329,7 +329,7 @@ it('preserves recorded owners and older markers and confines marker writes to th
   ]);
   await fixture.db.transaction(async (tx) => {
     await markOwnerSendsRedacted(tx, tenantId, { memberId, contactIds: [], at: deletedAt });
-    await markOwnerlessSendsRedacted(tx, tenantId, { memberId, email: ' MARKER-SCOPE@EXAMPLE.TEST ', at: deletedAt });
+    await markSendsByAddressOrConsent(tx, tenantId, { memberId, email: ' MARKER-SCOPE@EXAMPLE.TEST ', at: deletedAt });
   });
   const rows = await fixture.db.select().from(campaignSends).where(eq(campaignSends.email, email));
   const byId = new Map(rows.map((row) => [row.id, row]));

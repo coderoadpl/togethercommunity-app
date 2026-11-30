@@ -7,7 +7,7 @@ import type { EmailHmac } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { needsOutboxSubjectRedaction, redactedOutboxPayload } from './email-send-erasure.js';
-import { buyerNoticeOrderId, erasedConsentRedaction, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
+import { buyerNoticeOrderId, campaignSendMayUseIndirectErasure, erasedConsentRedaction, findErasedAddressHmacs } from './email-send-ownership.js';
 import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders } from './schema.js';
 
@@ -40,8 +40,8 @@ const transactionalCandidates = (db: Db, tenantId: string, cursor: Cursor, limit
   address: emailOutbox.to,
   memberId: sql<string | null>`coalesce(${orders.memberId}, ${noticeMember.id})`,
   contactId: sql<null>`null`,
-  liveOwner: sql<boolean>`(${members.id} is not null and ${members.deletedAt} is null)
-    or (${noticeMember.id} is not null and ${noticeMember.deletedAt} is null)`,
+  addressErasureEligible: sql<boolean>`not ((${members.id} is not null and ${members.deletedAt} is null)
+    or (${noticeMember.id} is not null and ${noticeMember.deletedAt} is null))`,
   ownerErased: sql<boolean>`${members.deletedAt} is not null or ${noticeMember.deletedAt} is not null`,
   ownerRecordedAt: emailOutbox.ownerRecordedAt,
   consentRedaction: sql<boolean>`false`,
@@ -68,8 +68,9 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   address: campaignSends.email,
   memberId: members.id,
   contactId: marketingContacts.id,
-  liveOwner: sql<boolean>`${members.id} is not null and ${members.deletedAt} is null`,
-  ownerErased: sql<boolean>`${members.deletedAt} is not null or ${marketingContactErasureProof(db, true)}`,
+  addressErasureEligible: campaignSendMayUseIndirectErasure(db),
+  ownerErased: sql<boolean>`${isNull(campaignSends.ownerRecordedAt)}
+    and (${members.deletedAt} is not null or ${marketingContactErasureProof(db, true)})`,
   ownerRecordedAt: campaignSends.ownerRecordedAt,
   consentRedaction: sql<boolean>`${erasedConsentRedaction(db)}`,
   redactedAt: campaignSends.redactedAt,
@@ -78,7 +79,7 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.id, campaignSends.memberId)))
   .leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
   .where(backfillBatch(campaignSends, tenantId, cursor, campaignNeedsSubjectRedaction, and(
-    isOwnerlessSend(campaignSends), isNull(campaignSends.redactedAt), erasedConsentRedaction(db),
+    isNull(campaignSends.redactedAt), campaignSendMayUseIndirectErasure(db),
   ))).orderBy(asc(campaignSends.id)).limit(limit);
 
 const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: EmailHmac, options: BackfillOptions): Promise<Changes> => {
@@ -93,7 +94,7 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
       const erased = await findErasedAddressHmacs(tx, tenantId, [...new Set(hashed.filter((row) => row.redactedAt === null).map(({ hash }) => hash))]);
       for (const row of hashed) {
         const link = row.ownerRecordedAt === null && (row.memberId !== null || row.contactId !== null);
-        const addressErased = !row.liveOwner && erased.has(row.hash);
+        const addressErased = row.addressErasureEligible && erased.has(row.hash);
         const redact = row.redactedAt === null && (row.ownerErased || row.consentRedaction || addressErased);
         const repair = row.redactedAt !== null && row.needsSubjectRedaction;
         const redactSubject = redact || repair;
@@ -105,7 +106,7 @@ const backfillTable = async (db: Db, table: SendTable, tenantId: string, hmac: E
           ...(redact ? { redactedAt: options.at } : {}),
         };
         const match = and(eq(table.tenantId, tenantId), eq(table.id, row.id),
-          row.ownerRecordedAt === null ? isNull(table.ownerRecordedAt) : repair ? isNotNull(table.redactedAt) : isOwnerlessSend(table));
+          row.ownerRecordedAt === null ? isNull(table.ownerRecordedAt) : repair ? isNotNull(table.redactedAt) : isNull(table.redactedAt));
         if (table === emailOutbox) {
           await tx.update(emailOutbox).set({ ...values, ...(redactSubject ? { payload: redactedOutboxPayload() } : {}) }).where(match);
         } else {

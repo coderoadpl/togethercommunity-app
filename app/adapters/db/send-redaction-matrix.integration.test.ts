@@ -384,6 +384,70 @@ it.each(recipientProofCases)('uses send-time recipient proof in $fixture', async
   }
 });
 
+it.each(['claim', 'backfill', 'address'] as const)('uses erasure proof for a contact-only owner (%s)', async (path) => {
+  const { db, deps, directory } = fixture;
+  const id = `contact-owner-${path}`;
+  const email = `${id}@example.test`;
+  const former = `${id}-former`;
+  const current = `${id}-current`;
+  const subject = 'Private contact campaign';
+  const { contact } = await directory.contacts.upsertByEmail(tenantId, { email });
+  await addMember(former, email);
+  if (path !== 'address') await fixture.consent(email, former);
+  const consent = await db.query.marketingConsents.findFirst({ where: eq(marketingConsents.memberId, former) });
+  const send = { id, tenantId, email, subject, source: 'broadcast', status: 'sent', createdAt: DELIVERY_NOW,
+    memberId: null, contactId: contact.id, consentRowId: consent?.id ?? null,
+  } as const;
+  const backfill = () => backfillSendOwnership(db, tenantId, deps.hmac, { apply: true, at: erasedAt, batchSize: 50 });
+  if (path === 'backfill') {
+    await db.insert(campaignSends).values(send);
+    await backfill();
+  } else {
+    expect(await deps.sends.claimRecipient(tenantId, { ...send, campaignId: null, unsubscribeTokenId: null, skipReason: null,
+      sesMessageId: null, deliveryStatus: null, deliveryOccurredAt: null, idempotencySource: null, renderedBodyPurgedAt: null, sentAt: DELIVERY_NOW,
+    }, [], deps.hmac)).toBe(true);
+  }
+  const persisted = () => db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) });
+  const owner = { ownerMemberId: null, ownerContactId: contact.id, ownerRecordedAt: expect.any(String) };
+  expect(await persisted()).toMatchObject({ ...owner, subject, redactedAt: null });
+  await db.update(members).set({ email: `${id}-moved@example.test` }).where(eq(members.id, former));
+  await addMember(current, email);
+  expect((await directory.contacts.upsertByEmail(tenantId, { email })).contact).toMatchObject({ id: contact.id, memberId: current });
+  await erase(former);
+  expect(await db.query.marketingContacts.findFirst({ where: eq(marketingContacts.id, contact.id) })).toMatchObject({ email, memberId: current });
+  const expectMarker = async (stage: string) => expect.soft(await persisted(), stage).toMatchObject({
+    ...owner, redactedAt: expect.any(String), subject: REDACTED_MARKETING_SEND_SUBJECT,
+  });
+  const resetMarker = () => db.update(campaignSends).set({ subject, redactedAt: null }).where(eq(campaignSends.id, id));
+  if (path === 'address') {
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: `${id}-imported`, emailHmac: deps.hmac.compute(tenantId, email), erasedAt });
+  } else {
+    await expectMarker('member erasure');
+    await resetMarker();
+  }
+  const expectMasked = async (stage: string) => {
+    expect.soft(await deps.sends.findForApi(tenantId, id, deps.hmac), stage).toMatchObject({
+      subjectRedacted: true, email: REDACTED_EMAIL_RECIPIENT,
+    });
+    expect.soft(await sends().findById(tenantId, 'marketing', id), stage).toMatchObject({ subjectRedacted: true });
+    expect.soft((await sends().listPage(tenantId, { contactId: contact.id, limit: 10 })).sends, stage).toMatchObject([
+      { id, subjectRedacted: true, recipient: REDACTED_EMAIL_RECIPIENT },
+    ]);
+  };
+  await expectMasked('read without marker');
+  await backfill();
+  await expectMarker('backfill');
+  if (path !== 'address') {
+    if (consent === undefined) throw new Error('Missing consent fixture');
+    await resetMarker();
+    await db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
+    expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, erasedAt, { batchSize: 20, deadlineMs: Date.now() + 10000 })).toBeGreaterThan(0);
+    expect(await persisted()).toMatchObject({ consentRowId: null });
+    await expectMarker('consent retention');
+    await expectMasked('read after retention');
+  }
+});
+
 const contactProofCases = [
   { fixture: 'staff-set-source', source: 'erasure', erased: false, legacyOnly: false },
   { fixture: 'source-changed-after-erasure', source: 'staff', erased: true, legacyOnly: false },

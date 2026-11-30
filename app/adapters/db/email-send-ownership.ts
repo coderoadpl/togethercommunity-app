@@ -121,19 +121,20 @@ const erasedContact = (db: Db, send: SendTable, id: typeof campaignSends.contact
     marketingContactErasureProof(db, legacy),
   )));
 
-export const hasLiveCampaignRecipient = (db: Db, exceptMemberId?: string): SQL<boolean> =>
+const hasLiveCampaignRecipient = (db: Db, exceptMemberId?: string): SQL<boolean> =>
   sql<boolean>`${exists(db.select({ id: members.id }).from(members).where(and(
     eq(members.tenantId, campaignSends.tenantId), eq(members.id, campaignSends.memberId), isNull(members.deletedAt),
     exceptMemberId === undefined ? undefined : ne(members.id, exceptMemberId),
   )))}`;
 
-export const campaignSendMayUseAddressErasure = (db: Db): SQL<boolean> =>
-  sql<boolean>`(${isOwnerlessSend(campaignSends)} and ${not(hasLiveCampaignRecipient(db))})`;
+export const campaignSendMayUseIndirectErasure = (db: Db, erasingMemberId?: string): SQL<boolean> =>
+  sql<boolean>`((${isNull(campaignSends.ownerRecordedAt)} or ${isNull(campaignSends.ownerMemberId)})
+    and ${not(hasLiveCampaignRecipient(db, erasingMemberId))})`;
 
 export const erasedConsentRedaction = (db: Db) => exists(db.select({ id: marketingConsents.id }).from(marketingConsents)
   .innerJoin(members, and(eq(members.tenantId, marketingConsents.tenantId), eq(members.id, marketingConsents.memberId)))
   .where(and(eq(marketingConsents.tenantId, campaignSends.tenantId), eq(marketingConsents.id, campaignSends.consentRowId),
-    isNotNull(members.deletedAt), not(hasLiveCampaignRecipient(db)))));
+    isNotNull(members.deletedAt), campaignSendMayUseIndirectErasure(db))));
 
 export const sendBuyerOrders = (db: Db, buyerCondition: SQL) => db.select({ id: orders.id }).from(orders)
   .where(and(eq(orders.tenantId, emailOutbox.tenantId), eq(orders.id, buyerNoticeOrderId(db)), buyerCondition));
@@ -145,15 +146,16 @@ export const ownedSendRedaction = (db: Db, send: SendTable): SQL<boolean> =>
 
 export const sendRedaction = (db: Db, send: SendTable, { recipientHmac }: { recipientHmac?: string } = {}): SQL<boolean> => {
   const addressErasure = recipientHmac === undefined ? undefined : and(
-    send === campaignSends ? campaignSendMayUseAddressErasure(db) : isOwnerlessSend(send),
+    send === campaignSends ? campaignSendMayUseIndirectErasure(db) : isOwnerlessSend(send),
     exists(erasedAddressHmacProofs(db, send.tenantId, [recipientHmac])),
   );
   const legacyErasure = send === campaignSends
-    ? or(erasedMember(db, send, send.memberId), erasedContact(db, send, send.contactId, true), erasedConsentRedaction(db))
+    ? or(erasedMember(db, send, send.memberId), erasedContact(db, send, send.contactId, true))
     : exists(sendBuyerOrders(db, erasedMember(db, send, orders.memberId)));
   const address = 'to' in send ? send.to : send.email;
   const ownerlessErasure = and(isOwnerlessSend(send), or(erasurePlaceholder(address), legacyErasure));
-  return sql<boolean>`(${or(ownedSendRedaction(db, send), ownerlessErasure, addressErasure)})`;
+  const consentErasure = send === campaignSends ? erasedConsentRedaction(db) : undefined;
+  return sql<boolean>`(${or(ownedSendRedaction(db, send), ownerlessErasure, consentErasure, addressErasure)})`;
 };
 
 export const finishSendRedaction = async <T>(

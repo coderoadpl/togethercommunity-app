@@ -13,7 +13,7 @@ import {
 import type { EmailHmac, EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { campaignSendMayUseAddressErasure, finishSendRedaction, isOwnerlessSend, sendBuyerOrders, sendRedaction } from './email-send-ownership.js';
+import { campaignSendMayUseIndirectErasure, finishSendRedaction, isOwnerlessSend, sendBuyerOrders, sendRedaction } from './email-send-ownership.js';
 import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders } from './schema.js';
 
 interface Cursor {
@@ -217,7 +217,7 @@ const marketingRows = async (
     send: campaignSends,
     campaignName: campaigns.name,
     redacted: sendRedaction(db, campaignSends),
-    addressErasureEligible: campaignSendMayUseAddressErasure(db),
+    addressErasureEligible: campaignSendMayUseIndirectErasure(db),
     legacyPersonRedacted: legacyPersonRedaction(campaignSends, person),
   }).from(campaignSends)
     .leftJoin(campaigns, and(

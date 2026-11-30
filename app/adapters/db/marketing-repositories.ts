@@ -1,6 +1,6 @@
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
-import { campaignSendMayUseAddressErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
+import { campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
 
@@ -468,7 +468,7 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
 const marketingMessageRows = (db: Db, redaction = sendRedaction(db, campaignSends)) => db.select({
   send: campaignSends,
   redacted: redaction,
-  addressErasureEligible: campaignSendMayUseAddressErasure(db),
+  addressErasureEligible: campaignSendMayUseIndirectErasure(db),
 }).from(campaignSends);
 
 const projectMarketingMessages = async (db: Db, tenantId: string, hmac: EmailHmac, rows: Awaited<ReturnType<typeof marketingMessageRows>>): Promise<MarketingMessageDto[]> => {
@@ -485,7 +485,7 @@ const findCampaignSend = async (db: Db, tenantId: string, match: SQL) => {
 };
 
 const correlateCampaignSend = async (db: Db, tenantId: string, match: SQL, hmac: EmailHmac) => {
-  const [row] = await db.select({ send: campaignSends, redacted: sendRedaction(db, campaignSends), addressErasureEligible: campaignSendMayUseAddressErasure(db) })
+  const [row] = await db.select({ send: campaignSends, redacted: sendRedaction(db, campaignSends), addressErasureEligible: campaignSendMayUseIndirectErasure(db) })
     .from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), match)).limit(1).for('update');
   if (row === undefined) return null;
   const { send, addressErasureEligible } = row;

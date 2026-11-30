@@ -4093,6 +4093,7 @@ describe('smoke tenant reseed route', () => {
       'https://checkout.stripe.com/c/pay/cs_test_a1B2c3D4e5',
       'https://acme.localhost/api/webhooks/stripe/tenant-acme?mode=test',
       'Stripe request req_7Hq2LmN9xY failed',
+      `key_hash=${'5eab'.repeat(16)}`,
     ];
     const base = deps();
     const composed = {

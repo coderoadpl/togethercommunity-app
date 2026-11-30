@@ -111,6 +111,7 @@ beforeAll(async () => {
     send('imported-placeholder-send', importedPlaceholder, { contactId: 'imported-placeholder' }),
     send('legacy-contact-send', 'old-legacy@example.test', { contactId: 'legacy-contact' }),
     send('legacy-placeholder-send', legacyPlaceholder, { memberId: null, contactId: null }),
+    send('holder-placeholder-send', legacyPlaceholder, { memberId: 'holder', contactId: null }),
     send('source-only-send', sourceOnlyAddress, { contactId: 'source-only' }),
   ]);
   await db.insert(emailOutbox).values([
@@ -129,7 +130,7 @@ beforeAll(async () => {
   ]);
   await db.insert(emailEvents).values(['former-send', 'holder-send', 'event-contact-send', 'source-only-send', 'former-outbox',
     'former-nonplaceholder-send', 'holder-historic-send', 'imported-placeholder-send', 'legacy-contact-send', 'holder-verify-outbox',
-    'legacy-unattributed-outbox', 'holder-sold-out-outbox', 'legacy-placeholder-send', holderRefundNoticeId].map<typeof emailEvents.$inferInsert>((id) => ({
+    'legacy-unattributed-outbox', 'holder-sold-out-outbox', 'legacy-placeholder-send', 'holder-placeholder-send', holderRefundNoticeId].map<typeof emailEvents.$inferInsert>((id) => ({
     id: `${id}-event`, tenantId, mailKind: id.endsWith('outbox') || id === holderRefundNoticeId ? 'transactional' : 'marketing', refId: id,
     type: 'delivered', meta: id === 'legacy-placeholder-send' ? { rawProviderPayload: { ...delivery.rawProviderPayload,
       delivery: { timestamp: after, recipients: [legacyAddress] } } } : delivery, occurredAt: after, createdAt: after,
@@ -173,7 +174,7 @@ it('previews and applies the same tenant-scoped redactions without removing a li
   for (const id of ['source-only-block', 'other-workspace-block', 'imported-placeholder-block']) expect(findBlock(id)).toEqual(seeded.blocks.find((row) => row.id === id));
   expect(await createEmailSendRepository(database.db).findById(tenantId, 'marketing', 'holder-send')).toMatchObject({ subject: 'News', recipient: address });
   for (const id of ['former-send', 'event-contact-send', 'former-outbox', 'former-nonplaceholder-send', 'legacy-contact-send', 'legacy-placeholder-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
-  for (const id of ['holder-send', 'source-only-send', 'holder-historic-send', 'imported-placeholder-send', 'holder-verify-outbox', 'legacy-unattributed-outbox', 'holder-sold-out-outbox', holderRefundNoticeId]) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
+  for (const id of ['holder-send', 'source-only-send', 'holder-historic-send', 'imported-placeholder-send', 'holder-verify-outbox', 'legacy-unattributed-outbox', 'holder-sold-out-outbox', 'holder-placeholder-send', holderRefundNoticeId]) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
   for (const id of ['by-send', 'by-recipients']) {
     const row = result.receipts.find((value) => value.id === id);
     expect(row?.rawBody).not.toContain('@example.test');

@@ -103,9 +103,12 @@ const historicDeliveryRefs = async (db: Db, tenantId: string, recipients: Return
   }).from(emailOutbox).leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
     .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
     .leftJoin(members, scopedMemberJoin(tenantId, orders.memberId)).where(eq(emailOutbox.tenantId, tenantId));
-  const attributedToErased = (row: (typeof outbox)[number]) => recipients.placeholder(row.email)
-    || (row.ownerDeletedAt !== null && recipients.member(row.ownerId))
-    || ((row.ownerId === null || row.ownerDeletedAt !== null) && recipients.historicalSend(row.email, row.createdAt));
+  const attributedToErased = (row: (typeof outbox)[number]) => {
+    if (row.ownerId !== null && row.ownerDeletedAt === null) return false;
+    return recipients.placeholder(row.email)
+      || (row.ownerDeletedAt !== null && recipients.member(row.ownerId))
+      || recipients.historicalSend(row.email, row.createdAt);
+  };
   const marketing = sends.filter((row) => recipients.contact(row.contactId) || attributedToErased(row));
   const transactional = outbox.filter(attributedToErased);
   return {

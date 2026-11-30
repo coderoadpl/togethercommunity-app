@@ -65,6 +65,14 @@ const claim = async (attemptsCap: number) => {
   return result.value.map(({ id }) => id);
 };
 
+const markFailed = async (id: string, attempts: number, error = 'Provider unavailable') => {
+  const result = await createEmailOutboxRepository(database.db).markFailed({
+    id, attempts, nextAttemptAt: deletedAt, failedAt: deletedAt, error, errorCode: 'unavailable',
+    transport: 'platform', runId: 'worker',
+  });
+  if (!result.ok) throw new Error(result.error.message);
+};
+
 it('cancels a queued owned send and records one address-free skipped event', async () => {
   const { tenantId, memberId, row } = await setup('queued');
   const { db } = database;
@@ -164,6 +172,12 @@ it('leaves a send owned by another member queued even if its contact was erased'
 
   expect(await send(row.id)).toMatchObject({ status: 'queued', attempts: 0, lastErrorCode: null });
   expect(await skippedEvents(tenantId, row.id)).toEqual([]);
+
+  expect(await claim(5)).toContain(row.id);
+  await markFailed(row.id, 1);
+  expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
+  expect(await claim(5)).toContain(row.id);
+  expect(await skippedEvents(tenantId, row.id)).toEqual([]);
 });
 
 it('cancels the owned send but excludes support, sending, ownerless, legacy, auth and other owners', async () => {
@@ -209,14 +223,6 @@ it('rolls back the queued-send cancellation and skipped event when a later erasu
   expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
 });
 
-const markFailed = async (id: string, attempts: number) => {
-  const result = await createEmailOutboxRepository(database.db).markFailed({
-    id, attempts, nextAttemptAt: deletedAt, failedAt: deletedAt, error: 'Provider unavailable', errorCode: 'unavailable',
-    transport: 'platform', runId: 'worker',
-  });
-  if (!result.ok) throw new Error(result.error.message);
-};
-
 it('cancels a send that was handed to the dispatcher before erasure once it returns to the queue', async () => {
   const { tenantId, memberId, row } = await setup('stale-sending');
   const { db } = database;
@@ -224,9 +230,19 @@ it('cancels a send that was handed to the dispatcher before erasure once it retu
   await erase(tenantId, memberId);
 
   expect(await claim(5)).not.toContain(row.id);
-  expect.soft(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  expect(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
   expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
   expect(await claim(5)).not.toContain(row.id);
+});
+
+it('cancels a recovered send on its final attempt', async () => {
+  const { tenantId, memberId, row } = await setup('stale-final-attempt');
+  await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 4 });
+  await erase(tenantId, memberId);
+
+  expect(await claim(5)).not.toContain(row.id);
+  expect(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
 });
 
 it('cancels a send whose dispatch fails after erasure instead of scheduling a retry', async () => {
@@ -237,11 +253,14 @@ it('cancels a send whose dispatch fails after erasure instead of scheduling a re
     { ...row, id: 'ownerless-after-erasure', ownerMemberId: null, status: 'sending', attempts: 1, nextAttemptAt: deletedAt },
   ]);
   await erase(tenantId, memberId);
-  await markFailed(row.id, 1);
+  await markFailed(row.id, 1, `Mailbox ${row.to} rejected the message`);
   await markFailed('ownerless-after-erasure', 1);
 
-  expect.soft(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  expect(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
   expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
+  const [failed] = await database.db.select().from(emailEvents).where(eq(emailEvents.id, `${row.id}:failed:1`));
+  expect(failed?.meta).toMatchObject({ error: '[erased]' });
+  expect(JSON.stringify(failed?.meta)).not.toContain(row.to);
   expect(await send('ownerless-after-erasure')).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
   const claimed = await claim(5);
   expect(claimed).not.toContain(row.id);
@@ -255,4 +274,30 @@ it('keeps scheduling retries for a failed send whose owner is not erased', async
 
   expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
   expect(await claim(5)).toContain(row.id);
+});
+
+it('applies the erasure exclusions when the dispatcher recovers interrupted sends', async () => {
+  const { tenantId, memberId, row, email } = await setup('stale-exclusions');
+  const { db } = database;
+  const contactId = 'stale-exclusions-contact';
+  await db.insert(marketingContacts).values({
+    id: contactId, tenantId, email, emailHmac: hmac.compute(tenantId, email), createdAt: queuedAt, updatedAt: queuedAt,
+  });
+  const authPayload = { kind: 'auth-magic-link' } as const;
+  const interrupted = { ...row, status: 'sending' as const, attempts: 1 };
+  await db.insert(emailOutbox).values([
+    { ...interrupted, id: 'stale-contact', ownerMemberId: null, ownerContactId: contactId },
+    { ...interrupted, id: 'stale-support', to: supportEmail },
+    { ...interrupted, id: 'stale-auth', kind: authPayload.kind, payload: authPayload },
+  ]);
+  await erase(tenantId, memberId);
+
+  const claimed = await claim(5);
+  expect(claimed).not.toContain('stale-contact');
+  expect(await send('stale-contact')).toMatchObject(terminal);
+  expect(await skippedEvents(tenantId, 'stale-contact')).toHaveLength(1);
+  expect(claimed).toContain('stale-support');
+  expect(await skippedEvents(tenantId, 'stale-support')).toEqual([]);
+  expect(await send('stale-auth')).toMatchObject({ status: 'queued', attempts: 2, lastErrorCode: null });
+  expect(await skippedEvents(tenantId, 'stale-auth')).toEqual([]);
 });

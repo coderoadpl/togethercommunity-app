@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, isNull, lt, not, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
 import { emailEventSchema, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
@@ -109,7 +109,7 @@ export const cancelErasedOwnerOutboxSends = async (tx: Tx, ids: readonly string[
   const cancelled = await tx.update(emailOutbox).set(cancelledOutboxValues()).where(and(
     inArray(emailOutbox.id, [...ids]),
     isNotNull(emailOutbox.tenantId),
-    or(and(isNotNull(emailOutbox.redactedAt), not(isOwnerlessSend(emailOutbox))), erasedRecordedOutboxOwner(tx)),
+    erasedRecordedOutboxOwner(tx),
     cancellableOutboxSend,
   )).returning({ id: emailOutbox.id, tenantId: emailOutbox.tenantId });
   await recordSkippedErasureEvents(tx, cancelled, at);

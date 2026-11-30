@@ -174,11 +174,13 @@ owner, auth mail or mail to the workspace support address.
 
 The dispatcher applies the same rule to mail that was in `sending` when the
 member was erased. When it claims mail, including mail returned to the queue
-after an interrupted dispatch, and when it records a failed attempt, a row with
-an erased recorded owner, or with an erasure marker and a recorded owner, ends
+after an interrupted dispatch, and when it records a failed attempt, a row
+whose recorded owner is erased under the same member and contact rules ends
 cancelled with the same code, event and subject label instead of being sent or
-retried. A message already handed to the provider cannot be recalled; a
-dispatch that completes after erasure records the mail as sent.
+retried. The failed event of that attempt keeps no provider error text. An
+attempt the dispatcher claimed before erasure committed can be submitted
+to the provider, and a dispatch that completes after erasure records the mail
+as sent.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
 it completed (queued, sending or failed) may retain its original stored subject

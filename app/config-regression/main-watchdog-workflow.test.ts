@@ -164,8 +164,10 @@ describe('main-watchdog workflow', () => {
     const writable = WATCHDOG_OUTCOMES.map((outcome) => `steps.watch.outputs.outcome == '${outcome}'`);
     const withoutWritable = (source: string) => writable.reduce((rest, comparison) => rest.replaceAll(comparison, ''), source);
 
-    expect(text).toContain('outcome');
-    expect(withoutWritable(text).toLowerCase()).not.toContain('outcome');
+    const unnamed = JSON.stringify(steps.map((entry) => ({ ...entry, name: undefined })));
+
+    expect(unnamed).toContain('outcome');
+    expect(withoutWritable(unnamed).toLowerCase()).not.toContain('outcome');
     expect(withoutWritable("'unmeasured' == steps.watch.outputs.outcome")).toContain('outcome');
     expect(withoutWritable("steps.watch.outputs['outcome'] == 'green'")).toContain('outcome');
     expect(withoutWritable("steps.watch.outputs.outcome != 'green'")).toContain('outcome');

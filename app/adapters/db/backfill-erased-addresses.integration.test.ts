@@ -267,7 +267,7 @@ it.each([
   await db.insert(campaignSends).values([
     { id: 'former-send', tenantId, memberId: 'former', email: formerAddress, sesMessageId: 'former-ses', source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW },
     { id: 'holder-send', tenantId, memberId: 'holder', email, sesMessageId: 'holder-ses', source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW },
-    { id: 'pending-send', tenantId, memberId: 'former', email: formerAddress, source: 'api', subject: 'News', status: 'queued', createdAt: DELIVERY_NOW },
+    { id: 'pending-send', tenantId, memberId: 'former', email: formerAddress, source: 'api', subject: 'News', status: 'pending', createdAt: DELIVERY_NOW },
   ]);
   const receipt = complaintReceipt('receipt', messageId, email, tag);
   await db.insert(marketingSnsInbox).values(receipt);

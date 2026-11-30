@@ -277,7 +277,8 @@ can add to it, read it or withdraw it; for any other key the group answers
 stay live; the seven [course write routes](#course-write-routes) refuse a
 direct-mode key whatever the header.
 
-A receipt carries the submitted input, the target id and the status, and after
+A receipt carries the validated input stored for the proposal, the target id
+and the status, and after
 an approval the id of the applied resource, which the key can already read with
 its read scope; it never carries the effect, a before value or the deciding
 account. Whether a proposal is accepted or refused depends on
@@ -908,13 +909,15 @@ most 100, and the prefix may be left out or `null`; a module has at most 50
 chapters and places at most 200 lessons, each once. The module is added
 after the modules earlier items of the group add. A group must keep the
 modules of a course before any product item that names the course and apart
-from any change of who can see it, and a `product.set-access` may not name a
-course after its module; each such order answers `409` naming the earlier
-item, stores nothing and leaves the earlier items as they were, and its
-message says how to propose the change instead. A module that would bring the
+from any change of its visibility or sales address, an archive or a restore,
+and a `product.set-access` may not name a course after its module; each
+such order answers `409` naming the earlier item, stores nothing and leaves
+the earlier items as they were, and its message says how to propose the
+change instead. A module that would bring the
 course past 200 modules or 2,000 lesson placements answers `409` with
 `details.changeProposalCap` `course_structure_size`. The receipt is the usual
-one: the input as submitted, the status, the error code in `failureCode` when
+one: the validated input stored for the proposal (names trimmed, `$proposal:`
+references kept), the status, the error code in `failureCode` when
 the approval failed, the owner's note in `decisionNote` when the owner
 rejected it with one, and, once applied, the id of the created lesson or
 module in `appliedResourceId`; a `stale` receipt carries no reason, and no
@@ -934,8 +937,14 @@ The typed client calls are `proposeLesson(input, signal?, options?)`, with
 `shop modules create --course <reference> --title <title> [--prefix <prefix>] --chapters-file <path>`,
 each with `--group <id>`. The chapters file is a JSON array of
 `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, or `-` for
-standard input, read up to 1 MiB; `shop modules create` without `--group` is
-refused before any request:
+standard input. At most 1 MiB is accepted; a named path must be a regular
+file, and the content must be strict UTF-8 and valid JSON. A path that is not
+a regular file, a file that cannot be read, a larger payload, invalid UTF-8
+and invalid JSON are each refused before any request with a fixed message
+that names the path or standard input and quotes none of the content; an
+array that does not match the module input is refused with validation
+details, which can name a key of the file. `shop modules create` without
+`--group` is refused before any request:
 
 ```bash
 pnpm --silent run cli --tenant acme shop lessons create --name 'Clay' --group <group-id>
@@ -2497,10 +2506,12 @@ release, and that build has no lesson or module write route. It does not know
 status, lets the owner reject and the key withdraw a pending single proposal
 and an open group through the usual routes, and applies no item of a group
 that holds one. `scripts/change-proposal-courses-l1-rollback-bdb6f525.test.ts`
-asserts the reading, the decisions and the refusal to apply on literal copies
-of that build's code; that the build lists such rows is read from its list
-query ([Rolling back](change-proposals.md#rolling-back) lists what the test
-copies and the query that counts the pending lesson and module proposals).
+asserts, on literal copies of that build's code, the reading, the decisions,
+and that its applicability check names the first such item of a group and
+finds a single one not applicable. That its approval refuses on that check
+and that it lists such rows are read from its code, not tested
+([Rolling back](change-proposals.md#rolling-back) lists what the test copies
+and the query that counts the pending lesson and module proposals).
 
 A retreat from the reach proposals to `4c7512f0`, the release before them, which holds
 the course shells, needs no data step and no migration step: the

@@ -406,14 +406,23 @@ created, in the English wording of the owner panel: the lesson's name, that
 it has no content and is not a preview lesson and that this step places it in
 no module, and, in `proposals group show`, when a later item places it,
 that a later step places it in a module; for a module, its name, the course it
-is added to (`the course created in step <n>`), each chapter with its lessons
-in order, each as `"<name>" (step <n>)` with the step that creates it, and
-which earlier steps' modules it comes after; both end with
-`No member's grants change; staff can open the new lessons.` An item whose
-stored change cannot be read as a new lesson or module prints
+is added to, each chapter with its lessons in order, and which module it comes
+after; both end with
+`No member's grants change; staff can open the new lessons.` Step numbers
+need the group's items, so only `proposals group show` prints them (`the
+course created in step <n>`, each lesson as `"<name>" (step <n>)`, `It comes
+after the module that step <n> adds.`); `proposals show` of a single item
+prints `the course this group creates`, each lesson by its name alone and
+that it comes after the module, or the modules, that earlier steps of this
+group add, without their numbers, and,
+for a pending item of a group, a line that points to `proposals group show`.
+An item whose stored change cannot be read as a new lesson or module prints
 `this item could not be read as a new lesson or module; its stored changes
-follow as they are` and then its raw effect. Group titles are printed with
-the same escapes as stored names. In `proposals
+follow as they are`, the same pointer for a pending item of a group shown on
+its own, and then `effect:` with each stored field on its own line, its name
+and its JSON values escaped. Group titles are printed with the
+terminal-safe escapes of stored names (control and bidirectional characters
+and the backslash); a quoted name additionally escapes a double quote. In `proposals
 group show` a pending new course whose modules a later item adds prints that
 it is private, not archived and not on the public course list and that a later
 item adds modules to it, in place of the line that it has no modules or lessons
@@ -460,14 +469,19 @@ proposes, only with `--group <id>`, a new module in the course an earlier
 `shop courses create` item of the group creates; the chapters file is a JSON
 array of `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, each
 lesson an earlier `shop lessons create` item of the group, or `-` for standard
-input; at most 1 MiB of it is read, and a larger, unreadable or malformed file
-is refused before any request with a fixed message that names the path (or
-standard input) and quotes none of its content. Without `--group` it is refused before any
+input. At most 1 MiB is accepted, a named path must be a regular file, and the
+content must be strict UTF-8 and valid JSON: a path that is not a regular
+file, a file that cannot be read, a larger payload, invalid UTF-8 and invalid
+JSON are each refused before any request with a fixed message that names the
+path (or standard input) and quotes none of its content, and an array that
+does not match the module input is refused with validation details, which can
+name a key of the file. Without `--group` it is refused before any
 request; the server makes the module, chapter and entry ids and adds the
 module after the modules earlier items of the group add. Both print the
-receipt; a grouped lesson's receipt adds the `$proposal:` form a later module
-of the group uses for it, and a module's receipt adds none, as no item can
-refer to a proposed module
+receipt; in text output a grouped lesson's receipt adds the `$proposal:` form
+a later module of the group uses for it, which the `--json` receipt does not
+carry, and a standalone lesson's and a module's receipt add none, as no item
+can refer to a proposed module
 ([Lessons and modules](change-proposals.md#lessons-and-modules)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
@@ -520,9 +534,11 @@ Proposals that depend on each other go into a
 `--group <id>`, and reads or withdraws the group with
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
-`$proposal:<proposal id>` (the receipt prints that form only for an item that
+`$proposal:<proposal id>` (the text receipt of a grouped item, and the item
+lines of `shop proposals group show`, print that form only for an item that
 creates something a later item can name: a product, a price, a sales link, a
-course or a lesson, never a module), quoted so the shell
+course or a lesson, never a module; the `--json` receipt does not carry it),
+quoted so the shell
 leaves the `$` alone, for
 example `shop prices add --product '$proposal:<id>' --kind one_time --price 49 --group <group id>`.
 The owner runs `proposals group show <id>` (the items in order with their

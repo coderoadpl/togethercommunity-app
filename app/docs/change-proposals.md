@@ -551,15 +551,19 @@ release stored, its assertions show:
   lesson row (asserted with a rejection), and the copied group decision
   moves the whole open group, every item of it included, to rejected by the
   owner or withdrawn by the key;
-- the first item of the group that does not apply is the `lesson.create`,
-  so the group approval of that build applies no item, and the same check
-  finds a single `lesson.create` to be one that does not apply.
+- the copied search for the first item of a group that does not apply names
+  the `lesson.create` that follows the applicable `course.create`, and the
+  same copied check finds a single `lesson.create` to be one that does not
+  apply.
 
-That build lists proposals with a database query that filters by the
-workspace, the status with the expiry time, the group and the page cursor,
-never by the operation or the target kind; that it lists these rows is read
-from its code, not tested. Before such a rollback, count the pending lesson
-and module proposals:
+Read from that build's code, not tested: its group approval runs that search
+before it applies any item and, when the search names an item, applies no
+item of the group and ends that item `stale` with its note; its single
+approval ends such a proposal `stale` with the same note; and it lists
+proposals with a database query that filters by the workspace, the status
+with the expiry time, the group and the page cursor, never by the operation
+or the target kind, so it lists these rows. Before such a rollback, count the
+pending lesson and module proposals:
 
 ```sql
 select count(*) from change_proposals where status = 'pending'
@@ -731,7 +735,7 @@ the panel reads one page and makes no further call per item:
 | Field | Meaning |
 |---|---|
 | `operation`, `target` | what the proposal changes, with the target kind and id (a `$proposal:` reference inside a group) |
-| `targetLabel` | the target's title read from live state at read time: the product title, the product title of a price, the sales link title, the course name; for a creation, the created resource once applied (for an applied `price.create`, the product of the created price, also when the product was a `$proposal:` reference in a group); `null` when the target does not exist (yet), always `null` for a settings change, which the page names in the viewer's language, and always `null` for a `lesson.create` or `module.create`, whose history line names what was created by the name or title in its input |
+| `targetLabel` | the target's title read from live state at read time: the product title, the product title of a price, the sales link title, the course name; for a creation, the created resource once applied (for an applied `price.create`, the product of the created price, also when the product was a `$proposal:` reference in a group); `null` when the target does not exist (yet), always `null` for a settings change, which the page names in the viewer's language, and always `null` for a `lesson.create` or `module.create`, whose history line, once such an item is applied, names what was created by the name or title in its input |
 | `targetPrice` | for a price target, and for an applied `price.create`, the live terms of that price as data: `kind`, `interval`, `intervalCount`, `amountCents`, `currency`, so a card tells a monthly from a yearly price of the same product; `null` otherwise |
 | `effect`, `input` | the stored before/after and command |
 | `groupId`, `groupTitle`, `groupPosition` | the group, when the proposal belongs to one |
@@ -1632,21 +1636,25 @@ message then says so. The key withdraws the group and proposes it again from
 the current state, with operations this release applies. Every other `409`
 with `changeProposalGroupItem` refuses only the **new** item because it does
 not fit beside the earlier item named: a second item of an operation a group
-holds once, a second item of the same course that changes who can see it, a
+holds once, a second reach item of the same course, a
 name-only `course.update` after the reach item of its course, or a reach item
 of a course that shares a preview lesson with the course of another reach item
 of the group, or one of the four rules that keep the modules of a course apart
-from who can see it and from what grants it
+from its reach items and from what grants it
 ([Lessons and modules](#lessons-and-modules)). The earlier items stay as they
 were; the refusal says nothing about whether they apply later. The key can
 keep the group and propose the new change in a separate group, which the
-messages about a shared preview lesson and about a change of who can see a
-course after its module ask for, or withdraw the group and propose it again
+messages about a shared preview lesson ask for, as do the messages that
+refuse a reach item of a course, or a change of the access of an existing
+product that names it, after a module of that course (once this group is
+approved, or in a separate group), or withdraw the group and propose it again
 in the order or with the combined item the message names: every change of one
-course in one item, a new name in that reach item, the modules of a course
-before any product that grants it, and, for a module after a change of who
-can see its course, the course, its lessons and its modules in a new group
-without that change. A `409` that
+course in one item, a new name in that reach item, and, for a module after a
+reach item of its course or after a product that grants its course, the
+course, its lessons and its modules in a new group, with any new product
+that grants the course after its modules, and the
+change of the visibility or sales address, or of the access of an existing
+product, once that group is approved. A `409` that
 says the review of who can see the course cannot be built from what the
 submission recorded carries no `changeProposalGroupItem` and leaves the group
 as it is too. An earlier item whose replay meets an error that
@@ -3859,8 +3867,8 @@ refusal says nothing about whether they apply later:
 
 | Refused | Message |
 |---|---|
-| a `module.create` of a course after an item that changes who can see it | An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course's visibility or sales address once that group is approved; nothing was stored |
-| an item that changes who can see a course after a `module.create` of it | An earlier item of this group adds a module to this course; propose a change of the course's visibility or sales address once this group is approved; nothing was stored |
+| a `module.create` of a course after a [reach item](#course-reach) of it (a change of its visibility or sales address, an archive or a restore) | An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course's visibility or sales address once that group is approved; nothing was stored |
+| a reach item of a course after a `module.create` of it | An earlier item of this group adds a module to this course; propose a change of the course's visibility or sales address once this group is approved; nothing was stored |
 | a `module.create` of a course after a `product.create` or `product.set-access` that names it | An earlier item of this group grants this course through a product, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group with any new product that grants the course after its modules, and change the access of an existing product once that group is approved; nothing was stored |
 | a `product.set-access` that names a course after a `module.create` of it | An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored |
 
@@ -3870,8 +3878,10 @@ that `lesson.create` and `module.create` bring (the input of such a proposal,
 a module outside a group, the references of a module to earlier items of its
 own group, the order of a group's items around a module, and the number of
 modules and lesson placements of the course that group creates) depend only on
-what the key submitted and tell it nothing about data it did not submit. As
-for every proposal, a submission can also be refused by the
+what the key submitted and tell it nothing about data it did not submit: the
+key's read, append and withdrawal of a group answer a group that holds an item
+another key proposed as a group that does not exist. As for every proposal,
+a submission can also be refused by the
 [count limits](#limits), the pending proposals of the whole workspace
 included, and a grouped one when an earlier item of its group no longer
 applies in the replay.
@@ -3881,13 +3891,16 @@ applies in the replay.
 duration. A `module.create` reads the names of its lessons, refuses a lesson
 of another workspace, appends the new module's id to the course's module
 order and inserts the module with its chapters. Neither writes an entity
-version or a content version. When any item of the group cannot be applied,
-no business write of the group survives; the statuses of its items and the
-decision history are still written.
+version or a content version. When the approval records a `stale` or
+`failed` decision for an item of the group, no business write of the group
+survives, and the statuses of its items and the decision history are written.
+An error that is not a refusal of the item, a lock wait that runs out or an
+infrastructure failure rolls the whole transaction back and records nothing:
+every item stays `pending` and the owner can retry
+([Approval as one unit](#approval-as-one-unit)).
 
-**Review.** The owner panel and the owner CLI state what is created, step by
-step, from the same sentence descriptors, in English and, in the panel, in
-Polish:
+**Review.** The owner panel and the owner CLI state what is created from the
+same sentence descriptors, in English and, in the panel, in Polish:
 `A new lesson "Clay" is created.`, `It has no content and is not a preview
 lesson; this step places it in no module.`, and, when a later item of the
 group places it, `A later step of this group places it in a module.`; for a
@@ -3898,25 +3911,46 @@ module `A new module "Part 1 - Basics" is added to the course created in step
 named with the step that creates it, and where it comes in the course (`It is
 the first module of the course.`, or `It comes after the module that step 4
 adds.`). Both close with `No member's grants change; staff can open the new
-lessons.`, because staff can open a new lesson at once. A `course.create`
-that is private and empty and whose modules a later step adds says that a
-later item adds modules to it instead of that it has none, in the CLI and in
-the owner panel. The single view of a pending grouped CLI item points to the
-group view. The panel shows these sentences as a list on each "New lesson" and
-"New module" card, after a "Will be created with" table of the fields they do
-not state (a module's title and prefix, shown as the literal text), and
-repeats the same table and list in the confirmation, per step of a group; a
-decided item keeps the list under "What the review stated", and its history
-line names what it created by the title or name in its input, never as a record that no
-longer exists. The history builds a grouped item's sentences from the whole
-group, read with the owner's group read, so a group split across history
-pages states the same steps as the group view. An item whose stored change the
-review cannot read as a new lesson or module, or whose target kind this
-version does not know, is never shown as a normal sentence: the panel says so
-and lists its stored fields, a group confirmation shows its step with those
-fields, a single confirmation uses the generic approval sentence, and the CLI
-prints `this item could not be read as a new lesson or
-module; its stored changes follow as they are` and its raw effect.
+lessons.`, because staff can open a new lesson at once. Step numbers need the
+items of the group: the CLI's view of a single item, and a history detail
+whose read of the group failed, name no step; they say `the course this
+group creates`, name the lessons without a step and say that the module comes
+after the module, or the modules, that earlier steps of this group add,
+without their numbers. The history reads the whole group with the owner's
+group read and shows a loading state while that read runs, so once it
+succeeds a group split across history pages states
+the same steps as the group view. A `course.create` that is private and empty
+and whose modules a later step adds says that a later item adds modules to it
+instead of that it has none, while it is pending, in the group view and the
+group confirmation of the panel and in the CLI's `proposals group show`. The
+CLI's view of a single pending `course.create`, `lesson.create` or
+`module.create` item of a group points to the group view.
+
+The panel shows these sentences as a list on each "New lesson" and "New
+module" card. A module's card puts above that list a "Will be created with"
+table of the fields the sentences do not state (its title and prefix, shown as
+the literal text); a group confirmation shows each step's list with that
+table under it, and a single confirmation of a lesson shows the list; a
+lesson has no such table. A decided item keeps the list under "What the
+review stated". Once a lesson or module item is applied, its history line
+names what it created by the title or name in its input, never as a record
+that no longer exists; a rejected, stale, expired or withdrawn item created
+nothing.
+
+An item whose stored change the review cannot read as a new lesson or module,
+or whose target kind this version does not know or does not match the
+operation, is never shown as a normal sentence. The panel says so and lists
+every stored effect entry literally: its key, and its before and after or its
+change, as compact JSON text, or one line when the effect holds no entry; a
+group confirmation shows its step with those entries. An item whose target
+kind is unknown or does not match its operation cannot be applied, so the
+panel offers no approval for it, nor for its group. A single confirmation of
+a pending standalone `lesson.create` whose stored change cannot be read uses
+the generic approval sentence. The CLI prints `this item could not be read as
+a new lesson or module; its stored changes follow as they are`, for a pending
+item of a group viewed on its own the pointer to the group view, and then
+`effect:` with each stored field on its own line, its name and its JSON
+values escaped as terminal-safe text.
 
 ## Not yet available
 

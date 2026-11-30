@@ -1192,10 +1192,10 @@ scopes on every shop key.
   `course.restore`, so it applies none of them
   ([Rolling back](change-proposals.md#rolling-back)). `bdb6f525`, the
   release before the lesson and module proposals, does not know
-  `lesson.create` and `module.create`, so it applies no item of a group that
-  holds one; such rows keep their stored status there, and a pending single
-  proposal or an open group holding one can still be rejected by the owner
-  or withdrawn by its key.
+  `lesson.create` and `module.create`; its approval, as read from its code,
+  applies no item of a group that holds one. Such rows keep their stored
+  status there, and a pending single proposal or an open group holding one
+  can still be rejected by the owner or withdrawn by its key.
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

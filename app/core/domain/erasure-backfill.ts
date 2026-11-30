@@ -4,11 +4,14 @@ const tenantId = z.string().min(1).max(128);
 const mode = z.enum(['dry-run', 'apply']);
 const count = z.number().int().nonnegative();
 const position = z.string().min(1);
+export const ERASURE_BACKFILL_MAX_WORKSPACES = 250;
+const cursor = z.string().min(1).max(64 * 1024);
+const checkedWorkspace = z.object({ id: tenantId, keyConfirmed: z.boolean() }).strict();
 
 export const erasureBackfillInputSchema = z.object({
   apply: z.boolean().default(false),
   tenantId: tenantId.optional(),
-  cursor: z.string().min(1).max(1024).optional(),
+  cursor: cursor.optional(),
 }).strict();
 
 export const erasureBackfillSummarySchema = z.object({
@@ -23,7 +26,7 @@ export const erasureBackfillSummarySchema = z.object({
 }).strict();
 
 export const erasureBackfillChunkSchema = erasureBackfillSummarySchema.extend({
-  cursor: z.string().min(1).max(1024).nullable(),
+  cursor: cursor.nullable(),
 }).strict();
 
 const cursorBase = z.object({
@@ -32,6 +35,7 @@ const cursorBase = z.object({
   tenantFilter: tenantId.nullable(),
   runStartedAt: z.string().datetime(),
   checked: z.boolean(),
+  checkedWorkspaces: z.array(checkedWorkspace).max(ERASURE_BACKFILL_MAX_WORKSPACES),
   tenantId,
 });
 

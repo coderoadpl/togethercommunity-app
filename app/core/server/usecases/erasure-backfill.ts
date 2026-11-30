@@ -1,5 +1,5 @@
 import {
-  erasureBackfillCursorSchema, erasureKeyMismatch, err, ok, tenantNotFound, validation,
+  ERASURE_BACKFILL_MAX_WORKSPACES, erasureBackfillCursorSchema, erasureBackfillInputSchema, erasureKeyMismatch, err, ok, tenantNotFound, validation,
   type AppError, type ErasureBackfillChunk, type ErasureBackfillCursor, type ErasureBackfillEventPosition,
   type ErasureBackfillInput, type ErasureBackfillSummary, type Result,
 } from '#core/domain/index.js';
@@ -34,7 +34,7 @@ const CURSOR_LIFETIME_MS = 6 * 60 * 60 * 1_000;
 
 const startCursor = (input: ErasureBackfillInput, startedAt: string): VerifyCursor => ({
   v: 1, mode: input.apply ? 'apply' : 'dry-run', tenantFilter: input.tenantId ?? null,
-  runStartedAt: startedAt, checked: false, phase: 'verify', tenantId: null, position: null,
+  runStartedAt: startedAt, checked: false, checkedWorkspaces: [], phase: 'verify', tenantId: null, position: null,
 });
 
 const readCursor = (input: ErasureBackfillInput, startedAt: string, codec: BackfillCursorCodec): ErasureBackfillCursor | null => {
@@ -45,28 +45,33 @@ const readCursor = (input: ErasureBackfillInput, startedAt: string, codec: Backf
   const state = decoded.data;
   if (state.mode !== initial.mode || state.tenantFilter !== initial.tenantFilter || (state.phase !== 'verify') !== state.checked
     || Date.parse(startedAt) - Date.parse(state.runStartedAt) > CURSOR_LIFETIME_MS) return null;
+  if (state.phase !== 'verify' && !state.checkedWorkspaces.some(({ id }) => id === state.tenantId)) return null;
   return state;
 };
-
-const listTenants = (state: ErasureBackfillCursor, afterId: string | null, limit: number, repository: ErasedAddressBackfillRepository) =>
-  repository.listTenantIds({ tenantId: state.tenantFilter, afterId, createdAtOrBefore: state.runStartedAt, limit });
 
 const startTenant = (state: ErasureBackfillCursor, tenantId: string): ScrubCursor =>
   ({ ...state, checked: true, phase: 'inbox', tenantId, position: null });
 
+const workspaceLimit = () => validation('Too many workspaces for one backfill; rerun with --tenant');
+
 const verifyTenants = async (state: VerifyCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps) => {
-  const tenants = await listTenants(state, state.tenantId, VERIFY_LIMIT, deps.repository);
+  const tenants = await deps.repository.listTenantIds({ tenantId: state.tenantFilter, afterId: state.tenantId,
+    createdAtOrBefore: state.runStartedAt, limit: VERIFY_LIMIT });
   if (state.tenantFilter !== null && state.tenantId === null && tenants.length === 0) return err(tenantNotFound());
+  if (state.checkedWorkspaces.length + tenants.length > ERASURE_BACKFILL_MAX_WORKSPACES) return err(workspaceLimit());
+  const checkedWorkspaces = [...state.checkedWorkspaces];
   for (const tenantId of tenants) {
     const result = await deps.repository.checkAddressKey(tenantId, deps.hmac);
     if (result === 'mismatch') return err(erasureKeyMismatch());
     if (result === 'unverified') summary.unverifiedTenantIds.push(tenantId);
+    checkedWorkspaces.push({ id: tenantId, keyConfirmed: result === 'matches' });
     summary.tenants += 1;
   }
+  const checked = { ...state, checkedWorkspaces };
   const last = tenants.at(-1);
-  if (tenants.length === VERIFY_LIMIT && last !== undefined) return ok({ ...state, tenantId: last });
-  const [first] = await listTenants(state, null, 1, deps.repository);
-  return ok(first === undefined ? null : startTenant(state, first));
+  if (tenants.length === VERIFY_LIMIT && last !== undefined) return ok({ ...checked, tenantId: last });
+  const first = checkedWorkspaces[0];
+  return ok(first === undefined ? null : startTenant(checked, first.id));
 };
 
 const startIndex = (ids: string[], afterId: string | null, includeAfter = false): number => {
@@ -134,8 +139,8 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
           summary.suppressionsToScrub += await deps.repository.scrubSuppressionKeys(tenantId, batch, apply);
           if (offset + batch.length < keys.length) return { ...page, position: last };
         }
-        const [next] = await listTenants(page, tenantId, 1, deps.repository);
-        return next === undefined ? null : startTenant(page, next);
+        const next = page.checkedWorkspaces[page.checkedWorkspaces.findIndex(({ id }) => id === tenantId) + 1];
+        return next === undefined ? null : startTenant(page, next.id);
       }
     }
   });
@@ -177,7 +182,9 @@ export const runErasureBackfillChunk = async (
     const next = state.phase === 'verify' ? await verifyTenants(state, summary, deps) : await scrub(state, summary, elapsed, deps);
     if (!next.ok) return next;
     if (input.apply) summary.written = summary.suppressionsToScrub + summary.receiptsToScrub + summary.eventsToScrub;
-    return ok({ ...summary, cursor: next.value === null ? null : deps.cursorCodec.seal(next.value) });
+    const cursor = next.value === null ? null : deps.cursorCodec.seal(next.value);
+    if (cursor !== null && !erasureBackfillInputSchema.shape.cursor.safeParse(cursor).success) return err(workspaceLimit());
+    return ok({ ...summary, cursor });
   };
   let result: Awaited<ReturnType<typeof execute>>;
   try {

@@ -1,12 +1,13 @@
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterEach, expect, it } from 'vitest';
 
 import { createErasedAddressBackfillRepository } from './backfill-erased-addresses.js';
-import { backfillChunk, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
+import { backfillAllChunks, backfillChunk, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { createDeliveryFixture, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import * as schema from './schema.js';
-import { emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, tenants } from './schema.js';
+import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, members, tenants } from './schema.js';
 
 const tenantId = 'delivery-a';
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
@@ -84,4 +85,65 @@ it('does not scrub a workspace created after verification started', async () => 
     cursor = data.cursor;
   }
   expect(cursor).toBeNull();
+}, 60000);
+
+it('excludes a backdated workspace committed on another connection after the verification list read', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps, url } = fixture;
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  const second = new pg.Pool({ connectionString: url });
+  try {
+    const writer = await second.connect();
+    try {
+      await writer.query('begin');
+      const writerDb = drizzle(writer, { schema });
+      const lateId = 'delivery-late';
+      const earlier = new Date(Date.parse(DELIVERY_NOW) - 1).toISOString();
+      await writerDb.insert(tenants).values({ id: lateId, slug: lateId, name: 'Late workspace', createdAt: earlier });
+      await writerDb.insert(erasedMemberImports).values({ tenantId: lateId, memberId: 'late-member', emailHmac: 'late-key', erasedAt: earlier });
+      await writerDb.insert(schema.suppressions).values({ id: 'late-block', tenantId: lateId, emailHmac: 'late-key',
+        email: 'late@example.test', reason: 'manual', createdAt: earlier });
+      const list = backfill.repository.listTenantIds;
+      let commitPending = true;
+      backfill.repository.listTenantIds = async (input) => {
+        const ids = await list(input);
+        if (commitPending) {
+          expect(ids).toEqual(['delivery-a', 'delivery-b']);
+          await writer.query('commit');
+          commitPending = false;
+        }
+        return ids;
+      };
+      expect(await backfillAllChunks(backfill, true)).toMatchObject({ tenants: 2, addressKeys: 0, written: 0 });
+      expect(await writerDb.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'late-block') })).toMatchObject({ email: 'late@example.test' });
+    } finally {
+      await writer.query('rollback');
+      writer.release();
+    }
+  } finally {
+    await second.end();
+  }
+}, 60000);
+
+it('does not scrub an event if its contact gained a live member after the candidate snapshot', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'former@example.test';
+  const emailHmac = deps.hmac.compute(tenantId, email);
+  const meta = { rawProviderPayload: { delivery: { recipients: [email] } } };
+  await db.insert(members).values({ id: 'live-member', tenantId, userId: 'live-user', email: 'live@example.test', createdAt: DELIVERY_NOW });
+  await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased-member', emailHmac, erasedAt: DELIVERY_NOW });
+  await db.insert(marketingContacts).values({ id: 'late-link', tenantId, email, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values({ id: 'late-linked-send', tenantId, contactId: 'late-link', email, source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
+  await db.insert(emailEvents).values({ id: 'late-linked-event', tenantId, mailKind: 'marketing', refId: 'late-linked-send', type: 'delivered', meta,
+    occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  const scrubPage = backfill.repository.scrubEventPage;
+  backfill.repository.scrubEventPage = async (...args) => {
+    expect(args[2]).toEqual(['late-linked-send']);
+    await db.update(marketingContacts).set({ memberId: 'live-member' }).where(eq(marketingContacts.id, 'late-link'));
+    return scrubPage(...args);
+  };
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ eventsToScrub: 0 });
+  expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, 'late-linked-event') })).toMatchObject({ meta });
 }, 60000);

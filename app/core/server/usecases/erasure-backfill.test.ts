@@ -117,7 +117,7 @@ it('stops at a page boundary after 20 seconds and resumes after the last id', as
 
 it('rejects an unchecked scrub cursor and rejects callers without the operator capability', async () => {
   const f = makeErasureBackfillFixture();
-  const state = { v: 1, mode: 'dry-run', tenantFilter: null, runStartedAt: BACKFILL_NOW, checked: false, phase: 'inbox', tenantId: 'workspace-a', position: null } as const;
+  const state = { v: 1, mode: 'dry-run', tenantFilter: null, runStartedAt: BACKFILL_NOW, checked: false, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'inbox', tenantId: 'workspace-a', position: null } as const;
   await expect(call(f.deps, { apply: false, cursor: f.deps.cursorCodec.seal(state) })).resolves.toMatchObject({ ok: false, error: { code: 'validation' } });
   await expect(runErasureBackfillChunk({ ...operatorCtx, capabilities: [] }, { apply: true }, f.deps)).resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } });
   expect(f.audits).toEqual([]);
@@ -132,7 +132,7 @@ it('bounds suppression chunks to 2000 keys and seeks by key when earlier evidenc
     readDeliveryCandidates: async () => ({ marketing: [], transactional: [] }),
   }) });
   const initial = { v: 1, mode: 'dry-run', tenantFilter: 'workspace-a', runStartedAt: BACKFILL_NOW,
-    checked: true, phase: 'suppressions', tenantId: 'workspace-a', position: null } as const;
+    checked: true, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'suppressions', tenantId: 'workspace-a', position: null } as const;
   const input = { apply: false, tenantId: 'workspace-a' };
   const first = await chunk(f.deps, { ...input, cursor: f.deps.cursorCodec.seal(initial) });
   expect(first.suppressionsToScrub).toBe(2000);

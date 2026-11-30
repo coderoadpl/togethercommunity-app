@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import type { EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
 
@@ -55,19 +55,30 @@ const readEvidence = (db: Db, tenantId: string) => {
 
 const scopedMemberJoin = (tenantId: string, memberId: SQLWrapper) => and(eq(members.tenantId, tenantId), eq(members.id, memberId));
 
-const readDeliveryCandidates = async (db: Db, tenantId: string) => {
-  const sends = await db.select({ id: campaignSends.id, sesMessageId: campaignSends.sesMessageId, email: campaignSends.email,
-    contactId: campaignSends.contactId, createdAt: campaignSends.createdAt,
-    ownerId: members.id, ownerDeletedAt: members.deletedAt,
-  }).from(campaignSends).leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
-    .leftJoin(members, scopedMemberJoin(tenantId, sql`coalesce(${campaignSends.memberId}, ${marketingContacts.memberId})`))
-    .where(eq(campaignSends.tenantId, tenantId));
-  const outbox = await db.select({ id: emailOutbox.id, sesMessageId: emailOutbox.sesMessageId, email: emailOutbox.to,
-    createdAt: emailOutbox.createdAt, ownerId: members.id, ownerDeletedAt: members.deletedAt,
-  }).from(emailOutbox).leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
-    .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
-    .leftJoin(members, scopedMemberJoin(tenantId, orders.memberId)).where(eq(emailOutbox.tenantId, tenantId));
-  return { marketing: sends, transactional: outbox };
+const marketingOwners = (db: Db, tenantId: string) => db.select({ id: campaignSends.id,
+  sesMessageId: campaignSends.sesMessageId, email: campaignSends.email, contactId: campaignSends.contactId,
+  createdAt: campaignSends.createdAt, ownerId: members.id, ownerDeletedAt: members.deletedAt,
+}).from(campaignSends).leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
+  .leftJoin(members, scopedMemberJoin(tenantId, sql`coalesce(${campaignSends.memberId}, ${marketingContacts.memberId})`));
+
+const transactionalOwners = (db: Db, tenantId: string) => db.select({ id: emailOutbox.id,
+  sesMessageId: emailOutbox.sesMessageId, email: emailOutbox.to, createdAt: emailOutbox.createdAt,
+  ownerId: members.id, ownerDeletedAt: members.deletedAt,
+}).from(emailOutbox).leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
+  .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
+  .leftJoin(members, scopedMemberJoin(tenantId, orders.memberId));
+
+const readDeliveryCandidates = async (db: Db, tenantId: string) => ({
+  marketing: await marketingOwners(db, tenantId).where(eq(campaignSends.tenantId, tenantId)),
+  transactional: await transactionalOwners(db, tenantId).where(eq(emailOutbox.tenantId, tenantId)),
+});
+
+const currentLiveOwnerRefs = async (db: Db, tenantId: string, kind: 'marketing' | 'transactional', refIds: string[]) => {
+  const live = and(isNotNull(members.id), isNull(members.deletedAt));
+  const rows = kind === 'marketing'
+    ? await marketingOwners(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), inArray(campaignSends.id, refIds), live))
+    : await transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, refIds), live));
+  return new Set(rows.map(({ id }) => id));
 };
 
 const DELIVERY_PAGE_SIZE = 500;
@@ -98,8 +109,9 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
       gt(ref, after.refId),
       after.eventId === null ? undefined : and(eq(ref, after.refId), gt(emailEvents.id, after.eventId)),
     );
+    const liveRefs = await currentLiveOwnerRefs(tx, tenantId, kind, refIds);
     const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
-      inArray(emailEvents.refId, refIds), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
+      inArray(emailEvents.refId, refIds.filter((id) => !liveRefs.has(id))), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
     let changed = 0;
     for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, apply)) changed += 1;
     const last = rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1) : undefined;

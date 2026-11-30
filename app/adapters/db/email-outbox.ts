@@ -7,7 +7,7 @@ import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.j
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { redactedOutboxPayload } from './email-send-erasure.js';
-import { contactForMember, finishSendRedaction, isOwnerlessSend, memberForAuthUser, ownedSendRedaction, resolveAddressOwner, resolveConsentConfirmationOwner, sendRedaction } from './email-send-ownership.js';
+import { contactForMember, erasedAddressWithoutNewRelationship, finishSendRedaction, isOwnerlessSend, memberForAuthUser, ownedSendRedaction, resolveAddressOwner, resolveConsentConfirmationOwner, sendRedaction } from './email-send-ownership.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
@@ -164,6 +164,9 @@ export const createEmailOutboxRepository = (
           const suppression = await createSuppressionRepository(tx).findActive(tenantId, addressHmac);
           if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
             return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: suppression.reason }));
+          }
+          if (await erasedAddressWithoutNewRelationship(tx, tenantId, { addressHmac, address: to })) {
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: 'erasure' }));
           }
         }
         const owner = tenantId === null ? null : 'addressHmac' in input.owner

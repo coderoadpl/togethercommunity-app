@@ -497,7 +497,7 @@ describe('machine email read models', () => {
     } });
   });
 
-  it('accepts a transactional send after staff lifts the erasure suppression', async () => {
+  it('returns HTTP 422 for a transactional send after staff lifts the erasure suppression', async () => {
     const address = 'lifted-erasure@example.test';
     const memberId = 'lifted-erasure-member';
     await addMember(memberId, address);
@@ -512,7 +512,9 @@ describe('machine email read models', () => {
     if (suppression === null) throw new Error('Missing erasure suppression');
     expect(directoryValue(await liftMarketingSuppression(deliveryCtx(), { suppressionId: suppression.id, actorId: owner.userId }, fixture.deps)))
       .toMatchObject({ reason: 'erasure', liftedBy: owner.userId });
-    expect((await send()).status).toBe(202);
+    const refused = await send();
+    expect(refused.status).toBe(422);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'suppressed', details: { reason: 'erasure' } } });
   });
 
   it('masks provider details for a machine transactional send to an erased owner’s previous address', async () => {

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, shopManagementKeyEvents, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
-import { MODULE_CREATE_NEEDS_GROUP, type ChangeProposalGroupKeyReceipt, type ChangeProposalKeyReceipt, type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
+import { CHANGE_PROPOSAL_LIMITS, MODULE_CREATE_NEEDS_GROUP, type ChangeProposalGroupKeyReceipt, type ChangeProposalKeyReceipt, type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
 import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, rejectChangeProposal, rejectChangeProposalGroup, type Ctx } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
@@ -994,18 +994,72 @@ describe('course write routes for a shop management key', () => {
     expect((await database.db.select().from(courseModules)).find((row) => row.tenantId === 'acme' && row.id === 'module-attached')?.prefix).toBe('Part 1');
   });
 
-  it('answer a lesson or module of another workspace and a missing one with the same 404', async () => {
-    for (const [route, id, body, message] of [
-      [SHOP_COURSE_ROUTES.renameLesson, 'lesson-studio', { name: 'Taken over' }, 'Lesson not found'],
-      [SHOP_COURSE_ROUTES.renameLesson, 'lesson-missing', { name: 'Taken over' }, 'Lesson not found'],
-      [SHOP_COURSE_ROUTES.renameModule, 'module-studio', { title: 'Taken over' }, 'Module not found'],
-      [SHOP_COURSE_ROUTES.renameModule, 'module-missing', { title: 'Taken over' }, 'Module not found'],
-    ] as const) {
-      const count = await proposalCount();
+  it.each([
+    ['lesson', SHOP_COURSE_ROUTES.renameLesson, 'lesson-studio', 'lesson-missing', { name: 'Taken over' }, 'Lesson not found'],
+    ['module', SHOP_COURSE_ROUTES.renameModule, 'module-studio', 'module-missing', { title: 'Taken over' }, 'Module not found'],
+  ] as const)('answer a %s rename of another workspace and of a missing id with the same 404 body', async (_kind, route, foreignId, missingId, body, message) => {
+    const count = await proposalCount();
+    const answers = [];
+    for (const id of [foreignId, missingId]) {
       const response = await posted('course-writer', pathOf(route, id), body);
       expect(response.status, id).toBe(404);
-      expect(await errorOf(response)).toEqual({ code: 'not_found', message });
-      expect(await proposalCount()).toBe(count);
+      answers.push(await response.text());
+    }
+    expect(answers[1]).toBe(answers[0]);
+    expect(z.unknown().parse(JSON.parse(answers[0] ?? ''))).toEqual({ ok: false, error: { code: 'not_found', message } });
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('answer the key the exact receipt of a rejected lesson rename and of a rejected group of renames, each with the owner\'s note', async () => {
+    const lessonSubmitted: Submitted = { operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-extra' }, input: { id: 'lesson-extra', name: 'Glaze' }, groupId: null };
+    const lesson = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra'), { name: 'Glaze' });
+    expect(await rejectChangeProposal(ownerOf('acme'), { id: lesson.generated.id, note: 'Keep the old name' }, createdDeps())).toMatchObject({ ok: true, value: { status: 'rejected' } });
+    expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', lesson.generated.id))).toEqual({ ok: true, data: {
+      proposal: expectedReceipt(lesson.generated, lessonSubmitted, { ...PENDING, status: 'rejected', decisionNote: 'Keep the old name' }),
+    } });
+
+    const group = await newGroup('Rejected renames');
+    const header = { 'x-proposal-group': group.id };
+    const submitted: Submitted[] = [
+      { operation: 'module.update', target: { kind: 'module', id: 'module-attached' }, input: { id: 'module-attached', title: 'Firing' }, groupId: group.id },
+      { operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-extra' }, input: { id: 'lesson-extra', name: 'Kiln' }, groupId: group.id },
+    ];
+    await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameModule, 'module-attached'), { title: 'Firing' }, header);
+    await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra'), { name: 'Kiln' }, header);
+    const groupPath = SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id);
+    const generated = generatedGroupSchema.parse(await readOwn(groupPath)).data.group;
+    expect(await rejectChangeProposalGroup(ownerOf('acme'), { id: group.id, note: 'Not this term' }, createdDeps())).toMatchObject({ ok: true, value: { status: 'rejected' } });
+    const rejected: Outcome = { ...PENDING, status: 'rejected', decisionNote: 'Not this term' };
+    expect(await readOwn(groupPath)).toEqual({ ok: true, data: { group: expectedGroupReceipt(generated, 'Rejected renames', 'rejected', submitted, () => rejected) } });
+    for (const [index, item] of generated.items.entries()) {
+      const own = submitted[index];
+      if (own === undefined) throw new Error('missing submitted item');
+      expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', item.id))).toEqual({ ok: true, data: { proposal: expectedReceipt(item, own, rejected) } });
+    }
+  });
+
+  it('answer the effect size refusal to a rename of a lesson or module whose stored name exceeds the cap, alone and in a group, and store nothing', async () => {
+    const oversized = 'n'.repeat(CHANGE_PROPOSAL_LIMITS.effectMaxBytes);
+    await database.db.insert(courseLessons).values({ id: 'lesson-oversized', tenantId: 'acme', name: oversized, isPreview: false, contents: [], createdAt: T1 });
+    await database.db.insert(courseModules).values({ id: 'module-oversized', tenantId: 'acme', courseIds: [], title: 'Loose', prefix: oversized, chapters: [], createdAt: T1 });
+    try {
+      const group = await newGroup('Oversized renames');
+      for (const [route, id, body, header] of [
+        [SHOP_COURSE_ROUTES.renameLesson, 'lesson-oversized', { name: 'Glaze' }, {}],
+        [SHOP_COURSE_ROUTES.renameModule, 'module-oversized', { title: 'Firing' }, {}],
+        [SHOP_COURSE_ROUTES.renameLesson, 'lesson-oversized', { name: 'Glaze' }, { 'x-proposal-group': group.id }],
+        [SHOP_COURSE_ROUTES.renameModule, 'module-oversized', { title: 'Firing' }, { 'x-proposal-group': group.id }],
+      ] as const) {
+        const count = await proposalCount();
+        const response = await posted('course-writer', pathOf(route, id), body, header);
+        expect(response.status, id).toBe(409);
+        expect(await response.json()).toEqual({ ok: false, error: { code: 'conflict', message: 'The proposed change is larger than 1310720 bytes', details: { changeProposalCap: 'effect_size' } } });
+        expect(await proposalCount()).toBe(count);
+      }
+      expect(await readOwn(SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id))).toMatchObject({ ok: true, data: { group: { status: 'open', items: [] } } });
+    } finally {
+      await database.db.execute(`delete from course_lessons where tenant_id = 'acme' and id = 'lesson-oversized'`);
+      await database.db.execute(`delete from course_modules where tenant_id = 'acme' and id = 'module-oversized'`);
     }
   });
 

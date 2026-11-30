@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, not, notExists, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, not, notExists, sql, type SQLWrapper } from 'drizzle-orm';
 
 import { memberTombstone, normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac } from '#core/server/index.js';
@@ -20,7 +20,7 @@ export const checkBackfillAddressKey = async (db: Db, tenantId: string, hmac: Em
   const erasedContact = db.select({ id: marketingDirectoryEvents.id }).from(marketingDirectoryEvents)
     .where(contactErasureEventMatch(tenantId, marketingContacts.id));
   const sample = await db.select({ email: marketingContacts.email, emailHmac: marketingContacts.emailHmac }).from(marketingContacts)
-    .where(and(eq(marketingContacts.tenantId, tenantId), isNull(marketingContacts.archivedAt),
+    .where(and(eq(marketingContacts.tenantId, tenantId),
       not(erasurePlaceholder(marketingContacts.email)), notExists(erasedContact)))
     .orderBy(marketingContacts.id).limit(KEY_CHECK_SAMPLE_SIZE);
   if (sample.length === 0) return 'unverified';
@@ -56,7 +56,7 @@ const addressEvidence = (db: Db, tenantId: string) => db.select({
 
 const readEvidence = (db: Db, tenantId: string) => {
   const evidence = addressEvidence(db, tenantId);
-  return db.select().from(evidence).orderBy(evidence.emailHmac);
+  return db.select().from(evidence);
 };
 
 const historicalRecipients = (evidence: Awaited<ReturnType<typeof readEvidence>>, hash: (email: string) => string) => {

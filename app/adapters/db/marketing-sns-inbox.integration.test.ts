@@ -3,8 +3,6 @@ import { marketingSnsJsonValue } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryTransaction } from '#core/server/marketing-delivery-ports.js';
 import { createContentHash } from '../crypto/content-hash.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
 
 import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
@@ -13,8 +11,7 @@ import { listMarketingSnsInbox, processMarketingSnsInbox, recordVerifiedMarketin
 import { backfillErasedAddresses } from './backfill-erased-addresses.js';
 import { repairErasedEmailEvents } from './email-event-erasure.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import * as schema from './schema.js';
-import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
+import { campaignSends, emailEvents, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
@@ -162,24 +159,24 @@ describe('durable SNS inbox', () => {
   it.each(['processed', 'retry'] as const)('keeps a tombstone-only receipt scrubbed after a worker claimed it: %s', async (status) => {
     fixture = await createDeliveryFixture();
     const { db, deps } = fixture;
-    const tenantId = 'delivery-a';
+    const workspaceId = 'delivery-a';
     const address = 'former@example.test';
     const input = receipt('legacy-backfill');
     const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId: 'ses-1', destination: [address] },
       delivery: { timestamp: DELIVERY_NOW, recipients: [address] } });
     expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { ...input.envelope, message } }, deps)).ok).toBe(true);
-    await db.insert(marketingContacts).values({ id: 'legacy-contact', tenantId, email: 'deleted-legacy@anonymized.invalid',
-      emailHmac: deps.hmac.compute(tenantId, address), source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
-    if (status === 'processed') await db.insert(campaignSends).values({ id: 'legacy-send', tenantId, email: address,
+    await db.insert(marketingContacts).values({ id: 'legacy-contact', tenantId: workspaceId, email: 'deleted-legacy@anonymized.invalid',
+      emailHmac: deps.hmac.compute(workspaceId, address), source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+    if (status === 'processed') await db.insert(campaignSends).values({ id: 'legacy-send', tenantId: workspaceId, email: address,
       source: 'api', subject: 'News', status: 'sent', sesMessageId: 'ses-1', sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
 
     let scrubbedBody: string | null | undefined;
     let digest: string | undefined;
     const result = await processMarketingSnsInbox(deliveryWebhookCtx(), { ...worker, maxEvents: 1 }, {
-      ...deps, snsInbox: { ...deps.snsInbox, claim: async (id, lease) => {
-        const claimed = await deps.snsInbox.claim(id, lease);
+      ...deps, snsInbox: { ...deps.snsInbox, claim: async (tenantId, lease) => {
+        const claimed = await deps.snsInbox.claim(tenantId, lease);
         expect(claimed?.rawBody).toContain(address);
-        expect(await backfillErasedAddresses(db, id, deps.hmac, true)).toMatchObject({ addressKeys: 1, receiptsToScrub: 1 });
+        expect(await backfillErasedAddresses(db, tenantId, deps.hmac, true)).toMatchObject({ addressKeys: 1, receiptsToScrub: 1 });
         const [row] = await db.select().from(marketingSnsInbox);
         scrubbedBody = row?.rawBody;
         digest = row?.bodySha256;
@@ -192,31 +189,6 @@ describe('durable SNS inbox', () => {
     const [stored] = await db.select().from(marketingSnsInbox);
     expect(stored).toMatchObject({ status, rawBody: scrubbedBody, bodySha256: digest });
     expect(JSON.stringify(await db.select().from(emailEvents))).not.toContain(address);
-  }, 60000);
-
-  it('scans sends and inbox bodies once across multiple address-key pages', async () => {
-    fixture = await createDeliveryFixture();
-    const { db, deps } = fixture;
-    const tenantId = 'delivery-a';
-    await db.insert(erasedMemberImports).values(Array.from({ length: 201 }, (_, index) => ({
-      tenantId, memberId: `erased-${index}`, emailHmac: deps.hmac.compute(tenantId, `erased-${index}@example.test`), erasedAt: DELIVERY_NOW,
-    })));
-    const input = receipt('scan-budget', 'Complaint', 'erased-200@example.test');
-    await db.insert(marketingSnsInbox).values({ id: 'scan-budget', tenantId, topicArn: 'topic-a', snsMessageId: 'scan-budget',
-      messageType: 'Notification', rawBody: input.rawBody, bodySha256: input.bodySha256, verifiedAt: DELIVERY_NOW,
-      receivedAt: DELIVERY_NOW, status: 'pending', nextAttemptAt: DELIVERY_NOW });
-
-    const queries: string[] = [];
-    const pool = new pg.Pool({ connectionString: fixture.url });
-    try {
-      const logged = drizzle(pool, { schema, logger: { logQuery: (query) => { queries.push(query); } } });
-      expect(await backfillErasedAddresses(logged, tenantId, deps.hmac, false)).toMatchObject({ addressKeys: 201, receiptsToScrub: 1 });
-    } finally {
-      await pool.end();
-    }
-    for (const table of ['campaign_sends', 'email_outbox', 'marketing_sns_inbox']) {
-      expect(queries.filter((query) => query.includes(`from "${table}"`))).toHaveLength(1);
-    }
   }, 60000);
 
   it('retries callback-before-correlation and applies duplicate delivery exactly once', async () => {

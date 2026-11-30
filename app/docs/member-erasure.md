@@ -167,11 +167,14 @@ pnpm --silent run email:backfill-erased-addresses --tenant <tenant-id>
 ```
 
 Supply `DATABASE_URL` and the original `SECRETS_MASTER_KEY` through the deployment's
-secret store. Before scanning, the command samples live contacts in each
-selected workspace. If a sample is available but none of its address keys match,
-the command stops before writing anything. Workspaces without a usable sample
-are included in `unverifiedTenantIds` in the summary and are still processed.
-Confirm the original key independently for those workspaces before applying.
+secret store. Before scanning, the command samples contacts that have not been
+erased, including archived contacts, in each selected workspace. If a sample is
+available but none of its address keys match, the command stops before writing
+anything. Workspaces without a usable sample are included in
+`unverifiedTenantIds` in the summary and are still processed.
+Because one master key serves every workspace, a match in any selected workspace
+confirms the key for the entire run; to exclude a workspace that cannot be
+verified, apply to the other workspaces one at a time with `--tenant`.
 
 The command defaults to a dry run and prints one JSON summary with workspace
 and address-key counts and the number of suppression rows, SNS receipts, and
@@ -182,9 +185,10 @@ printing addresses or database error details.
 Review the dry run before adding `--apply`. The backfill clears addresses and
 metadata from matching suppressions, clears manual suppression references, and
 scrubs matching SNS receipts and delivery-event metadata. It also canonicalizes
-legacy SNS envelopes without changing unrelated signed messages. It uses only
-recorded erasure times to attribute otherwise unlinked sends; without a recorded
-time, a legacy address substitution can only identify directly linked sends.
+legacy SNS envelopes without changing unrelated signed messages. A confirmed
+address substitution can identify sends linked to the erased recipient or
+addressed to the exact placeholder; matching an otherwise unlinked send by the
+original address requires a recorded erasure time.
 It does not lift blocks or change a live holder's own visible delivery events.
 The backfill finds matching sends once per workspace, then handles receipts,
 events, and suppression keys in separate pages. Each page briefly blocks

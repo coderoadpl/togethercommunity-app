@@ -162,7 +162,7 @@ export const campaignSendErasedForDispatch = (db: Db): SQL<boolean> => sql<boole
   sendRedaction(db, campaignSends),
   erasedMember(db, campaignSends, campaignSends.memberId),
   erasedMember(db, campaignSends, campaignSends.ownerMemberId),
-  erasedContact(db, campaignSends, campaignSends.ownerContactId, false),
+  erasedContact(db, campaignSends, campaignSends.ownerContactId, true),
 )})`;
 
 export const finishSendRedaction = async <T>(

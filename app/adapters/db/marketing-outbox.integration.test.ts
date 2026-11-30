@@ -75,7 +75,7 @@ describe('durable marketing outbox', () => {
     expect(await fixture.db.select().from(emailEvents)).toHaveLength(0);
   }, 60000);
 
-  it('never dispatches a queued send to a previous address once its recorded owner is erased', async () => {
+  it.each(['erased-owner-contact', 'placeholder-owner-contact', 'erased-owner-member', 'erased-legacy-member'] as const)('never dispatches a queued send to a previous address once its recorded owner is erased (%s)', async (scenario) => {
     fixture = await createDeliveryFixture();
     const previous = 'previous@example.test';
     await fixture.db.insert(user).values({ id: 'user-a', email: 'user-a@example.test', name: 'Member' });
@@ -83,18 +83,32 @@ describe('durable marketing outbox', () => {
     await fixture.consent(previous);
     const queued = await sendMarketingMessages(deliveryCtx(), [message(previous)], fixture.deps);
     expect(queued.ok && queued.value[0]?.status).toBe('queued');
-    await fixture.db.update(campaignSends).set({ memberId: null, contactId: null, ownerMemberId: 'member-a', ownerContactId: null, ownerRecordedAt: DELIVERY_NOW });
-    await fixture.db.update(members).set({ email: 'current@example.test' }).where(eq(members.id, 'member-a'));
-    const tombstone = memberTombstone('member-a');
-    expect(await createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize('delivery-a', {
-      memberId: 'member-a', deletedAt: DELIVERY_NOW, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
-    })).not.toBeNull();
+    if (scenario === 'erased-owner-contact' || scenario === 'placeholder-owner-contact') {
+      const email = scenario === 'erased-owner-contact' ? 'contact@example.test' : 'deleted-contact-a@anonymized.invalid';
+      await fixture.db.insert(marketingContacts).values({ id: 'contact-a', tenantId: 'delivery-a', email, emailHmac: fixture.deps.hmac.compute('delivery-a', email), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+      if (scenario === 'erased-owner-contact') await createMarketingDirectoryEventRepository(fixture.db).append('delivery-a', {
+        id: 'contact-erased', tenantId: 'delivery-a', subjectKind: 'contact', subjectId: 'contact-a', type: 'contact_erased', actor: 'member_erasure',
+        importId: null, payload: {}, occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW,
+      });
+      await fixture.db.update(campaignSends).set({ memberId: null, contactId: null, ownerMemberId: null, ownerContactId: 'contact-a', ownerRecordedAt: DELIVERY_NOW });
+    } else {
+      await fixture.db.update(campaignSends).set(scenario === 'erased-owner-member'
+        ? { memberId: null, contactId: null, ownerMemberId: 'member-a', ownerContactId: null, ownerRecordedAt: DELIVERY_NOW }
+        : { memberId: 'member-a', contactId: null, ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null });
+      await fixture.db.update(members).set({ email: 'current@example.test' }).where(eq(members.id, 'member-a'));
+      const tombstone = memberTombstone('member-a');
+      if (scenario === 'erased-legacy-member') await fixture.db.update(members).set({ deletedAt: DELIVERY_NOW }).where(eq(members.id, 'member-a'));
+      else expect(await createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize('delivery-a', {
+        memberId: 'member-a', deletedAt: DELIVERY_NOW, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+      })).not.toBeNull();
+    }
+    await fixture.db.update(campaignSends).set({ redactedAt: null });
 
     const result = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, fixture.deps);
 
     expect(result.ok && result.value).toMatchObject({ sent: 0, skipped: 1 });
     expect(fixture.sent).toHaveLength(0);
-    expect(await fixture.db.select({ status: marketingOutbox.status }).from(marketingOutbox)).toEqual([{ status: 'skipped' }]);
+    expect(await fixture.db.select({ status: marketingOutbox.status, lastError: marketingOutbox.lastError }).from(marketingOutbox)).toEqual([{ status: 'skipped', lastError: 'Recipient erased' }]);
     expect(await fixture.db.select({ status: campaignSends.status }).from(campaignSends)).toEqual([{ status: 'skipped' }]);
   }, 60000);
 

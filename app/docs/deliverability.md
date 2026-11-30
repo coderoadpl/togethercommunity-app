@@ -77,7 +77,8 @@ including consent confirmations. A transactional message may explicitly override
 M2M HTTP 202 means the send receipt, unsubscribe token and final payload have committed to the
 marketing outbox. A scheduled campaign advances its member cursor in that same transaction.
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,
-suppression, SES readiness and shared tenant quota before submitting to SES. Suppressions committed
+suppression, SES readiness and shared tenant quota before submitting to SES. The dispatcher also
+refuses, without contacting SES, a send whose recorded owner is erased. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
 Transactional password resets, invoices and other service messages retain their existing policy.
 

@@ -52,7 +52,7 @@ const readCursor = (input: ErasureBackfillInput, startedAt: string, deps: Erasur
 const startTenant = (state: ErasureBackfillCursor, tenantId: string): ScrubCursor =>
   ({ ...state, checked: true, phase: 'inbox', tenantId, position: null });
 
-const workspaceLimit = () => validation('Too many workspaces for one backfill; rerun with --tenant');
+const workspaceLimit = () => validation('Too many workspaces for one backfill; run it for one workspace at a time');
 
 const verifyTenants = async (state: VerifyCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps) => {
   const tenants = await deps.repository.listTenantIds({ tenantId: state.tenantFilter, afterId: state.tenantId,

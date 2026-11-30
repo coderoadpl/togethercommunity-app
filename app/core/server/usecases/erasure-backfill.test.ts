@@ -80,6 +80,49 @@ it.each([false, true])('does not touch scrub ports even if a later verify chunk 
   else expect(f.audits).toEqual([]);
 });
 
+it.each([250, 251])('verifies the workspace limit before any scrub page (%s workspaces)', async (count) => {
+  const f = makeErasureBackfillFixture({ scrubInboxPage: async () => ({ changed: 1, next: null }) });
+  f.workspaceIds.splice(0, 2, ...Array.from({ length: count }, (_, index) => `workspace-${String(index).padStart(3, '0')}`));
+  const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');
+  const scrubPorts = [vi.spyOn(f.deps.repository, 'scrubInboxPage'), vi.spyOn(f.deps.repository, 'scrubEventPage'),
+    vi.spyOn(f.deps.repository, 'scrubSuppressionKeys')];
+  const input = { apply: true };
+  let cursor: string | undefined;
+  for (const afterId of ['workspace-099', 'workspace-199']) {
+    const first = await chunk(f.deps, { ...input, ...(cursor === undefined ? {} : { cursor }) });
+    expect(first.tenants).toBe(100);
+    if (first.cursor === null) throw new Error('Expected verification continuation');
+    expect(f.cursors.get(first.cursor)).toMatchObject({ phase: 'verify', tenantId: afterId });
+    cursor = first.cursor;
+  }
+  if (cursor === undefined) throw new Error('Expected verification cursor');
+  const limit = await call(f.deps, { ...input, cursor });
+  expect(readSnapshot).not.toHaveBeenCalled();
+  for (const scrub of scrubPorts) expect(scrub).not.toHaveBeenCalled();
+  expect(f.audits.some(({ detail }) => detail?.includes('page=true'))).toBe(false);
+  if (count === 251) {
+    expect(limit).toMatchObject({ ok: false, error: { code: 'validation',
+      message: 'Too many workspaces for one backfill; run it for one workspace at a time' } });
+    expect(f.audits.at(-1)).toMatchObject({ status: 'failed', detail: expect.stringContaining('phase=verify') });
+    return;
+  }
+  if (!limit.ok || limit.value.cursor === null) throw new Error('Expected scrub continuation');
+  expect(limit.value).toMatchObject({ tenants: 50 });
+  expect(f.cursors.get(limit.value.cursor)).toMatchObject({ phase: 'inbox', checked: true, tenantId: 'workspace-000' });
+  expect(await chunk(f.deps, { ...input, cursor: limit.value.cursor })).toMatchObject({ receiptsToScrub: 1 });
+  expect(scrubPorts[0]).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a sealed scrub cursor for a workspace outside the checked list', async () => {
+  const f = makeErasureBackfillFixture();
+  const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');
+  const cursor = f.deps.cursorCodec.seal({ v: 1, mode: 'apply', tenantFilter: null, runStartedAt: BACKFILL_NOW, runId: 'test-run',
+    checked: true, checkedWorkspaces: [{ id: 'workspace-a', keyConfirmed: true }], phase: 'inbox', tenantId: 'workspace-b', position: null });
+  await expect(call(f.deps, { apply: true, cursor })).resolves.toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid backfill cursor' } });
+  expect(readSnapshot).not.toHaveBeenCalled();
+  expect(f.audits.some(({ detail }) => detail?.includes('page=true'))).toBe(false);
+});
+
 it('returns a safe conflict on an invalid erasure timestamp before scrubbing a workspace', async () => {
   const f = makeErasureBackfillFixture({ readSnapshot: async (_id, read) => read({
     readEvidence: async () => [{ emailHmac: 'hidden-key', erasedAt: 'hidden-address@example.test', memberId: 'hidden-member', contactId: null, placeholder: null }],

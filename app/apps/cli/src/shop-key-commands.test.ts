@@ -1962,10 +1962,13 @@ describe('shop lesson and module proposal CLI', () => {
       return help;
     };
     for (const group of ['lessons', 'modules']) {
-      expect(await helpOf(group), group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the decision note, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large');
+      const help = await helpOf(group);
+      expect(help, group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product\'s current access list names the lesson or module');
+      expect(help, group).toContain('course outlines for members, staff and public course pages show the new name, though a browser that already loaded a public course page can keep the earlier one');
+      expect(help, group).toContain('chapter entry labels and saved editions keep their stored text');
     }
     expect(await helpOf('modules')).toContain('--no-prefix');
-    expect(await helpOf('lessons')).toContain('the saved editions of the lesson keep the name stored with them');
+    expect(await helpOf('lessons')).toContain('can keep the earlier one unless the lesson is a preview lesson;');
     expect(calls).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -4235,9 +4235,11 @@ const shopManagementKey = apiKey
   .command('shop-management')
   .description('Shop management keys (verified owner session only)');
 
-const courseScopeNotes = (scopes: readonly string[]): string[] => [
+const scopeNotes = (scopes: readonly string[]): string[] => [
   ...(scopes.includes('shop:courses:read') ? [`note: ${SHOP_COURSES_READ_DISCLOSURE}`] : []),
   ...(scopes.includes('shop:courses:write') ? [`note: ${SHOP_COURSES_WRITE_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:coupons:read') ? [`note: ${SHOP_COUPONS_READ_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:coupons:write') ? [`note: ${SHOP_COUPONS_WRITE_DISCLOSURE}`] : []),
 ];
 
 const shopManagementKeyCreateOptionsSchema = z.object({
@@ -4249,7 +4251,7 @@ const shopManagementKeyCreateOptionsSchema = z.object({
 shopManagementKey
   .command('create <name...>')
   .description('Create a shop management key; the secret is shown once')
-  .option('--scope <scope...>', `Shop scopes (required): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read, shop:courses:write. ${SHOP_COURSES_READ_DISCLOSURE} ${SHOP_COURSES_WRITE_DISCLOSURE}`)
+  .option('--scope <scope...>', `Shop scopes (required): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read, shop:courses:write, shop:coupons:read, shop:coupons:write. ${SHOP_COURSES_READ_DISCLOSURE} ${SHOP_COURSES_WRITE_DISCLOSURE} ${SHOP_COUPONS_READ_DISCLOSURE} ${SHOP_COUPONS_WRITE_DISCLOSURE}`)
   .option('--expires-at <iso>', 'ISO datetime when the key expires (required), at most 30 days ahead (7 days is the suggested lifetime)')
   .option('--mode <mode>', 'direct (default): writes change live state; propose: writes become change proposals the owner decides on')
   .action(
@@ -4267,10 +4269,10 @@ shopManagementKey
           [
             `created ${data.apiKey.mode === 'propose' ? 'propose-mode ' : ''}shop management key ${data.apiKey.name} (${data.apiKey.id})`,
             `secret (shown once): ${data.secret}`,
-            ...courseScopeNotes(data.apiKey.scopes),
+            ...scopeNotes(data.apiKey.scopes),
           ].join('\n'),
       );
-      if (ctx.json && created.ok) for (const note of courseScopeNotes(created.value.apiKey.scopes)) console.error(note);
+      if (ctx.json && created.ok) for (const note of scopeNotes(created.value.apiKey.scopes)) console.error(note);
     }),
   );
 

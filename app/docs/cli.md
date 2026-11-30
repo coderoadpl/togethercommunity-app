@@ -283,11 +283,12 @@ scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
 each catalogue, settings or course write scope of such a key needs its read
 scope (`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
-`shop:settings:read`, `shop:courses:write` with `shop:courses:read`),
+`shop:settings:read`, `shop:courses:write` with `shop:courses:read`,
+`shop:coupons:write` with `shop:coupons:read` and `shop:catalog:read`),
 `shop:integrations:write` needs none and cannot be combined with
 `shop:integrations:read`, and `shop:fulfilment:write` is refused;
 `direct` is the default, and a direct-mode key cannot hold
-`shop:courses:write`. With `shop:courses:read` among the scopes the command prints,
+`shop:courses:write` or `shop:coupons:write`. With `shop:courses:read` among the scopes the command prints,
 after the secret, a note on what that scope shows: the names and structure of
 every course, module and lesson of the workspace, including unpublished,
 unattached and archived ones and those of paid courses, the block types of each
@@ -306,7 +307,16 @@ archiving or restoring a course, new lessons by name and without content, and,
 in a group, new modules that place lessons proposed earlier in the group in a
 course proposed earlier in the group, and keys issued with the scope earlier
 can propose all of these too; nothing changes until the owner approves; the
-`--scope` help says the same.
+`--scope` help says the same. With `shop:coupons:read` among the scopes it
+prints a note that the key reads every coupon of the workspace, archived ones
+included, with its code, discount, products, subscription rule, validity
+window, limits and status, that anyone who learns an active code can use it at
+checkout, and that the scope shows no partner labels, payment-provider
+identifiers or redemptions; with `shop:coupons:write` a note that the key
+proposes new coupons, that a proposal whose code a coupon of the workspace
+already uses is refused, so the answer tells the key whether such a code
+exists, and that nothing changes until the owner approves; the `--scope` help
+says the same. In `--json` mode every note goes to stderr.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
@@ -454,6 +464,21 @@ count. In text output a list prints `next: --cursor <cursor>` when another page
 follows, and stored names and ids are printed with control, direction and line
 separator characters shown as escapes; with `--json` each prints one envelope
 whose field values, `nextCursor` included, are those of the answer, unchanged.
+With a key holding `shop:coupons:read`, in either mode,
+`shop coupons list [--status active|archived] [--cursor <cursor>] [--limit <n>]`
+and `shop coupons show <id>` print the coupons of the workspace in creation
+order with their code, status, discount (a percent, or an amount in minor units
+of its currency), products, subscription rule, validity window and limits, in
+the same text and `--json` forms; a cursor continues only the list with the same
+`--status`, and the ids `.` and `..` are refused before any request. With a
+propose-mode key holding `shop:coupons:write`, `shop coupons create --code
+<code> --kind percent|amount --value <integer> [--currency <code>] [--products
+<ids...>] --applies-to one_time|recurring|both [--recurring-duration
+first_invoice|forever] [--starts-at <iso>] [--ends-at <iso>] [--max-redemptions
+<n>] [--max-per-member <n>]` checks the input with the server's coupon rule and
+proposes the coupon; `--value` is the percent, or the amount in minor units,
+`--applies-to` has no default, a coupon proposal takes no `--group`, and the
+command prints the receipt.
 With a propose-mode key holding `shop:courses:write`,
 `shop courses create --name <name>` proposes a new course and
 `shop courses rename <id> --name <name>` proposes a new name for a course of the

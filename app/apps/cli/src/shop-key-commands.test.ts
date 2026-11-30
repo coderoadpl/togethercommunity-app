@@ -132,6 +132,12 @@ const courseCatalogData = (pathname: string): unknown => {
   return { lesson: catalogLesson };
 };
 
+const catalogCoupon = {
+  id: 'coupon-1', code: 'SPRING\u001b[31m', kind: 'amount', value: 2500, currency: 'PLN', scope: { kind: 'products', productIds: ['product-1'] },
+  appliesTo: 'both', recurringDuration: 'forever', startsAt: '2030-01-01T09:30:00.000Z', endsAt: null, maxRedemptions: 100, maxRedemptionsPerMember: null,
+  status: 'active', createdAt: '2026-11-15T10:00:00.000Z',
+};
+
 interface Call { method: string; path: string; search: string; headers: Headers; body: unknown }
 
 let calls: Call[];
@@ -167,6 +173,9 @@ const fetchImpl: typeof fetch = async (input, init) => {
     return Response.json({ ok: true, data: integrationData(url.pathname, method, init?.body) });
   }
   if (/^\/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/|$)/u.test(url.pathname)) return Response.json({ ok: true, data: courseCatalogData(url.pathname) });
+  if (url.pathname.startsWith('/api/m2m/shop/coupons')) {
+    return Response.json({ ok: true, data: url.pathname === '/api/m2m/shop/coupons' ? { coupons: [catalogCoupon], nextCursor: 'next-coupons' } : { coupon: catalogCoupon } });
+  }
   if (url.pathname === '/api/m2m/shop/settings') {
     return new Response(JSON.stringify({ ok: true, data: { settings: shopSettings } }), { headers: { 'content-type': 'application/json' } });
   }
@@ -2018,6 +2027,72 @@ describe('shop course structure CLI', () => {
   it('refuses a limit outside 1 to 100 before any request', async () => {
     await run('shop', 'lessons', 'list', '--limit', '101');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('shop coupon CLI', () => {
+  const couponFlags = ['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--currency', 'PLN', '--products', 'product-2', 'product-1', '--applies-to', 'both', '--recurring-duration', 'forever', '--starts-at', '2030-01-01T09:30:00Z', '--max-redemptions', '100', '--max-per-member', '2'];
+
+  it('lists and shows coupons with the env key, the list options and escaped stored codes', async () => {
+    await runPlain('shop', 'coupons', 'list', '--status', 'active', '--limit', '5', '--cursor', 'abc');
+    await runPlain('shop', 'coupons', 'show', 'coupon 1');
+    expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/coupons?cursor=abc&limit=5&status=active', 'GET /api/m2m/shop/coupons/coupon%201']);
+    expect(calls.map((call) => call.headers.get('x-api-key'))).toEqual(['shop-secret-from-env', 'shop-secret-from-env']);
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      '- SPRING\\u001b[31m  [active]  2500 minor units of PLN off  one-time purchases and subscriptions (forever)  (coupon-1)\nnext: --cursor next-coupons',
+      [
+        'coupon coupon-1: SPRING\\u001b[31m', 'status: active', 'discount: 2500 minor units of PLN off', 'products: product-1',
+        'applies to: one-time purchases and subscriptions (forever)', 'starts: 2030-01-01T09:30:00.000Z', 'ends: not set', 'total limit: 100',
+        'per-buyer limit: none', 'created: 2026-11-15T10:00:00.000Z',
+      ].join('\n'),
+    ]);
+  });
+
+  it.each([
+    [['shop', 'coupons', 'list'], { coupons: [catalogCoupon], nextCursor: 'next-coupons' }],
+    [['shop', 'coupons', 'show', 'coupon-1'], { coupon: catalogCoupon }],
+  ])('prints one JSON envelope with the stored values unchanged for %j', async (args, data) => {
+    await run(...args);
+    expect(soleJson()).toEqual({ ok: true, data });
+  });
+
+  it.each([['.'], ['..'], ['i'.repeat(201)]])('refuses the coupon id %j before any request', async (id) => {
+    await run('shop', 'coupons', 'show', id);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(calls).toEqual([]);
+  });
+
+  it('proposes a coupon with the canonical input and prints the receipt', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', ...couponFlags);
+    expect(soleJson()).toEqual({ ok: true, data: { outcome: 'proposed', proposal: receipt } });
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /api/m2m/shop/coupons']);
+    expect(calls[0]?.headers.get('x-proposal-group')).toBeNull();
+    expect(calls[0]?.body).toEqual({
+      code: 'SPRING-25', kind: 'amount', value: 2500, currency: 'PLN', scope: { kind: 'products', productIds: ['product-1', 'product-2'] },
+      appliesTo: 'both', recurringDuration: 'forever', startsAt: '2030-01-01T09:30:00.000Z', maxRedemptions: 100, maxRedemptionsPerMember: 2,
+    });
+  });
+
+  it.each([
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '150', '--applies-to', 'one_time']],
+    [['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--applies-to', 'one_time']],
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'recurring']],
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--starts-at', '2030-01-01T09:30:15Z']],
+  ])('refuses the coupon %j before any request', async (flags) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon' } });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a proposal group', [...couponFlags, '--group', 'group-1']],
+    ['no subscription reach', ['--code', 'spring-25', '--kind', 'percent', '--value', '10']],
+  ])('refuses %s before any request', async (_label, flags) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
     expect(calls).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
-import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 
 import { createShopManagementClient } from './http.js';
 
@@ -666,5 +666,55 @@ describe('shop management client course structure calls', () => {
       { url: 'https://platform.example.test/api/m2m/shop/modules', body: JSON.stringify(module), group: 'group-1' },
     ]);
     expectTypeOf(client.proposeModule).parameter(2).toEqualTypeOf<{ groupId: string }>();
+  });
+});
+
+describe('shop management client coupon calls', () => {
+  const coupon = {
+    id: 'coupon 1', code: 'SPRING', kind: 'percent', value: 10, currency: null, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice',
+    startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', createdAt: '2026-11-15T10:00:00.000Z',
+  };
+  const answering = (data: unknown, seen: Array<{ method: string; url: string; body: string | null; headers: Headers }> = []) => vi.fn<typeof fetch>(async (input, init) => {
+    seen.push({ method: init?.method ?? 'GET', url: String(input), body: typeof init?.body === 'string' ? init.body : null, headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+
+  it('sends the coupon reads and the proposal to their keyed routes and parses the strict answers', async () => {
+    const seen: Array<{ method: string; url: string; body: string | null; headers: Headers }> = [];
+    const proposal = {
+      id: 'proposal-1', status: 'pending', operation: 'coupon.create', target: { kind: 'coupon', id: null }, groupId: null,
+      createdAt: '2026-11-15T10:00:00.000Z', expiresAt: '2026-11-29T10:00:00.000Z', input: { code: 'SPRING' }, decisionNote: null, appliedResourceId: null, failureCode: null,
+    };
+    const client = createShopManagementClient({
+      baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme',
+      fetchImpl: vi.fn<typeof fetch>(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        const data = init?.method === 'POST' ? { outcome: 'proposed', proposal } : path === SHOP_COUPON_ROUTES.listCoupons.path ? { coupons: [coupon], nextCursor: 'next' } : { coupon };
+        return answering(data, seen)(input, init);
+      }),
+    });
+    const body = { code: 'spring', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' } as const;
+
+    expect(await client.listCoupons({ limit: 5, status: 'archived', cursor: 'abc' })).toEqual({ ok: true, value: { coupons: [coupon], nextCursor: 'next' } });
+    expect(await client.getCoupon('coupon 1')).toEqual({ ok: true, value: { coupon } });
+    expect(await client.proposeCoupon(body)).toMatchObject({ ok: true, value: { outcome: 'proposed', proposal: { operation: 'coupon.create' } } });
+    expect(seen.map((call) => [call.method, call.url, call.body])).toEqual([
+      ['GET', `https://platform.example.test${SHOP_COUPON_ROUTES.listCoupons.path}?limit=5&status=archived&cursor=abc`, null],
+      ['GET', 'https://platform.example.test/api/m2m/shop/coupons/coupon%201', null],
+      ['POST', `https://platform.example.test${SHOP_COUPON_ROUTES.createCoupon.path}`, JSON.stringify(body)],
+    ]);
+    for (const call of seen) expect([call.headers.get('x-api-key'), call.headers.get('x-tenant'), call.headers.get('x-proposal-group')]).toEqual(['shop-secret', 'acme', null]);
+  });
+
+  it('refuses a coupon answer that carries a field the view does not list', async () => {
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl: answering({ coupon: { ...coupon, partnerLabel: 'partner' } }) });
+    expect((await client.getCoupon('coupon-1')).ok).toBe(false);
+  });
+
+  it.each(['coupon-\ud800', 'coupon-\u0000', '', '.', '..'])('answers a coupon read with the path id %j with a validation error and sends nothing', async (id) => {
+    const fetchImpl = answering({});
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect(await client.getCoupon(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

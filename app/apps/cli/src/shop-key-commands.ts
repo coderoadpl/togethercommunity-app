@@ -20,6 +20,7 @@ import {
   type ChangeProposalProposedOutput,
   shopAssetsContracts,
   shopCatalogContracts,
+  shopCouponContracts,
   shopCourseContracts,
   shopDownloadContracts,
   shopIntegrationContracts,
@@ -66,6 +67,7 @@ import {
   type ProductStock,
   type Result,
   type ShipxOrderView,
+  type ShopCoupon,
   type ShopCourse,
   type ShopLesson,
   type ShopModule,
@@ -649,6 +651,65 @@ const catalogQuery = (options: z.output<typeof catalogListSchema>) => contractIn
   ...(options.limit === undefined ? {} : { limit: options.limit }),
 }, 'Invalid list options');
 
+const couponListSchema = catalogListSchema.extend({ status: z.string().optional() });
+
+const couponQuery = (options: z.output<typeof couponListSchema>) => contractInput(shopCouponContracts.listCoupons.input, {
+  ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+  ...(options.limit === undefined ? {} : { limit: options.limit }),
+  ...(options.status === undefined ? {} : { status: options.status }),
+}, 'Invalid list options');
+
+const couponCreateSchema = keyOnlySchema.extend({
+  code: z.string(),
+  kind: z.string(),
+  value: positiveIntSchema,
+  currency: z.string().optional(),
+  products: z.array(z.string()).optional(),
+  appliesTo: z.string(),
+  recurringDuration: z.string().optional(),
+  startsAt: z.string().optional(),
+  endsAt: z.string().optional(),
+  maxRedemptions: positiveIntSchema.optional(),
+  maxPerMember: positiveIntSchema.optional(),
+});
+
+const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => contractInput(shopCouponContracts.createCoupon.input, {
+  code: options.code,
+  kind: options.kind,
+  value: options.value,
+  ...(options.currency === undefined ? {} : { currency: options.currency }),
+  scope: options.products === undefined ? { kind: 'all' } : { kind: 'products', productIds: options.products },
+  appliesTo: options.appliesTo,
+  ...(options.recurringDuration === undefined ? {} : { recurringDuration: options.recurringDuration }),
+  ...(options.startsAt === undefined ? {} : { startsAt: options.startsAt }),
+  ...(options.endsAt === undefined ? {} : { endsAt: options.endsAt }),
+  ...(options.maxRedemptions === undefined ? {} : { maxRedemptions: options.maxRedemptions }),
+  ...(options.maxPerMember === undefined ? {} : { maxRedemptionsPerMember: options.maxPerMember }),
+}, 'Invalid coupon');
+
+const couponDiscount = (coupon: ShopCoupon): string => coupon.kind === 'percent'
+  ? `${String(coupon.value)}% off`
+  : `${String(coupon.value)} minor units of ${coupon.currency === null ? 'no currency' : terminalSafeText(coupon.currency)} off`;
+
+const couponReach = (coupon: ShopCoupon): string =>
+  coupon.appliesTo === 'one_time' ? 'one-time purchases' : `${coupon.appliesTo === 'both' ? 'one-time purchases and ' : ''}subscriptions (${coupon.recurringDuration})`;
+
+const couponLine = (coupon: ShopCoupon): string =>
+  `- ${terminalSafeText(coupon.code)}  [${coupon.status}]  ${couponDiscount(coupon)}  ${couponReach(coupon)}  (${terminalSafeText(coupon.id)})`;
+
+const couponLines = (coupon: ShopCoupon): string => [
+  `coupon ${terminalSafeText(coupon.id)}: ${terminalSafeText(coupon.code)}`,
+  `status: ${coupon.status}`,
+  `discount: ${couponDiscount(coupon)}`,
+  `products: ${coupon.scope.kind === 'all' ? 'all' : safeIds(coupon.scope.productIds)}`,
+  `applies to: ${couponReach(coupon)}`,
+  `starts: ${coupon.startsAt === null ? 'not set' : terminalSafeText(coupon.startsAt)}`,
+  `ends: ${coupon.endsAt === null ? 'not set' : terminalSafeText(coupon.endsAt)}`,
+  `total limit: ${coupon.maxRedemptions === null ? 'none' : String(coupon.maxRedemptions)}`,
+  `per-buyer limit: ${coupon.maxRedemptionsPerMember === null ? 'none' : String(coupon.maxRedemptionsPerMember)}`,
+  `created: ${terminalSafeText(coupon.createdAt)}`,
+].join('\n');
+
 const safeIds = (ids: readonly string[]): string => ids.length === 0 ? 'none' : ids.map(terminalSafeText).join(',');
 
 const nextPageLine = (nextCursor: string | null): string[] => nextCursor === null ? [] : [`next: --cursor ${terminalSafeText(nextCursor)}`];
@@ -1155,6 +1216,32 @@ export const registerShopKeyCommands = (
     }, (data) => [...(data.lessons.length === 0 ? ['no lessons'] : data.lessons.map(lessonLine)), ...nextPageLine(data.nextCursor)].join('\n')));
   keyed(lessons.command('show <id>').description('Show one lesson with its block types and ready attachment count'))
     .action(run(z.tuple([shopCourseContracts.getLesson.input.shape.id, keyOnlySchema]), (client, [id]) => client.getLesson(id), (data) => lessonLines(data.lesson)));
+
+  const coupons = shop.command('coupons').description('Coupons of the key\'s workspace, archived ones included (needs shop:coupons:read; shows the code, discount, products, subscription rule, validity window, limits and status, with no partner label, payment-provider id or redemption)');
+  keyed(withPaging(coupons.command('list').description('List coupons in creation order'))
+    .option('--status <status>', 'only active or only archived coupons'))
+    .action(run(z.tuple([couponListSchema]), (client, [options]) => {
+      const query = couponQuery(options);
+      return query.ok ? client.listCoupons(query.value) : query;
+    }, (data) => [...(data.coupons.length === 0 ? ['no coupons'] : data.coupons.map(couponLine)), ...nextPageLine(data.nextCursor)].join('\n')));
+  keyed(coupons.command('show <id>').description('Show one coupon'))
+    .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.getCoupon(id), (data) => couponLines(data.coupon)));
+  keyed(coupons.command('create').description('Propose a new coupon; nothing changes until the owner approves it (requires a propose-mode key with shop:catalog:read, shop:coupons:read and shop:coupons:write; a direct-mode key is refused, and a coupon proposal cannot join a group)')
+    .requiredOption('--code <code>', '3 to 40 letters, digits, hyphens or underscores; stored upper-cased')
+    .requiredOption('--kind <kind>', 'percent or amount')
+    .requiredOption('--value <integer>', 'the percent (1-100), or the amount in minor units of the currency, e.g. 2500 for 25.00')
+    .option('--currency <code>', 'the currency of an amount discount, e.g. PLN')
+    .option('--products <ids...>', 'limit the discount to these products (at most 50); omit for every product')
+    .requiredOption('--applies-to <kind>', 'one_time, recurring or both')
+    .option('--recurring-duration <duration>', 'first_invoice or forever; required unless --applies-to one_time')
+    .option('--starts-at <iso>', 'a UTC instant on a whole minute, e.g. 2030-01-31T09:30:00Z')
+    .option('--ends-at <iso>', 'a UTC instant on a whole minute, after the start')
+    .option('--max-redemptions <n>', 'the most uses in total')
+    .option('--max-per-member <n>', 'the most uses by one buyer'))
+    .action(run(z.tuple([couponCreateSchema]), (client, [options]) => {
+      const input = couponCreateInput(options);
+      return input.ok ? client.proposeCoupon(input.value) : input;
+    }, proposedLines));
 
   const proposals = shop.command('proposals').description('Change proposals made by a propose-mode key: only that key\'s own proposals, never the live values they change');
   keyed(proposals.command('list').description('List this key\'s proposals, newest first')

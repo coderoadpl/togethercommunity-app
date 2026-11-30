@@ -1,6 +1,6 @@
 import type { ShopCouponStatus, ShopCourseCatalogPosition } from '#core/domain/index.js';
 
-export interface ShopCouponCatalogPage {
+interface ShopCouponCatalogPage {
   after: ShopCourseCatalogPosition | null;
   limit: number;
   status: ShopCouponStatus | null;

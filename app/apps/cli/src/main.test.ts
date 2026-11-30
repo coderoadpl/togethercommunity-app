@@ -6,7 +6,7 @@ import type * as ClientModule from '#core/client/index.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
-import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
+import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
 
 import pkg from '../../../package.json' with { type: 'json' };
 
@@ -1733,9 +1733,8 @@ describe('activity report CLI parsing', () => {
     await run('api-key', 'shop-management', 'create', '--help');
     const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
     output.mockRestore();
-    expect(help).toContain('shop:integrations:write, shop:courses:read, shop:courses:write.');
-    expect(help).toContain(SHOP_COURSES_READ_DISCLOSURE);
-    expect(help).toContain(SHOP_COURSES_WRITE_DISCLOSURE);
+    expect(help).toContain('shop:integrations:write, shop:courses:read, shop:courses:write, shop:coupons:read, shop:coupons:write.');
+    for (const disclosure of [SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE]) expect(help).toContain(disclosure.replace(/\s+/gu, ' '));
     for (const statement of [
       'shop:courses:write lets a propose-mode key that also holds shop:courses:read propose a new course',
       'new lessons, by name and without content',
@@ -1756,6 +1755,21 @@ describe('activity report CLI parsing', () => {
     errorSpy.mockClear();
     await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', 'shop:courses:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose');
     expect(errorSpy.mock.calls).toEqual([[`note: ${SHOP_COURSES_READ_DISCLOSURE}`], [`note: ${SHOP_COURSES_WRITE_DISCLOSURE}`]]);
+  });
+  it('states what the coupon scopes show and let a key propose, in text and on stderr in --json mode', async () => {
+    const created = { apiKey: { id: 'key', name: 'Coupons', mode: 'propose', scopes: ['shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write'] }, secret: 'shop-secret' };
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok(created));
+    const args = ['api-key', 'shop-management', 'create', 'Coupons', '--scope', 'shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose'];
+    await run(...args);
+    expect(logSpy).toHaveBeenCalledWith([
+      'created propose-mode shop management key Coupons (key)',
+      'secret (shown once): shop-secret',
+      `note: ${SHOP_COUPONS_READ_DISCLOSURE}`,
+      `note: ${SHOP_COUPONS_WRITE_DISCLOSURE}`,
+    ].join('\n'));
+    errorSpy.mockClear();
+    await run('--json', ...args);
+    expect(errorSpy.mock.calls).toEqual([[`note: ${SHOP_COUPONS_READ_DISCLOSURE}`], [`note: ${SHOP_COUPONS_WRITE_DISCLOSURE}`]]);
   });
   it('keeps the legacy api-key create free of shop options', async () => {
     h.createApiKey.mockReset();

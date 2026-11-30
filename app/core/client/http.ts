@@ -38,8 +38,8 @@ import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
-import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
-import type { ShopCourseCatalogListQuery } from '#core/domain/index.js';
+import { SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, shopCouponContracts, shopCourseContracts } from '#core/contract/index.js';
+import type { ShopCoupon, ShopCouponListQuery, ShopCourseCatalogListQuery } from '#core/domain/index.js';
 import {
   changeProposalApproveOutputSchema,
   changeProposalGroupOutputSchema,
@@ -3288,6 +3288,7 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
     ...shopIntegrationMethods(options),
     ...shopProposalMethods(options),
     ...shopCourseMethods(options),
+    ...shopCouponMethods(options),
   };
 };
 
@@ -3528,6 +3529,23 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       renameRequest(routes.renameLesson, 'lesson', id, input, signal, proposal),
     proposeModuleRename: (id: string, input: z.input<typeof contracts.renameModule.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       renameRequest(routes.renameModule, 'module', id, input, signal, proposal),
+  };
+};
+
+const shopCouponMethods = (options: ApiClientOptions) => {
+  const routes = SHOP_COUPON_ROUTES;
+  const contracts = shopCouponContracts;
+  const pathIdSchema = shopCourseCatalogIdSchema.refine((id) => id !== '.' && id !== '..', 'An id in a request path is not . or ..');
+  return {
+    listCoupons: (input: ShopCouponListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listCoupons.method, withQuery(routes.listCoupons.path, input), contracts.listCoupons.output, undefined, signal),
+    getCoupon: async (id: string, signal?: AbortSignal): Promise<ReadResult<{ coupon: ShopCoupon }>> => {
+      const couponId = pathIdSchema.safeParse(id);
+      if (!couponId.success) return err(validation('Invalid coupon id', couponId.error.flatten()));
+      return request(options, routes.getCoupon.method, routes.getCoupon.path.replace(':id', encodeURIComponent(couponId.data)), contracts.getCoupon.output, undefined, signal);
+    },
+    proposeCoupon: (input: z.input<typeof contracts.createCoupon.input>, signal?: AbortSignal) =>
+      request(options, routes.createCoupon.method, routes.createCoupon.path, contracts.createCoupon.output, input, signal),
   };
 };
 

@@ -91,7 +91,7 @@ follow the same member-erasure selection as live orders.
 - replaces stored subjects of marked, sent transactional rows with their
   message type when the payload stores a subject, and does likewise for sent
   buyer refund notices linked to the member.
-  Refund notices that can still be dispatched keep their delivery subject;
+  Refund notices eligible for dispatch keep their delivery subject;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased
@@ -144,7 +144,7 @@ their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
 
-Within the tenant, erasure sets `redacted_at` only where it is still null. It
+Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that
 transaction. Send reads recognize a contact's `contact_erased` directory event
 and accept a tombstone address as legacy contact evidence. Changing a contact's
@@ -157,9 +157,16 @@ has no recorded member owner and no other live send-time campaign member.
 Owner-less and contact-only sends can qualify; a contact's current member link
 does not count. The marker assigns no owner and survives deletion of the consent
 row. Erasure scrubs delivery event metadata and linked SNS receipts for
-marketing sends newly marked by address or consent. It does not rewrite
-queued, sending or failed transactional subjects or change their attempt count
-or dispatch status. It cancels pending marketing mail.
+marketing sends newly marked by address or consent.
+
+Erasure cancels queued and failed transactional mail whose recorded owner is the
+erased member or one of the contacts erased with the member. This includes
+failed sends that have exhausted their attempts. Each cancelled row ends as
+failed with code `suppressed` and a skipped event with reason `erasure`.
+Mail that the dispatcher is handing to the provider can go out. Erasure does
+not cancel mail without a recorded owner, auth mail or mail to the workspace
+support address. A dispatcher that finishes after erasure can overwrite the
+cancelled state.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
 it completed (queued, sending or failed) keeps its original stored subject if
@@ -200,9 +207,17 @@ Revoke as a reducing corrective action. This is deliberately a UI-only guard:
 the server mutations are unchanged, and a tombstoned identity cannot
 authenticate because its user identifier has been severed.
 
+### Transactional M2M after erasure
+
+Erasure evidence blocks [transactional M2M mail](transactional-m2m-email.md)
+until a live member with the address has a live paid order or a sign-in after
+the latest erasure. The workspace support address is exempt from this
+relationship check. Active transactional suppressions apply separately;
+lifting an erasure suppression does not remove erasure evidence.
+
 ## Consent-evidence retention policy
 
-Consent evidence rows currently retain their original `userId` and plaintext
+Consent evidence rows retain their original `userId` and plaintext
 e-mail after member erasure. This implementation behavior is pinned in
 `adapters/db/repositories.test.ts`. It supports the controller's obligation
 under GDPR Article 7(1) to demonstrate that consent was given, read with
@@ -237,7 +252,7 @@ owner nor a live send-time campaign member. Owner-less and contact-only sends
 can qualify; the contact's current member link does not count. Both jobs hold
 the tenant erasure lock. A marker survives the cleared link. The
 [send-ownership backfill](deliverability.md#backfill-older-send-ownership) can
-persist the same proof while the link still exists; it cannot recover a proof
+persist the same proof while the link exists; it cannot recover a proof
 from a link that has already been cleared.
 
 The marketing suppression path degrades the address to an HMAC, as pinned in
@@ -278,7 +293,7 @@ Staff can use `deletePost` in `core/server/usecases/community.ts`, which calls
 `posts.softDelete`. Readers then receive `DELETED_POST_PLACEHOLDER` from
 `core/domain/community.ts`, and repository search excludes rows whose
 `deletedAt` is set. This is display redaction, not database erasure: the body
-column still contains the original text. There is no product surface for true
+column retains the original text. There is no product surface for true
 Article 17 erasure of a post body. It requires an owner-executed database
 intervention.
 
@@ -307,7 +322,7 @@ Never implement a ban in terms of erasure or ban a member as a step of
 erasure. The UI hides ban controls for members whose `deletedAt` is set, and
 `setMemberBanned` returns `not_found` for those members.
 
-## Out of scope and known gaps
+## Out of scope
 
 Report rows retain `post_reports.reporter_user_id` and the
 `dm_reports.reporter_user_id` / `dm_reports.reported_user_id` pair after

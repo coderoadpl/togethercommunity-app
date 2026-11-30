@@ -59,7 +59,10 @@ the [owner-less erasure rule](deliverability.md#contact-campaign-snapshots)
 finds durable proof. It uses the message type as the subject, sets `subjectRedacted`, returns
 `redacted@anonymized.invalid` as the recipient, and sets `failureMessage` to
 null. Delivery events retain their operational metadata but omit personal
-fields such as recipient addresses, headers and tracked links.
+fields such as recipient addresses, headers and tracked links. Except for the
+workspace support address, a new send to an address with erasure evidence
+requires a live member with that address and a live paid order or a sign-in
+after the latest erasure.
 
 ## Message language
 
@@ -72,7 +75,7 @@ Platform templates resolve their language in this order: the recipient's stored 
 - `403` when the API key lacks the `transactional` scope.
 - `409` when an idempotency key was used for a different request.
 - `412` when the tenant has no configured SES, SMTP, or Resend transport.
-- `422` when the recipient has an active hard-bounce, complaint, or erasure suppression. Global marketing unsubscribe does not block transactional mail.
+- `422` when the recipient has an active hard-bounce or complaint suppression, or erasure evidence without a later purchase or sign-in. The workspace support address is exempt from the relationship check. An active erasure suppression also blocks transactional mail. Global marketing unsubscribe and manual suppression do not block transactional mail.
 - `429` when the per-key minute or daily limit is exceeded. Honor the `Retry-After` response header.
 
 API-submitted messages never use Together's platform fallback pool. They enter the normal transactional outbox and appear in the send log with the API key name as the source app.

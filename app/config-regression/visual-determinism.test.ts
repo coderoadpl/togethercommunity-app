@@ -74,6 +74,28 @@ describe('visual regression determinism', () => {
     expect(browserSetup).not.toMatch(/attempt|retry/iu);
   });
 
+  it('brings a full-page document on-screen right before its single shot and leaves viewport shots alone', () => {
+    const pass = browserSetup.slice(browserSetup.indexOf('export const rasterizeFullDocument'), browserSetup.indexOf('export const settlePage'));
+    expect(pass).toContain('const bottom = Math.max(0, scrollHeight - clientHeight);');
+    expect(pass).toContain('length: Math.ceil(bottom / clientHeight) + 1 }, (_, index) => Math.min(bottom, index * clientHeight))');
+    expect(pass).toMatch(/for \(const top of stops\) \{\n\s+await page\.evaluate\(\(position\) => \{ window\.scrollTo\(\{ left: position\.x, top: position\.y, behavior: 'instant' \}\); \}, \{ x: scrollX, y: top \}\);\n\s+await waitForPaint\(page\);\n\s+\}/u);
+    expect(pass).toMatch(/\{ x: scrollX, y: scrollY \}\);\n\s+await waitForPaint\(page\);\n\};/u);
+    expect(pass.match(/behavior: 'instant'/gu)).toHaveLength(2);
+    expect(pass).not.toMatch(/attempt|retry|screenshot/iu);
+    const settled = storybookCapture.indexOf('await spec.settled(page);');
+    const scrollPass = storybookCapture.indexOf('if (spec.fullPage) await rasterizeFullDocument(page);');
+    const shot = storybookCapture.indexOf('await page.screenshot(');
+    expect(settled).toBeGreaterThan(-1);
+    expect(scrollPass).toBeGreaterThan(settled);
+    expect(shot).toBeGreaterThan(scrollPass);
+    expect(storybookCapture.slice(scrollPass, shot)).toMatch(/^if \(spec\.fullPage\) await rasterizeFullDocument\(page\);\n\s+\} catch \(error\) \{ failure = String\(error\); \}\n\s+$/u);
+    expect(storybookCapture.match(/page\.screenshot\(/gu)).toHaveLength(1);
+    expect(storybookCapture).toContain('fullPage: spec.fullPage ?? false, animations');
+    expect(storybookCapture.match(/rasterizeFullDocument\(page\)/gu)).toHaveLength(1);
+    expect(harness).not.toContain('rasterizeFullDocument');
+    expect(harness).not.toContain('fullPage');
+  });
+
   it('shares the request policy across capture paths', () => {
     for (const capture of [harness, storybookCapture]) {
       expect(capture).not.toContain('context.route(');

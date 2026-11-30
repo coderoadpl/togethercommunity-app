@@ -369,14 +369,14 @@ export interface CourseReachRepository {
   patchReach(tenantId: string, courseId: string, changes: CourseReachChanges, version: EntityVersionRecord): Promise<Course | null>;
 }
 
-export interface CourseStructureLessonShell {
+interface CourseStructureLessonShell {
   id: string;
   name: string;
   isPreview: boolean;
   contentBlocks: number;
 }
 
-export interface CourseStructureModuleShell {
+interface CourseStructureModuleShell {
   title: string;
   prefix: string | null;
   courseIds: string[];

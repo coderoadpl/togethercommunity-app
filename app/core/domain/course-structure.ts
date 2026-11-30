@@ -17,7 +17,7 @@ import { singleLine } from './shipx-sender-proposal.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { strictInput } from './strict-input.js';
 
-export const CHANGE_PROPOSAL_STRUCTURE_LIMITS = {
+const CHANGE_PROPOSAL_STRUCTURE_LIMITS = {
   nameMaxLength: 200,
   prefixMaxLength: 100,
   chaptersPerModule: 50,
@@ -29,8 +29,6 @@ const structureName = (maxLength: number) => singleLine(z.string().trim().min(1)
 export const lessonCreateProposalInputSchema = strictInput(z.object({
   name: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.nameMaxLength),
 }).strict());
-
-export type LessonCreateProposalInput = z.output<typeof lessonCreateProposalInputSchema>;
 
 const moduleChapterSchema = z.object({
   name: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.nameMaxLength),

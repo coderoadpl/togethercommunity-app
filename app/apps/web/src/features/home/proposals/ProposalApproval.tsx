@@ -252,7 +252,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   if (operation === 'lesson.update' || operation === 'module.update') {
     const sentences = courseRenameSentencesOf(proposal);
     return sentences === null
-      ? fallback
+      ? { ...fallback, closing: false }
       : {
         text: t.approveCourseStructure,
         list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,

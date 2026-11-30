@@ -180,6 +180,16 @@ describe('the lesson and module rename confirmation', () => {
       closing: null,
     });
   });
+
+  it.each(LANGUAGES.flatMap(([language, t]) => [lessonRenameProposal, moduleRenameProposal].map((proposal) => [language, t, proposal] as const)))(
+    'confirms an unreadable rename with the fallback sentence alone, without claiming nothing else changes (%s, %#)',
+    (language, t, proposal) => {
+      languagePreference.save(language);
+      renderWithProviders(<LanguageProvider><ApprovalSummary proposal={{ ...proposal, effect: {} }} /></LanguageProvider>);
+      const operation = proposal.operation === 'module.update' ? 'module.update' : 'lesson.update';
+      expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toBe(normalized(t.approveFallback({ operation: t.operation[operation] })));
+    },
+  );
 });
 
 describe('the target of a lesson or module rename', () => {

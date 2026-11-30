@@ -310,7 +310,7 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for a lesson or a new title or prefix for a module, or the removal of its prefix');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('the key learns that the lesson or module id exists in this workspace, whether a proposed value equals the stored one and, through the size refusal, that the stored effect of the rename is over the size cap; that effect records the earlier and the new values and, for a module, also the title or prefix the rename keeps');
-    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('can learn from the refusal of a group that a product\'s current access list names the lesson or module, a list its shop:catalog:read scope already returns');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('can learn from the refusal of a group that a product access list recorded in an item of that group, the list it proposes or the one it replaces or deletes, names the lesson or module; an earlier item keeps the list recorded when it was submitted, which can differ from the product\'s current list when staff changed it since, and the key\'s shop:catalog:read scope returns the current list.');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).not.toMatch(/very large/u);
   });
 });

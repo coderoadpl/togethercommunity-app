@@ -16,7 +16,7 @@ const workflowSchema = z.object({
       inputs: z.record(z.object({ description: z.string(), default: z.string() })),
     }),
   }),
-  concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.boolean() }),
+  concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.string() }).strict(),
   jobs: z.object({
     smoke: z.object({
       if: z.string().optional(),
@@ -57,7 +57,13 @@ describe('staging-smoke workflow', () => {
     expect(workflow.on.push.branches).toEqual(['staging']);
     expect(job.if).toBeUndefined();
     expect(JSON.stringify(workflow.on)).not.toContain('deployment_status');
-    expect(workflow.concurrency).toEqual({ group: 'staging-smoke', 'cancel-in-progress': true });
+  });
+
+  it('only lets a push cancel a smoke run in progress', () => {
+    expect(workflow.concurrency).toEqual({
+      group: 'staging-smoke',
+      'cancel-in-progress': "${{ github.event_name == 'push' }}",
+    });
   });
 
   it('also runs on a schedule and on demand, so a missing push cannot silence it', () => {
@@ -162,21 +168,25 @@ describe('staging-smoke workflow', () => {
     expect(step('Smoke the staging deployment').run).toContain('pnpm run smoke:staging');
   });
 
-  it('keeps the bypass secret away from a dispatched foreign host', () => {
-    expect(step('Decide whether the smoke can run').run)
-      .toContain('if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]');
+  it('checks the resolved target before using the bypass secret', () => {
     expect(step('Decide whether the smoke can run').env?.['STAGING_BASE_URL'])
       .toBe('${{ steps.target.outputs.base_url }}');
   });
 
-  it('skips with a notice instead of paging when the bypass secret is absent', () => {
+  it('fails without the bypass secret on staging but skips a foreign target', () => {
     const gate = step('Decide whether the smoke can run');
 
-    expect(gate.run).toContain('if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]');
-    expect(gate.run).toContain('::notice::');
-    expect(gate.run).toContain('run=false');
-    expect(step('Smoke the staging deployment').if)
-      .toContain("steps.gate.outputs.run == 'true'");
+    expect(gate.run).toContain([
+      'if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]; then',
+      '  echo "::notice::$STAGING_BASE_URL is not the staging host; the bypass secret stays here"',
+      '  echo "run=false" >> "$GITHUB_OUTPUT"',
+      '  exit 0',
+      'fi',
+      'if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then',
+      '  echo "::error::VERCEL_AUTOMATION_BYPASS_SECRET is missing; the staging deployment could not be measured"',
+      '  exit 1',
+      'fi',
+    ].join('\n'));
   });
 
   it('passes green with the pin instruction while the staging fingerprint is unpinned', () => {

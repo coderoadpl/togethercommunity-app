@@ -19,7 +19,7 @@ permissions:
   actions: read
 concurrency:
   group: staging-smoke
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   smoke:
     runs-on: ubuntu-24.04
@@ -67,9 +67,8 @@ jobs:
             exit 0
           fi
           if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then
-            echo "::notice::VERCEL_AUTOMATION_BYPASS_SECRET is absent; staging deployment protection would answer every probe, so the smoke is skipped"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::VERCEL_AUTOMATION_BYPASS_SECRET is missing; the staging deployment could not be measured"
+            exit 1
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9

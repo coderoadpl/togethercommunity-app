@@ -101,8 +101,8 @@ const recordLiftedErasure = (email: string, createdAt = at) => database.db.inser
   createdAt, liftedAt: afterErasure, liftedBy: 'staff',
 });
 
-const addLiveHolder = (id: string, email: string) => database.db.insert(members).values({
-  id, tenantId, userId: id, email: ` ${email.toUpperCase()} `, createdAt: at,
+const addLiveHolder = (id: string, email: string, scope = tenantId) => database.db.insert(members).values({
+  id, tenantId: scope, userId: id, email: ` ${email.toUpperCase()} `, createdAt: at,
 });
 
 describe('transactional enqueue after address erasure', () => {
@@ -175,6 +175,35 @@ describe('transactional enqueue after address erasure', () => {
     expect.soft(await enqueueM2m('refused-same-workspace', email)).toMatchObject(refused);
     expect(await enqueueM2m('accepted-foreign-workspace', email, otherTenantId))
       .toEqual({ ok: true, value: { id: 'accepted-foreign-workspace' } });
+  });
+
+  it.each(['purchase', 'sign-in'] as const)('refuses %s proof from another workspace with the same member ID', async (proof) => {
+    const email = `foreign-${proof}@example.org`;
+    const memberId = `shared-${proof}-holder`;
+    const id = `foreign-proof-${proof}`;
+    const { db } = database;
+    await recordErasure(email);
+    await addLiveHolder(memberId, email);
+    await addLiveHolder(memberId, email, otherTenantId);
+
+    if (proof === 'purchase') {
+      const productId = 'foreign-product';
+      await db.insert(products).values({
+        id: productId, tenantId: otherTenantId, type: 'physical', slug: productId, title: 'Printed item', description: '',
+        priceCents: 2000, currency: 'PLN', createdAt: beforeErasure,
+      });
+      await db.insert(orders).values({
+        id: 'foreign-paid-order', tenantId: otherTenantId, memberId, productId, kind: 'one_time', provider: 'simulated',
+        amountCents: 2000, currency: 'PLN', createdAt: afterErasure, status: 'paid', mode: 'live', paidAt: afterErasure,
+      });
+    } else {
+      await db.insert(memberEvents).values({
+        id: 'sign-in:foreign-session', tenantId: otherTenantId, memberId, type: 'sign-in', occurredAt: afterErasure, payload: {},
+      });
+    }
+
+    expect(await enqueueM2m(id, email)).toMatchObject(refused);
+    expect(await db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) })).toBeUndefined();
   });
 
   it('accepts the workspace support address but refuses other addresses with erasure evidence', async () => {

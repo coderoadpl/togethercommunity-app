@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE,
+  changeProposalCourseGroupConflictError,
   changeProposalReference,
   ok,
   type AppError,
@@ -24,6 +26,7 @@ import {
   createUnreadNotificationsFake,
   emptyCatalogState,
   fakeContentHash,
+  type FakeChangeProposalTransactionHooks,
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
 import { previewChangeProposal } from './change-proposal-apply.js';
@@ -35,7 +38,7 @@ import {
   submitGroupedChangeProposal,
 } from './change-proposal-groups.js';
 import { CHANGE_PROPOSAL_OPERATIONS } from './change-proposal-operations.js';
-import { approveChangeProposal, submitChangeProposal } from './change-proposals.js';
+import { approveChangeProposal, getChangeProposal, submitChangeProposal } from './change-proposals.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
 
 const TENANT = 'tenant-acme';
@@ -107,14 +110,14 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
 
 type Operation = 'course.create' | 'course.update' | 'lesson.create' | 'module.create' | 'product.create' | 'product.set-access';
 
-const harness = () => {
+const harness = (hooks: FakeChangeProposalTransactionHooks = {}) => {
   const state = emptyCatalogState();
   state.courses.push(course('course-live'), course('course-neighbour', { tenantId: NEIGHBOUR }));
   state.lessons.push(lesson('lesson-live'), lesson('lesson-neighbour', NEIGHBOUR));
   state.products.push(product('product-guide', 'guide'));
   const keys = [shopKey(KEY_ID), shopKey(OTHER_KEY_ID), shopKey('key-courses-only', COURSE_SCOPES)];
   const store = createChangeProposalStoreFake(keys);
-  const transaction = createChangeProposalTransactionFake(state, store, noSecrets);
+  const transaction = createChangeProposalTransactionFake(state, store, noSecrets, hooks);
   const accounts = [
     { userId: ISSUER, email: 'issuer@example.test', ownerOf: [TENANT] },
     { userId: OWNER, email: 'owner@example.test', ownerOf: [TENANT] },
@@ -248,11 +251,39 @@ describe('a group that builds a course with its lessons, modules and product', (
     expect(liveRows(h)).toEqual(before);
   });
 
-  it('accepts a single new lesson, which changes nothing until it is approved', async () => {
+  it('accepts a single new lesson, which changes nothing until the owner, and no key or admin, approves it', async () => {
     const h = harness();
     const receipt = unwrap(await submitChangeProposal(keyCtx(), { operation: 'lesson.create', input: { name: 'Clay' } }, h.deps));
     expect(receipt).toMatchObject({ operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: 'Clay' }, status: 'pending' });
-    expect(h.state.lessons.map((row) => row.id)).toEqual(['lesson-live', 'lesson-neighbour']);
+    const before = liveRows(h);
+    for (const ctx of [keyCtx(), { identity: identity({ staffRole: 'admin', userId: 'user-admin' }) }]) {
+      expect(await approveChangeProposal(ctx, { id: receipt.id }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    }
+    expect(liveRows(h)).toEqual(before);
+    expect(h.stored(receipt.id).status).toBe('pending');
+
+    const approved = unwrap(await approveChangeProposal(ownerSession, { id: receipt.id }, h.deps));
+
+    expect(approved).toMatchObject({ status: 'applied', appliedResourceId: expect.any(String) });
+    expect(h.state.lessons.filter((row) => row.id === approved.appliedResourceId)).toEqual([
+      { id: approved.appliedResourceId, tenantId: TENANT, name: 'Clay', isPreview: false, contents: [], legacyId: null, createdAt: NOW },
+    ]);
+    expect(h.state.lessons).toHaveLength(before.lessons.length + 1);
+    expect({ courses: h.state.courses, modules: h.state.modules, products: h.state.products })
+      .toEqual({ courses: before.courses, modules: before.modules, products: before.products });
+  });
+
+  it('ends a stored single lesson stale, with nothing created, when its stored name reads as a proposal reference', async () => {
+    const h = harness();
+    const receipt = unwrap(await submitChangeProposal(keyCtx(), { operation: 'lesson.create', input: { name: 'Clay' } }, h.deps));
+    const reference = ref('generated-1');
+    const row = h.stored(receipt.id);
+    row.input = { name: reference };
+    row.effect = { ...row.effect, name: { before: null, after: reference } };
+    const before = liveRows(h);
+
+    expect(unwrap(await approveChangeProposal(ownerSession, { id: receipt.id }, h.deps)).status).toBe('stale');
+    expect(liveRows(h)).toEqual(before);
   });
 });
 
@@ -293,7 +324,7 @@ describe('what a module may name', () => {
     }
   });
 
-  type Elsewhere = { later: string; otherGroup: string; otherKey: string; otherWorkspace: string; lesson: string };
+  type Elsewhere = { later: string; otherGroup: string; otherKey: string; otherWorkspace: string; lesson: string; course: string; own: string; rename: string };
   const placing = (input: Record<string, unknown>, lessonItem: string) => ({ ...input, chapters: [{ name: 'Start', lessons: [ref(lessonItem)] }] });
 
   it.each([
@@ -304,7 +335,14 @@ describe('what a module may name', () => {
     ['a reference to an item of another key', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherKey)],
     ['a reference to an item of another workspace', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherWorkspace)],
     ['a lesson where the course stands', (input: Record<string, unknown>, items: Elsewhere) => ({ ...input, courseId: ref(items.lesson) })],
-  ])('ends stale at approval, with nothing created, when the stored input holds %s', async (_label, change) => {
+    ['a reference to its own id', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.own)],
+    ['a course where a lesson stands', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.course)],
+    ['a course item that creates nothing', (input: Record<string, unknown>, items: Elsewhere) => ({ ...input, courseId: ref(items.rename) })],
+    ['51 chapters', (input: Record<string, unknown>) => ({ ...input, chapters: Array.from({ length: 51 }, (_, index) => ({ name: `Chapter ${String(index)}`, lessons: [] })) })],
+    ['201 placed lessons', (input: Record<string, unknown>) => ({ ...input, chapters: [{ name: 'Start', lessons: Array.from({ length: 201 }, (_, index) => ref(`generated-${String(index)}`)) }] })],
+    ['a lesson placed twice', (input: Record<string, unknown>, items: Elsewhere) =>
+      ({ ...input, chapters: [{ name: 'A', lessons: [ref(items.lesson)] }, { name: 'B', lessons: [ref(items.lesson)] }] })],
+  ])('ends stale at approval, with nothing created and no course placement read, when the stored input holds %s', async (_label, change) => {
     const h = harness();
     const otherGroup = await h.lastItem(await h.group(), 'lesson.create', { name: 'Foreign' });
     const otherKey = await h.lastItem(await h.group(keyCtx(OTHER_KEY_ID)), 'lesson.create', { name: 'Other key' }, keyCtx(OTHER_KEY_ID));
@@ -312,15 +350,46 @@ describe('what a module may name', () => {
     Object.assign(h.stored(otherWorkspace), { tenantId: NEIGHBOUR });
     const groupId = await h.group();
     const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
+    const rename = await h.lastItem(groupId, 'course.update', { id: ref(courseItem), name: 'Pottery' });
     const moduleItem = await h.lastItem(groupId, 'module.create', { courseId: ref(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] });
     const later = await h.lastItem(groupId, 'lesson.create', { name: 'Later' });
-    h.stored(moduleItem).input = change(h.stored(moduleItem).input, { later, otherGroup, otherKey, otherWorkspace, lesson: lessons[0] ?? '' });
+    const elsewhere = { later, otherGroup, otherKey, otherWorkspace, lesson: lessons[0] ?? '', course: courseItem, own: moduleItem, rename };
+    h.stored(moduleItem).input = change(h.stored(moduleItem).input, elsewhere);
     const before = liveRows(h);
+    const placementReads = h.transaction.placementLocks.length;
 
     const approved = unwrap(await h.approveGroup(groupId));
 
     expect(approved.status).toBe('stale');
     expect(approved.items.find((entry) => entry.id === moduleItem)?.status).toBe('stale');
+    expect(h.transaction.placementLocks).toHaveLength(placementReads);
+    expect(liveRows(h)).toEqual(before);
+  });
+
+  it('refuses an item after an earlier item of another key at submission, and ends the group stale at approval', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
+    const moduleInput = { courseId: ref(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] };
+    const moduleItem = await h.lastItem(groupId, 'module.create', moduleInput);
+    const lessonRow = h.stored(lessons[0] ?? '');
+    lessonRow.proposedByKeyId = OTHER_KEY_ID;
+
+    expect(await h.join(groupId, 'lesson.create', { name: 'Glaze' })).toEqual({
+      ok: false,
+      error: {
+        code: 'conflict',
+        message: 'Item 2 of this group no longer applies to the live state, so the group can no longer be applied as recorded; nothing was stored',
+        details: { changeProposalGroupItem: lessonRow.id },
+      },
+    });
+    expect(h.store.proposals).toHaveLength(3);
+    const before = liveRows(h);
+
+    const approved = unwrap(await h.approveGroup(groupId));
+
+    expect(approved.status).toBe('stale');
+    expect(approved.items.map((entry) => [entry.id, entry.status])).toEqual([[courseItem, 'stale'], [lessonRow.id, 'stale'], [moduleItem, 'stale']]);
     expect(liveRows(h)).toEqual(before);
   });
 
@@ -356,6 +425,51 @@ describe('group rules of modules', () => {
     expect(await h.join(second, 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: ref(built.courseItem) }] }))
       .toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: moduleItem } } });
   });
+
+  const orderConflicts = async (h: Harness) => {
+    const reachFirst = await h.group();
+    const reached = await courseWithLessons(h, reachFirst, []);
+    const reachItem = await h.lastItem(reachFirst, 'course.update', { id: ref(reached.courseItem), publiclyVisible: true });
+    const productFirst = await h.group();
+    const granted = await courseWithLessons(h, productFirst, []);
+    const productItem = await h.lastItem(productFirst, 'product.create', {
+      title: 'Ceramics pack', slug: 'ceramics-pack', type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems: [{ level: 'course', courseId: ref(granted.courseItem) }],
+    });
+    const moduleFirst = await h.group();
+    const built = await courseWithLessons(h, moduleFirst, []);
+    const moduleItem = await h.lastItem(moduleFirst, 'module.create', { courseId: ref(built.courseItem), title: 'Basics', chapters: [] });
+    return [
+      ['course_structure_after_reach', reachFirst, reachItem, 'module.create', { courseId: ref(reached.courseItem), title: 'Basics', chapters: [] }],
+      ['course_structure_after_product', productFirst, productItem, 'module.create', { courseId: ref(granted.courseItem), title: 'Basics', chapters: [] }],
+      ['course_reach_after_structure', moduleFirst, moduleItem, 'course.update', { id: ref(built.courseItem), publiclyVisible: true }],
+      ['product_access_after_structure', moduleFirst, moduleItem, 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: ref(built.courseItem) }] }],
+    ] as const;
+  };
+
+  it('refuses each order conflict with its exact refusal before any dry run', async () => {
+    const h = harness();
+    for (const [kind, groupId, existingId, operation, input] of await orderConflicts(h)) {
+      const runs = h.transaction.calls.length;
+      const stored = h.store.proposals.length;
+      expect(await h.join(groupId, operation, input), kind).toEqual({ ok: false, error: changeProposalCourseGroupConflictError({ kind, existingId }) });
+      expect(h.transaction.calls, kind).toHaveLength(runs);
+      expect(h.store.proposals, kind).toHaveLength(stored);
+    }
+  });
+
+  it.each(['course_structure_after_reach', 'course_reach_after_structure', 'course_structure_after_product', 'product_access_after_structure'] as const)(
+    'answers %s from the insert after a valid preview with the same refusal',
+    async (kind) => {
+      const h = harness();
+      const groupId = await h.group();
+      const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
+      vi.spyOn(h.store.groups, 'addItem').mockResolvedValueOnce({ kind, existingId: courseItem });
+      const result = await h.join(groupId, 'module.create', { courseId: ref(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] });
+      expect(result).toEqual({ ok: false, error: changeProposalCourseGroupConflictError({ kind, existingId: courseItem }) });
+      expect(h.transaction.calls.at(-1)).toBe('dryRun');
+      expect(h.store.proposals).toHaveLength(2);
+    },
+  );
 
   it('refuses the same pairs under the group lock', async () => {
     const h = harness();
@@ -402,6 +516,41 @@ describe('bounds of a course built by proposals', () => {
     expect((await previewModule(h, 'course-big', ['lesson-a', 'lesson-b'])).ok).toBe(true);
     h.state.modules.push(placingModule('module-one-more', 'course-big', ['placed-extra']));
     expect(await previewModule(h, 'course-big', ['lesson-a', 'lesson-b'])).toEqual({ ok: false, error: expect.objectContaining({ details: { changeProposalCap: 'course_structure_size' } }) });
+  });
+
+  it.each([
+    ['199 other modules', 'applied', 199, 0],
+    ['200 other modules', 'stale', 200, 0],
+    ['1,999 other lesson placements', 'applied', 1, 1_999],
+    ['2,000 other lesson placements', 'stale', 1, 2_000],
+  ] as const)('at approval, a module that places one lesson in a course that already holds %s ends %s', async (_label, status, modules, placements) => {
+    const added = { modules: 0, placements: 0 };
+    const h = harness({
+      beforePlacementLock: (tenantId, courseId, state) => {
+        for (let index = 0; index < added.modules; index += 1) {
+          const lessonIds = index === 0 ? Array.from({ length: added.placements }, (_, position) => `placed-${String(position)}`) : [];
+          state.modules.push({ ...placingModule(`module-added-${String(index)}`, courseId, lessonIds), tenantId });
+        }
+      },
+    });
+    const groupId = await h.group();
+    const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
+    const moduleItem = await h.lastItem(groupId, 'module.create', { courseId: ref(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] });
+    Object.assign(added, { modules, placements });
+    const before = liveRows(h);
+
+    const approved = unwrap(await h.approveGroup(groupId));
+
+    expect(approved.status).toBe(status);
+    const decided = approved.items.find((entry) => entry.id === moduleItem);
+    if (status === 'stale') {
+      expect(decided).toMatchObject({ status: 'stale', appliedResourceId: null });
+      expect(unwrap(await getChangeProposal(ownerSession, { id: moduleItem }, h.deps)).events.at(-1))
+        .toMatchObject({ kind: 'stale', note: CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE });
+      expect(liveRows(h)).toEqual(before);
+    } else {
+      expect(h.state.modules.filter((row) => row.id === decided?.appliedResourceId)).toHaveLength(1);
+    }
   });
 });
 

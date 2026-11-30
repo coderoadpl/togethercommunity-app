@@ -302,7 +302,7 @@ export const submitGroupedChangeProposal = async (
     const references = changeProposalGroupReferences();
     await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target }], scope);
     for (const [index, item] of earlier.entries()) {
-      const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { earlier: earlier.slice(0, index), references }, 'submission');
+      const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { keyId, earlier: earlier.slice(0, index), references }, 'submission');
       if (outcome.status === 'aborted') return err(outcome.error);
       if (outcome.status !== 'applied') return err(earlierItemNoLongerApplies(item));
     }
@@ -594,7 +594,7 @@ export const approveChangeProposalGroup = async (
     const applied = halts ? err(halted) : await scope.savepoint(async (nested) => {
       const outcomes: Array<{ item: ChangeProposal; appliedResourceId: string | null; at: string }> = [];
       for (const [index, item] of locked.items.entries()) {
-        const outcome = await applyLockedProposal(item, ctx, nested, deps, { earlier: locked.items.slice(0, index), references });
+        const outcome = await applyLockedProposal(item, ctx, nested, deps, { keyId: locked.group.proposedByKeyId, earlier: locked.items.slice(0, index), references });
         if (outcome.status !== 'applied') {
           halt.current = { item, outcome };
           return err(halted);

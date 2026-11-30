@@ -7,6 +7,7 @@ import {
   changeProposalNotApplicableNote,
   changeProposalReference,
   checkChangeProposalReferences,
+  checkUngroupedChangeProposalReferences,
   describesTheRequest,
   err,
   isChangeProposalReference,
@@ -124,16 +125,22 @@ export const previewChangeProposal = async (
 };
 
 interface GroupContext {
+  keyId: string;
   earlier: readonly ChangeProposal[];
   references: ChangeProposalGroupReferences;
 }
+
+const fitsItsPlace = (proposal: ChangeProposal, known: RegisteredChangeProposalOperation, group: GroupContext | null): boolean =>
+  group === null
+    ? !changeProposalNeedsGroup(known) && checkUngroupedChangeProposalReferences(proposal.input).ok
+    : proposal.proposedByKeyId === group.keyId && checkChangeProposalReferences(known, proposal.input, group.earlier).ok;
 
 const runnableOperation = (
   proposal: ChangeProposal,
   known: RegisteredChangeProposalOperation,
   group: GroupContext | null,
 ): PreparedChangeProposalOperation | null => {
-  if (group === null ? changeProposalNeedsGroup(known) : !checkChangeProposalReferences(known, proposal.input, group.earlier).ok) return null;
+  if (!fitsItsPlace(proposal, known, group)) return null;
   const stored = CHANGE_PROPOSAL_OPERATIONS[known].prepare(proposal.input);
   if (!stored.ok || !sameTarget(stored.value.target, proposal.target)) return null;
   if (group === null) return stored.value;

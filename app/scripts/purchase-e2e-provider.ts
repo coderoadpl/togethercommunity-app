@@ -293,6 +293,8 @@ export type ProviderEvent = z.output<typeof providerEventSchema>;
 
 const providerEventListSchema = z.object({ data: z.array(z.unknown()), has_more: z.boolean() });
 
+const MAX_EVENT_PAGES = 10;
+
 export const listRecentEvents = async (
   request: Fetch,
   key: string,
@@ -300,8 +302,16 @@ export const listRecentEvents = async (
 ): Promise<Array<{ event: ProviderEvent; raw: unknown }>> => {
   const params: Record<string, string> = { limit: '100', 'created[gte]': String(createdSinceSeconds) };
   FORWARDED_EVENT_TYPES.forEach((type, index) => { params[`types[${String(index)}]`] = type; });
-  const list = providerEventListSchema.parse(await providerCall(request, { key, method: 'GET', path: '/v1/events', params }));
-  return list.data.map((raw) => ({ event: providerEventSchema.parse(raw), raw }));
+  const events: Array<{ event: ProviderEvent; raw: unknown }> = [];
+  for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+    const list = providerEventListSchema.parse(await providerCall(request, { key, method: 'GET', path: '/v1/events', params }));
+    const listed = list.data.map((raw) => ({ event: providerEventSchema.parse(raw), raw }));
+    events.push(...listed);
+    const last = listed.at(-1);
+    if (!list.has_more || last === undefined) return events;
+    params.starting_after = last.event.id;
+  }
+  throw new Error(`the provider lists more than ${String(MAX_EVENT_PAGES)} pages of events since the run started`);
 };
 
 const webhookEndpointListSchema = z.object({

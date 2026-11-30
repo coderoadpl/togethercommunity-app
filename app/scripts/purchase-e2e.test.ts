@@ -268,6 +268,12 @@ describe('purchaseE2eOptionsFromEnv', () => {
     expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PURCHASE_E2E_BASE_URL: baseUrl })).toEqual({ problems: [HOST_PROBLEM] });
   });
 
+  it('refuses a production fingerprint the health endpoint would never report', () => {
+    expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PRODUCTION_DATABASE_FINGERPRINT: ` ${PRODUCTION_FINGERPRINT}` })).toEqual({
+      problems: ['PRODUCTION_DATABASE_FINGERPRINT must be a 12-digit hexadecimal fingerprint'],
+    });
+  });
+
   it('names every missing input', () => {
     expect(purchaseE2eOptionsFromEnv({ PURCHASE_E2E_ENVIRONMENT: '' })).toEqual({
       problems: [
@@ -326,6 +332,27 @@ describe('listRecentEvents', () => {
     expect(urls[0]?.searchParams.get('created[gte]')).toBe('1795000000');
     expect(listed[0]?.raw).toEqual(event());
     expect(listed[0] === undefined ? null : eventPaymentIntent(listed[0].event)).toBe('pi_1');
+  });
+
+  it('pages past a full first page of events', async () => {
+    const cursors: Array<string | null> = [];
+    const listed = await listRecentEvents(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      cursors.push(url.searchParams.get('starting_after'));
+      const data = cursors.length === 1 ? [event({ id: 'evt_a' }), event({ id: 'evt_b' })] : [event({ id: 'evt_c' })];
+      return new Response(JSON.stringify({ object: 'list', data, has_more: cursors.length === 1 }), { status: 200 });
+    }, 'rk_test_example', 1);
+    expect(cursors).toEqual([null, 'evt_b']);
+    expect(listed.map(({ event: listedEvent }) => listedEvent.id)).toEqual(['evt_a', 'evt_b', 'evt_c']);
+  });
+
+  it('refuses an unbounded event history', async () => {
+    let calls = 0;
+    await expect(listRecentEvents(async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ object: 'list', data: [event({ id: `evt_${String(calls)}` })], has_more: true }), { status: 200 });
+    }, 'rk_test_example', 1)).rejects.toThrow('more than 10 pages');
+    expect(calls).toBe(10);
   });
 
   it('stops on a live-mode event', async () => {
@@ -519,6 +546,7 @@ describe('runPurchaseE2e', () => {
     ['another workspace', { baseUrl: 'https://studio.staging.togethercommunity.app' }],
     ['a live key', { keys: { restricted: 'rk_live_example', publishable: 'pk_test_example' } }],
     ['no production fingerprint', { databaseFingerprint: { expected: null, production: null } }],
+    ['a malformed production fingerprint', { databaseFingerprint: { expected: null, production: PRODUCTION_FINGERPRINT.toUpperCase() } }],
   ])('sends no request at all for %s', async (_name, override) => {
     const { calls, request } = recordingFetch(() => jsonResponse({ ok: true, data: health('staging', false) }));
     const result = await runPurchaseE2e({ ...options, ...override }, request);

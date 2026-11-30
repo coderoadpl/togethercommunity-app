@@ -292,12 +292,20 @@ interface Purchase {
   amountCents: number;
 }
 
+const REQUEST_TIMEOUT_MS = 15_000;
+
+const boundedRequest = (unguardedRequest: Fetch, defaults: RequestInit): Fetch => (input, init) => {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = init?.signal == null ? timeout : AbortSignal.any([timeout, init.signal]);
+  return unguardedRequest(input, { ...init, ...defaults, signal });
+};
+
 const runStagingPurchaseE2e = async (
   options: StagingPurchaseE2eOptions,
   unguardedRequest: Fetch,
   timing: Timing,
 ): Promise<PurchaseE2eResult> => {
-  const request: Fetch = (input, init) => unguardedRequest(input, { ...init, redirect: 'error' });
+  const request = boundedRequest(unguardedRequest, { redirect: 'error' });
   const run = createRun(PURCHASE_CHECKS);
   const refused = purchaseTargetProblems(options);
   if (refused.length > 0) {
@@ -656,11 +664,7 @@ const runProductionPurchaseE2e = async (
     run.skipRest('the run refuses this target before any request');
     return run.result();
   }
-  const request: Fetch = (input, init) => {
-    const timeout = AbortSignal.timeout(15_000);
-    const signal = init?.signal == null ? timeout : AbortSignal.any([timeout, init.signal]);
-    return unguardedRequest(input, { ...init, redirect: 'error', credentials: 'omit', signal });
-  };
+  const request = boundedRequest(unguardedRequest, { redirect: 'error', credentials: 'omit' });
   const origin = new URL(options.baseUrl).origin;
   const identity = await run.step('target', async () => {
     const response = await request(new URL(API_PATHS.health, origin), { headers: { [TENANT_HEADER]: SMOKE_TENANT_SLUG } });
@@ -927,7 +931,7 @@ const purchaseTargetProblems = (options: PurchaseE2eOptions): string[] => {
     host,
     testModeKeyProblem('the restricted key', 'restricted', options.keys.restricted),
     testModeKeyProblem('the publishable key', 'publishable', options.keys.publishable),
-    options.databaseFingerprint.production === null ? 'the production database fingerprint is missing' : null,
+    productionFingerprintProblem(options.databaseFingerprint.production),
   ]);
 };
 
@@ -978,7 +982,8 @@ export const purchaseE2eOptionsFromEnv = (env: Environment): { options: Purchase
   const password = provided(env, 'PURCHASE_E2E_STAFF_PASSWORD_STAGING') ?? (environment === 'staging' ? DEMO_SEED_PASSWORD : null);
   if (password === null) problems.push('PURCHASE_E2E_STAFF_PASSWORD_STAGING is not configured');
   const productionFingerprint = provided(env, FINGERPRINT_ENV);
-  if (productionFingerprint === null) problems.push(`${FINGERPRINT_ENV} is not configured`);
+  const fingerprintProblem = productionFingerprintProblem(productionFingerprint);
+  if (fingerprintProblem !== null) problems.push(fingerprintProblem);
   const cap = Number(provided(env, 'PURCHASE_E2E_TEST_ORDER_CAP') ?? DEFAULT_TEST_ORDER_CAP);
   if (!Number.isInteger(cap) || cap <= 0) problems.push('PURCHASE_E2E_TEST_ORDER_CAP must be a positive integer');
   if (problems.length > 0 || environment !== 'staging' || baseUrl === null || restricted === null || publishable === null || password === null) {

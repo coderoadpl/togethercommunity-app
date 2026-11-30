@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
-import { changeProposalReference } from './change-proposal-group.js';
+import { changeProposalReference, isChangeProposalReference } from './change-proposal-group.js';
+import { computeCourseModuleName } from './course.js';
 import { changeProposalChangesCourseReach, changeProposalStructureCourse } from './course-proposal.js';
 import {
   CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
@@ -85,23 +86,59 @@ export type CourseReviewSentence = CourseReachSentence | CourseStructureSentence
 type GroupItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'groupPosition'>;
 
 export interface CourseStructureSentenceOptions {
-  /** The items of the group the item belongs to and its index there; without them a step number stays unknown. */
   group?: { items: readonly GroupItem[]; index: number };
 }
 
-const createdTextSchema = z.object({ before: z.null(), after: z.string() }).strict();
+const createdSchema = <T extends z.ZodTypeAny>(after: T) => z.object({ before: z.null(), after }).strict();
 
-const lessonEffectSchema = z.object({ name: createdTextSchema });
+const createdTextSchema = createdSchema(z.string());
+
+const existsSchema = z.object({ before: z.literal(false), after: z.literal(true) }).strict();
+
+const lessonEffectSchema = z.object({
+  exists: existsSchema,
+  name: createdTextSchema,
+  isPreview: createdSchema(z.literal(false)),
+  contentBlocks: createdSchema(z.literal(0)),
+}).strict();
 
 const moduleEffectSchema = z.object({
+  exists: existsSchema,
+  title: createdTextSchema,
+  prefix: createdTextSchema.optional(),
   name: createdTextSchema,
-  chapters: z.object({
-    before: z.null(),
-    after: z.array(z.object({ name: z.string(), contents: z.array(z.object({ name: z.string() })) })),
-  }).strict(),
-  courseIds: z.object({ before: z.null(), after: z.tuple([z.string()]) }).strict(),
+  chapters: createdSchema(z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    contents: z.array(z.object({ id: z.string(), name: z.string(), lessonId: z.string() }).strict()),
+  }).strict())),
+  courseIds: createdSchema(z.tuple([z.string()])),
   courseModuleOrder: z.object({ before: z.array(z.string()), after: z.array(z.string()) }).strict(),
-});
+}).strict();
+
+type ModuleEffect = z.output<typeof moduleEffectSchema>;
+
+const sameStrings = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && left.every((value, index) => value === right[index]);
+
+const appendsOwnModule = (order: ModuleEffect['courseModuleOrder'], ownId: string | undefined): boolean => {
+  const own = order.after.at(-1);
+  if (own === undefined || !sameStrings(order.after.slice(0, -1), order.before)) return false;
+  return ownId === undefined ? isChangeProposalReference(own) && !order.before.includes(own) : own === changeProposalReference(ownId);
+};
+
+const moduleEffectMatchesInput = (effect: ModuleEffect, input: ModuleCreateProposalInput, ownId: string | undefined): boolean => {
+  const prefix = input.prefix ?? null;
+  const chapters = effect.chapters.after;
+  return effect.courseIds.after[0] === input.courseId
+    && effect.title.after === input.title
+    && (effect.prefix?.after ?? null) === prefix
+    && effect.name.after === computeCourseModuleName(prefix, input.title)
+    && chapters.length === input.chapters.length
+    && chapters.every((chapter, index) => chapter.name === input.chapters[index]?.name
+      && sameStrings(chapter.contents.map((entry) => entry.lessonId), input.chapters[index]?.lessons ?? []))
+    && appendsOwnModule(effect.courseModuleOrder, ownId);
+};
 
 const placedLessonsOf = (item: Pick<GroupItem, 'operation' | 'input'>): string[] => {
   if (item.operation !== 'module.create') return [];
@@ -129,12 +166,13 @@ const stepOf = (reference: string, options: CourseStructureSentenceOptions): num
 const STAFF_OPEN: CourseStructureSentence = { kind: 'staff-open-new-lessons' };
 
 export const courseStructureSentences = (
-  item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>,
+  item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'> & Partial<Pick<ChangeProposal, 'id'>>,
   options: CourseStructureSentenceOptions = {},
 ): CourseStructureSentence[] | null => {
   if (item.operation === 'lesson.create') {
     const lesson = lessonEffectSchema.safeParse(item.effect);
-    if (!lesson.success) return null;
+    const input = lessonCreateProposalInputSchema.safeParse(item.input);
+    if (!lesson.success || !input.success || lesson.data.name.after !== input.data.name) return null;
     const { group } = options;
     const placedLater = group !== undefined && lessonGroupFollowUp(group.items, group.index) === 'placed-later';
     return [
@@ -146,11 +184,12 @@ export const courseStructureSentences = (
   }
   if (item.operation !== 'module.create') return null;
   const module = moduleEffectSchema.safeParse(item.effect);
-  const courseId = changeProposalStructureCourse(item);
-  if (!module.success || courseId === null || module.data.courseIds.after[0] !== courseId) return null;
+  const input = moduleCreateProposalInputSchema.safeParse(item.input);
+  const ownId = item.id ?? (options.group === undefined ? undefined : options.group.items[options.group.index]?.id);
+  if (!module.success || !input.success || !moduleEffectMatchesInput(module.data, input.data, ownId)) return null;
   const chapters = module.data.chapters.after;
   return [
-    { kind: 'module-created', name: module.data.name.after, courseStep: stepOf(courseId, options) },
+    { kind: 'module-created', name: module.data.name.after, courseStep: stepOf(input.data.courseId, options) },
     ...(chapters.length === 0
       ? [{ kind: 'module-no-chapters' } as const]
       : chapters.map((chapter, index) => ({ kind: 'module-chapter' as const, position: index + 1, name: chapter.name, lessons: chapter.contents.map((entry) => entry.name) }))),
@@ -162,7 +201,6 @@ export const courseStructureSentences = (
 export const changeProposalChangesCourseStructure = (item: Pick<ChangeProposal, 'operation'>): boolean =>
   item.operation === 'lesson.create' || item.operation === 'module.create';
 
-/** One entry for every course proposal that has typed sentences, so the panel and the CLI read them from one place. */
 export const courseReviewSentences = (
   item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>,
   options: CourseReachSentenceOptions & CourseStructureSentenceOptions = {},

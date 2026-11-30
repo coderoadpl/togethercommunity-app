@@ -345,7 +345,9 @@ const groupItem = (id: string, position: number, operation: string, input: Chang
 
 describe('changeProposalCourseStructureLines', () => {
   const course = groupItem('p-course', 1, 'course.create', { name: 'Ceramics' }, {});
-  const lesson = groupItem('p-clay', 2, 'lesson.create', { name: 'Clay' }, { exists: { before: false, after: true }, name: { before: null, after: 'Clay' } });
+  const lesson = groupItem('p-clay', 2, 'lesson.create', { name: 'Clay' }, {
+    exists: { before: false, after: true }, name: { before: null, after: 'Clay' }, isPreview: { before: null, after: false }, contentBlocks: { before: null, after: 0 },
+  });
   const module = groupItem('p-basics', 3, 'module.create', { courseId: '$proposal:p-course', title: 'Basics', chapters: [{ name: 'Start', lessons: ['$proposal:p-clay'] }] }, {
     exists: { before: false, after: true },
     title: { before: null, after: 'Basics' },

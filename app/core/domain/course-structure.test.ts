@@ -133,19 +133,36 @@ describe('references of module.create', () => {
   });
 });
 
-const moduleEffect = (orderBefore: string[], chapters: Array<{ name: string; contents: Array<{ name: string }> }>): ChangeProposalEffect => ({
+type EffectChapter = { name: string; contents: Array<{ name: string; lessonId: string }> };
+
+const moduleEffect = (ownId: string, orderBefore: string[], chapters: EffectChapter[]): ChangeProposalEffect => ({
   exists: { before: false, after: true },
   title: { before: null, after: 'Basics' },
   name: { before: null, after: 'Basics' },
   courseIds: { before: null, after: [ref('p-course')] },
-  chapters: { before: null, after: chapters.map((chapter, index) => ({ id: `x.c${String(index + 1)}`, ...chapter })) },
-  courseModuleOrder: { before: orderBefore, after: [...orderBefore, ref('p-m')] },
+  chapters: {
+    before: null,
+    after: chapters.map((chapter, index) => ({
+      id: `${ownId}.c${String(index + 1)}`,
+      name: chapter.name,
+      contents: chapter.contents.map((entry, position) => ({ id: `${ownId}.c${String(index + 1)}.e${String(position + 1)}`, ...entry })),
+    })),
+  },
+  courseModuleOrder: { before: orderBefore, after: [...orderBefore, ref(ownId)] },
 });
 
+const lessonEffect: ChangeProposalEffect = {
+  exists: { before: false, after: true },
+  name: { before: null, after: 'Clay' },
+  isPreview: { before: null, after: false },
+  contentBlocks: { before: null, after: 0 },
+};
+
+const START: EffectChapter = { name: 'Start', contents: [{ name: 'Clay', lessonId: ref('p-l1') }, { name: 'Glaze', lessonId: ref('p-l2') }] };
+
 describe('the review of lessons and modules', () => {
-  const lessonEffect: ChangeProposalEffect = { exists: { before: false, after: true }, name: { before: null, after: 'Clay' } };
-  const placing = item('p-m1', 'module.create', moduleInput(), 4, moduleEffect([], [{ name: 'Start', contents: [{ name: 'Clay' }, { name: 'Glaze' }] }]));
-  const second = item('p-m2', 'module.create', moduleInput({ chapters: [] }), 5, moduleEffect([ref('p-m1')], []));
+  const placing = item('p-m1', 'module.create', moduleInput(), 4, moduleEffect('p-m1', [], [START]));
+  const second = item('p-m2', 'module.create', moduleInput({ chapters: [] }), 5, moduleEffect('p-m2', [ref('p-m1')], []));
   const group = [course, { ...lessonOne, effect: lessonEffect }, lessonTwo, placing, second];
 
   it('states a new lesson by its name, empty and unplaced, and that a later step places it only when one does', () => {
@@ -181,10 +198,35 @@ describe('the review of lessons and modules', () => {
     expect(courseStructureSentences(second)).toEqual(expect.arrayContaining([{ kind: 'module-created', name: 'Basics', courseStep: null }, { kind: 'module-position', afterSteps: [null] }]));
   });
 
-  it('builds no sentences from an effect that does not record what the item creates', () => {
-    expect(courseStructureSentences({ ...placing, effect: { exists: { before: false, after: true } } })).toBeNull();
-    expect(courseStructureSentences({ ...placing, effect: { ...placing.effect, courseIds: { before: null, after: ['course-other'] } } })).toBeNull();
-    expect(courseStructureSentences({ ...lessonOne, effect: {} })).toBeNull();
+  it('builds no sentences from an effect that misses, contradicts or adds to what the item creates', () => {
+    const lessons: ChangeProposalEffect[] = [
+      {},
+      { exists: { before: false, after: true }, name: { before: null, after: 'Clay' } },
+      { ...lessonEffect, isPreview: { before: null, after: true } },
+      { ...lessonEffect, contentBlocks: { before: null, after: 1 } },
+      { ...lessonEffect, name: { before: null, after: 'Glaze' } },
+      { ...lessonEffect, exists: { before: true, after: true } },
+      { ...lessonEffect, durationMinutes: { before: null, after: 5 } },
+    ];
+    for (const effect of lessons) expect(courseStructureSentences({ ...lessonOne, effect }), JSON.stringify(effect)).toBeNull();
+    const own = placing.effect;
+    const modules: ChangeProposalEffect[] = [
+      { exists: { before: false, after: true } },
+      { ...own, chapters: { before: null, after: [] } },
+      { ...own, courseIds: { before: null, after: ['course-other'] } },
+      { ...own, title: { before: null, after: 'Advanced' } },
+      { ...own, name: { before: null, after: 'Advanced' } },
+      { ...own, prefix: { before: null, after: 'Part 1' } },
+      { ...own, courseModuleOrder: { before: [], after: [ref('p-m2')] } },
+      { ...own, courseModuleOrder: { before: [], after: [ref('p-m1'), ref('p-m1')] } },
+      { ...own, courseModuleOrder: { before: [ref('module-live')], after: [ref('p-m1')] } },
+      moduleEffect('p-m1', [], [{ name: 'Start', contents: [{ name: 'Glaze', lessonId: ref('p-l2') }, { name: 'Clay', lessonId: ref('p-l1') }] }]),
+      moduleEffect('p-m1', [], [{ ...START, name: 'Finish' }]),
+      { ...own, isPreview: { before: null, after: false } },
+    ];
+    for (const effect of modules) expect(courseStructureSentences({ ...placing, effect }), JSON.stringify(effect)).toBeNull();
+    const prefixed = { ...placing, input: moduleInput({ prefix: 'Part 1' }), effect: { ...own, prefix: { before: null, after: 'Part 1' }, name: { before: null, after: 'Part 1 - Basics' } } };
+    expect(courseStructureSentences(prefixed)?.[0]).toEqual({ kind: 'module-created', name: 'Part 1 - Basics', courseStep: null });
   });
 
   it('replaces the private and empty note of a new course with the follow-up of its modules', () => {

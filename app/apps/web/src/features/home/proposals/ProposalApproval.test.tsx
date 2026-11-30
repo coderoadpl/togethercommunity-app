@@ -147,13 +147,15 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
   },
   'lesson.create': {
     ...product, operation: 'lesson.create', target: { kind: 'lesson', id: null }, targetLabel: null, input: { name: 'Clay' },
-    effect: { exists: { before: false, after: true }, name: { before: null, after: 'Clay' }, contentBlocks: { before: null, after: 0 } },
+    effect: {
+      exists: { before: false, after: true }, name: { before: null, after: 'Clay' }, isPreview: { before: null, after: false }, contentBlocks: { before: null, after: 0 },
+    },
   },
   'module.create': {
     ...product, operation: 'module.create', target: { kind: 'module', id: null }, targetLabel: null,
     input: { courseId: '$proposal:proposal-course', title: 'Basics', chapters: [] },
     effect: {
-      exists: { before: false, after: true }, name: { before: null, after: 'Basics' }, courseIds: { before: null, after: ['$proposal:proposal-course'] },
+      exists: { before: false, after: true }, title: { before: null, after: 'Basics' }, name: { before: null, after: 'Basics' }, courseIds: { before: null, after: ['$proposal:proposal-course'] },
       chapters: { before: null, after: [] }, courseModuleOrder: { before: [], after: ['$proposal:proposal-module'] },
     },
   },
@@ -174,6 +176,8 @@ const withUnnamedRow = (proposal: ApprovalFacts): ApprovalFacts => ({
 const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.update', 'sales-link.update', 'settings.update']);
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
+
+const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create']);
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
@@ -227,6 +231,9 @@ describe('the approval confirmation', () => {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
+      } else if (FACTS_ONLY.has(operation)) {
+        expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
+        expect(summary, operation).not.toContain(t.approveNothingElse);
       } else {
         expect(summary, operation).not.toContain(t.approveNothingElse);
         expect(summary, operation).toMatch(new RegExp(`${t.approveOtherFields({ count: 1 })}$`, 'u'));

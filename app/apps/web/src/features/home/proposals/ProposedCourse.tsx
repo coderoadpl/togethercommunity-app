@@ -145,7 +145,7 @@ export const courseReachSentencesOf = (proposal: Omit<ReachFacts, 'id' | 'target
   });
 };
 
-export const COURSE_STRUCTURE_REVIEWED_FIELDS: readonly string[] = ['name', 'contentBlocks', 'courseIds', 'chapters', 'courseModuleOrder'];
+export const COURSE_STRUCTURE_REVIEWED_FIELDS: readonly string[] = ['name', 'title', 'prefix', 'isPreview', 'contentBlocks', 'courseIds', 'chapters', 'courseModuleOrder'];
 
 export type CourseStructureGroup = NonNullable<CourseStructureSentenceOptions['group']>;
 

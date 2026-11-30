@@ -278,8 +278,11 @@ scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 `api-keys revoke <id>`. Studio integrations also supports report keys.
 
 `api-keys shop-management create <name> --scope <shop:*...> --expires-at <ISO> [--mode direct|propose]`
-creates a [shop management key](shop-management-keys.md); it requires `shop:*`
-scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
+or `api-keys shop-management create <name> --purpose purchase-smoke --expires-at <ISO>`
+creates a [shop management key](shop-management-keys.md). `--scope` with `shop:*`
+scopes is required unless `--purpose purchase-smoke` is set; that purpose takes
+neither `--scope` nor `--mode`. `--expires-at` is always required and must be at
+most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
 each catalogue or settings write scope of such a key needs its read scope
 (`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with

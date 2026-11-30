@@ -1,12 +1,15 @@
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, type MarketingImportRowReceipt } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, memberTombstone, type MarketingImportRowReceipt } from '#core/domain/index.js';
 import { mapMarketingImportCsv, parseMarketingImportCsv } from '#core/domain/marketing-import-csv.js';
 import { appendMarketingContactImportRows, commitMarketingContactImport, createMarketingContactImport, processMarketingContactImport, processMarketingContactImportPreview, getMarketingContactImport, getMarketingContactImportRows, retryMarketingContactImport, uploadMarketingContactImport, previewMarketingContactImport, validateMarketingContactImport, upsertMarketingContact } from '#core/server/index.js';
 
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { createDirectoryFixture, directoryCtx, directoryWorkerCtx, directoryValue, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
-import { members, user } from './schema.js';
+import { createMemberErasureRepository } from './repositories.js';
+import { erasedMemberImports, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
@@ -240,6 +243,94 @@ describe('durable contact imports', () => {
     const done = await processBatch(staged.batch.id);
     expect(done.import.resultCounts).toMatchObject({ consentBlockedBySuppression: 1, consentBlockedByWithdrawal: 1, consentsRecorded: 0 });
   });
+  it('writes a key-only suppression when an import address has a member erasure record', async () => {
+    const tenantId = 'directory-a';
+    const email = 'previously-erased-import@example.test';
+    const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+    await fixture.db.insert(erasedMemberImports).values({ tenantId, memberId: 'previously-erased-import', emailHmac, erasedAt: DIRECTORY_NOW });
+    const { batch, preview } = await stage('previously-erased-import', [{ email, reason: 'complaint', at: DIRECTORY_NOW }], null, 'suppressions');
+    await commit(batch.id, preview.validationHash);
+    expect((await processBatch(batch.id)).import).toMatchObject({ status: 'completed', resultCounts: { suppressionsCreated: 1 } });
+    expect(await fixture.deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({
+      email: null, emailHmac, meta: null, reason: 'complaint', sourceRef: `marketing-import:${batch.id}:row:1`,
+    });
+  });
+
+  it.each([
+    { reason: 'bounce', expected: 'hard_bounce' },
+    { reason: 'complaint', expected: 'complaint' },
+  ])('replaces an active erasure suppression with an imported $reason', async ({ reason, expected }) => {
+    const tenantId = 'directory-a';
+    const email = `erasure-replacement-${reason}@example.test`;
+    const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+    const erasureId = `erasure-replacement-${reason}`;
+    await fixture.deps.suppressions.record(tenantId, {
+      id: erasureId, tenantId, email: null, emailHmac, reason: 'erasure', sourceRef: 'former-member', meta: null,
+      createdAt: '2025-02-03T10:00:00.000Z', liftedAt: null, liftedBy: null,
+    });
+    const { batch, preview } = await stage(erasureId, [{ email, reason, at: DIRECTORY_NOW }], null, 'suppressions');
+    await commit(batch.id, preview.validationHash);
+    expect((await processBatch(batch.id)).import).toMatchObject({ status: 'completed', resultCounts: { suppressionsCreated: 1 } });
+    const active = await fixture.deps.suppressions.findActive(tenantId, emailHmac);
+    expect(active).toMatchObject({ reason: expected, email: null, meta: null, createdAt: DIRECTORY_NOW, liftedAt: null });
+    expect(active?.id).not.toBe(erasureId);
+    expect(await fixture.deps.suppressions.findById(tenantId, erasureId)).toMatchObject({
+      reason: 'erasure', liftedAt: DIRECTORY_NOW, liftedBy: 'system:erasure', email: null, meta: null,
+    });
+    expect(await fixture.deps.imports.rows(tenantId, batch.id)).toMatchObject([
+      { suppressionId: active?.id, outcome: 'suppression_created' },
+    ]);
+  });
+
+  it('takes the tenant erasure lock before the suppression batch lock during concurrent member erasure', async () => {
+    const tenantId = 'directory-a';
+    const memberId = 'suppression-import-race';
+    const email = `${memberId}@example.test`;
+    const emailHmac = fixture.deps.hmac.compute(tenantId, email);
+    await fixture.db.insert(user).values({ id: memberId, email, name: 'Reader' });
+    await fixture.db.insert(members).values({ id: memberId, tenantId, userId: memberId, email, createdAt: DIRECTORY_NOW });
+    const { batch, preview } = await stage(memberId, [{ email, reason: 'complaint', at: DIRECTORY_NOW }], null, 'suppressions');
+    await commit(batch.id, preview.validationHash);
+
+    let signalLocked = () => {};
+    let unlock = () => {};
+    const locked = new Promise<void>((resolve) => { signalLocked = resolve; });
+    const release = new Promise<void>((resolve) => { unlock = resolve; });
+    const gate = fixture.db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      signalLocked();
+      await release;
+    });
+    await Promise.race([locked, gate]);
+    const processing = processBatch(batch.id, 1);
+    const waitingTransactions = async () => {
+      const [row] = await fixture.db.select({ count: sql<number>`count(*)::int` })
+        .from(sql`pg_locks join pg_stat_activity using (pid)`)
+        .where(sql`datname = current_database() and locktype = 'advisory' and not granted`);
+      return row?.count;
+    };
+    const membersToErase = createMemberErasureRepository(fixture.db, fixture.deps.hmac);
+    let erasure: ReturnType<typeof membersToErase.pseudonymize> | undefined;
+    try {
+      await expect.poll(waitingTransactions).toBe(1);
+      const batchLockProbe = await fixture.db.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${`${tenantId}:${batch.id}`}, 3)) as acquired`);
+      expect(batchLockProbe).toMatchObject({ rows: [{ acquired: true }] });
+      const tombstone = memberTombstone(memberId);
+      erasure = membersToErase.pseudonymize(tenantId, {
+        memberId, deletedAt: DIRECTORY_NOW, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+      });
+      await expect.poll(waitingTransactions).toBe(2);
+    } finally {
+      unlock();
+      await Promise.allSettled([gate, processing, erasure]);
+    }
+    await gate;
+    expect((await processing).processed).toBe(1);
+    expect(await erasure).toMatchObject({ alreadyDeleted: false });
+    expect(await fixture.deps.imports.findById(tenantId, batch.id)).toMatchObject({ status: 'cancelled' });
+    expect(await fixture.deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ email: null, emailHmac, meta: null, reason: 'complaint' });
+  });
+
   it('requires current validation, attestation and consistent historical evidence', async () => {
     const staged = await stage('conflicting-evidence', [{ email: 'conflict@example.test', consentSource: 'form-one' }, { email: 'conflict@example.test', consentSource: 'form-two' }]);
     expect(staged.preview.canCommit).toBe(false);

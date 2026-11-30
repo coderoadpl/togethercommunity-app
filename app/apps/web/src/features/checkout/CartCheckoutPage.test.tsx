@@ -81,6 +81,7 @@ const serve = (input: {
   token?: string | null;
   checkoutReturnOrigins?: string[];
   freeFromCents?: number;
+  onlyRate?: string;
   canTest?: boolean;
   testEnabled?: boolean;
   missing?: readonly string[];
@@ -108,7 +109,7 @@ const serve = (input: {
       record(request);
       return HttpResponse.json({ ok: true, data: {
         stripeConfigured: true, simulatedPaymentsEnabled: false, analytics: analyticsConfig,
-        shippingRates: shippingRates.map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
+        shippingRates: shippingRates.filter((rate) => input.onlyRate === undefined || rate.id === input.onlyRate).map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
         checkoutReturnOrigins: input.checkoutReturnOrigins ?? [],
         inpostGeowidgetToken: input.token ?? null, canTest: input.canTest ?? false,
         testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,
@@ -340,6 +341,18 @@ describe('hosted cart checkout', () => {
       `${en.checkout.breakdownTotal} ${pln(11499)}`,
     ]);
     expect(summaryAmount('total')).toHaveTextContent(exact(pln(11499)));
+  });
+
+  it('preselects and prices the only delivery option of the cart without a click', async () => {
+    serve({ onlyRate: 'courier' });
+    renderCart(`${HOSTED_CART_PATH}?lines=${poster}.2~${ebook}.1`);
+    expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
+    expect(screen.queryByText(en.shipping.chooseDelivery)).not.toBeInTheDocument();
+    expect(summaryRows()).toEqual([
+      `${en.checkout.breakdownProducts} ${pln(9500)}`,
+      `${en.checkout.breakdownDelivery} ${pln(1999)}`,
+      `${en.checkout.breakdownTotal} ${pln(11499)}`,
+    ]);
   });
 
   it('updates the chosen delivery price when a quantity change reaches the free-delivery threshold', async () => {

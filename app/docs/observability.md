@@ -236,7 +236,7 @@ Checks, in order:
 6. `member-identity` — `/api/me` reports a membership on the tenant.
 7. `student-courses` — the member's course list; on the smoke tenant the seeded `Acme Course` must appear, and its structure must expose an accessible lesson.
 8. `lesson-playback` — the accessible lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playback URL that is not `unavailable`; on the smoke tenant the seeded lesson carries a Bunny Stream video, so a `bunny` playback URL must resolve.
-9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. Their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. Re-enable this check by adding a read scope to `capabilitiesByScope` in `core/domain/api-key.ts` first.
+9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. For a direct-mode key their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`; a propose-mode key uses `proposeModeCapabilitiesByShopManagementScope` in the same file), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file; `shop:courses:read` grants `course:catalog:read`, in both modes, which only the course structure routes under `/api/m2m/shop` need. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. `scripts/remote-smoke.ts` skips this check on every path, so re-enabling it needs a settings read that a key authenticates, such as a read scope in `capabilitiesByScope` (`core/domain/api-key.ts`) on a route that accepts that key, and a probe for it wired into that script; a scope or capability alone does not run the check.
 
 ### Member checks without credentials
 
@@ -516,6 +516,77 @@ travels with the fixture:
   to `createSinkEmailPort`, which logs `[email-sink] to=… subject=…` and drops
   the message. Sends are recorded with the `platform` transport, because no
   tenant integration ran.
+
+### Purchase smoke fixtures and machine key
+
+Set `SMOKE_PURCHASE_STRIPE_TEST_KEY` to an `rk_test_` restricted key from a
+sandbox dedicated to the synthetic workspace. The operator reseed seeds two
+shipping rates (courier: 15.99 PLN; parcel locker: 12.99 PLN), terms and privacy
+URLs, the 25.00 PLN physical product with its active price and 1000 units of
+stock, the course VAT rate (23%), and the unlisted parcel-and-course bundle
+sales link. It configures only the TEST payment slot through the shared Stripe
+configuration path, including provider-managed webhook registration. Without
+this variable, the normal smoke seed is unchanged. A malformed key is ignored
+with a warning. The reseed response includes `testPayments`: `configured`,
+`not-configured`, or `failed`; check this field before running purchases.
+A provider refusal is `failed`, and the audit detail names only its error code.
+
+Configuration runs after the reseed transaction commits, so the reseed writes
+its `reseed-acme` audit row first with the detail `test payments pending`, then
+a second row with `test payments configured` or `test payments failed: <code>`.
+A thrown failure while storing the payment secrets removes the new webhook
+endpoint and reaches the server error seam: the route answers a bare `internal`
+error, and the pending row is the only audit record. The reseeded workspace
+stays in place; reseed again once the cause is fixed.
+
+A verified owner of `tenant-acme` issues a shop management key with
+`purpose: "purchase-smoke"`, `scopes: []`, `mode: "direct"`, a name and
+an absolute expiry no more than 30 days away. The existing owner key-revocation
+and purge controls apply. The secret is returned once. Neither issuance nor
+renewal is available to machine keys. Issue it signed in as the seeded fixture
+owner: authentication checks that the issuer still owns the workspace, and the
+reseed re-creates only that owner's grant, so a key issued by another owner
+stops authenticating after the next reseed.
+
+The key grants only two routes:
+
+- `POST /api/m2m/shop/purchase-smoke/checkouts`: JSON `{runId, scenario}`;
+  scenario is `digital-course`, `parcel-courier`, `parcel-locker`, or
+  `bundle-locker`. Returns `{runId, scenario, reference, sessionId, url}`.
+- `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result`: returns
+  that key's checkout identity, paid state, refund state, the largest cumulative
+  refunded amount among applied refund events, and applied-event receipts
+  (received event id, type and API version, application time and observed refund
+  amount). A missing version remains null, not an inferred provider version.
+
+All checkouts use the existing synthetic smoke member, TEST mode and fixed
+fixtures. Locker scenarios use `WAW01M`. No caller-selected buyer, product,
+price, amount, workspace, return URL or payment mode is accepted. A missing test
+slot or any configured live slot refuses checkout. The workspace cap is 40
+checkouts per UTC day, including pending checkouts; a repeated key/run/scenario
+returns the existing checkout rather than creating another. That retry still
+needs a valid key, an unchanged test slot and no live slot, but not unchanged
+fixture settings or products.
+
+Reseeding preserves existing purchase-purpose keys, revocation state, original
+absolute expiry, request and lifecycle audit, rate-limit buckets and checkout
+bindings inside the same transaction. It does not mint, extend or un-revoke a
+key. Other shop keys are removed. Key mutations and checkout creation serialize
+with reseeding. The reseed still removes orders: an old binding is not a fresh
+purchase, and its result is unavailable after that order is removed. Use a new
+run id after reseeding; retained bindings keep the daily cap from resetting.
+
+Receipts are written in the same transaction that applies a payment or refund
+event to that order (a state change, or a larger cumulative refunded amount),
+never on signature acceptance or event handling alone. An unpaid completion
+writes none; its later asynchronous settlement writes the paying receipt. A late
+partial refund after a full refund and a duplicate full refund produce no new
+receipt.
+A provider refund tests
+inbound refund reconciliation, not staff refund authorization or dispatch.
+The runner needs a separate restricted provider key from this same exclusive
+sandbox, without webhook-configuration permissions. It does not receive the
+operator secret or server configuration credential.
 
 ### Reseeding the smoke tenant
 

@@ -20,6 +20,7 @@ import {
   type ChangeProposalProposedOutput,
   shopAssetsContracts,
   shopCatalogContracts,
+  shopCourseContracts,
   shopDownloadContracts,
   shopIntegrationContracts,
   shopSettingsContracts,
@@ -63,6 +64,9 @@ import {
   type ProductStock,
   type Result,
   type ShipxOrderView,
+  type ShopCourse,
+  type ShopLesson,
+  type ShopModule,
 } from '#core/domain/index.js';
 
 import { changeProposalAppliedLine } from './change-proposal-output.js';
@@ -70,7 +74,7 @@ import { imageUploadInput, productImagesFileOption } from './image-files.js';
 import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { readStdin, secretInput } from './secret-input.js';
 import { shipxCreateLine } from './shipx-output.js';
-import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { shipxSenderLine, shipxSenderSettingsLines, shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { formatProductStock } from './stock-commands.js';
 
 export const DEFAULT_SHOP_KEY_ENV = 'TOGETHER_SHOP_KEY';
@@ -288,6 +292,26 @@ const shipxConfigureSchema = keyOnlySchema.extend({
   tokenStdin: z.boolean().optional(),
   clearCredentials: z.boolean().optional(),
 });
+
+const shipxSenderSetSchema = keyOnlySchema.extend({ jsonFile: z.string().min(1).optional(), clear: z.boolean().optional() });
+
+const shipxSenderSetInput = async (options: z.output<typeof shipxSenderSetSchema>) => {
+  if ((options.jsonFile === undefined) === (options.clear !== true)) return err(validation('Provide exactly one of --json-file and --clear'));
+  if (options.jsonFile === undefined) return contractInput(shopIntegrationContracts.shipxSetSender.input, { sender: null }, 'Invalid InPost sender');
+  let raw: string;
+  try {
+    raw = options.jsonFile === '-' ? await readStdin() : await readFile(options.jsonFile, 'utf8');
+  } catch (cause) {
+    return err(validation(`Could not read the sender JSON from "${options.jsonFile}": ${String(cause)}`));
+  }
+  let sender: unknown;
+  try {
+    sender = JSON.parse(raw);
+  } catch {
+    return err(validation('The sender file is not valid JSON'));
+  }
+  return contractInput(shopIntegrationContracts.shipxSetSender.input, { sender }, 'Invalid InPost sender');
+};
 
 const shipxConfigureInput = async (options: z.output<typeof shipxConfigureSchema>) => {
   if (options.senderJsonFile !== undefined && options.clearSender === true) return err(validation('Provide only one of --sender-json-file and --clear-sender'));
@@ -573,6 +597,48 @@ const uploadedBrandingLines = (image: UploadedImage & { field: string }): string
       `quarantined: private until the owner approves a proposal that sets it; propose it with --attach on this command, or with: echo '${JSON.stringify({ [image.field]: image.url })}' | together shop settings set --json-file -`,
     ].join('\n')
   : image.url;
+
+const catalogListSchema = keyOnlySchema.extend({ cursor: z.string().optional(), limit: z.string().optional() });
+
+const catalogQuery = (options: z.output<typeof catalogListSchema>) => contractInput(shopCourseContracts.listCourses.input, {
+  ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+  ...(options.limit === undefined ? {} : { limit: options.limit }),
+}, 'Invalid list options');
+
+const safeIds = (ids: readonly string[]): string => ids.length === 0 ? 'none' : ids.map(terminalSafeText).join(',');
+
+const nextPageLine = (nextCursor: string | null): string[] => nextCursor === null ? [] : [`next: --cursor ${terminalSafeText(nextCursor)}`];
+
+const courseLine = (course: ShopCourse): string =>
+  `- ${terminalSafeText(course.name)}  [${course.publiclyVisible ? 'public' : 'private'}${course.archived ? ', archived' : ''}]  modules ${String(course.moduleIds.length)}  (${terminalSafeText(course.id)})`;
+
+const courseLines = (course: ShopCourse): string => [
+  `course ${terminalSafeText(course.id)}: ${terminalSafeText(course.name)}`,
+  `visibility: ${course.publiclyVisible ? 'public' : 'private'}`,
+  `archived: ${course.archived ? 'yes' : 'no'}`,
+  `created: ${terminalSafeText(course.createdAt)}`,
+  `modules in order: ${safeIds(course.moduleIds)}`,
+].join('\n');
+
+const moduleLines = (module: ShopModule): string => [
+  `- ${terminalSafeText(module.name)}  courses ${safeIds(module.courseIds)}  (${terminalSafeText(module.id)})`,
+  ...module.chapters.map((chapter) => `    chapter ${terminalSafeText(chapter.name)} (${terminalSafeText(chapter.id)}): lessons ${safeIds(chapter.lessonIds)}`),
+].join('\n');
+
+const lessonFacts = (lesson: ShopLesson): string =>
+  `${lesson.isPreview ? '[preview]  ' : ''}blocks ${lesson.blocks.length === 0 ? 'none' : lesson.blocks.join(',')}  ready attachments ${String(lesson.attachmentCount)}${lesson.durationMinutes === null ? '' : `  ${String(lesson.durationMinutes)} min`}`;
+
+const lessonLine = (lesson: ShopLesson): string =>
+  `- ${terminalSafeText(lesson.name)}  ${lessonFacts(lesson)}  (${terminalSafeText(lesson.id)})`;
+
+const lessonLines = (lesson: ShopLesson): string => [
+  `lesson ${terminalSafeText(lesson.id)}: ${terminalSafeText(lesson.name)}`,
+  `preview: ${lesson.isPreview ? 'yes' : 'no'}`,
+  `duration: ${lesson.durationMinutes === null ? 'not set' : `${String(lesson.durationMinutes)} min`}`,
+  `created: ${terminalSafeText(lesson.createdAt)}`,
+  `blocks in order: ${lesson.blocks.length === 0 ? 'none' : lesson.blocks.join(',')}`,
+  `ready attachments: ${String(lesson.attachmentCount)}`,
+].join('\n');
 
 export const registerShopKeyCommands = (
   program: Command,
@@ -930,6 +996,33 @@ export const registerShopKeyCommands = (
   proposableKeyed(salesLinks.command('delete <id>').description('Delete a sales link'))
     .action(runProposable(z.tuple([idSchema, keyOnlySchema]), (client, [id], proposal) => client.deleteSalesLink({ id }, undefined, proposal), () => 'deleted'));
 
+  const courseReadNote = 'needs shop:courses:read; shows names as written and the structure, with no field for lesson content or addresses';
+  const withPaging = (command: Command): Command => command
+    .option('--cursor <cursor>', 'continue with the cursor the previous page printed')
+    .option('--limit <n>', 'most rows per page (1-100, default 50); a page near 1 MiB holds fewer');
+  const courses = shop.command('courses').description(`Courses of the key's workspace, archived and private ones included (${courseReadNote})`);
+  keyed(withPaging(courses.command('list').description('List courses in creation order')))
+    .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
+      const query = catalogQuery(options);
+      return query.ok ? client.listCourses(query.value) : query;
+    }, (data) => [...(data.courses.length === 0 ? ['no courses'] : data.courses.map(courseLine)), ...nextPageLine(data.nextCursor)].join('\n')));
+  keyed(courses.command('show <id>').description('Show one course with the ids of its modules in display order'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id]) => client.getCourse(id), (data) => courseLines(data.course)));
+  const modules = shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
+  keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
+    .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
+      const query = catalogQuery(options);
+      return query.ok ? client.listModules(query.value) : query;
+    }, (data) => [...(data.modules.length === 0 ? ['no modules'] : data.modules.map(moduleLines)), ...nextPageLine(data.nextCursor)].join('\n')));
+  const lessons = shop.command('lessons').description(`Lessons of the key's workspace, unplaced ones and those of paid courses included (${courseReadNote})`);
+  keyed(withPaging(lessons.command('list').description('List lessons in creation order with their block types and ready attachment counts')))
+    .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
+      const query = catalogQuery(options);
+      return query.ok ? client.listLessons(query.value) : query;
+    }, (data) => [...(data.lessons.length === 0 ? ['no lessons'] : data.lessons.map(lessonLine)), ...nextPageLine(data.nextCursor)].join('\n')));
+  keyed(lessons.command('show <id>').description('Show one lesson with its block types and ready attachment count'))
+    .action(run(z.tuple([shopCourseContracts.getLesson.input.shape.id, keyOnlySchema]), (client, [id]) => client.getLesson(id), (data) => lessonLines(data.lesson)));
+
   const proposals = shop.command('proposals').description('Change proposals made by a propose-mode key: only that key\'s own proposals, never the live values they change');
   keyed(proposals.command('list').description('List this key\'s proposals, newest first')
     .option('--status <status>', 'pending, applied, rejected, stale, withdrawn, failed, expired, or decided (every proposal no longer waiting)')
@@ -1037,4 +1130,14 @@ export const registerShopKeyCommands = (
       const input = await shipxConfigureInput(options);
       return input.ok ? client.configureShipx(input.value) : input;
     }, shipxSettingsLines));
+  const sender = shipxSettings.command('sender').description('The InPost sender alone, shared by both connections; a propose-mode key with shop:integrations:write reads and proposes it here');
+  keyed(sender.command('show').description('Show the sender and whether each connection is configured, without any credential'))
+    .action(run(z.tuple([keyOnlySchema]), (client) => client.getShipxSender(), shipxSenderSettingsLines));
+  proposableKeyed(sender.command('set').description('Replace the whole sender from a JSON object, or remove it with --clear; a propose-mode key proposes the change and the owner approves it')
+    .option('--json-file <path>', 'JSON file with the whole sender (name, company, email, phone, street, buildingNumber, city, postCode), or - for stdin')
+    .option('--clear', 'remove the sender; InPost then uses the organization data'))
+    .action(runProposable(z.tuple([shipxSenderSetSchema]), async (client, [options], proposal) => {
+      const input = await shipxSenderSetInput(options);
+      return input.ok ? client.setShipxSender(input.value, undefined, proposal) : input;
+    }, (data) => shipxSenderLine(data.sender)));
 };

@@ -451,6 +451,34 @@ it('scrubs a contact-only send delivery event and receipt using the erased membe
   } }]);
 });
 
+it.each([
+  { destinations: [address], status: 'pending', processed: 1 },
+  { destinations: [address, 'other@example.test'], status: 'ignored', processed: 0 },
+])('blocks only a single verified destination on a permanent bounce with no named recipients ($status)', async ({ destinations, status, processed }) => {
+  const tenantId = `bounce-empty-${status}`;
+  const emailHmac = hmac.compute(tenantId, address);
+  const { db } = database;
+  await seed(tenantId);
+  await db.insert(suppressions).values({ id: `${tenantId}-erasure`, tenantId, email: null, emailHmac, reason: 'erasure', createdAt: now, liftedAt: now });
+  const deps = inboxDeps();
+  const ctx = deliveryWebhookCtx(tenantId);
+  const { envelope } = receipt(tenantId, 'marketing', 'bounce');
+  const message = JSON.stringify({ eventType: 'Bounce', mail: { messageId: `${tenantId}-marketing`, destination: destinations },
+    bounce: { timestamp: now, bounceType: 'Permanent', bouncedRecipients: [] },
+  });
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, {
+    rawBody: JSON.stringify({ Message: message }), envelope: { ...envelope, message }, bodySha256: deps.hash.sha256(message),
+  }, deps)).toMatchObject({ ok: true, value: { status } });
+  await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed, retried: 0 }));
+  const repository = createSuppressionRepository(db);
+  if (processed === 1) {
+    expect(await repository.findActive(tenantId, emailHmac)).toMatchObject({ emailHmac, reason: 'hard_bounce', email: null, meta: null });
+  } else {
+    expect((await repository.list(tenantId, { limit: 10 })).suppressions).toMatchObject([{ id: `${tenantId}-erasure`, liftedAt: now }]);
+  }
+});
+
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {
   const tenantId = 'inbox-late';
   await seed(tenantId);

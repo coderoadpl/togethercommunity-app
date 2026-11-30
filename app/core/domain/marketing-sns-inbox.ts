@@ -86,7 +86,9 @@ export const parseMarketingSesEvents = (raw: unknown, topicArn: string): Verifie
   }
   if (type === 'Bounce' && value.bounce !== undefined) {
     const bounce = value.bounce;
-    return bounce.bouncedRecipients.map((recipient) => ({
+    const recipients: typeof bounce.bouncedRecipients = bounce.bouncedRecipients.length === 0
+      && bounce.bounceType === 'Permanent' && destination !== undefined ? [{}] : bounce.bouncedRecipients;
+    return recipients.map((recipient) => ({
       ...base,
       kind: 'bounce',
       occurredAt: bounce.timestamp,

@@ -434,6 +434,21 @@ numeric values are unchanged. Errors retain the normal CLI taxonomy and produce
 no partial CSV.
 See [report definitions and limitations](reports-api.md).
 
+## Operator erasure
+
+Preview or apply the [erased-address backfill](member-erasure.md#operator-erased-address-backfill)
+with the instance secret in `OPERATOR_SECRET`:
+
+```bash
+OPERATOR_SECRET=... together [--api-url <url>] [--json] operator erasure backfill-erased-addresses [--tenant <id>] [--apply]
+```
+
+The default is a dry run across every workspace. `--tenant` selects a workspace
+by ID, not slug; `--apply` writes the redactions. The CLI follows all chunks
+and prints one JSON summary line without `--json`; with `--json` it prints one
+standard envelope. A failed run prints no partial summary. A server key
+mismatch returns `erasure_key_mismatch` (exit 41); no scrub writes have happened.
+
 ## Organizations
 
 An organization sits above workspaces. Only the instance operator creates one,

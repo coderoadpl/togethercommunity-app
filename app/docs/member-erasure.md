@@ -160,30 +160,29 @@ This suppression cleanup runs as part of a member erasure and applies to writes
 made after it. Retrying an already completed member erasure does not revisit its
 suppression rows.
 
+### Operator: erased-address backfill
+
 The erased-address backfill brings rows written before this cleanup rule to the
-state the rule produces. Operators run it from `app/`:
+state the rule produces. The command uses the instance operator secret; the
+work runs on the server with the server's own key.
 
 ```bash
-pnpm --silent run email:backfill-erased-addresses --tenant <tenant-id>
+OPERATOR_SECRET=... together operator erasure backfill-erased-addresses --tenant <tenant-id>
 ```
 
-Supply `DATABASE_URL` and the original `SECRETS_MASTER_KEY` through the deployment's
-secret store. Before scanning, the command samples contacts that have not been
-erased, including archived contacts, in each selected workspace. If a sample is
-available but none of its address keys match, the command stops before writing
-anything. Workspaces without a usable sample are included in
-`unverifiedTenantIds` in the summary and are still processed.
-Because one master key serves every workspace, a match in any selected workspace
-confirms the key for the entire run; to exclude a workspace that cannot be
-verified, apply to the other workspaces one at a time with `--tenant`.
-If every selected workspace is listed in `unverifiedTenantIds`, confirm the
-original key independently before adding `--apply`.
+Before scanning, the server samples contacts that have not been erased, including
+archived contacts, in each selected workspace. If a sample is available but none
+of its address keys match, the command stops with `erasure_key_mismatch` (exit
+41) before any scrub writes. Workspaces without a usable sample appear in
+`unverifiedTenantIds` and are still processed. A match in any selected workspace
+confirms the server key for the instance. To skip an unverified workspace, run
+with `--tenant` for each workspace you want to include. If every selected
+workspace is listed, confirm the server key independently before adding
+`--apply`.
 
-The command defaults to a dry run and prints one JSON summary with workspace
-and address-key counts and the number of suppression rows, SNS receipts, and
-delivery events it would change. Omit `--tenant` to include all workspaces.
-If processing fails, the command reports the workspace ID, when known, without
-printing addresses or database error details.
+The command defaults to a dry run and prints one JSON summary. Omit `--tenant`
+to include all workspaces. Errors identify the workspace when applicable,
+without printing addresses or database error details.
 
 Reading the dry-run line: `mode` is `dry-run`; `tenants` is the number of
 workspaces checked; `addressKeys` is the number of address keys with erasure
@@ -202,11 +201,21 @@ address substitution can identify sends linked to the erased recipient or
 addressed to the exact placeholder; matching an otherwise unlinked send by the
 original address requires a recorded erasure time.
 It does not lift blocks or change a live holder's own visible delivery events.
-The backfill finds matching sends once per workspace, then handles receipts,
-events, and suppression keys in separate pages. Each page briefly blocks
-feedback processing for that workspace. Rerun to include sends or erasure
-evidence created during a run. A repeat run still counts the address keys it
-checked, but reports zero changes if there is nothing left to scrub.
+Each request handles one bounded chunk and the command repeats requests until
+it finishes. Chunk phases handle receipts, marketing delivery events,
+transactional delivery events, or suppression keys. Each page within a chunk
+briefly blocks feedback processing for that workspace. Apply chunks record
+counts, not recipient data, in the platform audit log.
+
+A rerun is safe and can include new sends or erasure evidence. If an apply
+response is lost, its retry counts only rows it changes, so `written` can be
+lower than the number changed by the original request. After an interrupted
+apply, rerun the dry run first to see what remains. A repeat run still counts
+the address keys it checked but reports zero changes if nothing is left to
+scrub. A workspace with a snapshot too large to finish in the request time
+limit can still time out (exit 10).
+
+### Other retained records
 
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the

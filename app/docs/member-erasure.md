@@ -210,10 +210,13 @@ a live owner.
 Each request handles one bounded chunk and the command repeats requests until
 it finishes. Chunk phases handle receipts, marketing delivery events,
 transactional delivery events, or suppression keys. Each page within a chunk
-briefly blocks feedback processing for that workspace. Each apply page that
-changes rows records its changed-row count, not recipient data, in the same
-transaction as its writes. The platform audit log keeps those counts even if a
-later page fails.
+briefly blocks feedback processing for that workspace. Receipt and delivery
+event pages also briefly lock the send, contact, and outbox rows they check,
+even in a dry run. If one of those rows is busy, the page rolls back and the
+command retries from the same page. If the retry is still busy, the command
+stops with `unavailable` (exit 20). Each apply page that changes rows records its
+changed-row count, not recipient data, in the same transaction as its writes.
+The platform audit log keeps those counts even if a later page fails.
 
 A rerun is safe and can include new sends or erasure evidence. If an apply
 response is lost, its retry counts only rows it changes, so `written` can be

@@ -44,8 +44,8 @@ and silence would be the wrong default for a monitor that stopped working.
 
 `.github/actions/alert-gate` is the single place that decides. Each monitor hands
 it the failing set and the full inventory of checks the run measured; the action
-reads the workflow's previous completed run through the Actions API, restores the
-state the previous run recorded, and outputs `should_page`, `recovered`,
+reads the workflow's previous completed run through the Actions API, tries to
+restore the last recorded state, and outputs `should_page`, `recovered`,
 `observe_only`, `pageable` and `reason`. The SMS steps are gated on those outputs
 and on nothing else.
 
@@ -53,13 +53,40 @@ State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
 green, whether a page is still outstanding, the failing set that was last paged
 for, and the names cleared to page (every check that has been green here at least
-once). The artifact is overwritten on every run and kept for the repository's
-artifact retention; if it expires or is deleted, the monitor falls back to
-observe-only until its next green run, which is the safe direction.
+once). The artifact is overwritten by every run that records state and kept for
+the repository's artifact retention period.
 
-Only a run that reached the gate records state, so a run that was skipped or died
-before its checks leaves the recorded failing set untouched — an intervening
-skipped run cannot turn a still-unchanged failure back into a page.
+If the artifact list answers and its newest entries hold no unexpired state, the
+gate starts in observe-only. If it reads the recorded state, it uses it and records the next
+state. The gate checks the downloaded archive against the digest GitHub reports
+for the artifact and holds if they differ or it cannot compute the digest. If
+GitHub reports no usable digest, the gate skips the comparison.
+
+The gate treats the recorded state as damaged only if the archive cannot be
+unpacked because it is malformed, truncated or uses an unsupported format, or
+if `state.json` is missing or does not contain a JSON object. It warns, replaces
+the damaged state and starts in observe-only. Any other failure to unpack the
+archive, such as a full disk, makes the gate hold. The gate also holds when the
+list call or download fails, or when reading the extracted file fails for a
+reason other than a missing file. On hold, it warns in the log and summary and
+sends no SMS. If every read fails (for example, the token cannot list artifacts),
+every run stays on hold and warns.
+
+A hold records nothing. A green result seen only during a hold does not arm the
+monitor or clear a check to page. If an armed monitor still has pageable failures
+on the first run that can read the state again, it pages if that failing set
+changed from the recorded set, not from the held run.
+
+A hold preserves the recorded state for as long as the artifact is retained. If
+the hold outlasts the repository's artifact retention period, it does not end by
+itself. The gate starts again in observe-only on the first run whose list call
+succeeds and finds no unexpired state. Any outstanding page gets no `RECOVERED`
+SMS. An expired, deleted or damaged artifact has always had this effect. It is a
+limit of storing the state in an artifact, not a change to the alerting doctrine.
+
+A run that was skipped or died before its checks also leaves the recorded failing
+set untouched — an intervening skipped run cannot turn a still-unchanged failure
+back into a page.
 
 The decision itself is `app/scripts/alert-gate.ts` — a pure function with no
 dependencies, run by the composite action under Node's own type stripping and

@@ -71,7 +71,10 @@ export const cancelOwnedQueuedSends = async (tx: Tx, tenantId: string, input: Er
   const cancelled = await tx.update(emailOutbox).set({
     status: 'failed', attempts: CANCELLED_OUTBOX_ATTEMPTS, lastErrorCode: 'suppressed', lastError: 'Recipient erased',
   }).where(and(
-    matchesErasedSendOwner(emailOutbox, tenantId, input),
+    eq(emailOutbox.tenantId, tenantId),
+    or(eq(emailOutbox.ownerMemberId, input.memberId), input.contactIds.length === 0 ? undefined : and(
+      isNull(emailOutbox.ownerMemberId), inArray(emailOutbox.ownerContactId, input.contactIds),
+    )),
     isNotNull(emailOutbox.ownerRecordedAt),
     inArray(emailOutbox.status, ['queued', 'failed']),
     lt(emailOutbox.attempts, CANCELLED_OUTBOX_ATTEMPTS),

@@ -122,6 +122,22 @@ it('cancels a send recorded to an unlinked contact with the erased address HMAC'
   expect(await send(row.id)).toMatchObject({ ...terminal, ownerContactId: contactId });
 });
 
+it('leaves a send owned by another member queued even if its contact was erased', async () => {
+  const { tenantId, memberId, row, email } = await setup('conflicting-owner');
+  const { db } = database;
+  const otherMemberId = 'other-member';
+  const otherMember = await seedMember(tenantId, otherMemberId);
+  const contactId = 'conflicting-owner-contact';
+  await db.insert(marketingContacts).values({
+    id: contactId, tenantId, email, emailHmac: hmac.compute(tenantId, email), createdAt: queuedAt, updatedAt: queuedAt,
+  });
+  await db.insert(emailOutbox).values({ ...row, to: otherMember.email, ownerMemberId: otherMemberId, ownerContactId: contactId });
+  await erase(tenantId, memberId);
+
+  expect(await send(row.id)).toMatchObject({ status: 'queued', attempts: 0, lastErrorCode: null });
+  expect(await skippedEvents(tenantId, row.id)).toEqual([]);
+});
+
 it('cancels the owned send but excludes support, sending, ownerless, legacy, auth and other owners', async () => {
   const { tenantId, memberId, row, email } = await setup('exclusions');
   const { db } = database;

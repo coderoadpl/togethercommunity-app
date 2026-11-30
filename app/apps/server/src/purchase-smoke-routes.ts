@@ -1,5 +1,5 @@
 import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
-import { err, validation } from '#core/domain/index.js';
+import { err, SMOKE_TENANT_SLUG, validation } from '#core/domain/index.js';
 import { getPurchaseSmokeResult, startPurchaseSmokeCheckout } from '#core/server/index.js';
 
 import { tenantUrl } from '#core/server/tenant-url.js';
@@ -17,7 +17,7 @@ export const purchaseSmokeRoutes = (deps: AppDeps): readonly ShopMachineRoute[] 
         purchaseSmoke: deps.purchaseSmoke,
         clock: deps.clock,
         purchaseSmokeTransaction: deps.purchaseSmokeTransaction,
-        fixtureBaseUrl: new URL(tenantUrl('acme', '/', deps)).origin,
+        fixtureBaseUrl: new URL(tenantUrl(SMOKE_TENANT_SLUG, '/', deps)).origin,
       }));
     },
   },

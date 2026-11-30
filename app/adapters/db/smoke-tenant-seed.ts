@@ -181,7 +181,6 @@ const seedPurchaseFixtures = async (
       occurredAt: link.updatedAt,
     });
   }
-
 };
 
 export const applySmokeTenantSeed = async (

@@ -396,6 +396,15 @@ describe('readAndDecide', () => {
     expect(verdict.reason).toBe('cannot measure: GitHub API read failed: the commit response is not an object');
   });
 
+  it('reports a commit date it cannot parse as unreachable instead of waiting in grace forever', async () => {
+    const commit = { sha: HEAD, commit: { committer: { date: 'soon' } } };
+    const { verdict } = await readWith(routesFor({ [COMMIT_URL]: { status: 200, body: commit } }));
+
+    expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+    expect(verdict.checks).toEqual([]);
+    expect(verdict.reason).toBe('cannot measure: GitHub API read failed: the commit response has no readable date');
+  });
+
   it('reports a failed deployment list read as unreachable', async () => {
     const { verdict } = await readWith(routesFor({ [DEPLOYMENTS_URL]: { status: 500 } }));
 

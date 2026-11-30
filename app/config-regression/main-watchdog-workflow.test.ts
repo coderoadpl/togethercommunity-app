@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { READ_DEADLINE_MS, unreachableVerdict, watchdogOutputs } from '../scripts/main-watchdog.js';
+import { READ_DEADLINE_MS, unreachableVerdict, WATCHDOG_OUTCOMES, watchdogOutputs } from '../scripts/main-watchdog.js';
 
 const stepSchema = z.object({
   name: z.string().optional(),
@@ -158,6 +158,14 @@ describe('main-watchdog workflow', () => {
       .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 
     expect(outputs).toMatchObject({ outcome: 'failing', checks: '', failing: 'unreachable' });
+  });
+
+  it('branches only on outcomes the script can write', () => {
+    const known: readonly string[] = WATCHDOG_OUTCOMES;
+    const compared = [...text.matchAll(/outputs\.outcome\s*[!=]=\s*'([^']*)'/g)].map((match) => match[1]);
+
+    expect(compared.length).toBeGreaterThan(0);
+    for (const outcome of compared) expect(known).toContain(outcome);
   });
 
   it('has no step that runs after a failed one', () => {

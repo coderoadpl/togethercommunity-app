@@ -37,14 +37,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/main-watchdog.ts
-      - name: Fail the run without paging when nothing could be measured
-        if: steps.watch.outputs.outcome == 'unmeasured'
-        timeout-minutes: 1
-        env:
-          REASON: ${{ steps.watch.outputs.reason }}
-        run: |
-          echo "::error::$REASON"
-          exit 1
       - name: Gate the alert on a state change
         id: alert
         if: (steps.watch.outputs.outcome == 'failing' || steps.watch.outputs.outcome == 'green')

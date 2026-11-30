@@ -6,7 +6,8 @@ export const WATCHDOG_UNREACHABLE = 'unreachable';
 
 type PartName = 'ci run' | 'deployment';
 type PartState = 'pass' | 'fail' | 'not measured';
-export type Outcome = 'failing' | 'green' | 'pending';
+export const WATCHDOG_OUTCOMES = ['failing', 'green', 'pending'] as const;
+export type Outcome = (typeof WATCHDOG_OUTCOMES)[number];
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface HeadCommit {
@@ -169,7 +170,9 @@ export const parseHeadCommit = (payload: unknown): HeadCommit => {
   const commit = payload['commit'];
   const committer = isRecord(commit) ? commit['committer'] : undefined;
   if (!isRecord(committer)) throw new ResponseShapeError('the commit response has no committer');
-  return { sha: stringField(payload, 'sha'), committedAt: stringField(committer, 'date') };
+  const committedAt = stringField(committer, 'date');
+  if (Number.isNaN(Date.parse(committedAt))) throw new ResponseShapeError('the commit response has no readable date');
+  return { sha: stringField(payload, 'sha'), committedAt };
 };
 
 export const parseWorkflowRuns = (payload: unknown): WorkflowRun[] => {

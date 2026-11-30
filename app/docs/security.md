@@ -1530,7 +1530,9 @@ retry rules are described in [Meta Conversions API](integrations/meta-capi.md).
 
 The exclusive `purchase-smoke` purpose belongs only to `tenant-acme`. Verified
 owners issue and revoke it through the existing shop key flow, with no ordinary
-scopes and no propose mode. The maximum lifetime remains 30 days. Authentication
+scopes and no propose mode; it holds only the closed `purchase-smoke:run`
+capability, which no session, role or other key holds. The maximum lifetime
+remains 30 days. Authentication
 rechecks the issuer's verified owner grant, expiry and revocation; machine keys
 never become human sessions. The machine registrar denies every route except
 `POST /api/m2m/shop/purchase-smoke/checkouts` and

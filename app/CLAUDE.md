@@ -224,8 +224,9 @@ Purchase smoke key (owner decision 2026-11-29, approved for PR #500 and #493;
 the owner's wording is kept in the private notes): a program may buy and refund
 in payment test mode on production to prove that payments work. A shop
 management key with the purpose `purchase-smoke` therefore exists for the
-synthetic `tenant-acme` workspace only. It carries no scope, grants no
-capability and is admitted on exactly two routes: starting one of four fixed
+synthetic `tenant-acme` workspace only. It carries no scope, holds only the
+closed `purchase-smoke:run` capability, which no session, role or other key
+holds, and is admitted on exactly two routes: starting one of four fixed
 test-mode checkouts for the seeded synthetic member, and reading the result of
 a checkout the same key started. The caller chooses no buyer, product, amount,
 mode, workspace or URL. It is issued, revoked and expires like any shop

@@ -5002,7 +5002,8 @@ try {
 } catch (error) {
   if (error instanceof CommanderError) {
     if (error.exitCode !== 0) {
-      emit(err(validation(error.message.replace(/^error:\s*/i, ''))), wantsJson, () => '', 'line');
+      const message = error.code === 'commander.unknownOption' ? 'Unknown option' : error.message.replace(/^error:\s*/i, '');
+      emit(err(validation(message)), wantsJson, () => '', 'line');
     }
   } else if (error instanceof Error && error.message.startsWith('together:')) {
     emit(err(internal(error.message)), wantsJson, () => '', 'line');

@@ -155,6 +155,20 @@ describe('operator backfill CLI process', () => {
     }
   }, 15_000);
 
+  it.each([false, true])('never echoes an unknown option value on either stream (json=%s)', async (json) => {
+    const value = 'do-not-echo=private-option-value';
+    const output = await launch('together', [...(json ? ['--json'] : []), ...command, `--secret=${value}`], emptyEnvironment());
+    expect(output.stdout).not.toContain(value);
+    expect(output.stderr).not.toContain(value);
+    if (json) {
+      expectSingleEnvelope(output, 2, { ok: false, error: { code: 'validation', message: 'Unknown option' } });
+    } else {
+      expect(output.code).toBe(2);
+      expect(output.stdout).toBe('');
+      expect(output.stderr.trim()).toBe('error(validation): Unknown option');
+    }
+  }, 15_000);
+
   it('prints one validation envelope for a parser error', async () => {
     expectSingleEnvelope(await run(['--tenant-id']), 2, {
       ok: false, error: { code: 'validation', message: expect.stringContaining('--tenant-id') },

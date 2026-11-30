@@ -82,7 +82,7 @@ export const formatDateTimeWithUtc = (value: string, language: string, timeZone?
 export const formatHundredths = (amountMinor: number, language: string): string =>
   new Intl.NumberFormat(localeFor(language), { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }).format(amountMinor / 100);
 
-export const formatDateTimeWithSeconds =(value: string, language: string): string =>
+export const formatDateTimeWithSeconds = (value: string, language: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value));
 
 export const formatFileSize = (bytes: number, language: string): string => {

@@ -1568,7 +1568,7 @@ export const applyVerifiedSesEvent = async (
   };
   const recordFeedbackSuppression = async (mailKind: 'marketing' | 'transactional', sendId: string, reason: 'complaint' | 'hard_bounce') => {
     if (recipientHmac === undefined) return;
-    const redactAddress = await recipientErased();
+    const redactAddress = await recipientErased() || erased;
     await deps.suppressions.record(tenantId.value, {
       id: deps.ids.nextId(), tenantId: tenantId.value,
       email: redactAddress ? null : event.recipient ?? null, emailHmac: recipientHmac, reason, sourceRef: sendId,

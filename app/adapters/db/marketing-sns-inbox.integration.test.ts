@@ -14,8 +14,8 @@ import { campaignSends, emailEvents, marketingSnsInbox, suppressions } from './s
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
-const receipt = (id: string, type = 'Delivery') => {
-  const message = JSON.stringify({ eventType: type, mail: { messageId: 'ses-1' }, delivery: { timestamp: DELIVERY_NOW }, complaint: { timestamp: DELIVERY_NOW } });
+const receipt = (id: string, type = 'Delivery', destination?: string[]) => {
+  const message = JSON.stringify({ eventType: type, mail: { messageId: 'ses-1', destination }, delivery: { timestamp: DELIVERY_NOW }, complaint: { timestamp: DELIVERY_NOW } });
   const envelope = { messageId: id, timestamp: DELIVERY_NOW, topicArn: 'topic-a', type: 'Notification' as const, message, subscribeUrl: null };
   const rawBody = JSON.stringify({ Message: message });
   return { envelope, rawBody, bodySha256: createContentHash().sha256(rawBody) };
@@ -232,7 +232,7 @@ describe('durable SNS inbox', () => {
     await fixture.consent('member@example.test');
     await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], fixture.deps);
     await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'sender', deadlineAt: worker.deadlineAt, maxSends: 10 }, fixture.deps);
-    await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), receipt('complaint', 'Complaint'), fixture.deps);
+    await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), receipt('complaint', 'Complaint', ['member@example.test']), fixture.deps);
     const delivery = fixture.deps.delivery;
     const result = await processMarketingSnsInbox(deliveryWebhookCtx(), worker, { ...fixture.deps,
       delivery: { run: (tenantId, operation) => delivery.run(tenantId, (repos) => operation({ ...repos, suppressions: { ...repos.suppressions, record: async () => { throw new Error('Suppression storage failed'); } } })) },

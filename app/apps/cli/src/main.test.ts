@@ -3332,6 +3332,45 @@ describe('owner change proposal commands', () => {
     expect(group[rename + 1]).toBe('    a later item of this group changes who can see this course');
     expect(group).not.toContain('    the course is public, so its public page shows the new name');
   });
+  it('shows a pending grouped rename or creation on its own without an audience prediction, pointing to the group, and keeps decided and ungrouped ones', async () => {
+    const reach = { publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
+    const rename = groupItem(1, { operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', name: 'Middle' },
+      effect: { name: { before: 'Intro', after: 'Middle' }, ...reach }, targetCourse: { publiclyVisible: true, archived: false } });
+    const pointer = '  who can see this course after approval can depend on later items of its group; read them with: together proposals group show group-1';
+    const shownAlone = async (proposal: Record<string, unknown>) => {
+      logSpy.mockClear();
+      h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal }));
+      await run('proposals', 'show', String(proposal['id']));
+      return String(logSpy.mock.calls[0]?.[0]).split('\n');
+    };
+    const pending = await shownAlone(rename);
+    const start = pending.indexOf('course name (now -> after approval): "Intro" -> "Middle"');
+    expect(pending.slice(start, start + 2)).toEqual(['course name (now -> after approval): "Intro" -> "Middle"', pointer]);
+    expect(pending.join('\n')).not.toContain('public page');
+    expect(pending).toContain('in group Spring launch #1 (group-1); decide it with the whole group');
+
+    const created = await shownAlone(groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' },
+      effect: { exists: { before: false, after: true }, name: { before: null, after: 'Field course' }, publiclyVisible: { before: null, after: false },
+        archived: { before: null, after: false }, moduleOrder: { before: null, after: [] } } }));
+    expect(created.slice(created.indexOf('new course: "Field course"'), created.indexOf('new course: "Field course"') + 2)).toEqual(['new course: "Field course"', pointer]);
+    expect(created.join('\n')).not.toContain('signed-in member');
+
+    const decided = await shownAlone({ ...rename, status: 'applied' });
+    expect(decided.join('\n')).not.toContain('can depend on later items');
+    const ungrouped = await shownAlone({ ...rename, groupId: null, groupTitle: null, groupPosition: null });
+    expect(ungrouped[ungrouped.indexOf('course name (now -> after approval): "Intro" -> "Middle"') + 1]).toBe('  the course is public, so its public page shows the new name');
+
+    logSpy.mockClear();
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [rename, groupItem(2, {
+      operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', publiclyVisible: false }, effect: {
+        publiclyVisible: { before: true, after: false }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
+        placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+      } })]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group[group.indexOf('  course name (now -> after approval): "Intro" -> "Middle"') + 1]).toBe('    a later item of this group changes who can see this course');
+    expect(group.join('\n')).not.toContain('can depend on later items');
+  });
   it('prints the course steps of a group indented, a visible new course without the private line, and a rename of the new course without a public page line', async () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
       groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' },

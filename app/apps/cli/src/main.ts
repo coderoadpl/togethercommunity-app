@@ -97,6 +97,7 @@ import {
   changeProposalStaleReason,
   effectOutsideSenderReview,
   type ChangeProposalReview,
+  type CourseReviewContext,
 } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
@@ -4366,14 +4367,14 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
 
 type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
 
-const changeProposalReview = (proposal: ReviewedProposal, followUp: CourseGroupFollowUp = null): ChangeProposalReview | null => {
+const changeProposalReview = (proposal: ReviewedProposal, context: CourseReviewContext = null): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, followUp);
+  return changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
 };
 
-const changeProposalChangeLines = (proposal: ReviewedProposal): string[] => {
-  const review = changeProposalReview(proposal);
+const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
+  const review = changeProposalReview(proposal, proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId });
   if (review === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
   const rest = changeProposalEffectLines(review.rest);
   return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];

@@ -120,15 +120,22 @@ const PUBLIC_PAGE_LINE = {
 
 const LATER_STEP_LINE = '  a later item of this group changes who can see this course';
 
+const groupDecidesLine = (groupId: string): string =>
+  `  who can see this course after approval can depend on later items of its group; read them with: together proposals group show ${terminalSafeText(groupId)}`;
+
 export interface ChangeProposalReview {
   lines: string[];
   rest: ChangeProposalEffect;
 }
 
+export type CourseReviewContext = CourseGroupFollowUp | { shownAloneFromGroup: string };
+
 export const changeProposalCourseReviewLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>,
-  followUp: CourseGroupFollowUp = null,
+  context: CourseReviewContext = null,
 ): ChangeProposalReview | null => {
+  const groupLine = context !== null && typeof context === 'object' ? groupDecidesLine(context.shownAloneFromGroup) : null;
+  const followUp = context !== null && typeof context === 'object' ? null : context;
   const summary = changeProposalCourseSummary({
     operation: proposal.operation,
     input: proposal.input,
@@ -139,14 +146,15 @@ export const changeProposalCourseReviewLines = (
   const pending = proposal.status === 'pending';
   const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
   if (summary.operation === 'course.create') {
-    const note = !pending ? [] : followUp === 'page-changes' ? [LATER_STEP_LINE] : summary.privateAndEmpty
+    const note = !pending ? [] : groupLine !== null ? [groupLine] : followUp === 'page-changes' ? [LATER_STEP_LINE] : summary.privateAndEmpty
       ? ['  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name']
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
   }
-  const publicPage = !pending ? null : summary.publicPage === 'changed' || followUp === null
+  const groupedPublicPage = groupLine ?? (followUp === 'page-changes' ? LATER_STEP_LINE : null);
+  const publicPage = !pending ? null : summary.publicPage === 'changed' || (followUp === null && groupLine === null)
     ? PUBLIC_PAGE_LINE[summary.publicPage]
-    : followUp === 'page-changes' ? LATER_STEP_LINE : null;
+    : groupedPublicPage;
   return {
     lines: [
       `course name (now -> after approval): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,

@@ -1119,10 +1119,15 @@ as the card; in `proposals group show`, a rename that a later item of the
 group follows with a new name for the same course prints neither line, and a
 pending rename or new course whose public page a later item opens or closes
 prints `a later item of this group changes who can see this course` in their
-place. For a course whose public flag or archive
+place. `proposals show` reads one proposal without the rest of its group, so
+for a pending rename or new course that belongs to a group it prints neither
+the private line nor a public page line, and prints `who can see this course
+after approval can depend on later items of its group; read them with:
+together proposals group show <group id>` instead. For a course whose public flag or archive
 state differs from the recorded one, a pending rename prints `the course was
 made public or private, or archived or restored, after this was proposed, so
-approving it changes nothing` instead, also as an earlier rename of a group.
+approving it changes nothing` instead, also as an earlier rename of a group and
+on its own.
 A control
 character, a bidirectional formatting character, either Unicode line separator
 and a backslash in a name are printed as visible escapes (`\u001b`, `\u202e`,

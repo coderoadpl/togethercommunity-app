@@ -591,7 +591,15 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
       const keyOnly = await isSuppressionSubjectErased(tx, tenantId, { ...subject, emailHmac: input.emailHmac });
       const parsed = keyOnly ? scrubErasedSuppression(input) : input;
       if (keyOnly) await scrubAddressSuppressions(tx, tenantId, [parsed.emailHmac]);
-      const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
+      const activeAddress = and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt));
+      let [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
+      if (inserted === undefined && parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')) {
+        const [liftedErasure] = await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
+          .where(and(activeAddress, eq(suppressions.reason, 'erasure'))).returning({ id: suppressions.id });
+        if (liftedErasure !== undefined) {
+          [inserted] = await tx.insert(suppressions).values(parsed).returning({ id: suppressions.id });
+        }
+      }
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({
             email: parsed.email,
@@ -600,9 +608,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
             meta: parsed.meta,
             createdAt: parsed.createdAt,
           }).where(and(
-            eq(suppressions.tenantId, tenantId),
-            eq(suppressions.emailHmac, parsed.emailHmac),
-            isNull(suppressions.liftedAt),
+            activeAddress,
             inArray(suppressions.reason, parsed.reason === 'complaint' ? ['manual', 'unsubscribe_global', 'hard_bounce'] : ['manual', 'unsubscribe_global']),
           )).returning({ id: suppressions.id })
         : [];

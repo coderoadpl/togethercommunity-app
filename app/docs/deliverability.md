@@ -64,8 +64,11 @@ If a suppression was stored without those details, later writes for the same
 workspace and HMAC do not restore them, even if the earlier block was lifted.
 SES complaints and permanent bounces can still block an erased address, including
 when a later recipient uses it. They use the feedback recipient's HMAC and store
-neither the address nor raw metadata in the suppression. Earlier erasures are
-not backfilled; see [Member erasure](member-erasure.md).
+neither the address nor raw metadata in the suppression. If an erasure block
+is active, the feedback block replaces it and the old row remains as lifted
+erasure evidence. Staff can lift a permanent bounce block; complaint blocks
+remain permanent. Earlier erasures are not backfilled; see
+[Member erasure](member-erasure.md).
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and

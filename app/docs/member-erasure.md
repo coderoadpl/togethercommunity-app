@@ -151,6 +151,11 @@ omit personal fields such as headers and recipient addresses. The member
 overview timeline also substitutes message types for copied email subjects.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
 
+An SES complaint or permanent bounce can replace the active erasure block by
+address HMAC. The original erasure suppression stays on record as lifted, so
+lifting a later block does not remove the evidence that keeps the address and
+metadata out of future suppressions.
+
 This suppression cleanup does not backfill earlier erasures. Suppressions for
 addresses erased before this rule can retain their stored details until another
 member erasure touches the same address key. Retrying an already completed

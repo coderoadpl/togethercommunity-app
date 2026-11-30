@@ -274,7 +274,9 @@ export const webhookSignatureHeader = (payloadRaw: string, secret: string, times
 
 export const generateForwardingSecret = (): string => `whsec_${randomBytes(32).toString('base64url')}`;
 
-export const FORWARDED_EVENT_TYPES = ['checkout.session.completed', 'charge.refunded'] as const;
+export const PAID_CHECKOUT_EVENT_TYPES: readonly string[] = ['checkout.session.completed', 'checkout.session.async_payment_succeeded'];
+
+export const FORWARDED_EVENT_TYPES = [...PAID_CHECKOUT_EVENT_TYPES, 'charge.refunded'];
 
 const providerEventSchema = z.object({
   id: z.string().regex(/^evt_/),

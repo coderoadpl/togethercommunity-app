@@ -39,6 +39,7 @@ import {
   listRecentEvents,
   listWebhookEndpoints,
   listPaymentRefunds,
+  PAID_CHECKOUT_EVENT_TYPES,
   paymentIntentOf,
   refundTestCheckout,
   replayCheckoutSession,
@@ -449,7 +450,7 @@ const runStagingPurchaseE2e = async (
     const deadline = timing.now() + timing.webhookTimeoutMs;
     let latest = 'no order';
     while (true) {
-      await forwardEvents((event) => event.type === 'checkout.session.completed' && event.data.object.id === sessionId);
+      await forwardEvents((event) => PAID_CHECKOUT_EVENT_TYPES.includes(event.type) && event.data.object.id === sessionId);
       const order = (await listTestOrders()).orders.find((candidate) => candidate.providerObjectIds['checkoutSession'] === sessionId);
       latest = order === undefined ? 'no order' : `order ${order.id} ${order.status}`;
       if (order !== undefined && order.status !== 'pending') return order;
@@ -720,8 +721,8 @@ const runProductionPurchaseE2e = async (
       ]);
       const status = valueOf(publicResult, 'public checkout status').status;
       const checkoutEvents = events.map(({ event }) => event).filter((event) =>
-        event.type === 'checkout.session.completed' && event.data.object.id === checkout.sessionId);
-      const receipt = result.receipts.find((candidate) => candidate.type === 'checkout.session.completed'
+        PAID_CHECKOUT_EVENT_TYPES.includes(event.type) && event.data.object.id === checkout.sessionId);
+      const receipt = result.receipts.find((candidate) => PAID_CHECKOUT_EVENT_TYPES.includes(candidate.type)
         && checkoutEvents.some((event) => event.id === candidate.eventId));
       const event = checkoutEvents.find((candidate) => candidate.id === receipt?.eventId);
       const observed = event ?? checkoutEvents[0];

@@ -327,8 +327,8 @@ describe('listRecentEvents', () => {
       urls.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url));
       return new Response(JSON.stringify({ object: 'list', data: [event()], has_more: false }), { status: 200 });
     }, 'rk_test_example', 1_795_000_000);
-    expect(urls[0]?.searchParams.get('types[0]')).toBe('checkout.session.completed');
-    expect(urls[0]?.searchParams.get('types[1]')).toBe('charge.refunded');
+    expect([0, 1, 2].map((index) => urls[0]?.searchParams.get(`types[${String(index)}]`)))
+      .toEqual(['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'charge.refunded']);
     expect(urls[0]?.searchParams.get('created[gte]')).toBe('1795000000');
     expect(listed[0]?.raw).toEqual(event());
     expect(listed[0] === undefined ? null : eventPaymentIntent(listed[0].event)).toBe('pi_1');
@@ -685,6 +685,7 @@ interface FakeProductionOverrides {
   noCheckoutReceipt?: PurchaseSmokeScenario;
   wrongCheckoutEvent?: PurchaseSmokeScenario;
   noReceiptVersion?: PurchaseSmokeScenario;
+  settledLater?: PurchaseSmokeScenario;
   publicStatusStaysPending?: PurchaseSmokeScenario;
   ownStatusStaysUnpaid?: PurchaseSmokeScenario;
   wrongResultIdentity?: Partial<Pick<PurchaseSmokeCheckout, 'runId' | 'scenario' | 'reference' | 'sessionId'>>;
@@ -740,7 +741,8 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
           receipts: [
             ...(paid && scenario.scenario !== overrides.noCheckoutReceipt
               ? [receipt(scenario.scenario === overrides.wrongCheckoutEvent ? 'evt_wrong_checkout' : eventId,
-                'checkout.session.completed', scenario.scenario === overrides.noReceiptVersion ? null : '2025-09-30.clover')]
+                scenario.scenario === overrides.settledLater ? 'checkout.session.async_payment_succeeded' : 'checkout.session.completed',
+                scenario.scenario === overrides.noReceiptVersion ? null : '2025-09-30.clover')]
               : []),
             ...(reflected > 0 && overrides.noRefundReceipt !== true
               ? [receipt(`evt_refund_${sessionId}`, 'charge.refunded', '2025-09-30.clover', reflected)]
@@ -752,11 +754,16 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
     if (url.origin === PROVIDER_API_ORIGIN) {
       if (method === 'POST' && url.pathname === '/v1/payment_methods') return jsonResponse({ id: 'pm_fixture' });
       if (method === 'GET' && url.pathname === '/v1/events') {
-        return jsonResponse({ data: productionScenarios.filter(({ sessionId }) => confirmed.has(sessionId)).map(({ scenario, sessionId, paymentIntent, eventId }) => ({
-          id: eventId, type: 'checkout.session.completed', livemode: false, api_version: '2020-03-02',
+        const event = (id: string, type: string, scenario: string, sessionId: string, paymentIntent: string) => ({
+          id, type, livemode: false, api_version: '2020-03-02',
           pending_webhooks: overrides.pendingWebhooks ?? 5,
           data: { object: { id: sessionId, ...(scenario === overrides.noEventPaymentIntent ? {} : { payment_intent: paymentIntent }) } },
-        })), has_more: false });
+        });
+        return jsonResponse({ data: productionScenarios.filter(({ sessionId }) => confirmed.has(sessionId)).flatMap(({ scenario, sessionId, paymentIntent, eventId }) =>
+          scenario === overrides.settledLater
+            ? [event(`evt_unpaid_${sessionId}`, 'checkout.session.completed', scenario, sessionId, paymentIntent),
+              event(eventId, 'checkout.session.async_payment_succeeded', scenario, sessionId, paymentIntent)]
+            : [event(eventId, 'checkout.session.completed', scenario, sessionId, paymentIntent)]), has_more: false });
       }
       if (method === 'GET' && url.pathname === '/v1/webhook_endpoints') {
         const webhookPath = API_PATHS.stripeWebhook.replace(':tenantId', SMOKE_TENANT_ID);
@@ -896,6 +903,14 @@ describe('production purchase machine run', () => {
     const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
     expect(result.failing).toEqual(['api version']);
     expect(checkByName(result, 'api version')?.detail).toBe('the provider must list exactly one test-mode endpoint of the fixture workspace');
+  });
+
+  it('accepts the receipt of a payment that settled after an unpaid checkout completion', async () => {
+    const { request } = productionFetch({ settledLater: 'parcel-courier' });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual([]);
+    expect(checkByName(result, 'paid parcel-courier')?.detail).toBe('public status paid; applied evt_checkout_2');
+    expect(checkByName(result, 'refund partial')?.status).toBe('ok');
   });
 
   it('fails the API version check when the app did not record the received version', async () => {

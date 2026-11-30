@@ -161,11 +161,14 @@ describe('main-watchdog workflow', () => {
   });
 
   it('branches only on outcomes the script can write', () => {
-    const known: readonly string[] = WATCHDOG_OUTCOMES;
-    const compared = [...text.matchAll(/outputs\.outcome\s*[!=]=\s*'([^']*)'/g)].map((match) => match[1]);
+    const writable = WATCHDOG_OUTCOMES.map((outcome) => `steps.watch.outputs.outcome == '${outcome}'`);
+    const withoutWritable = (source: string) => writable.reduce((rest, comparison) => rest.replaceAll(comparison, ''), source);
 
-    expect(compared.length).toBeGreaterThan(0);
-    for (const outcome of compared) expect(known).toContain(outcome);
+    expect(text).toContain('outcome');
+    expect(withoutWritable(text).toLowerCase()).not.toContain('outcome');
+    expect(withoutWritable("'unmeasured' == steps.watch.outputs.outcome")).toContain('outcome');
+    expect(withoutWritable("steps.watch.outputs['outcome'] == 'green'")).toContain('outcome');
+    expect(withoutWritable("steps.watch.outputs.outcome != 'green'")).toContain('outcome');
   });
 
   it('has no step that runs after a failed one', () => {

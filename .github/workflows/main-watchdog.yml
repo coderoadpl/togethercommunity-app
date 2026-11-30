@@ -66,7 +66,7 @@ jobs:
           aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
           phone-number: ${{ secrets.ALERT_SMS_PHONE }}
-      - name: Fail the run on a failing delivery
+      - name: Fail the run on a failing outcome
         if: steps.watch.outputs.outcome == 'failing'
         timeout-minutes: 1
         env:

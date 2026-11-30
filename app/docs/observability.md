@@ -341,9 +341,9 @@ Each run ends in one outcome:
 
 | Outcome | When | Alert gate and SMS | Run |
 | --- | --- | --- | --- |
-| `failing` | At least one part is past its grace and fails (`main-delivery`), or the run could not measure (`unreachable`): a GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait), or the reads did not finish inside their two-minute deadline (a retry wait that would end past it is not started). | Yes | Red |
+| `failing` | At least one part is past its grace and fails (`main-delivery`), or the run could not measure (`unreachable`): a GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait) or its answer could not be read (for example a commit date that does not parse), or the reads did not finish inside their two-minute deadline (a retry wait that would end past it is not started). | Yes | Red |
 | `green` | Both parts are past their grace and pass. | Yes | Green |
-| `pending` | No part fails and at least one is not measured: inside its grace, or the health endpoint could not be read before the deadline. | No | Green |
+| `pending` | No part fails and at least one is not measured: inside its grace, or the health read failed for a reason other than the two-minute deadline. | No | Green |
 
 Only `failing` and `green` reach the gate. Because the inventory is one check,
 a delivery incident is one stable failing set: it pages once, and fixing one

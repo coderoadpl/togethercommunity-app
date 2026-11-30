@@ -160,7 +160,8 @@ This suppression cleanup runs as part of a member erasure and applies to writes
 made after it. Retrying an already completed member erasure does not revisit its
 suppression rows.
 
-For completed erasures, operators can run the erased-address backfill from `app/`:
+The erased-address backfill brings rows written before this cleanup rule to the
+state the rule produces. Operators run it from `app/`:
 
 ```bash
 pnpm --silent run email:backfill-erased-addresses --tenant <tenant-id>
@@ -183,6 +184,15 @@ and address-key counts and the number of suppression rows, SNS receipts, and
 delivery events it would change. Omit `--tenant` to include all workspaces.
 If processing fails, the command reports the workspace ID, when known, without
 printing addresses or database error details.
+
+Reading the dry-run line: `mode` is `dry-run`; `tenants` is the number of
+workspaces checked; `addressKeys` is the number of address keys with erasure
+evidence; `suppressionsToScrub`, `receiptsToScrub` and `eventsToScrub` are the
+rows `--apply` would change; `written` is always `0` in a dry run. With
+`--apply`, `mode` is `apply` and `written` is the sum of the three counts.
+Do not add `--apply` while every selected workspace appears in
+`unverifiedTenantIds` and the key has not been confirmed independently, or
+when the command stopped on a key mismatch.
 
 Review the dry run before adding `--apply`. The backfill clears addresses and
 metadata from matching suppressions, clears manual suppression references, and

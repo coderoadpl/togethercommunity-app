@@ -272,6 +272,10 @@ describe('the review of lessons and modules', () => {
       }, group, 3],
       ['an entry name its lesson does not have', renamedEntry, swapped(renamedEntry), 3],
       ['a lesson of a later step', placing, group, 1],
+      ['an invented predecessor', second, [course, second], 1],
+      ['an omitted predecessor', { ...second, effect: moduleEffect('p-m2', [], []) }, group, 4],
+      ['a missing course item', placing, [lessonOne, lessonTwo, placing], 2],
+      ['a missing lesson item', placing, [course, lessonOne, placing], 2],
     ];
     for (const [label, module, items, index] of contradicted) {
       expect(courseStructureSentences(module, { group: { items, index } }), label).toBeNull();
@@ -282,8 +286,19 @@ describe('the review of lessons and modules', () => {
     const twins = { ...placing, effect: moduleEffect('p-m1', [], [{ name: 'Start', contents: [{ name: 'Clay', lessonId: ref('p-l1') }, { name: 'Clay', lessonId: ref('p-l2') }] }]) };
     expect(courseStructureSentences(twins, { group: { items: [course, lessonOne, { ...lessonTwo, input: { name: 'Clay' } }, twins], index: 3 } })?.[1])
       .toEqual({ kind: 'module-chapter', position: 1, name: 'Start', lessons: [{ name: 'Clay', step: 2 }, { name: 'Clay', step: 3 }] });
-    expect(courseStructureSentences(second, { group: { items: [course, second], index: 1 } }))
-      .toEqual(expect.arrayContaining([{ kind: 'module-created', name: 'Basics', courseStep: 1 }, { kind: 'module-position', afterSteps: [null] }]));
+  });
+
+  it('places a module after the earlier modules of its own course only, in a group with two courses', () => {
+    const pottery = item('p-pottery', 'course.create', { name: 'Pottery' }, 6);
+    const otherModule = item('p-m3', 'module.create', moduleInput({ courseId: ref('p-pottery'), chapters: [] }), 7, {
+      ...moduleEffect('p-m3', [], []), courseIds: { before: null, after: [ref('p-pottery')] },
+    });
+    const third = item('p-m4', 'module.create', moduleInput({ chapters: [] }), 8, moduleEffect('p-m4', [ref('p-m1'), ref('p-m2')], []));
+    const items = [...group, pottery, otherModule, third];
+    expect(courseStructureSentences(otherModule, { group: { items, index: 6 } })).toEqual(expect.arrayContaining([
+      { kind: 'module-created', name: 'Basics', courseStep: 6 }, { kind: 'module-position', afterSteps: [] },
+    ]));
+    expect(courseStructureSentences(third, { group: { items, index: 7 } })).toEqual(expect.arrayContaining([{ kind: 'module-position', afterSteps: [4, 5] }]));
   });
 
   it('replaces the private and empty note of a new course with the follow-up of its modules', () => {
@@ -318,16 +333,21 @@ describe('group rules of lessons and modules', () => {
     expect(conflict([course, rename], moduleItem)).toBeNull();
   });
 
-  const AFTER_REACH = 'An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course\'s visibility or sales address once that group is approved; nothing was stored';
-  const REACH_AFTER = 'An earlier item of this group adds a module to this course; propose a change of the course\'s visibility or sales address once this group is approved; nothing was stored';
+  const AFTER_REACH = 'An earlier item of this group sets the visibility or sales address of this course, archives it or restores it, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose that course change again once that group is approved, naming the approved course by its id; nothing was stored';
+  const REACH_AFTER = 'An earlier item of this group adds a module to this course, so no item that sets the visibility or sales address of this course, archives it or restores it can join this group; propose the same course change again once this group is approved, naming the approved course by its id; nothing was stored';
   const AFTER_PRODUCT = 'An earlier item of this group grants this course through a product, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group with any new product that grants the course after its modules, and change the access of an existing product once that group is approved; nothing was stored';
-  const address = { ...item('p-address', 'course.update', { id: ref('p-course'), salesUrl: 'https://acme.example.test/ceramics' }, 4), target: { kind: 'course', id: ref('p-course') } };
+  const courseItem = (id: string, operation: string, input: ChangeProposalInput) => ({ ...item(id, operation, input, 4), target: { kind: 'course', id: ref('p-course') } });
+  const address = courseItem('p-address', 'course.update', { id: ref('p-course'), salesUrl: 'https://acme.example.test/ceramics' });
+  const renameKeepingVisibility = courseItem('p-rename', 'course.update', { id: ref('p-course'), name: 'Pottery', publiclyVisible: false });
+  const archive = courseItem('p-archive', 'course.archive', { courseId: ref('p-course') });
 
   it.each([
     ['a visibility change before a module', [course, lessonOne, reachTarget], moduleItem, 'p-reach', AFTER_REACH],
     ['a sales address change before a module', [course, lessonOne, address], moduleItem, 'p-address', AFTER_REACH],
+    ['a rename that repeats the visibility before a module', [course, lessonOne, renameKeepingVisibility], moduleItem, 'p-rename', AFTER_REACH],
     ['a module before a visibility change', [course, lessonOne, moduleItem], reachTarget, 'p-m1', REACH_AFTER],
     ['a module before a sales address change', [course, lessonOne, moduleItem], address, 'p-m1', REACH_AFTER],
+    ['a module before an archive of its course', [course, lessonOne, moduleItem], archive, 'p-m1', REACH_AFTER],
     ['a new product before a module', [course, lessonOne, product], moduleItem, 'p-product', AFTER_PRODUCT],
     ['an access change of an existing product before a module', [course, lessonOne, access], moduleItem, 'p-access', AFTER_PRODUCT],
     ['a module before an access change of an existing product', [course, lessonOne, moduleItem], access, 'p-m1',

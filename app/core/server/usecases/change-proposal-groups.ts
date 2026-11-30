@@ -277,12 +277,12 @@ export const submitGroupedChangeProposal = async (
   if (earlier.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return err(changeProposalGroupCapExceeded('group_items'));
   const repeatedBefore = changeProposalGroupRepeatedItem(earlier, operationName);
   if (repeatedBefore !== null) return err(changeProposalGroupItemRepeated(operationName, repeatedBefore));
-  const courseBefore = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target });
-  if (courseBefore !== null) return err(changeProposalCourseGroupConflictError(courseBefore));
   const referencesChecked = checkChangeProposalReferences(operationName, parsedRequest.data.input, earlier);
   if (!referencesChecked.ok) return referencesChecked;
   const storedReferencesChecked = checkChangeProposalReferences(operationName, prepared.value.input, earlier);
   if (!storedReferencesChecked.ok) return storedReferencesChecked;
+  const courseBefore = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target });
+  if (courseBefore !== null) return err(changeProposalCourseGroupConflictError(courseBefore));
   const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, startedAt);
   if (reachedCap !== null) return err(changeProposalCapExceeded(reachedCap));
   const checkFiles = () => checkProposedFiles(tenantId, keyId, operationName, prepared.value.input, operation.invalidInputMessage, deps);

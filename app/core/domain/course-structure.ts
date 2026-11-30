@@ -135,16 +135,16 @@ const appendsOwnModule = (order: ModuleEffect['courseModuleOrder'], ownId: strin
 const consistentWithGroup = (effect: ModuleEffect, input: ModuleCreateProposalInput, options: CourseStructureSentenceOptions): boolean => {
   const { group } = options;
   if (group === undefined) return true;
-  const createdEarlier = (reference: string, operation: string, agrees: (earlier: GroupItem) => boolean): boolean => {
-    const position = group.items.findIndex((candidate) => changeProposalReference(candidate.id) === reference);
-    const found = group.items[position];
-    return found === undefined || (position < group.index && found.operation === operation && agrees(found));
-  };
-  return createdEarlier(input.courseId, 'course.create', () => true)
+  const earlier = group.items.slice(0, group.index);
+  const createdEarlier = (reference: string, operation: string, agrees: (found: GroupItem) => boolean = () => true): boolean =>
+    earlier.some((found) => changeProposalReference(found.id) === reference && found.operation === operation && agrees(found));
+  const earlierModules = earlier
+    .filter((found) => found.operation === 'module.create' && found.input['courseId'] === input.courseId)
+    .map((found) => changeProposalReference(found.id));
+  return createdEarlier(input.courseId, 'course.create')
     && effect.chapters.after.every((chapter) => chapter.contents.every((entry) =>
-      createdEarlier(entry.lessonId, 'lesson.create', (earlier) => earlier.input['name'] === entry.name)))
-    && effect.courseModuleOrder.before.every((reference) =>
-      createdEarlier(reference, 'module.create', (earlier) => earlier.input['courseId'] === input.courseId));
+      createdEarlier(entry.lessonId, 'lesson.create', (found) => found.input['name'] === entry.name)))
+    && sameStrings(effect.courseModuleOrder.before, earlierModules);
 };
 
 const moduleEffectMatchesInput = (effect: ModuleEffect, input: ModuleCreateProposalInput, ownId: string | undefined): boolean => {
@@ -290,9 +290,9 @@ export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[]
 
 const STRUCTURE_CONFLICT_MESSAGES: Readonly<Record<CourseStructureGroupConflict['kind'], string>> = {
   course_structure_after_reach:
-    'An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course\'s visibility or sales address once that group is approved; nothing was stored',
+    'An earlier item of this group sets the visibility or sales address of this course, archives it or restores it, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose that course change again once that group is approved, naming the approved course by its id; nothing was stored',
   course_reach_after_structure:
-    'An earlier item of this group adds a module to this course; propose a change of the course\'s visibility or sales address once this group is approved; nothing was stored',
+    'An earlier item of this group adds a module to this course, so no item that sets the visibility or sales address of this course, archives it or restores it can join this group; propose the same course change again once this group is approved, naming the approved course by its id; nothing was stored',
   course_structure_after_product:
     'An earlier item of this group grants this course through a product, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group with any new product that grants the course after its modules, and change the access of an existing product once that group is approved; nothing was stored',
   product_access_after_structure:

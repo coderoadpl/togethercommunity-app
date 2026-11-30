@@ -125,15 +125,17 @@ describe('the course structure review on the card', () => {
     expect(sentencesOnCard(firing, inGroup(firing))).toEqual(asShown(firingSentences(t)));
   });
 
-  it.each(LANGUAGES)('names the course and the earlier modules by the group when their steps are not at hand, and says a module without chapters has none (%s)', (language, t) => {
+  it.each(LANGUAGES)('names the course and the earlier modules by the group when the group is not at hand, and says a module without chapters has none (%s)', (language, t) => {
     languagePreference.save(language);
-    const withoutBasics = items.filter((item) => item.id !== basics.id);
-    expect(sentencesOnCard(firing, inGroup(firing, withoutBasics))).toEqual(asShown([
-      ['module-created', t.courseStructureModuleCreated({ name: 'Firing', step: 1 })],
-      ['module-chapter', t.courseStructureChapterOne({ position: 1, name: 'Heat', lesson: inSteps(t, [['Kiln', 4]]) })],
+    expect(sentencesOnCard(firing, undefined)).toEqual(asShown([
+      ['module-created', t.courseStructureModuleCreatedInGroup({ name: 'Firing' })],
+      ['module-chapter', t.courseStructureChapterOne({ position: 1, name: 'Heat', lesson: t.accessName({ name: 'Kiln' }) })],
       ['module-position', t.courseStructureAfterEarlierStep],
       ['staff-open-new-lessons', t.courseStructureStaffOpen],
     ]));
+    const { container, unmount } = renderCard(firing, inGroup(firing, items.filter((item) => item.id !== basics.id)));
+    expect(within(container).getByTestId('proposal-structure-unreadable')).toHaveTextContent(t.courseStructureUnreadable);
+    unmount();
     expect(sentencesOnCard(noChapters, undefined)).toEqual(asShown([
       ['module-created', t.courseStructureModuleCreatedInGroup({ name: 'Part 1 - Basics' })],
       ['module-no-chapters', t.courseStructureNoChapters],

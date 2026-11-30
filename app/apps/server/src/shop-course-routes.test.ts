@@ -912,7 +912,7 @@ describe('course write routes for a shop management key', () => {
     const reach = proposedSchema.parse((await proposedBy(pathOf(SHOP_COURSE_ROUTES.updateCourse, `$proposal:${course}`), { publiclyVisible: true }, header)).raw).data.proposal.id;
     await refused(valid, header, 409, {
       code: 'conflict',
-      message: 'An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course\'s visibility or sales address once that group is approved; nothing was stored',
+      message: 'An earlier item of this group sets the visibility or sales address of this course, archives it or restores it, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose that course change again once that group is approved, naming the approved course by its id; nothing was stored',
       details: { changeProposalGroupItem: reach },
     });
   });

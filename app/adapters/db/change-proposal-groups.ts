@@ -58,16 +58,15 @@ const groupRow = (tenantId: string, id: string, keyId?: string) => and(
   ...(keyId === undefined ? [] : [eq(changeProposalGroups.proposedByKeyId, keyId)]),
 );
 
-const itemsOf = async (executor: Db, tenantId: string, groupId: string): Promise<ChangeProposal[]> =>
-  (await executor
-    .select()
-    .from(changeProposals)
-    .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, groupId)))
-    .orderBy(asc(changeProposals.groupPosition))).map(parseProposal);
+const itemRowsOf = (executor: Db, tenantId: string, groupId: string) => executor
+  .select()
+  .from(changeProposals)
+  .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, groupId)))
+  .orderBy(asc(changeProposals.groupPosition));
 
 const heldBy = async (executor: Db, tenantId: string, row: ChangeProposalGroupRow, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
-  const items = await itemsOf(executor, tenantId, row.id);
-  return keyId === undefined || changeProposalGroupHeldByKey(items, keyId) ? { group: parseGroup(row), items } : null;
+  const rows = await itemRowsOf(executor, tenantId, row.id);
+  return keyId === undefined || changeProposalGroupHeldByKey(rows, keyId) ? { group: parseGroup(row), items: rows.map(parseProposal) } : null;
 };
 
 const findGroup = async (executor: Db, tenantId: string, id: string, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {

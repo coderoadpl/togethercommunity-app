@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -548,20 +548,26 @@ describe('group storage rules', () => {
     expect(await statusesOf(groupId)).toEqual(['pending']);
   });
 
-  it('answers the group\'s key as for a missing group once the group holds an item of another key, and keeps the owner\'s read', async () => {
+  it('answers the group\'s key as for a missing group once the group holds an item of another key, also an unreadable one, and keeps the owner\'s read', async () => {
     const groupId = await newGroup();
     await add(groupId, 'product.update', { id: 'mug', title: 'Big mug' });
     await database.db.update(changeProposals).set({ proposedByKeyId: OTHER_KEY_ID }).where(eq(changeProposals.groupId, groupId));
     const repository = createChangeProposalGroupRepository(database.db);
-    const missing = { ok: false, error: { code: 'not_found', message: `No change proposal group "${groupId}" for this key` } };
+    const keyAnswers = async (id: string) => [
+      await repository.findByKey(TENANT, KEY_ID, id),
+      await repository.decide(TENANT, id, { keyId: KEY_ID }, () => { throw new Error('No decision is expected'); }),
+      await join(id, 'product.update', { id: 'live', title: 'Other' }),
+      await getOwnChangeProposalGroup(keyCtx(), { id }, deps()),
+      await withdrawOwnChangeProposalGroup(keyCtx(), { id }, deps()),
+    ];
+    const missing = (await keyAnswers('group-that-does-not-exist')).map((answer) => JSON.parse(JSON.stringify(answer).replaceAll('group-that-does-not-exist', groupId)));
 
-    expect(await repository.findByKey(TENANT, KEY_ID, groupId)).toBeNull();
-    expect(await repository.decide(TENANT, groupId, { keyId: KEY_ID }, () => { throw new Error('No decision is expected'); })).toEqual({ kind: 'not_found' });
-    expect(await join(groupId, 'product.update', { id: 'live', title: 'Other' })).toEqual(missing);
-    expect(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, deps())).toEqual(missing);
-    expect(await withdrawOwnChangeProposalGroup(keyCtx(), { id: groupId }, deps())).toEqual(missing);
-    expect(await statusesOf(groupId)).toEqual(['pending']);
+    expect(missing[3]).toEqual({ ok: false, error: { code: 'not_found', message: `No change proposal group "${groupId}" for this key` } });
+    expect(await keyAnswers(groupId)).toEqual(missing);
     expect((await repository.findById(TENANT, groupId))?.items.map((item) => item.proposedByKeyId)).toEqual([OTHER_KEY_ID]);
+    await database.db.update(changeProposals).set({ effect: sql`'{"title":{"kept":"Big mug"}}'::jsonb` }).where(eq(changeProposals.groupId, groupId));
+    expect(await keyAnswers(groupId)).toEqual(missing);
+    expect(await statusesOf(groupId)).toEqual(['pending']);
   });
 
   it('refuses an item that names another key\'s group at the repository', async () => {

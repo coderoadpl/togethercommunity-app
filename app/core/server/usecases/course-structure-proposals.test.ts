@@ -330,6 +330,21 @@ describe('what a module may name', () => {
     expect(h.store.proposals).toHaveLength(2);
   });
 
+  it.each([
+    ['a product item', 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: 'course-live' }] }],
+    ['a reach item', 'course.update', { id: 'course-live', publiclyVisible: true }],
+  ] as const)('refuses a live course id by the reference rule also after %s that names that course, and stores nothing', async (_label, operation, earlierInput) => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.lastItem(groupId, operation, earlierInput);
+    const stored = structuredClone(h.store.proposals);
+    expect(await h.join(groupId, 'module.create', { courseId: 'course-live', title: 'Basics', chapters: [] })).toEqual({ ok: false, error: {
+      code: 'validation',
+      message: '"courseId" must name the course an earlier item of this group creates, as $proposal:<item id>; a new module goes only into a course proposed in the same group',
+    } });
+    expect(h.store.proposals).toEqual(stored);
+  });
+
   it('refuses a lesson that an item of another group or another key creates', async () => {
     const h = harness();
     const otherGroup = await h.group();

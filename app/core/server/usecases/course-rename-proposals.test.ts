@@ -22,6 +22,7 @@ import {
   createUnreadNotificationsFake,
   emptyCatalogState,
   fakeContentHash,
+  type FakeChangeProposalTransactionHooks,
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
 import { approveChangeProposalGroup, createChangeProposalGroup, getChangeProposalGroup, submitGroupedChangeProposal } from './change-proposal-groups.js';
@@ -90,7 +91,7 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
 
 type Operation = 'lesson.update' | 'module.update' | 'course.update' | 'product.set-access' | 'lesson.create';
 
-const harness = () => {
+const harness = (hooks: FakeChangeProposalTransactionHooks = {}) => {
   const state = emptyCatalogState();
   state.courses.push(course('course-intro', ['module-b', 'module-a']), course('course-other', [], NEIGHBOUR));
   state.lessons.push(
@@ -106,7 +107,7 @@ const harness = () => {
   );
   const keys = [shopKey(KEY_ID)];
   const store = createChangeProposalStoreFake(keys);
-  const transaction = createChangeProposalTransactionFake(state, store, noSecrets);
+  const transaction = createChangeProposalTransactionFake(state, store, noSecrets, hooks);
   const accounts = [
     { userId: ISSUER, email: 'issuer@example.test', ownerOf: [TENANT] },
     { userId: OWNER, email: 'owner@example.test', ownerOf: [TENANT] },
@@ -330,6 +331,40 @@ describe('renames in a group', () => {
     expect(await h.join(groupId, second[0], second[1])).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: earlier } } });
     expect(h.store.proposals).toHaveLength(1);
     expect(h.state).toEqual(before);
+  });
+
+  it('ends the group stale, applying nothing and locking the row once, when a renamed row was missing at its advance lock', async () => {
+    let missing = false;
+    const h = harness({
+      afterTargetLock: (_tenantId, target, found, state) => {
+        if (missing && !found && target.id === 'module-b') state.modules.push(courseModule('module-b', 'Basics', 'Part 1', ['lesson-b', 'lesson-preview']));
+      },
+    });
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, 'lesson.update', { id: 'lesson-b', name: 'Wet clay' }));
+    unwrap(await h.join(groupId, 'module.update', { id: 'module-b', title: 'Shaping' }));
+    h.state.modules = h.state.modules.filter((row) => row.id !== 'module-b');
+    missing = true;
+    const atApproval = h.transaction.locks.length;
+
+    expect((await h.approveGroup(groupId)).status).toBe('stale');
+
+    expect(h.transaction.locks.slice(atApproval)).toEqual([{ kind: 'module', id: 'module-b' }]);
+    expect(h.store.proposals.map((proposal) => proposal.status)).toEqual(['stale', 'stale']);
+    expect(h.lessonRow('lesson-b')?.name).toBe('Clay');
+    expect(h.state.entityVersionAuthors).toEqual([]);
+  });
+
+  it('answers a missing renamed lesson not found before any earlier item runs', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, 'module.update', { id: 'module-b', title: 'Shaping' }));
+    const atJoin = h.transaction.locks.length;
+
+    expect(await h.join(groupId, 'lesson.update', { id: 'lesson-missing', name: 'Kiln' })).toEqual({ ok: false, error: { code: 'not_found', message: 'Lesson not found' } });
+
+    expect(h.transaction.locks.slice(atJoin)).toEqual([{ kind: 'module', id: 'module-b' }, { kind: 'lesson', id: 'lesson-missing' }]);
+    expect(h.store.proposals).toHaveLength(1);
   });
 
   it('refuses a rename of a lesson an earlier item creates and points at that item', async () => {

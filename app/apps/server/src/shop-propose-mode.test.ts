@@ -67,6 +67,7 @@ import { shopIntegrationRoutes } from './shop-integration-routes.js';
 import type { ShopMachineRoute } from './shop-machine-auth.js';
 import { shopOrderRoutes } from './shop-order-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
+import { shopCourseRoutes } from './shop-course-routes.js';
 import { shopSettingsRoutes } from './shop-settings-routes.js';
 
 const baseUrl = 'http://localhost:48730';
@@ -77,7 +78,7 @@ const START = Date.parse('2026-11-15T10:00:00.000Z');
 let minute = 0;
 let now = new Date(START).toISOString();
 const expiresAt = '2026-11-22T00:00:00.000Z';
-const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read'];
+const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:courses:read'];
 const ALL_SCOPES = [...PROPOSE_SCOPES, 'shop:fulfilment:write', 'shop:integrations:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -180,7 +181,7 @@ const routeClass = (route: ShopMachineRoute): string => {
 
 const registeredShopRoutes = (): readonly ShopMachineRoute[] => [
   ...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps),
-  ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...purchaseSmokeRoutes(deps),
+  ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...purchaseSmokeRoutes(deps),
 ];
 
 const concretePath = (path: string): string => path
@@ -448,6 +449,11 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/proposals/groups': 'proposal-management',
       'GET /api/m2m/shop/proposals/groups/:id': 'proposal-management',
       'POST /api/m2m/shop/proposals/groups/:id/withdraw': 'proposal-management',
+      'GET /api/m2m/shop/courses': 'read',
+      'GET /api/m2m/shop/courses/:id': 'read',
+      'GET /api/m2m/shop/modules': 'read',
+      'GET /api/m2m/shop/lessons': 'read',
+      'GET /api/m2m/shop/lessons/:id': 'read',
     });
   });
 

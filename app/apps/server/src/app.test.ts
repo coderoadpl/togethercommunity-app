@@ -416,6 +416,10 @@ const deps = (input: {
     purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
+    shopCourseCatalog: {
+      listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
+      listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
+    },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',

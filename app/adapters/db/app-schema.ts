@@ -1121,7 +1121,7 @@ export const shopManagementKeys = pgTable(
     uniqueIndex('shop_management_keys_key_hash_uidx').on(table.keyHash),
     check(
       'shop_management_keys_scopes_check',
-      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write"]'::jsonb`,
+      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read"]'::jsonb`,
     ),
     check('shop_management_keys_purchase_smoke_check', sql`(${table.purpose} IS NULL AND ${table.purposeExpiresAt} IS NULL) OR (${table.purpose} = 'purchase-smoke' AND ${table.purposeExpiresAt} IS NOT NULL AND ${table.tenantId} = 'tenant-acme' AND ${table.mode} = 'direct' AND ${table.scopes} = '["shop:catalog:read"]'::jsonb AND ${table.expiresAt} = '1970-01-01T00:00:00.000Z')`),
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),

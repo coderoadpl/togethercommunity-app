@@ -21,6 +21,7 @@ import { shopSettingsRoutes } from './shop-settings-routes.js';
 import { shopAssetsRoutes } from './shop-assets-routes.js';
 import { shopDownloadRoutes } from './shop-download-routes.js';
 import { shopIntegrationRoutes } from './shop-integration-routes.js';
+import { shopCourseRoutes } from './shop-course-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
 import { requestOriginPolicy } from './request-origin-policy.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
@@ -405,7 +406,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
   const app = buildApp(deps);
   const classified = [
     ...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps),
-    ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...purchaseSmokeRoutes(deps),
+    ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...purchaseSmokeRoutes(deps),
   ];
   const allClasses = [
     ['/*', 'middleware:security-headers'],

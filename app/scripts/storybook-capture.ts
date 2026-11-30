@@ -11,6 +11,7 @@ import { componentScreenNames, componentScreens, componentStoryId } from './stor
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { SCREENS, VIEWPORTS, includesViewport, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
+import { runFrameDiagnostic } from './visual-frame-diagnostic.js';
 
 const updateMode = process.argv.includes('--update');
 const goldenAuthoringPlatform = 'darwin';
@@ -21,6 +22,8 @@ const shots = join(output, 'current');
 const diffs = join(output, 'diff');
 mkdirSync(shots, { recursive: true });
 mkdirSync(diffs, { recursive: true });
+await runFrameDiagnostic(output);
+process.exit(1);
 const updates: { baseline: string; current: string }[] = [];
 const root = resolve('storybook-static');
 const mime: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };

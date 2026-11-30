@@ -320,7 +320,7 @@ manual run from another ref that carries this workflow unchanged does nothing.
 The condition is read from the dispatched ref's own copy of the workflow, so it
 is a guard against accidents, not against a ref that edits it.
 
-It hands the alert gate one check, `main-delivery`, with two parts that appear
+Its check inventory is one check, `main-delivery`, with two parts that appear
 only in the reason text:
 
 | Part | Judged from | Passes when |
@@ -341,16 +341,20 @@ Each run ends in one outcome:
 
 | Outcome | When | Alert gate and SMS | Run |
 | --- | --- | --- | --- |
-| `failing` | At least one part is past its grace and fails. | Yes | Red |
+| `failing` | At least one part is past its grace and fails (`main-delivery`), or the run could not measure (`unreachable`): a GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait), or all reads together ran past their two-minute deadline. | Yes | Red |
 | `green` | Both parts are past their grace and pass. | Yes | Green |
 | `pending` | No part fails and at least one is not measured: inside its grace, or the health endpoint could not be read. | No | Green |
-| `unmeasured` | A GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait), or all reads together ran past their two-minute deadline. | No | Red, silent |
 
-Only `failing` and `green` reach the gate. Because the gate sees one check, an
-incident is one stable failing set: it pages once, and fixing one part while the
-other still fails sends nothing; the `RECOVERED` SMS follows the first green
-run. An `unmeasured` run fails with an `::error::` and sends no SMS: a GitHub
-API blip never pages, and it leaves the gate's recorded state untouched. A
+Only `failing` and `green` reach the gate. Because the inventory is one check,
+a delivery incident is one stable failing set: it pages once, and fixing one
+part while the other still fails sends nothing; the `RECOVERED` SMS follows the
+first green run. A run that could not measure hands the gate `unreachable` with
+an empty inventory, the failure outside the inventory that the rule set above
+pages for as soon as the monitor is armed: a GitHub API outage that outlasts the
+retry sends one SMS, stays quiet while it repeats, and is closed by the
+`RECOVERED` SMS of the first green run. `unreachable` and `main-delivery` are
+different failing sets, so a run that cannot measure during an open delivery
+incident pages, and so does the next run that measures the incident again. A
 `pending` run neither arms nor recovers the monitor. The production host never
 appears in the reason, the outputs, the summary or the SMS.
 

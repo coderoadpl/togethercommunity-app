@@ -2,10 +2,11 @@ import { appendFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const WATCHDOG_CHECK = 'main-delivery';
+export const WATCHDOG_UNREACHABLE = 'unreachable';
 
 type PartName = 'ci run' | 'deployment';
 type PartState = 'pass' | 'fail' | 'not measured';
-export type Outcome = 'failing' | 'green' | 'pending' | 'unmeasured';
+export type Outcome = 'failing' | 'green' | 'pending';
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface HeadCommit {
@@ -120,16 +121,23 @@ const outcomeOf = (parts: readonly PartResult[]): Outcome => {
   return parts.every((part) => part.state === 'pass') ? 'green' : 'pending';
 };
 
-const summarize = (outcome: Outcome, head: string | null, parts: PartResult[], reason: string): WatchdogVerdict => {
+const summarize = (
+  name: string,
+  checks: string[],
+  outcome: Outcome,
+  head: string | null,
+  parts: PartResult[],
+  reason: string,
+): WatchdogVerdict => {
   const subject = head === null ? '' : ` ${short(head)}`;
   return {
     outcome,
     head,
     parts,
-    checks: [WATCHDOG_CHECK],
-    failing: outcome === 'failing' ? [WATCHDOG_CHECK] : [],
+    checks,
+    failing: outcome === 'failing' ? [name] : [],
     reason,
-    headline: `main-watchdog: ${WATCHDOG_CHECK} ${outcome.toUpperCase()}${subject} — ${reason}`,
+    headline: `main-watchdog: ${name} ${outcome.toUpperCase()}${subject} — ${reason}`,
   };
 };
 
@@ -137,11 +145,11 @@ export const decideWatchdog = (input: WatchdogInput): WatchdogVerdict => {
   const minutes = minutesSince(input.head, input.now);
   const parts = [judgeCiRun(input, minutes), judgeDeployment(input, minutes)];
   const reason = parts.map((part) => `${part.name}: ${part.reason}`).join('; ');
-  return summarize(outcomeOf(parts), input.head.sha, parts, reason);
+  return summarize(WATCHDOG_CHECK, [WATCHDOG_CHECK], outcomeOf(parts), input.head.sha, parts, reason);
 };
 
 export const unmeasuredVerdict = (problem: string, head: string | null = null): WatchdogVerdict =>
-  summarize('unmeasured', head, [], `cannot measure: ${problem}`);
+  summarize(WATCHDOG_UNREACHABLE, [], 'failing', head, [], `cannot measure: ${problem}`);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

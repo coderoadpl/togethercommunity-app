@@ -152,16 +152,14 @@ describe('main-watchdog workflow', () => {
     }
   });
 
-  it('fails an unmeasured run red but silent, before the gate and the SMS steps', () => {
-    const unmeasured = steps.filter((entry) => entry.if === "steps.watch.outputs.outcome == 'unmeasured'");
-    const index = steps.findIndex((entry) => entry === unmeasured[0]);
+  it('hands a run that could not measure to the gate as a failure outside the check inventory', () => {
+    const outputs = Object.fromEntries(watchdogOutputs(unmeasuredVerdict('probe')).split('\n')
+      .filter((line) => line !== '')
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 
-    expect(unmeasured).toHaveLength(1);
-    expect(unmeasured[0]?.uses).toBeUndefined();
-    expect(unmeasured[0]?.run).toContain('echo "::error::$REASON"');
-    expect(unmeasured[0]?.run).toContain('exit 1');
-    expect(index).toBe(steps.findIndex((entry) => entry.id === 'watch') + 1);
-    for (const entry of steps.slice(index + 1)) expect(entry.if ?? '').not.toContain('always()');
+    expect(outputs).toMatchObject({ outcome: 'failing', checks: '', failing: 'unreachable' });
+    expect(GATED).toContain("steps.watch.outputs.outcome == 'failing'");
+    for (const entry of steps) expect(entry.if ?? '').not.toContain('always()');
   });
 
   it('fails the run last when the delivery check fails', () => {

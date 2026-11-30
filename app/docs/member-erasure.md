@@ -160,6 +160,28 @@ This suppression cleanup runs as part of a member erasure and applies to writes
 made after it. Retrying an already completed member erasure does not revisit its
 suppression rows.
 
+For completed erasures, operators can run the erased-address backfill from `app/`:
+
+```bash
+pnpm --silent run email:backfill-erased-addresses --tenant <tenant-id>
+```
+
+Supply `DATABASE_URL` and the original `SECRETS_MASTER_KEY` through the deployment's
+secret store. The backfill uses retained workspace address keys as erasure evidence;
+it needs the key to match stored delivery recipients and retain their HMACs for
+feedback replay. The command defaults to a dry run and prints one JSON summary
+with workspace and address-key counts and the number of suppression rows, SNS
+receipts, and delivery events it would change. Omit `--tenant` to include all
+workspaces.
+
+Review the dry run before adding `--apply`. The backfill clears addresses and
+metadata from matching suppressions, clears manual suppression references, and
+scrubs matching SNS receipts and delivery-event metadata. It does not lift
+blocks or change a live holder's own visible delivery events. It commits one
+page of address keys at a time; rerunning skips rows already scrubbed. A repeat
+run still counts the address keys it checked, but reports zero changes if
+there is nothing left to scrub.
+
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the
 member, and these rows are addressed to staff: the support message

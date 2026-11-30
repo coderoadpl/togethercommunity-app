@@ -293,6 +293,7 @@ const catalogRepositoriesOver = (
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
   hooks: FakeChangeProposalTransactionHooks,
+  structureCalls: FakeStructureCall[],
 ): ChangeProposalRepositories => {
   const product = (tenantId: string, id: string) => state.products.find((candidate) => candidate.tenantId === tenantId && candidate.id === id) ?? null;
   return {
@@ -454,18 +455,26 @@ const catalogRepositoriesOver = (
       existingIds: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => lesson.id),
     },
     structure: {
-      lessonShells: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id))
-        .map((lesson) => ({ id: lesson.id, name: lesson.name, isPreview: lesson.isPreview, contentBlocks: lesson.contents.length })),
+      lessonShells: async (tenantId, ids) => {
+        structureCalls.push('lessonShells');
+        return state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id))
+          .map((lesson) => ({ id: lesson.id, name: lesson.name, isPreview: lesson.isPreview, contentBlocks: lesson.contents.length }));
+      },
       createLesson: async (tenantId, lesson) => {
+        structureCalls.push('createLesson');
         state.lessons.push({ ...lesson, tenantId });
       },
       moduleShell: async (tenantId, moduleId) => {
+        structureCalls.push('moduleShell');
         const found = state.modules.find((module) => module.tenantId === tenantId && module.id === moduleId);
         return found === undefined ? null : { title: found.title, prefix: found.prefix, courseIds: [...found.courseIds], chapters: structuredClone(found.chapters) };
       },
-      storedModuleOrder: async (tenantId, courseId) =>
-        state.courses.find((course) => course.tenantId === tenantId && course.id === courseId)?.moduleOrder.slice() ?? null,
+      storedModuleOrder: async (tenantId, courseId) => {
+        structureCalls.push('storedModuleOrder');
+        return state.courses.find((course) => course.tenantId === tenantId && course.id === courseId)?.moduleOrder.slice() ?? null;
+      },
       insertModuleInCourse: async (tenantId, courseId, module) => {
+        structureCalls.push('insertModuleInCourse');
         const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
         const found = state.courses[index];
         if (found === undefined) return false;
@@ -1084,6 +1093,8 @@ export const failingSalesLinkSaves = (transaction: ChangeProposalTransaction, er
   dryRun: (tenantId, operation, options) => transaction.dryRun(tenantId, (scope) => operation(withSalesLinkSaveError(scope, error)), options),
 });
 
+type FakeStructureCall = keyof ChangeProposalRepositories['structure'];
+
 export interface FakeChangeProposalTransaction extends ChangeProposalTransaction {
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
@@ -1091,6 +1102,7 @@ export interface FakeChangeProposalTransaction extends ChangeProposalTransaction
   placementLocks: string[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
+  structureCalls: FakeStructureCall[];
   deferredDropped: number;
 }
 
@@ -1108,9 +1120,10 @@ export const createChangeProposalTransactionFake = (
   const placementLocks: string[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
+  const structureCalls: FakeStructureCall[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };
   const scopeOver = (target: FakeCatalogState, effects: Array<() => Promise<void>>): ChangeProposalTransactionScope => ({
-    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks),
+    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks, structureCalls),
     secretResolver,
     afterCommit: { defer: (effect) => { effects.push(effect); } },
     savepoint: async (operation) => {
@@ -1133,6 +1146,7 @@ export const createChangeProposalTransactionFake = (
     placementLocks,
     courseLocks,
     repositoryCourseLocks,
+    structureCalls,
     deferredDropped: 0,
     run: async (_tenantId, operation) => {
       calls.push('run');

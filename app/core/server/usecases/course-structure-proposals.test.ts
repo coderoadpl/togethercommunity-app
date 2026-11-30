@@ -6,6 +6,8 @@ import {
   changeProposalReference,
   ok,
   type AppError,
+  type ChangeProposalEffect,
+  type ChangeProposalInput,
   type Course,
   type CourseLesson,
   type CourseModule,
@@ -15,6 +17,7 @@ import {
   type ShopManagementKey,
   type ShopManagementScope,
 } from '#core/domain/index.js';
+import type * as Domain from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
 import type { StorageProvider } from '../ports.js';
@@ -41,6 +44,19 @@ import {
 import { CHANGE_PROPOSAL_OPERATIONS } from './change-proposal-operations.js';
 import { approveChangeProposal, getChangeProposal, submitChangeProposal } from './change-proposals.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
+
+const resolvedOperations = vi.hoisted((): string[] => []);
+
+vi.mock('#core/domain/index.js', async (importOriginal) => {
+  const domain = await importOriginal<typeof Domain>();
+  return {
+    ...domain,
+    resolveChangeProposalReferences: (...args: Parameters<typeof domain.resolveChangeProposalReferences>) => {
+      resolvedOperations.push(args[0]);
+      return domain.resolveChangeProposalReferences(...args);
+    },
+  };
+});
 
 const TENANT = 'tenant-acme';
 const NEIGHBOUR = 'tenant-studio';
@@ -329,24 +345,31 @@ describe('what a module may name', () => {
   });
 
   type Elsewhere = { later: string; otherGroup: string; otherKey: string; otherWorkspace: string; lesson: string; course: string; own: string; rename: string };
-  const placing = (input: Record<string, unknown>, lessonItem: string) => ({ ...input, chapters: [{ name: 'Start', lessons: [ref(lessonItem)] }] });
+  const placing = (input: ChangeProposalInput, lessonItem: string) => ({ ...input, chapters: [{ name: 'Start', lessons: [ref(lessonItem)] }] });
+  type StoredChange = [
+    string,
+    (input: ChangeProposalInput, items: Elsewhere) => ChangeProposalInput,
+    ((effect: ChangeProposalEffect, items: Elsewhere) => ChangeProposalEffect)?,
+  ];
 
-  it.each([
-    ['a literal course id', (input: Record<string, unknown>) => ({ ...input, courseId: 'course-live' })],
-    ['a literal lesson id', (input: Record<string, unknown>) => ({ ...input, chapters: [{ name: 'Start', lessons: ['lesson-live'] }] })],
-    ['a reference to a later item', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.later)],
-    ['a reference to an item of another group', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherGroup)],
-    ['a reference to an item of another key', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherKey)],
-    ['a reference to an item of another workspace', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherWorkspace)],
-    ['a lesson where the course stands', (input: Record<string, unknown>, items: Elsewhere) => ({ ...input, courseId: ref(items.lesson) })],
-    ['a reference to its own id', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.own)],
-    ['a course where a lesson stands', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.course)],
-    ['a course item that creates nothing', (input: Record<string, unknown>, items: Elsewhere) => ({ ...input, courseId: ref(items.rename) })],
-    ['51 chapters', (input: Record<string, unknown>) => ({ ...input, chapters: Array.from({ length: 51 }, (_, index) => ({ name: `Chapter ${String(index)}`, lessons: [] })) })],
-    ['201 placed lessons', (input: Record<string, unknown>) => ({ ...input, chapters: [{ name: 'Start', lessons: Array.from({ length: 201 }, (_, index) => ref(`generated-${String(index)}`)) }] })],
-    ['a lesson placed twice', (input: Record<string, unknown>, items: Elsewhere) =>
+  it.each<StoredChange>([
+    ['a literal course id', (input) => ({ ...input, courseId: 'course-live' }), (effect) => ({ ...effect, courseIds: { before: null, after: ['course-live'] } })],
+    ['a literal lesson id', (input) => ({ ...input, chapters: [{ name: 'Start', lessons: ['lesson-live'] }] }), (effect, items) => ({
+      ...effect,
+      chapters: { before: null, after: [{ id: `${items.own}.c1`, name: 'Start', contents: [{ id: `${items.own}.c1.e1`, name: 'lesson-live', lessonId: 'lesson-live' }] }] },
+    })],
+    ['a reference to a later item', (input, items) => placing(input, items.later)],
+    ['a reference to an item of another group', (input, items) => placing(input, items.otherGroup)],
+    ['a reference to an item of another key', (input, items) => placing(input, items.otherKey)],
+    ['a reference to an item of another workspace', (input, items) => placing(input, items.otherWorkspace)],
+    ['a lesson where the course stands', (input, items) => ({ ...input, courseId: ref(items.lesson) })],
+    ['a reference to its own id', (input, items) => placing(input, items.own)],
+    ['a course where a lesson stands', (input, items) => placing(input, items.course)],
+    ['a course item that creates nothing', (input, items) => ({ ...input, courseId: ref(items.rename) })],
+    ['51 chapters', (input) => ({ ...input, chapters: Array.from({ length: 51 }, (_, index) => ({ name: `Chapter ${String(index)}`, lessons: [] })) })],
+    ['a lesson placed twice', (input, items) =>
       ({ ...input, chapters: [{ name: 'A', lessons: [ref(items.lesson)] }, { name: 'B', lessons: [ref(items.lesson)] }] })],
-  ])('ends stale at approval, with nothing created and no course placement read, when the stored input holds %s', async (_label, change) => {
+  ])('ends stale at approval, with none of its references resolved, no course placement or structure of it read or written and the earlier items rolled back, when the stored input holds %s', async (_label, change, effectOf) => {
     const h = harness();
     const otherGroup = await h.lastItem(await h.group(), 'lesson.create', { name: 'Foreign' });
     const otherKey = await h.lastItem(await h.group(keyCtx(OTHER_KEY_ID)), 'lesson.create', { name: 'Other key' }, keyCtx(OTHER_KEY_ID));
@@ -359,15 +382,31 @@ describe('what a module may name', () => {
     const later = await h.lastItem(groupId, 'lesson.create', { name: 'Later' });
     const elsewhere = { later, otherGroup, otherKey, otherWorkspace, lesson: lessons[0] ?? '', course: courseItem, own: moduleItem, rename };
     h.stored(moduleItem).input = change(h.stored(moduleItem).input, elsewhere);
+    if (effectOf !== undefined) h.stored(moduleItem).effect = effectOf(h.stored(moduleItem).effect, elsewhere);
     const before = liveRows(h);
     const placementReads = h.transaction.placementLocks.length;
+    const structureCalls = h.transaction.structureCalls.length;
+    const resolved = resolvedOperations.length;
 
     const approved = unwrap(await h.approveGroup(groupId));
 
     expect(approved.status).toBe('stale');
     expect(approved.items.find((entry) => entry.id === moduleItem)?.status).toBe('stale');
+    expect(resolvedOperations.slice(resolved)).toEqual(['course.create', 'lesson.create', 'course.update']);
+    expect(h.transaction.structureCalls.slice(structureCalls)).toEqual(['createLesson', 'lessonShells']);
     expect(h.transaction.placementLocks).toHaveLength(placementReads);
     expect(liveRows(h)).toEqual(before);
+  });
+
+  it('refuses a stored module that places 201 lessons in the input validation the approval runs on the stored input, since no group holds 201 earlier lessons', () => {
+    const lessonsFrom = (first: number, count: number) => Array.from({ length: count }, (_, index) => ref(`generated-${String(first + index)}`));
+    const placingLessons = (count: number) => ({
+      courseId: ref('generated-1'), title: 'Basics', chapters: [{ name: 'Start', lessons: lessonsFrom(2, 100) }, { name: 'More', lessons: lessonsFrom(102, count - 100) }],
+    });
+    expect(CHANGE_PROPOSAL_OPERATIONS['module.create'].prepare(placingLessons(200)).ok).toBe(true);
+    expect(CHANGE_PROPOSAL_OPERATIONS['module.create'].prepare(placingLessons(201))).toEqual({
+      ok: false, error: { code: 'validation', message: 'Invalid module', details: { formErrors: [], fieldErrors: { chapters: ['A module places at most 200 lessons'] } } },
+    });
   });
 
   it('answers the key as for a missing group once an item of another key sits in it, and ends the group stale at approval', async () => {

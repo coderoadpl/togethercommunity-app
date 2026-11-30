@@ -87,14 +87,14 @@ const startIndex = (ids: string[], afterId: string | null, includeAfter = false)
   return low;
 };
 
-const scrubEventPage = async (state: EventCursor, ids: string[], mode: BackfillPageMode, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps) => {
+const scrubEventPage = async (state: EventCursor, ids: string[], erasedKeys: ReadonlySet<string>, mode: BackfillPageMode, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps) => {
   const after = state.position;
   const offset = startIndex(ids, after?.refId ?? null, after?.eventId != null);
   const batch = ids.slice(offset, offset + REF_LIMIT);
   const last = batch.at(-1);
   if (last === undefined) return null;
   const kind = state.phase === 'events-marketing' ? 'marketing' : 'transactional';
-  const result = await deps.repository.scrubEventPage(state.tenantId, kind, batch, after, mode, deps.hmac);
+  const result = await deps.repository.scrubEventPage(state.tenantId, kind, batch, after, mode, { hmac: deps.hmac, erasedKeys });
   if (result.busy) return 'busy' as const;
   summary.eventsToScrub += result.changed;
   summary.suppressionsToScrub += result.suppressions;
@@ -106,7 +106,9 @@ const pageMode = (state: ScrubCursor, audit: AuditEvent): BackfillPageMode => {
   if (state.mode === 'dry-run') return { apply: false };
   const count = state.phase === 'inbox' ? 'receipts' : state.phase === 'suppressions' ? 'suppressions' : 'events';
   const location = `run=${state.runId} tenant=${state.tenantId} phase=${state.phase}`;
-  return { apply: true, audit: (changed) => audit('succeeded', `${location} page=true ${count}=${String(changed)}`) };
+  const suppressions = (changed: number) => count === 'events' ? ` suppressions=${String(changed)}` : '';
+  return { apply: true, audit: (changed, suppressionCount = 0) =>
+    audit('succeeded', `${location} page=true ${count}=${String(changed)}${suppressions(suppressionCount)}`) };
 };
 
 const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps, audit: AuditEvent): Promise<Result<PhaseHandler, AppError>> => {
@@ -124,6 +126,7 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
   const refIds = state.phase === 'events-marketing' ? [...refs.marketing].sort()
     : state.phase === 'events-transactional' ? [...refs.transactional].sort() : [];
   const keys = state.phase === 'suppressions' ? recipients.keys.sort() : [];
+  const erasedKeys = new Set(recipients.keys);
   if (state.position === null && (state.phase === 'inbox' || (!keyConfirmed && state.phase === 'events-marketing'))) {
     summary.addressKeys = recipients.keys.length;
   }
@@ -145,7 +148,7 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
       }
       case 'events-marketing':
       case 'events-transactional': {
-        const next = await scrubEventPage(page, refIds, mode, summary, deps);
+        const next = await scrubEventPage(page, refIds, erasedKeys, mode, summary, deps);
         if (next === 'busy') return next;
         if (next !== null) return { ...page, position: next };
         const phase = page.phase === 'events-marketing' ? 'events-transactional' : 'suppressions';

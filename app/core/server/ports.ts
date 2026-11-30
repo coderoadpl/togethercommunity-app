@@ -3671,7 +3671,7 @@ export interface BackfillDeliveryCandidates {
   transactional: BackfillDeliveryCandidate[];
 }
 
-export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number): PlatformAuditEvent };
+export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number, suppressions?: number): PlatformAuditEvent };
 
 export type BackfillPageResult<Position, Counts = unknown> = ({ changed: number; next: Position | null; busy?: never } & Counts)
   | { changed: 0; next: Position | null; busy: true };
@@ -3689,7 +3689,8 @@ export interface ErasedAddressBackfillRepository {
     hmac: EmailHmac;
   }, mode: BackfillPageMode, afterId: string | null):
     Promise<BackfillPageResult<string, { deferred: number }>>;
-  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode, hmac: EmailHmac):
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode,
+    addresses: { hmac: EmailHmac; erasedKeys: ReadonlySet<string> }):
     Promise<BackfillPageResult<ErasureBackfillEventPosition, { suppressions: number }>>;
   scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
 }

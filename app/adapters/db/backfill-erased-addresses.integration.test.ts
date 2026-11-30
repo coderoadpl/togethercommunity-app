@@ -78,17 +78,18 @@ it('seeks to the next event with a stable ref and event id and counts replayed u
   await db.insert(emailEvents).values(rows);
   const repository = createErasedAddressBackfillRepository(db);
   const refs = ['ref-a', 'ref-b'];
+  const addresses = { hmac: deps.hmac, erasedKeys: new Set<string>() };
   const write: BackfillPageMode = { apply: true, audit: (changed) => ({ id: crypto.randomUUID(), action: 'erasure-backfill',
     actorUserId: 'operator-secret', actorEmail: 'operator@example.test', environment: 'test', status: 'succeeded',
     detail: `events=${String(changed)}`, durationMs: 0, createdAt: DELIVERY_NOW }) };
-  const first = await repository.scrubEventPage(tenantId, 'marketing', refs, null, { apply: false }, deps.hmac);
+  const first = await repository.scrubEventPage(tenantId, 'marketing', refs, null, { apply: false }, addresses);
   expect(first).toEqual({ changed: 500, suppressions: 0, next: { refId: 'ref-b', eventId: 'event-499' } });
   const failure = new Error('Audit unavailable');
   await expect(repository.scrubEventPage(tenantId, 'marketing', refs, first.next, {
     apply: true, audit: () => { throw failure; },
-  }, deps.hmac)).rejects.toBe(failure);
-  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write, deps.hmac)).toEqual({ changed: 1, suppressions: 0, next: null });
-  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write, deps.hmac)).toEqual({ changed: 0, suppressions: 0, next: null });
+  }, addresses)).rejects.toBe(failure);
+  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write, addresses)).toEqual({ changed: 1, suppressions: 0, next: null });
+  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write, addresses)).toEqual({ changed: 0, suppressions: 0, next: null });
 }, 60000);
 
 it('does not scrub a workspace created after verification started', async () => {
@@ -559,4 +560,105 @@ it('keeps the history of a live recorded owner who shares an address with an era
   expect(await meta('address-only-send')).toEqual(deliveredTo(shared));
   expect(JSON.stringify(await meta('ownerless-outbox'))).not.toContain(shared);
   expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, 'live-receipt') })).toEqual(receipt);
+}, 60000);
+
+const erasedOwner = async (db: NonNullable<typeof fixture>['db'], hmac: NonNullable<typeof fixture>['deps']['hmac'], id: string) => {
+  await db.insert(members).values({ id, tenantId, userId: `deleted:${id}`, email: `deleted-${id}@anonymized.invalid`, deletedAt: ERASED_AT, createdAt: SENT_AT });
+  await db.insert(schema.suppressions).values({ id: `${id}-erasure`, tenantId, emailHmac: hmac.compute(tenantId, `${id}-current@example.test`),
+    reason: 'erasure', sourceRef: id, createdAt: ERASED_AT });
+};
+const ownedSend = (id: string, email: string, ownerMemberId: string): typeof campaignSends.$inferInsert => ({ id, tenantId, email, sesMessageId: `${id}-ses`,
+  source: 'api', subject: 'News', status: 'sent', createdAt: SENT_AT, ownerMemberId, ownerRecordedAt: SENT_AT });
+const feedbackBlock = (id: string, sourceRef: string, email: string, hmac: NonNullable<typeof fixture>['deps']['hmac'], lifted = false) => ({
+  id, tenantId, email, emailHmac: hmac.compute(tenantId, email), reason: 'hard_bounce' as const, sourceRef, meta: { recipient: email },
+  createdAt: SENT_AT, liftedAt: lifted ? ERASED_AT : null, liftedBy: lifted ? 'staff' : null });
+
+it('scrubs feedback blocks of erased sends first reached on a continuation page', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const former = 'paged-former@example.test';
+  await seedKeySample(db, deps.hmac);
+  await erasedOwner(db, deps.hmac, 'paged-owner');
+  const sendIds = Array.from({ length: 600 }, (_, index) => `paged-${String(index).padStart(3, '0')}`);
+  await db.insert(campaignSends).values(sendIds.map((id) => ownedSend(id, former, 'paged-owner')));
+  await db.insert(emailEvents).values(sendIds.flatMap((refId) => ['a', 'b'].map((suffix) => ({ ...deliveryEvent(refId, 'marketing', former), id: `${refId}-${suffix}` }))));
+  await db.insert(schema.suppressions).values(feedbackBlock('late-ref-bounce', 'paged-550', former, deps.hmac));
+
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  expect(await backfillAllChunks(backfill, false, tenantId)).toMatchObject({ eventsToScrub: 1200, suppressionsToScrub: 1 });
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ eventsToScrub: 1200, suppressionsToScrub: 1 });
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'late-ref-bounce') }))
+    .toMatchObject({ email: null, meta: null, reason: 'hard_bounce', sourceRef: 'paged-550' });
+}, 120000);
+
+it('keeps the feedback of a live owner at an address whose former owner had a lifted block for an erased send', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const shared = 'reassigned@example.test';
+  await seedKeySample(db, deps.hmac);
+  await erasedOwner(db, deps.hmac, 'former-holder');
+  await db.insert(members).values({ id: 'new-holder', tenantId, userId: 'new-holder-user', email: shared, createdAt: SENT_AT });
+  await db.insert(campaignSends).values([ownedSend('former-send', shared, 'former-holder'), { ...ownedSend('new-send', shared, 'new-holder'), createdAt: DELIVERY_NOW }]);
+  await db.insert(schema.suppressions).values(feedbackBlock('former-bounce', 'former-send', shared, deps.hmac, true));
+  expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ suppressionsToScrub: 1 });
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'former-bounce') })).toMatchObject({ email: null, meta: null });
+
+  const receipt = complaintReceipt('new-holder-receipt', 'new-send-ses', shared);
+  await db.insert(marketingSnsInbox).values(receipt);
+  const deadlineAt = new Date(Date.parse(DELIVERY_NOW) + 1000).toISOString();
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(), { workerId: 'worker', deadlineAt, maxEvents: 1 }, deps))
+    .toEqual({ ok: true, value: { processed: 1, retried: 0 } });
+  expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, receipt.id) })).toMatchObject({ status: 'processed', rawBody: receipt.rawBody });
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.sourceRef, 'new-send') }))
+    .toMatchObject({ reason: 'complaint', email: shared, meta: expect.anything() });
+}, 60000);
+
+it('counts a feedback block for an erased send at an erased address once in dry run and apply', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const current = 'overlap-owner-current@example.test';
+  await seedKeySample(db, deps.hmac);
+  await erasedOwner(db, deps.hmac, 'overlap-owner');
+  await db.insert(campaignSends).values(ownedSend('overlap-send', current, 'overlap-owner'));
+  await db.insert(schema.suppressions).values(feedbackBlock('overlap-bounce', 'overlap-send', current, deps.hmac, true));
+
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  expect(await backfillAllChunks(backfill, false, tenantId)).toMatchObject({ suppressionsToScrub: 1 });
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ suppressionsToScrub: 1, written: 1 });
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'overlap-bounce') })).toMatchObject({ email: null, meta: null });
+}, 60000);
+
+it('audits a delivery page that only scrubs a feedback block as a suppression change', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  await seedKeySample(db, deps.hmac);
+  await erasedOwner(db, deps.hmac, 'quiet-owner');
+  await db.insert(campaignSends).values(ownedSend('quiet-send', 'quiet-former@example.test', 'quiet-owner'));
+  await db.insert(schema.suppressions).values(feedbackBlock('quiet-bounce', 'quiet-send', 'quiet-former@example.test', deps.hmac));
+
+  expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ eventsToScrub: 0, suppressionsToScrub: 1 });
+  const details = (await db.query.platformAuditEvents.findMany()).flatMap(({ detail }) => detail?.includes('page=true') === true ? [detail] : []);
+  expect(details).toEqual([expect.stringMatching(/phase=events-marketing page=true events=0 suppressions=1$/)]);
+}, 60000);
+
+it('scrubs a contact-owned campaign send at an erased address while a contact-owned outbox row stays shielded', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const shared = 'contact-owned@example.test';
+  await seedKeySample(db, deps.hmac);
+  await db.insert(marketingContacts).values({ id: 'live-contact', tenantId, email: shared, emailHmac: deps.hmac.compute(tenantId, shared),
+    createdAt: SENT_AT, updatedAt: SENT_AT });
+  await db.insert(members).values({ id: 'erased-at-address', tenantId, userId: 'deleted:erased-at-address',
+    email: 'deleted-erased-at-address@anonymized.invalid', deletedAt: ERASED_AT, createdAt: SENT_AT });
+  await db.insert(schema.suppressions).values({ id: 'address-erasure', tenantId, emailHmac: deps.hmac.compute(tenantId, shared),
+    reason: 'erasure', sourceRef: 'erased-at-address', createdAt: ERASED_AT });
+  await db.insert(campaignSends).values({ id: 'contact-send', tenantId, email: shared, sesMessageId: 'contact-send-ses', source: 'api', subject: 'News',
+    status: 'sent', createdAt: SENT_AT, ownerContactId: 'live-contact', ownerRecordedAt: SENT_AT });
+  await db.insert(schema.emailOutbox).values(verifyOutbox('contact-outbox', shared, { ownerContactId: 'live-contact', ownerRecordedAt: SENT_AT }));
+  await db.insert(emailEvents).values([deliveryEvent('contact-send', 'marketing', shared), deliveryEvent('contact-outbox', 'transactional', shared)]);
+
+  expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ eventsToScrub: 1 });
+  const meta = async (refId: string) => (await db.query.emailEvents.findFirst({ where: eq(emailEvents.refId, refId) }))?.meta;
+  expect(JSON.stringify(await meta('contact-send'))).not.toContain(shared);
+  expect(await meta('contact-outbox')).toEqual(deliveredTo(shared));
 }, 60000);

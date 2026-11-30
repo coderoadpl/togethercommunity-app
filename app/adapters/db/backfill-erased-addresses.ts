@@ -1,4 +1,5 @@
 import { and, eq, exists, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 import type { MarketingSesCorrelation } from '#core/domain/marketing-sns-erasure.js';
 import type { BackfillPageMode, BackfillPageResult, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
@@ -71,8 +72,13 @@ const ownerState = (db: Db, tenantId: string, send: SendTable) => {
     erased ? marketingContactErasureProof(db) : not(marketingContactErasureProof(db)),
   )));
   const memberOwner = isNotNull(members.id);
+  const recipient = alias(members, 'campaign_recipient');
+  const otherLiveOwner = send === campaignSends
+    ? exists(db.select({ id: recipient.id }).from(recipient).where(and(
+      eq(recipient.tenantId, tenantId), eq(recipient.id, campaignSends.memberId), isNull(recipient.deletedAt))))
+    : and(contactOwner, ownerContact(false));
   return {
-    liveOwner: sql<boolean>`coalesce(${or(and(memberOwner, isNull(members.deletedAt)), and(contactOwner, ownerContact(false)))}, false)`,
+    liveOwner: sql<boolean>`coalesce(${or(and(memberOwner, isNull(members.deletedAt)), otherLiveOwner)}, false)`,
     erasedSubject: sql<boolean>`coalesce(${or(isNotNull(send.redactedAt), and(isNotNull(send.ownerRecordedAt), or(
       and(isNotNull(send.ownerMemberId), memberOwner, isNotNull(members.deletedAt)),
       and(contactOwner, ownerContact(true)),
@@ -164,8 +170,8 @@ const scrubSendSuppressions = async (db: Db, tenantId: string, sends: { id: stri
   return (await db.update(suppressions).set({ email: null, meta: null }).where(dirty).returning({ id: suppressions.id })).length;
 };
 
-const auditChangedPage = async (tx: Db, mode: BackfillPageMode, changed: number) => {
-  if (mode.apply && changed > 0) await createPlatformAuditRepository(tx).record(mode.audit(changed));
+const auditChangedPage = async (tx: Db, mode: BackfillPageMode, changed: number, suppressionCount = 0) => {
+  if (mode.apply && changed + suppressionCount > 0) await createPlatformAuditRepository(tx).record(mode.audit(changed, suppressionCount));
 };
 
 const runDeliveryPage = async <Position, Page extends { changed: number; next: Position | null }>(db: Db, tenantId: string, after: Position | null,
@@ -201,7 +207,7 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     await auditChangedPage(tx, mode, changed);
     return { changed, deferred, next: next ?? null };
   }),
-  scrubEventPage: (tenantId, kind, refIds, after, mode, hmac) => runDeliveryPage(db, tenantId, after, async (tx) => {
+  scrubEventPage: (tenantId, kind, refIds, after, mode, addresses) => runDeliveryPage(db, tenantId, after, async (tx) => {
     const ref = sql<string>`${emailEvents.refId} collate "C"`;
     const seek = after === null ? undefined : or(
       gt(ref, after.refId),
@@ -209,15 +215,15 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     );
     const owners = kind === 'marketing' ? await lockMarketingOwners(tx, tenantId, refIds, []) : await lockTransactionalOwners(tx, tenantId, refIds, []);
     const liveRefs = new Set(owners.filter(isLiveOwner).map(({ id }) => id));
-    const suppressionCount = after?.eventId == null
-      ? await scrubSendSuppressions(tx, tenantId, owners.filter((owner) => !liveRefs.has(owner.id)).map(({ id, email }) => ({ id, emailHmac: hmac.compute(tenantId, email) })), mode.apply)
-      : 0;
     const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
       inArray(emailEvents.refId, refIds.filter((id) => !liveRefs.has(id))), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
+    const last = rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1) : undefined;
+    const pageRefs = owners.filter(({ id }) => !liveRefs.has(id) && (after === null || id > after.refId) && (last === undefined || id <= last.refId));
+    const sendAddresses = pageRefs.map(({ id, email }) => ({ id, emailHmac: addresses.hmac.compute(tenantId, email) }));
+    const suppressionCount = await scrubSendSuppressions(tx, tenantId, sendAddresses.filter(({ emailHmac }) => !addresses.erasedKeys.has(emailHmac)), mode.apply);
     let changed = 0;
     for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, mode.apply)) changed += 1;
-    await auditChangedPage(tx, mode, changed + suppressionCount);
-    const last = rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1) : undefined;
+    await auditChangedPage(tx, mode, changed, suppressionCount);
     return { changed, suppressions: suppressionCount, next: last === undefined ? null : { refId: last.refId, eventId: last.id } };
   }),
   scrubSuppressionKeys: (tenantId, keys, mode) => db.transaction(async (tx) => {

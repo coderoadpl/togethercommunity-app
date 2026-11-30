@@ -250,10 +250,15 @@ owner is erased counts as erased whatever its address history. The backfill
 scrubs its delivery events and SNS receipts, and clears the address and
 metadata of complaint and bounce blocks recorded for that send at the same
 address key. Those blocks keep their address HMAC, reason, reference and lift
-state, so they go on blocking the address.
+state, so they go on blocking the address. Such a block proves that its send
+was erased, not that the address was: later feedback for a live owner of that
+address keeps its details. A block at an erased address key is cleared and
+counted once, by the suppression-key phase.
 It does not lift blocks or redact delivery events or SNS feedback attributed to
 a live owner, including a live recorded owner who shares an address with an
-erased member.
+erased member. For campaign sends only a live member owner or a live campaign
+member counts as a live owner; a live recorded contact owner shields only
+transactional outbox rows, as during erasure.
 Each request handles one bounded chunk and the command repeats requests until
 it finishes. Chunk phases handle receipts, marketing delivery events,
 transactional delivery events, or suppression keys. Each page within a chunk
@@ -262,7 +267,9 @@ event pages also briefly lock the send, contact, and outbox rows they check,
 even in a dry run. If one of those rows is busy, the page rolls back and the
 command retries from the same page. If the retry finds a busy row again, the command
 stops with `unavailable` (exit 20). Each apply page that changes rows records its
-changed-row count, not recipient data, in the same transaction as its writes.
+changed-row count, not recipient data, in the same transaction as its writes;
+delivery-event pages record changed events and changed suppressions as
+separate counts.
 The platform audit log keeps those counts even if a later page fails.
 
 A rerun is safe and can include new sends or erasure evidence. If an apply

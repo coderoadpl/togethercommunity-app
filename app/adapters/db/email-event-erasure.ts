@@ -70,8 +70,8 @@ export const scrubMemberEmailEvents = async (
     || (event.campaignSendId !== undefined && sendIds.has(event.campaignSendId))
     || event.recipients.some((email) => normalizeEmail(email) === address), true, hmac);
   const rows = await db.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), or(
-    and(eq(emailEvents.mailKind, 'marketing'), inArray(emailEvents.refId, [...sendIds])),
-    and(eq(emailEvents.mailKind, 'transactional'), inArray(emailEvents.refId, outbox.map((row) => row.id))),
+    and(eq(emailEvents.mailKind, 'marketing'), sql`${emailEvents.refId} = any(${sql.param([...sendIds])}::text[])`),
+    and(eq(emailEvents.mailKind, 'transactional'), sql`${emailEvents.refId} = any(${sql.param(outbox.map((row) => row.id))}::text[])`),
   )));
   for (const row of rows) {
     await db.update(emailEvents).set({ meta: scrubRow(row).meta }).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, row.id)));

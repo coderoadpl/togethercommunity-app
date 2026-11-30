@@ -15,7 +15,7 @@ import { createMarketingSignupForm, submitMarketingSignupForm } from '#core/serv
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
 import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
-import { repairErasedEmailEvents, lockEmailEventErasure } from './email-event-erasure.js';
+import { repairErasedEmailEvents, lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
@@ -95,6 +95,22 @@ it('scrubs linked provider payloads without a literal address and preserves anot
   expect(JSON.stringify(await rows('untouched'))).toContain('Private Person');
   const bounce = (await rows('erased')).find((row) => row.type === 'bounced');
   expect(bounce?.meta).toMatchObject({ classification: 'hard', rawProviderPayload: { bounce: { bounceType: 'Permanent', bounceSubType: 'General' } } });
+});
+
+it('scrubs events with more marked send IDs than PostgreSQL bind parameters', async () => {
+  const tenantId = 'large-scrub';
+  const sendId = `${tenantId}-send`;
+  const { db } = database;
+  await seed(tenantId);
+  await db.update(campaignSends).set({ memberId: null, email: 'other@example.test' }).where(eq(campaignSends.id, sendId));
+  const markedCampaignSends = Array.from({ length: 70_000 }, (_, index) => ({ id: `send-${index}`, sesMessageId: `provider-${index}` }));
+  markedCampaignSends.push({ id: sendId, sesMessageId: `${tenantId}-marketing` });
+
+  await db.transaction((tx) => scrubMemberEmailEvents(tx, tenantId, {
+    memberId: `${tenantId}-member`, email: address, emailHmac: hmac.compute(tenantId, address), markedCampaignSends,
+  }, hmac));
+
+  assertScrubbed(await rows(tenantId));
 });
 
 it('keeps late feedback scrubbed for both transports and never writes new personal suppressions', async () => {

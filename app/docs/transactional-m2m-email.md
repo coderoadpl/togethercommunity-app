@@ -29,6 +29,14 @@ x-api-key: together_api_key
 At least one of `html` or `text` is required. Custom headers are not accepted. The key is rate-limited independently from other tenant API keys.
 The complete JSON request body is limited to 512 KiB, including field names and JSON encoding overhead.
 
+The API accepts no member or contact ID. At enqueue it records the unambiguous
+live member at `to`, or the address contact's linked member if there is no live
+match. It records a contact at that address that has no `contact_erased` event
+or tombstone address, and is either unlinked or linked to the same resolved
+member. Two live matches prevent recording a member. With neither ID, the
+send is recorded as address-only. Address reassignment does not change the
+recorded owner.
+
 A new message returns `202 Accepted`:
 
 ```json
@@ -45,7 +53,13 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 
 ## Read message status
 
-`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication.
+`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication. The projection
+masks a send when its redaction marker is set, its recorded owner is erased, or
+the [owner-less erasure rule](deliverability.md#contact-campaign-snapshots)
+finds durable proof. It uses the message type as the subject, sets `subjectRedacted`, returns
+`redacted@anonymized.invalid` as the recipient, and sets `failureMessage` to
+null. Delivery events retain their operational metadata but omit personal
+fields such as recipient addresses, headers and tracked links.
 
 ## Message language
 

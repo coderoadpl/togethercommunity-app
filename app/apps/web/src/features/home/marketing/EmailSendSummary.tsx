@@ -49,10 +49,12 @@ const sourceKindLabelKey: Record<EmailSendSourceKind, keyof Messages['marketing'
 export const sourceKindLabel = (sourceKind: EmailSendSourceKind, t: Messages): string =>
   t.marketing.sourceKindLabels[sourceKindLabelKey[sourceKind]];
 
-export const sendSubjectLabel = (send: EmailSendProjection, t: Messages): string =>
-  send.subjectRedacted || send.subject === send.sourceKind || isRedactedAuthEmailKind(send.sourceKind)
-    ? send.campaignName || sourceKindLabel(send.sourceKind, t)
+export const sendSubjectLabel = (send: EmailSendProjection, t: Messages): string => {
+  if (send.subjectRedacted && send.kind === 'marketing' && send.source === 'api') return t.marketing.apiCampaignLabel;
+  return send.subjectRedacted || send.subject === send.sourceKind || isRedactedAuthEmailKind(send.sourceKind)
+    ? sourceKindLabel(send.sourceKind, t)
     : send.subject;
+};
 
 export const sendStatusLabel = (status: EmailSendStatus, t: Messages): string => ({
   queued: t.marketing.statusQueued,

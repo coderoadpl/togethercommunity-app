@@ -2,6 +2,7 @@ import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
   emailEventSchema,
+  marketingMessageDto,
   normalizeEmail,
   ok,
   type AppError,
@@ -10,6 +11,7 @@ import {
   type CampaignEngagementStats,
   type CampaignResults,
   type CampaignSend,
+  type MarketingMessageDto,
   type ConsentConfirmationToken,
   type ConsentDefinition,
   type ConsentDefinitionVersion,
@@ -33,7 +35,6 @@ import {
   type TransactionalEmailTransport,
   type TenantDocumentVersion,
   type UnsubscribeToken,
-  type EmailOutboxPayload,
 } from '#core/domain/index.js';
 
 import type {
@@ -49,6 +50,7 @@ import type {
   MarketingThrottleRepository,
   MarketingAudienceMember,
   MarketingAudienceRepository,
+  EmailOutboxEnqueueInput,
   EmailOutboxItem,
   EmailOutboxRepository,
   SchedulerPort,
@@ -702,18 +704,38 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     return found === undefined ? null : structuredClone(found);
   }
 
+  async isErasedForDispatch(tenantId: string, sendId: string): Promise<boolean> {
+    return !this.rows.some((row) => sameTenant(tenantId, row) && row.id === sendId);
+  }
+
+  async findForApi(tenantId: string, sendId: string): Promise<MarketingMessageDto | null> {
+    const send = await this.findById(tenantId, sendId);
+    return send === null ? null : marketingMessageDto(send);
+  }
+
+  async recordPreparation(tenantId: string, sendId: string, preparation: { unsubscribeTokenId: string; subject?: string }, events: EmailEvent[] = []): Promise<void> {
+    const row = this.rows.find((item) => sameTenant(tenantId, item) && item.id === sendId);
+    if (row === undefined) return;
+    row.unsubscribeTokenId = preparation.unsubscribeTokenId;
+    if (preparation.subject !== undefined) row.subject = preparation.subject;
+    if (this.events !== undefined) for (const event of events) await this.events.append(tenantId, event);
+  }
+
   async update(tenantId: string, send: CampaignSend, events: EmailEvent[] = []): Promise<CampaignSend | null> {
     const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === send.id);
     if (index < 0 || !sameTenant(tenantId, send)) return null;
     if (send.sesMessageId !== null && this.rows.some((row, rowIndex) =>
       rowIndex !== index && row.sesMessageId === send.sesMessageId
     )) throw new Error('SES message id must be unique');
-    this.rows[index] = structuredClone(send);
+    const current = this.rows[index];
+    if (current === undefined) return null;
+    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt } = send;
+    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt });
     if (this.events !== undefined) {
-      this.events.associateEmail(tenantId, 'marketing', send.id, send.email, send.sentAt);
+      this.events.associateEmail(tenantId, 'marketing', current.id, current.email, current.sentAt);
       for (const event of events) await this.events.append(tenantId, event);
     }
-    return structuredClone(send);
+    return structuredClone(current);
   }
 
   async correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<CampaignSend | null> {
@@ -760,7 +782,7 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     status?: CampaignSend['status'];
     cursor?: string;
     limit: number;
-  }): Promise<{ sends: CampaignSend[]; nextCursor: string | null }> {
+  }): Promise<{ sends: MarketingMessageDto[]; nextCursor: string | null }> {
     const rows = this.rows.filter((row) => row.tenantId === tenantId
       && (query.campaignId === undefined || row.campaignId === query.campaignId)
       && (query.email === undefined || row.email === normalizeEmail(query.email))
@@ -768,7 +790,7 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
       && (query.cursor === undefined || row.id > query.cursor))
       .sort((left, right) => left.id.localeCompare(right.id));
     return {
-      sends: rows.slice(0, query.limit).map((row) => structuredClone(row)),
+      sends: rows.slice(0, query.limit).map((row) => marketingMessageDto(row)),
       nextCursor: rows.length > query.limit ? rows[query.limit - 1]?.id ?? null : null,
     };
   }
@@ -893,9 +915,9 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     private readonly attemptsCap = 3,
   ) {}
 
-  async enqueue(input: { id: string; tenantId: string | null; to: string; payload: EmailOutboxPayload; now: string; sourceApp?: string | null; tenantTransportRequired?: boolean }): Promise<Result<{ id: string }, AppError>> {
+  async enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>> {
     this.items.push({
-      ...structuredClone(input),
+      id: input.id, tenantId: input.tenantId, to: input.to, payload: structuredClone(input.payload),
       attempts: 0,
       status: 'queued',
       sesMessageId: null,

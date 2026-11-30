@@ -3806,6 +3806,7 @@ export interface Messages {
     kindMarketing: string;
     messageKind: string;
     authContentRedacted: string;
+    apiCampaignLabel: string;
     sourceKindLabels: {
       authMagicLink: string;
       authPasswordReset: string;

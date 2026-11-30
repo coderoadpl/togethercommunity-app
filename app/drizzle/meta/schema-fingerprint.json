@@ -1,6 +1,6 @@
 {
-  "hash": "095febea9f2b317c3a93c604061594cf50ffb25517ac8be579cd22bb1a3b8d08",
-  "shortId": "095febea9f2b",
+  "hash": "f1336b0596f900fe910e382b2d4511d43ccdfab9835bda1bafd31b4059f00e8c",
+  "shortId": "f1336b0596f9",
   "schema": {
     "constraints": [
       {
@@ -1949,6 +1949,26 @@
         "table": "order_refund_jobs"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
+        "name": "campaign_sends_tenant_owner_contact_fk",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
+        "name": "email_outbox_tenant_owner_contact_fk",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
+        "name": "campaign_sends_tenant_owner_member_fk",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
+        "name": "email_outbox_tenant_owner_member_fk",
+        "table": "email_outbox"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, product_id) REFERENCES products(tenant_id, id) ON DELETE CASCADE",
         "name": "coupon_checkout_sessions_tenant_product_fk",
         "table": "coupon_checkout_sessions"
@@ -3038,6 +3058,16 @@
         "table": "campaign_sends"
       },
       {
+        "definition": "CREATE INDEX campaign_sends_tenant_owner_contact_created_id_idx ON campaign_sends USING btree (tenant_id, owner_contact_id, created_at, id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "campaign_sends_tenant_owner_contact_created_id_idx",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "CREATE INDEX campaign_sends_tenant_owner_member_created_id_idx ON campaign_sends USING btree (tenant_id, owner_member_id, created_at, id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "campaign_sends_tenant_owner_member_created_id_idx",
+        "table": "campaign_sends"
+      },
+      {
         "definition": "CREATE INDEX campaign_sends_tenant_run_created_id_idx ON campaign_sends USING btree (tenant_id, run_id, created_at, id)",
         "name": "campaign_sends_tenant_run_created_id_idx",
         "table": "campaign_sends"
@@ -3265,6 +3295,16 @@
       {
         "definition": "CREATE INDEX email_outbox_tenant_normalized_to_created_id_idx ON email_outbox USING btree (tenant_id, lower(btrim(\"to\")), created_at, id)",
         "name": "email_outbox_tenant_normalized_to_created_id_idx",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_tenant_owner_contact_created_id_idx ON email_outbox USING btree (tenant_id, owner_contact_id, created_at, id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "email_outbox_tenant_owner_contact_created_id_idx",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_tenant_owner_member_created_id_idx ON email_outbox USING btree (tenant_id, owner_member_id, created_at, id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "email_outbox_tenant_owner_member_created_id_idx",
         "table": "email_outbox"
       },
       {
@@ -8113,9 +8153,41 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_recorded_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "payload",
             "notNull": true,
             "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,
@@ -14173,6 +14245,38 @@
             "name": "member_id",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_recorded_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

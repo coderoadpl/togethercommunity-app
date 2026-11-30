@@ -4,6 +4,7 @@ import { normalizeEmail, type Suppression } from '#core/domain/index.js';
 import type { SuppressionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, suppressions, tenants } from './schema.js';
 
 export const scrubErasedSuppression = (suppression: Suppression): Suppression => ({
@@ -47,7 +48,6 @@ export const isSuppressionSubjectErased = async (
   const sendContact = input.campaignSendId == null ? undefined : exists(db.select({ id: campaignSends.id }).from(campaignSends).where(and(
     eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, input.campaignSendId), eq(campaignSends.contactId, marketingContacts.id),
   )));
-  const contactErasureEvent = exists(db.select({ id: marketingDirectoryEvents.id }).from(marketingDirectoryEvents).where(contactErasureEventMatch(tenantId, marketingContacts.id)));
   const deletedFeedbackMember = feedbackEmail === undefined ? undefined : exists(db.select({ id: members.id }).from(members).where(and(
     eq(members.tenantId, tenantId), isNotNull(members.deletedAt),
     or(sql`lower(btrim(${members.email})) = ${normalizeEmail(feedbackEmail)}`, input.memberId == null ? undefined : eq(members.id, input.memberId)),
@@ -60,7 +60,7 @@ export const isSuppressionSubjectErased = async (
     deletedFeedbackMember,
     exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
       eq(marketingContacts.tenantId, tenantId),
-      contactErasureEvent,
+      marketingContactErasureProof(db, true),
       or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId), sendContact),
     ))),
     exists(db.select({ id: suppressions.id }).from(suppressions).where(and(

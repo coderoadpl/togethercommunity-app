@@ -4334,6 +4334,7 @@ export const en: Messages = {
     kindTransactional: 'Transactional', kindMarketing: 'Marketing', statusLabel: 'Status',
     messageKind: 'Message type',
     authContentRedacted: 'Message content and sign-in credentials are not stored for security.',
+    apiCampaignLabel: 'API campaign',
     sourceKindLabels: {
       authMagicLink: 'Sign-in link (platform)',
       authPasswordReset: 'Password reset (platform)',

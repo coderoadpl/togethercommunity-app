@@ -64,12 +64,16 @@ schedule, or by a pull request never count.
 
 A daily scheduled or manual `staging-smoke` run shares the workflow's
 concurrency group and cancels a push run or re-run that is still in progress.
-Probe by hand only when no push run or re-run is in progress. Re-run the newest
-push run for that commit with `gh run rerun <run-id>`. A re-run keeps its run ID
-and creation time, so re-running an older push run for the same commit never
-changes the verdict. If several push runs tie at the newest creation time,
-re-run each one that is not green, one at a time, until all are green before
-re-running the guard. Once the newest push runs are green, re-run a failed
+Probe by hand only when no push run or re-run is in progress. A push run is
+re-run only when it was cancelled (for example by that concurrency group) or
+after the identified cause of its failure has been fixed (for example the owner
+redeployed `staging`). An unexplained failure is a P1 defect to fix, not to
+re-run. Re-run the newest push run for that commit with
+`gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
+re-running an older push run for the same commit never changes the verdict. If
+several push runs tie at the newest creation time, the same rule applies to each
+one that is not green, one at a time, before re-running the guard. Once the
+newest push runs are green, re-run a failed
 `promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
 ready instead. A smoke re-run does not start the guard.
 

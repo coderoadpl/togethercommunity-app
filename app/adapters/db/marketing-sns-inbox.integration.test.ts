@@ -1,4 +1,5 @@
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
+import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { marketingSnsJsonValue } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryTransaction } from '#core/server/marketing-delivery-ports.js';
 import { createContentHash } from '../crypto/content-hash.js';
@@ -11,7 +12,7 @@ import { listMarketingSnsInbox, processMarketingSnsInbox, recordVerifiedMarketin
 import { backfillAllChunks, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { repairErasedEmailEvents } from './email-event-erasure.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { campaignSends, emailEvents, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
+import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
@@ -156,7 +157,7 @@ describe('durable SNS inbox', () => {
     expect(stored?.rawBody).not.toContain('unrelated@example.test');
   }, 60000);
 
-  it.each(['processed', 'retry'] as const)('keeps a tombstone-only receipt scrubbed after a worker claimed it: %s', async (status) => {
+  it.each(['processed', 'retry'] as const)('keeps a send-correlated receipt scrubbed by the backfill after a worker claimed it: %s', async (status) => {
     fixture = await createDeliveryFixture();
     const { db, deps } = fixture;
     const workspaceId = 'delivery-a';
@@ -199,6 +200,34 @@ describe('durable SNS inbox', () => {
     const [stored] = await db.select().from(marketingSnsInbox);
     expect(stored).toMatchObject({ status, rawBody: scrubbedBody, bodySha256: digest });
     expect(JSON.stringify(await db.select().from(emailEvents))).not.toContain(address);
+  }, 60000);
+
+  it('defers an uncorrelated erased receipt in the backfill and scrubs it on worker retry', async () => {
+    fixture = await createDeliveryFixture();
+    const { db, deps } = fixture;
+    const tenantId = 'delivery-a';
+    const address = 'former@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, address);
+    const sample = 'key-sample@example.test';
+    const input = receipt('uncorrelated', 'Complaint', address);
+    expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), input, deps)).ok).toBe(true);
+    const [original] = await db.select().from(marketingSnsInbox);
+    expect(original?.rawBody).toContain(address);
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: 'former', emailHmac, erasedAt: DELIVERY_NOW });
+    await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample,
+      emailHmac: deps.hmac.compute(tenantId, sample), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+
+    expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId))
+      .toMatchObject({ receiptsDeferred: 1, receiptsToScrub: 0, written: 0 });
+    expect(await db.select().from(marketingSnsInbox)).toEqual([original]);
+
+    expect(await processMarketingSnsInbox(deliveryWebhookCtx(), { ...worker, maxEvents: 1 }, deps))
+      .toEqual({ ok: true, value: { processed: 0, retried: 1 } });
+    const [retried] = await db.select().from(marketingSnsInbox);
+    expect(retried).toMatchObject({ status: 'retry', lastError: 'SES send correlation is not yet available' });
+    expect(retried?.rawBody).not.toContain(address);
+    expect(readStoredMarketingSesEvents(retried?.rawBody ?? null, input.envelope.topicArn))
+      .toMatchObject([{ kind: 'complaint', recipientHmac: emailHmac }]);
   }, 60000);
 
   it('retries callback-before-correlation and applies duplicate delivery exactly once', async () => {

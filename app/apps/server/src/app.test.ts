@@ -11706,7 +11706,7 @@ it('exposes only public sales-link fields and accepts its slug for checkout', as
   const response = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
   const body = envelopeSchema(salesLinkContracts.getPublicSalesLink.output).parse(await response.json());
   if (!body.ok) throw new Error(body.error.message);
-  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null });
+  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null });
   expect(response.headers.has('etag')).toBe(false);
   expect(response.headers.get('cache-control')).toBe('no-store');
   const raw = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
@@ -11730,21 +11730,47 @@ it('revalidates listed sales links by revision and validity boundaries before re
   now = link.validFrom;
   const first = await requestPublicOffer(h.app, { ...headers, 'if-none-match': before.headers.get('etag') ?? '' });
   expect(first.status).toBe(200);
-  expect((await first.json()).data.salesLinks).toHaveLength(1);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, variantGroup: null, variantLabel: null, coverUrl: null, soldOut: false, available: null }]);
   const etag = first.headers.get('etag') ?? '';
   const reads = findByIds.mock.calls.length;
   const second = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(second.status).toBe(304);
   expect(findByIds).toHaveBeenCalledTimes(reads);
   expect(findBySlug).not.toHaveBeenCalled();
-  link = { ...link, revision: 2, heading: 'Updated bundle' };
+  const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png' };
+  link = { ...link, ...presentation, revision: 2, heading: 'Updated bundle' };
   const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(changed.status).toBe(200);
-  expect((await changed.json()).data.salesLinks[0].heading).toBe('Updated bundle');
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, heading: 'Updated bundle', ...presentation }]);
+  const offer = await h.app.request(`/api/public/sales-links/${link.slug}`, { headers });
+  expect(offer.status).toBe(200);
+  expect(await offer.json()).toMatchObject({ data: { salesLink: presentation } });
   now = link.validTo;
   const expired = await requestPublicOffer(h.app, { ...headers, 'if-none-match': changed.headers.get('etag') ?? '' });
   expect(expired.status).toBe(200);
   expect((await expired.json()).data.salesLinks).toEqual([]);
+});
+
+it('changes the offer ETag when stock of a listed link product sold only through links changes', async () => {
+  const h = simulatedBundleApp();
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Missing bundle product');
+  print.salesChannel = 'sales_links_only';
+  const stock = createStockRepositoryFake();
+  stock.track(acme.id, 'print', 2);
+  h.base.stock = stock.repository;
+  const link = { ...h.link, listed: true };
+  h.base.salesLinkManagement = { salesLinks: { ...h.salesLinks, list: async () => [link] }, products: h.base.products, prices: h.base.prices, tenants: h.base.tenants, clock: h.base.clock, ids: h.base.ids, stock: stock.repository };
+  const headers = { host: 'acme.localhost' };
+  const first = await requestPublicOffer(h.app, headers);
+  expect(first.status).toBe(200);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: false, available: 2 }]);
+  const now = h.base.clock.nowIso();
+  await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'print', quantity: 2 }], expiresAt: new Date(Date.parse(now) + 35 * 60_000).toISOString(), now });
+  const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': first.headers.get('etag') ?? '' });
+  expect(changed.status).toBe(200);
+  expect(changed.headers.get('etag')).not.toBe(first.headers.get('etag'));
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: true, available: 0 }]);
 });
 
 it('uses current bundle price amounts, currencies and identifiers for coupon previews and simulated orders', async () => {

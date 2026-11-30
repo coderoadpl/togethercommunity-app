@@ -162,6 +162,9 @@ const seedPurchaseFixtures = async (
   const link = salesLinkSchema.parse({
     ...SMOKE_PURCHASE_SALES_LINK,
     productIds: [...SMOKE_PURCHASE_SALES_LINK.productIds],
+    variantGroup: null,
+    variantLabel: null,
+    coverUrl: null,
     tenantId: SMOKE_TENANT_ID,
     createdAt: linkSince,
     updatedAt: linkSince,

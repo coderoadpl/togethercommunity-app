@@ -802,13 +802,17 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
   async record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean> {
     if (!sameTenant(tenantId, suppression)) return false;
     const activeIndex = this.rows.findIndex((row) => row.tenantId === tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
-    if (activeIndex >= 0) {
-      const active = this.rows[activeIndex];
-      if (
-        active === undefined
-        || !['manual', 'unsubscribe_global'].includes(active.reason)
-        || !['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)
-      ) return false;
+    const active = this.rows[activeIndex];
+    const deliveryBlock = suppression.reason === 'complaint' || suppression.reason === 'hard_bounce';
+    if (active === undefined) {
+      this.rows.push(structuredClone(suppression));
+    } else if (active.reason === 'erasure' && deliveryBlock && suppression.liftedAt === null) {
+      this.rows[activeIndex] = { ...active, liftedAt: suppression.createdAt, liftedBy: 'system:erasure' };
+      this.rows.push(structuredClone(suppression));
+    } else {
+      const upgradeable = active.reason === 'manual' || active.reason === 'unsubscribe_global'
+        || (active.reason === 'hard_bounce' && suppression.reason === 'complaint');
+      if (!upgradeable || (!deliveryBlock && suppression.reason !== 'erasure')) return false;
       this.rows[activeIndex] = {
         ...active,
         email: suppression.email,
@@ -817,10 +821,7 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
         meta: structuredClone(suppression.meta),
         createdAt: suppression.createdAt,
       };
-      if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
-      return true;
     }
-    this.rows.push(structuredClone(suppression));
     if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
     return true;
   }

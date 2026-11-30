@@ -1826,6 +1826,34 @@ describe('marketing e-mail use-case integration', () => {
     expect(deps.outbox.items).toHaveLength(0);
   });
 
+  it.each(['complaint', 'hard_bounce'] as const)('replaces an active in-memory erasure block with %s feedback', async (reason) => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const emailHmac = deps.hmac.compute(tenantId, 'member@example.test');
+    const erasure = { id: 'erasure', tenantId, emailHmac, email: null, meta: null, sourceRef: null,
+      reason: 'erasure' as const, createdAt: '1998-07-21T00:00:00.000Z', liftedAt: null, liftedBy: null };
+    expect(await deps.suppressions.record(tenantId, erasure)).toBe(true);
+    const block = { ...erasure, id: 'feedback', reason, createdAt: NOW };
+    expect(await deps.suppressions.record(tenantId, block)).toBe(true);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(block);
+    expect(await deps.suppressions.findById(tenantId, erasure.id)).toEqual({ ...erasure, liftedAt: NOW, liftedBy: 'system:erasure' });
+  });
+
+  it('upgrades an active in-memory hard bounce to a permanent complaint', async () => {
+    const deps = await setup();
+    const tenantId = 'tenant-1';
+    const email = 'member@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, email);
+    const bounce = { id: 'bounce', tenantId, emailHmac, email, meta: null, sourceRef: 'bounce-send',
+      reason: 'hard_bounce' as const, createdAt: '1998-07-21T00:00:00.000Z', liftedAt: null, liftedBy: null };
+    expect(await deps.suppressions.record(tenantId, bounce)).toBe(true);
+    const complaint = { ...bounce, id: 'complaint', reason: 'complaint' as const, sourceRef: 'complaint-send', createdAt: NOW };
+    expect(await deps.suppressions.record(tenantId, complaint)).toBe(true);
+    expect(await deps.suppressions.lift(tenantId, { ...bounce, liftedAt: NOW, liftedBy: 'staff-1' })).toBeNull();
+    expect(await deps.suppressions.record(tenantId, { ...bounce, id: 'later-bounce' })).toBe(false);
+    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual({ ...complaint, id: bounce.id });
+  });
+
   it('supports suppression lifting, campaign CRUD gates, and retention orchestration', async () => {
     const deps = await setup();
     const added = await addManualSuppression(ctx, { email: 'member@example.test', sourceRef: 'staff-1' }, deps);

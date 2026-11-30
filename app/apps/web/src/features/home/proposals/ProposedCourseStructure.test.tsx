@@ -324,6 +324,23 @@ describe('an unreadable lesson or module', () => {
     }
   });
 
+  it('keeps every space of a stored key and value, and quotes a key that is not a plain word', () => {
+    const t = en.changeProposals;
+    const { container } = renderCard({ ...clay, effect: { ...clay.effect, ' odd  key ': { before: null, after: '  two  spaces ' }, '   ': { delta: 1 } } }, undefined);
+    const rows = within(container).getAllByTestId('proposal-stored-field').map((row) => {
+      const [key, value] = Array.from(row.children);
+      const label = key?.firstElementChild;
+      const lines = Array.from(value?.children ?? []);
+      for (const element of [label, ...lines]) expect(element).toHaveStyle({ whiteSpace: 'pre-wrap' });
+      return [label?.textContent, ...lines.map((line) => line.textContent)];
+    });
+    expect(rows.slice(-3)).toEqual([
+      ['contentBlocks', t.courseStructureStoredBefore({ value: 'null' }), t.courseStructureStoredAfter({ value: '0' })],
+      ['" odd  key "', t.courseStructureStoredBefore({ value: 'null' }), t.courseStructureStoredAfter({ value: '"  two  spaces "' })],
+      ['"   "', t.courseStructureStoredDelta({ value: '1' })],
+    ]);
+  });
+
   it('words the note and the stored lines in Polish', () => {
     languagePreference.save('pl');
     const { container } = renderCard({ ...clay, effect: { name: { before: null, after: 'Clay' }, stock: { delta: -2 } } }, undefined);

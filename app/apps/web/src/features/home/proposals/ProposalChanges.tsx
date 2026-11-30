@@ -15,7 +15,7 @@ import {
 
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatFileSize, formatPrice } from '../../../lib/format.js';
-import { FinePrint, PreLineText, WrapAnywhereText } from '../../../theme.js';
+import { FinePrint, PreLineText, PreWrapText, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffEmpty, FieldDiffImage, FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
 import {
   priceOf,
@@ -310,7 +310,9 @@ const SPOOFING_CHARACTERS = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066
 const literalText = (value: unknown): string => JSON.stringify(value)
   .replaceAll(SPOOFING_CHARACTERS, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
 
-const literalKey = (key: string): string => literalText(key).slice(1, -1);
+const PLAIN_KEY = /^\w+$/u;
+
+const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
 const StoredFields = ({ effect }: { effect: ChangeProposalOwnerView['effect'] }) => {
   const t = useTranslations().changeProposals;
@@ -322,11 +324,11 @@ const StoredFields = ({ effect }: { effect: ChangeProposalOwnerView['effect'] })
       : [{ sentence: t.courseStructureStoredBefore, value: change.before }, { sentence: t.courseStructureStoredAfter, value: change.after }];
     return {
       field,
-      label: <bdi>{literalKey(field)}</bdi>,
+      label: <PreWrapText component="bdi" variant="inherit">{literalKey(field)}</PreWrapText>,
       value: lines.map(({ sentence, value }, index) => (
-        <WrapAnywhereText key={index} variant="body2" component="p">
+        <PreWrapText key={index} variant="body2" component="p">
           <Isolated sentence={(slot) => sentence({ value: slot })} value={literalText(value)} />
-        </WrapAnywhereText>
+        </PreWrapText>
       )),
     };
   });

@@ -332,7 +332,6 @@ describe('group rules of lessons and modules', () => {
       'An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored'],
   ] as const)('refuses %s with a way that works and names the earlier item', (_label, items, candidate, existingId, message) => {
     const found = conflict(items, candidate);
-    expect(found?.existingId).toBe(existingId);
     expect(found === null ? null : changeProposalCourseGroupConflictError(found)).toEqual({ code: 'conflict', message, details: { changeProposalGroupItem: existingId } });
   });
 });

@@ -321,6 +321,7 @@ describe('i18n dictionaries', () => {
 
   it('states the claim of each course structure sentence in the words that carry it, with the plural of its steps, in both languages', () => {
     const polishClaims = expectedCourseReviewPl.structureClaims;
+    const stored = expectedCourseReviewPl.storedFields;
     const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
       ['a lesson is created', (t) => t.courseStructureLessonCreated({ name: 'NAME' }), /^A new lesson .NAME. is created\.$/u, polishClaims.lessonCreated],
       ['it is empty and unplaced', (t) => t.courseStructureLessonUnplaced, /^It has no content and is not a preview lesson; this step places it in no module\.$/u, polishClaims.lessonUnplaced],
@@ -343,6 +344,17 @@ describe('i18n dictionaries', () => {
       ['after two steps', (t) => t.courseStructureAfterSteps({ steps: [5, 6] }), /^It comes after the modules that steps 5 and 6 add\.$/u, polishClaims.afterTwoSteps],
       ['after five steps', (t) => t.courseStructureAfterSteps({ steps: [2, 3, 4, 5, 6] }), /^It comes after the modules that steps 2, 3, 4, 5 and 6 add\.$/u, polishClaims.afterFiveSteps],
       ['no grant changes and staff can open', (t) => t.courseStructureStaffOpen, /^No member's grants change; staff can open the new lessons\.$/u, polishClaims.staffOpen],
+      ['an unreadable item lists its stored fields', (t) => t.courseStructureUnreadable,
+        /^This change could not be read as a new lesson or module, so its fields are listed below as they were stored\.$/u, stored.unreadable],
+      ['an unreadable item stored no field', (t) => t.courseStructureUnreadableEmpty,
+        /^This change could not be read as a new lesson or module, and no field was stored for it\.$/u, stored.unreadableEmpty],
+      ['a stored value before', (t) => t.courseStructureStoredBefore({ value: 'VALUE' }), /^Before: VALUE$/u, stored.before],
+      ['a stored value after', (t) => t.courseStructureStoredAfter({ value: 'VALUE' }), /^After: VALUE$/u, stored.after],
+      ['a stored change by', (t) => t.courseStructureStoredDelta({ value: 'VALUE' }), /^Change by: VALUE$/u, stored.delta],
+      ['a named target created on approval', (t) => t.targetCreated({ kind: 'KIND', name: 'NAME' }),
+        /^KIND: .NAME., created when this change was approved$/u, expectedCourseReviewPl.targets.created],
+      ['an unnamed target created on approval', (t) => t.targetCreatedUnnamed({ kind: 'KIND' }),
+        /^KIND: created when this change was approved$/u, expectedCourseReviewPl.targets.createdUnnamed],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);

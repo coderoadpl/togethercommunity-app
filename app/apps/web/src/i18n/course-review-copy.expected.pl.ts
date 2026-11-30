@@ -53,6 +53,10 @@ export const expectedCourseReviewPl = {
     after: /^Po: VALUE$/u,
     delta: /^Zmiana o: VALUE$/u,
   },
+  targets: {
+    created: /^KIND: „NAME”, utworzono po zatwierdzeniu tej zmiany$/u,
+    createdUnnamed: /^KIND: utworzono po zatwierdzeniu tej zmiany$/u,
+  },
   structureAudience: /stron|odwiedzając|publiczn|internecie/u,
   repeatedMemberPhrase: /jako uczestnik/u,
 } as const;

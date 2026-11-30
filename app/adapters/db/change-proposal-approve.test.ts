@@ -28,10 +28,15 @@ import {
   getChangeProposal,
   getChangeProposalGroup,
   getChangeProposalSummary,
+  getCourseStructureWithAccess,
+  getLessonEdition,
   getOwnChangeProposal,
+  getPublicCourseStructure,
   isLessonAccessible,
   listChangeProposals,
+  listLessonEditions,
   listOwnChangeProposals,
+  markLessonEdition,
   rejectChangeProposal,
   shopManagementKeyCapabilities,
   submitChangeProposal,
@@ -59,14 +64,18 @@ import { closeDb, createDb, type Db } from './client.js';
 import { createCourseStructureRepository } from './course-structure.js';
 import { createCourseWriteTransaction } from './course-writes.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
+import { createLessonEditionRepository, createLessonEditionTransaction } from './lesson-editions.js';
 import {
   createCourseLessonRepository,
   createCourseModuleRepository,
   createCourseRepository,
+  createEntityVersionRepository,
   createLessonAttachmentRepository,
   createMemberCourseProgressRepository,
   createProductGrantRepository,
+  createProductPriceRepository,
   createProductRepository,
+  createTenantRepository,
   createTenantSecretRepository,
 } from './repositories.js';
 import {
@@ -1640,6 +1649,72 @@ describe('approving course reach proposals over the database', () => {
       expect(await moduleRow('rename-kept-module')).toMatchObject({ title: 'Module of rename-kept', prefix: 'Part 9' });
       expect(await versionsOf('rename-kept-module')).toEqual([]);
     }, 30_000);
+
+    describe('what the readers of a name show after an approved rename', () => {
+      const member: Ctx = { identity: { ...identity('user-name-reader'), tenantAccess: 'member', staffRole: null, memberId: 'member-name-reader' } };
+
+      const readers = () => ({
+        grants: createProductGrantRepository(database.db), courses: createCourseRepository(database.db), modules: createCourseModuleRepository(database.db),
+        lessons: createCourseLessonRepository(database.db), progress: createMemberCourseProgressRepository(database.db), products: createProductRepository(database.db),
+        prices: createProductPriceRepository(database.db), tenants: createTenantRepository(database.db), lessonEditions: createLessonEditionRepository(database.db),
+        clock: { nowIso: () => NOW },
+      });
+
+      const outlines = async (courseId: string) => {
+        const tenant = await createTenantRepository(database.db).findById(TENANT);
+        if (tenant === null) throw new Error('tenant');
+        const shown = [await getCourseStructureWithAccess(member, courseId, readers()), await getPublicCourseStructure(tenant, courseId, readers())];
+        return shown.map((outline) => {
+          if (!outline.ok) throw new Error(outline.error.message);
+          return outline.value.modules.map(({ name, chapters }) => ({ name, lessons: chapters.flatMap(({ lessons }) => lessons.map((lesson) => lesson.name)) }));
+        });
+      };
+
+      const placed = (moduleId: string) => and(eq(courseModules.tenantId, TENANT), eq(courseModules.id, moduleId));
+
+      it('shows a renamed lesson by its new name in both outlines, a lesson whose row is gone by its stored entry name, and keeps saved editions', async () => {
+        await seedReachCourse('names-lesson', { publiclyVisible: true });
+        await database.db.update(courseModules).set({ chapters: [{ id: 'names-lesson-chapter', name: 'Chapter', contents: [
+          { id: 'names-lesson-content-paid', lessonId: 'names-lesson-paid', name: 'Paid lesson of names-lesson' },
+          { id: 'names-lesson-content-gone', lessonId: 'names-lesson-gone', name: 'Stored entry name' },
+        ] }] }).where(placed('names-lesson-module'));
+        const marking = {
+          lessons: createCourseLessonRepository(database.db), entityVersions: createEntityVersionRepository(database.db),
+          lessonEditions: createLessonEditionRepository(database.db), lessonEditionTransaction: createLessonEditionTransaction(database.db),
+          ids: { nextId: () => `names-version-${String(++sequence)}` }, clock: { nowIso: () => NOW },
+        };
+        expect(await markLessonEdition(ownerSession, { lessonId: 'names-lesson-paid', edition: { number: '1' } }, marking)).toMatchObject({ ok: true });
+        await database.db.update(courseLessons).set({ durationMinutes: 12 }).where(and(eq(courseLessons.tenantId, TENANT), eq(courseLessons.id, 'names-lesson-paid')));
+        expect(await markLessonEdition(ownerSession, { lessonId: 'names-lesson-paid', edition: { number: '2' } }, marking)).toMatchObject({ ok: true });
+        const editions = async () => {
+          const listed = await listLessonEditions(ownerSession, 'names-lesson-paid', readers());
+          if (!listed.ok) throw new Error(listed.error.message);
+          return { current: listed.value.currentEdition, matching: listed.value.editions.map(({ number, matchesLive }) => [number, matchesLive]).sort() };
+        };
+        const outline = (paid: string) => [{ name: 'Module of names-lesson', lessons: [paid, 'Stored entry name'] }];
+        expect(await outlines('names-lesson')).toEqual([outline('Paid lesson of names-lesson'), outline('Paid lesson of names-lesson')]);
+        expect(await editions()).toEqual({ current: '2', matching: [['1', false], ['2', true]] });
+
+        expect(await approve(await submit('lesson.update', { id: 'names-lesson-paid', name: 'Glaze' }))).toMatchObject({ ok: true, value: { status: 'applied' } });
+
+        expect(await outlines('names-lesson')).toEqual([outline('Glaze'), outline('Glaze')]);
+        expect((await moduleRow('names-lesson-module'))?.chapters[0]?.contents.map(({ name }) => name)).toEqual(['Paid lesson of names-lesson', 'Stored entry name']);
+        expect(await editions()).toEqual({ current: null, matching: [['1', false], ['2', false]] });
+        expect(await getLessonEdition(ownerSession, 'names-lesson-paid', '2', readers())).toMatchObject({ ok: true, value: { name: 'Paid lesson of names-lesson' } });
+      });
+
+      it('shows a renamed module by its new shown name in both outlines and lists no module whose row is gone', async () => {
+        await seedReachCourse('names-module', { publiclyVisible: true });
+        await database.db.update(courses).set({ moduleOrder: ['names-module-module', 'names-module-gone'] })
+          .where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'names-module')));
+        const lessons = ['Preview of names-module', 'Paid lesson of names-module'];
+        expect(await outlines('names-module')).toEqual([[{ name: 'Module of names-module', lessons }], [{ name: 'Module of names-module', lessons }]]);
+
+        expect(await approve(await submit('module.update', { id: 'names-module-module', title: 'Firing', prefix: 'Part 1' }))).toMatchObject({ ok: true, value: { status: 'applied' } });
+
+        expect(await outlines('names-module')).toEqual([[{ name: 'Part 1 - Firing', lessons }], [{ name: 'Part 1 - Firing', lessons }]]);
+      });
+    });
   });
 });
 

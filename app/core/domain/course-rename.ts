@@ -41,6 +41,8 @@ export type ModuleUpdateProposalInput = z.output<typeof moduleUpdateProposalInpu
 export type CourseRenameSentence =
   | { kind: 'lesson-renamed'; before: string; after: string }
   | { kind: 'lesson-name-shown' }
+  | { kind: 'lesson-editions-kept' }
+  | { kind: 'lesson-current-edition' }
   | { kind: 'lesson-name-kept' }
   | { kind: 'module-title-changed'; before: string; after: string }
   | { kind: 'module-prefix-set'; after: string }
@@ -107,6 +109,8 @@ export const courseRenameSentences = (item: StoredRename): CourseRenameSentence[
     return [
       { kind: 'lesson-renamed', before: visibleUntrustedText(name.before), after: visibleUntrustedText(name.after) },
       { kind: 'lesson-name-shown' },
+      { kind: 'lesson-editions-kept' },
+      { kind: 'lesson-current-edition' },
       { kind: 'lesson-name-kept' },
       NO_GRANTS_CHANGE,
     ];

@@ -33,6 +33,8 @@ const normalized = (text: string | null): string => (text ?? '').replace(/\s+/gu
 const lessonSentences = (t: Words, before: string, after: string): Expected => [
   ['lesson-renamed', t.courseRenameLessonRenamed({ before, after })],
   ['lesson-name-shown', t.courseRenameLessonShown],
+  ['lesson-editions-kept', t.courseRenameLessonEditionsKept],
+  ['lesson-current-edition', t.courseRenameLessonCurrentEdition],
   ['lesson-name-kept', t.courseRenameLessonKept],
   ['no-grants-change', t.courseRenameNoGrants],
 ];
@@ -77,7 +79,7 @@ const swapped = (proposal: Proposal): Proposal => ({ ...proposal, effect: { name
 afterEach(() => languagePreference.save('en'));
 
 describe('the lesson and module rename review on the card', () => {
-  it.each(LANGUAGES)('states the lesson name before and after, the outline, the kept chapter entry names and the grants (%s)', (language, t) => {
+  it.each(LANGUAGES)('states the lesson name before and after, the outlines, the saved editions, the stored chapter entry names and the grants (%s)', (language, t) => {
     languagePreference.save(language);
     const { container } = renderCard(lessonRenameProposal);
     expect(sentencesIn(container)).toEqual(asShown(lessonSentences(t, 'Clay', 'Clay and glaze')));
@@ -159,13 +161,13 @@ describe('the lesson and module rename review on the card', () => {
 });
 
 describe('the lesson and module rename confirmation', () => {
-  it.each(LANGUAGES)('lists the rename sentences under the approval lead and closes with nothing else (%s)', (language, t) => {
+  it.each(LANGUAGES)('lists the rename sentences under the approval lead with no closing line (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(<LanguageProvider><ApprovalSummary proposal={moduleRenameProposal} /></LanguageProvider>);
     expect(confirmationIn(screen.getByTestId('proposal-approve-summary'))).toEqual({
       lead: t.approveCourseStructure,
       list: moduleSentences(t).map(([, text]) => normalized(text)),
-      closing: t.approveNothingElse,
+      closing: null,
     });
   });
 });

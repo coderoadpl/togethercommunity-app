@@ -255,6 +255,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         text: t.approveCourseStructure,
         list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
         names: COURSE_RENAME_REVIEWED_FIELDS,
+        closing: false,
       };
   }
   if (operation === 'course.archive' || operation === 'course.restore') return fallback;

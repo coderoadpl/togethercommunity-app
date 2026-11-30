@@ -155,6 +155,10 @@ export const courseReachMessage = (t: Translations, sentence: CourseSentence): C
       return beforeAfter(t.courseRenameLessonRenamed, sentence.before, sentence.after);
     case 'lesson-name-shown':
       return plain(t.courseRenameLessonShown);
+    case 'lesson-editions-kept':
+      return plain(t.courseRenameLessonEditionsKept);
+    case 'lesson-current-edition':
+      return plain(t.courseRenameLessonCurrentEdition);
     case 'lesson-name-kept':
       return plain(t.courseRenameLessonKept);
     case 'module-title-changed':

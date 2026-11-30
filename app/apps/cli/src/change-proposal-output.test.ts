@@ -437,14 +437,16 @@ describe('changeProposalCourseRenameLines', () => {
     effect: { title: { before: 'Firing', after: 'Firing' }, prefix: { before: 'Part 1\u202e\n', after: null } },
   };
 
-  it('prints a lesson rename with the outline, the stored chapter entry names and the grants, and leaves nothing to the generic rows', () => {
+  it('prints a lesson rename with the outlines, the saved editions, the stored chapter entry names and the grants, and leaves nothing to the generic rows', () => {
     expect(changeProposalCourseRenameLines(lesson)).toEqual({
       lines: [
         'lesson lesson-1:',
         'once you approve:',
         '  The lesson\'s name changes from "Glaze" to "Kiln".',
-        '  The course outline members see shows the new name.',
-        '  Chapter entries that already place this lesson keep their stored earlier name, which the module editor shows.',
+        '  Course outlines that list this lesson show the new name, for members and on public course pages.',
+        '  Saved editions of this lesson keep the name they were saved with.',
+        '  The saved edition marked as current for readers can change.',
+        '  Chapter entries that place this lesson keep the name stored in them.',
         "  No member's grants change.",
       ],
       rest: {},
@@ -459,7 +461,7 @@ describe('changeProposalCourseRenameLines', () => {
         'what the review stated:',
         '  The module\'s prefix "Part 1[U+202E][U+000A]" is removed.',
         '  It is shown as "Firing" (before: "Part 1[U+202E][U+000A] - Firing").',
-        '  The course outline members see shows the new module name.',
+        '  Course outlines that list this module show the new name, for members and on public course pages.',
         "  No member's grants change.",
       ],
       rest: {},

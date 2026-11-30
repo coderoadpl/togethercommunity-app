@@ -66,6 +66,8 @@ describe('what the owner is told about a rename', () => {
     expect(courseRenameSentences(item('p1', 'lesson.update', { id: 'lesson-1', name: 'Glaze' }, { name: change('Clay', 'Glaze') }))).toEqual([
       { kind: 'lesson-renamed', before: 'Clay', after: 'Glaze' },
       { kind: 'lesson-name-shown' },
+      { kind: 'lesson-editions-kept' },
+      { kind: 'lesson-current-edition' },
       { kind: 'lesson-name-kept' },
       { kind: 'no-grants-change' },
     ]);

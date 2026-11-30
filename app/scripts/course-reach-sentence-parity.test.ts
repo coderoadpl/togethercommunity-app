@@ -77,6 +77,8 @@ const FIXTURES: SentenceFixtures = {
   'staff-open-new-lessons': [{ kind: 'staff-open-new-lessons' }],
   'lesson-renamed': [{ kind: 'lesson-renamed', before: 'Clay', after: 'Glaze' }, { kind: 'lesson-renamed', before: ESCAPED, after: 'Glaze' }],
   'lesson-name-shown': [{ kind: 'lesson-name-shown' }],
+  'lesson-editions-kept': [{ kind: 'lesson-editions-kept' }],
+  'lesson-current-edition': [{ kind: 'lesson-current-edition' }],
   'lesson-name-kept': [{ kind: 'lesson-name-kept' }],
   'module-title-changed': [{ kind: 'module-title-changed', before: 'Basics', after: 'Start' }, { kind: 'module-title-changed', before: ESCAPED, after: 'Start' }],
   'module-prefix-set': [{ kind: 'module-prefix-set', after: 'Part 1' }],
@@ -94,8 +96,8 @@ const STRUCTURE_KINDS: ReadonlySet<string> = new Set([
 ] satisfies ReadonlyArray<CourseStructureSentence['kind']>);
 
 const RENAME_KINDS: ReadonlySet<string> = new Set([
-  'lesson-renamed', 'lesson-name-shown', 'lesson-name-kept', 'module-title-changed', 'module-prefix-set', 'module-prefix-changed', 'module-prefix-removed',
-  'module-shown-as', 'module-name-shown', 'no-grants-change',
+  'lesson-renamed', 'lesson-name-shown', 'lesson-editions-kept', 'lesson-current-edition', 'lesson-name-kept', 'module-title-changed', 'module-prefix-set',
+  'module-prefix-changed', 'module-prefix-removed', 'module-shown-as', 'module-name-shown', 'no-grants-change',
 ] satisfies ReadonlyArray<CourseRenameSentence['kind']>);
 
 const isStructure = (sentence: ReviewSentence): sentence is CourseStructureSentence => STRUCTURE_KINDS.has(sentence.kind);

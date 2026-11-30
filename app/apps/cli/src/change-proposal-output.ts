@@ -429,9 +429,13 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
     case 'lesson-renamed':
       return `The lesson's name changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
     case 'lesson-name-shown':
-      return 'The course outline members see shows the new name.';
+      return 'Course outlines that list this lesson show the new name, for members and on public course pages.';
+    case 'lesson-editions-kept':
+      return 'Saved editions of this lesson keep the name they were saved with.';
+    case 'lesson-current-edition':
+      return 'The saved edition marked as current for readers can change.';
     case 'lesson-name-kept':
-      return 'Chapter entries that already place this lesson keep their stored earlier name, which the module editor shows.';
+      return 'Chapter entries that place this lesson keep the name stored in them.';
     case 'module-title-changed':
       return `The module's title changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
     case 'module-prefix-set':
@@ -443,7 +447,7 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
     case 'module-shown-as':
       return `It is shown as ${quoted(sentence.after)} (before: ${quoted(sentence.before)}).`;
     case 'module-name-shown':
-      return 'The course outline members see shows the new module name.';
+      return 'Course outlines that list this module show the new name, for members and on public course pages.';
     case 'no-grants-change':
       return "No member's grants change.";
   }

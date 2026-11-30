@@ -189,12 +189,15 @@ const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['les
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
+const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
+
 describe('the approval confirmation', () => {
-  it('says nothing else changes after every operation sentence that names all of its rows', () => {
+  it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(27);
     for (const operation of registeredChangeProposalOperationSchema.options) {
       const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
-      expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${ending}$`, 'u'));
+      if (NO_CLOSING.has(operation)) expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
+      else expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${ending}$`, 'u'));
       expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
     }
   });
@@ -232,14 +235,14 @@ describe('the approval confirmation', () => {
     expect(summary).toBe(`${t.approveCourseCreate({ name: 'Intro course' })} ${t.approveOtherFields({ count: 4 })}`);
   });
 
-  it('confirms a lesson or module rename with its sentences, and with the generic sentence only when the rename cannot be read', () => {
+  it('confirms a lesson or module rename with its sentences and no closing line, and with the generic sentence only when the rename cannot be read', () => {
     expect(summaryOf(samples['lesson.update'])).toBe([
       t.approveCourseStructure, t.courseRenameLessonRenamed({ before: 'Clay', after: 'Glaze' }), t.courseRenameLessonShown,
-      t.courseRenameLessonKept, t.courseRenameNoGrants, t.approveNothingElse,
+      t.courseRenameLessonEditionsKept, t.courseRenameLessonCurrentEdition, t.courseRenameLessonKept, t.courseRenameNoGrants,
     ].join(''));
     expect(summaryOf(samples['module.update'])).toBe([
       t.approveCourseStructure, t.courseRenameModulePrefixRemoved({ prefix: 'Part 1' }), t.courseRenameModuleShownAs({ before: 'Part 1 - Basics', after: 'Basics' }),
-      t.courseRenameModuleShown, t.courseRenameNoGrants, t.approveNothingElse,
+      t.courseRenameModuleShown, t.courseRenameNoGrants,
     ].join(''));
     for (const operation of ['lesson.update', 'module.update'] as const) {
       const summary = summaryOf({ ...samples[operation], effect: { ...samples[operation].effect, extra: { before: 1, after: 2 } } });

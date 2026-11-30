@@ -904,6 +904,8 @@ export interface Messages {
     courseStructureStoredDelta: (params: { value: string }) => string;
     courseRenameLessonRenamed: (params: { before: string; after: string }) => string;
     courseRenameLessonShown: string;
+    courseRenameLessonEditionsKept: string;
+    courseRenameLessonCurrentEdition: string;
     courseRenameLessonKept: string;
     courseRenameModuleTitle: (params: { before: string; after: string }) => string;
     courseRenameModulePrefixSet: (params: { prefix: string }) => string;

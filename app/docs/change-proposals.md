@@ -3404,13 +3404,21 @@ bidirectional formatting character, backslash or unpaired surrogate, have no
 `@` before the first `/`, `?` or `#` and no `%` in its host, parse as an
 `https` address with a host, and pass the stored course schema exactly as sent;
 it is stored as sent. An address already stored is compared and shown exactly
-as stored. When an approval would open the public page of a course (it becomes
-public while not archived, or is restored while public) and the item proposes
-no `salesUrl`, a stored address that the rule for a proposed one refuses fails
-the submission with `400`: a `course.update` with a message asking to propose a
-new `salesUrl`, or `null`, in the same item, and a `course.restore` with a
-message asking to have a sales address change approved first, which an
-archived course allows, and then to propose the restore.
+as stored. The course repository reads a course only when its stored address,
+trimmed, parses as a URL and starts with `https://` in any letter case (the
+stored course schema), and a reach item is submitted and applied only after
+that read, so the rule
+for a proposed address is stricter than what a readable stored one may hold: a
+stored address can parse and still have a user name, a backslash, a `%` in its
+host or more than 2,000 characters. When an approval would open the public
+page of a course (it becomes public while not archived, or is restored while
+public) and the item proposes no `salesUrl`, such a stored address, one the
+course read accepts and the rule for a proposed one refuses, fails the submission with
+`400`: a `course.update` with a message asking to propose a new `salesUrl`, or
+`null`, in the same item, and a `course.restore` with a message asking to have
+a sales address change approved first, which an archived course allows, and
+then to propose the restore. A visibility update that itself proposes a valid
+`salesUrl` or `null` is not refused, whatever address is stored.
 
 **Kept facts.** The effect of a reach item records each field it changes with
 its value before and after (its changed entries) and, as entries whose
@@ -3579,9 +3587,13 @@ same English sentences with straight double quotes:
   in these sentences, the one a change replaces and the one an item removes
   included, is shown as stored, followed by its site, the host the URL parser
   resolves for it with its port when that is not the default, and the host as
-  written when the two differ ("(site …, written as …)"), or by "whose
-  destination cannot be determined" for a stored address the parser cannot
-  read. The sentences that set, change or keep an address end "Where the course
+  written when the two differ ("(site …, written as …)"). "Whose destination
+  cannot be determined" takes the place of the site as a fallback for an
+  address in a recorded effect that the URL parser cannot read; a course whose
+  stored address does not parse is not read at all (see the sales address rule
+  above), so no reach item is submitted for one, and this text shows only for a
+  recorded effect that already holds such a value. The
+  sentences that set, change or keep an address end "Where the course
   page links to an external offer, visitors are sent to this address."; the
   removal sentence ends with the removal. No sentence names a product;
 - for members: an item that makes the course public, or changes neither its

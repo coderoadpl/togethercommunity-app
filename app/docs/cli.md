@@ -384,7 +384,11 @@ anything they refuse both flags of a pair, an update that names nothing, a name
 or a sales address that breaks the rule of the update body, and an id that
 breaks the id rule of the course reads. The server checks that the course
 exists and the reference rules: only `update` takes a `'$proposal:<id>'` of an
-earlier `shop courses create` item of its group. They print the receipt and
+earlier `shop courses create` item of its group. It also refuses an update
+that makes a course that is not archived public, or a restore of a public
+course, while the course holds a stored sales address that fails the rule for a
+proposed one, unless the update itself passes `--sales-url` with a valid
+address or `--clear-sales-url`. They print the receipt and
 accept `--group <id>` ([Course reach](change-proposals.md#course-reach)).
 `shop integrations shipx sender show` prints the narrow read a propose-mode key
 with `shop:integrations:write` holds: one line per carrier connection

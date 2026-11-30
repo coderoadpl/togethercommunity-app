@@ -807,7 +807,14 @@ The update, archive and restore routes propose who can see a course
 ([Course reach](change-proposals.md#course-reach)). A proposed `salesUrl` starts
 with `https://`, has no user name or password, holds at most 2,000 characters,
 and contains no whitespace, control or bidirectional formatting character, no
-backslash and no `%` in its host; it is stored as sent; `null` removes the address. A body with only `name` is a rename, as on
+backslash and no `%` in its host; it is stored as sent; `null` removes the address.
+A stored address, which a course read accepts only when it parses as an
+`https` URL, can still fail that rule (for example with a user name, a
+backslash, a `%` in its host or more than 2,000 characters): an update that
+makes a course that is not archived public, or a restore of a public course,
+is then refused with `400` unless the update itself proposes a valid
+`salesUrl` or `null`, and the refusal of a restore asks for an approved
+address change first. A body with only `name` is a rename, as on
 the rename route. The archive and restore routes take a live course id only,
 never a `$proposal:` reference. The owner's review states what becomes public
 or closes, where the sales address leads and what members keep; the key's

@@ -33,7 +33,7 @@ beforeAll(async () => {
   await db.insert(suppressions).values({ id: 'erasure-tombstone', tenantId, email: null, emailHmac: hmac.compute(tenantId, suppressedAddress), reason: 'erasure', createdAt: at });
   await db.insert(erasedMemberImports).values({ tenantId, memberId: 'erased', emailHmac: hmac.compute(tenantId, erasedAddress), erasedAt: at });
   await db.insert(marketingContacts).values([
-    { id: 'erased-contact', tenantId, source: 'erasure', email: 'deleted-erased@anonymized.invalid', emailHmac: hmac.compute(tenantId, formerAddress), createdAt: at, updatedAt: at },
+    { id: 'erased-contact', tenantId, source: 'import', email: 'deleted-erased@anonymized.invalid', emailHmac: hmac.compute(tenantId, formerAddress), createdAt: at, updatedAt: at },
     { id: 'successor-contact', tenantId, memberId: 'successor', source: 'api', email: erasedAddress, emailHmac: hmac.compute(tenantId, erasedAddress), createdAt: at, updatedAt: at },
   ]);
   const offer = { type: 'physical', slug: 'print', title: 'Print', description: '', priceCents: 1000, currency: 'PLN', published: true, accessItems: [], createdAt: at } as const;
@@ -107,7 +107,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   expect(await sends.findById(tenantId, 'transactional', '07-recorded-address')).toMatchObject({ subject: privatePayload.kind, subjectRedacted: true });
   const originalOutbox = await db.query.emailOutbox.findMany();
   const originalCampaigns = await db.query.campaignSends.findMany();
-  const expected = { tenantId, transactional: { linked: 6, redacted: 3 }, marketing: { linked: 4, redacted: 4 } };
+  const expected = { tenantId, transactional: { linked: 6, redacted: 3 }, marketing: { linked: 4, redacted: 5 } };
   expect(await run(false)).toEqual({ ...expected, mode: 'dry-run' });
   expect(await db.query.emailOutbox.findMany()).toEqual(originalOutbox);
   expect(await db.query.campaignSends.findMany()).toEqual(originalCampaigns);
@@ -133,7 +133,7 @@ it('previews and applies only tenant-scoped, proved links and erasure markers, t
   expect(marketing).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: 'campaign-member', ownerMemberId: 'buyer', ownerRecordedAt: expect.any(String), redactedAt: null, subject: 'Campaign subject' }),
     expect.objectContaining({ id: 'campaign-successor-member', ownerMemberId: 'successor', ownerRecordedAt: expect.any(String), redactedAt: null, subject: 'Campaign subject' }),
-    expect.objectContaining({ id: 'campaign-successor-contact', ownerContactId: 'successor-contact', ownerRecordedAt: expect.any(String), redactedAt: null, subject: 'Campaign subject' }),
+    expect.objectContaining({ id: 'campaign-successor-contact', ownerContactId: 'successor-contact', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String), subject: 'marketing-campaign' }),
     expect.objectContaining({ id: 'campaign-contact', ownerContactId: 'erased-contact', ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) }),
     expect.objectContaining({ id: 'campaign-hmac', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: null, redactedAt: expect.any(String), subject: 'marketing-campaign' }),
     expect.objectContaining({ id: 'campaign-consent', ownerMemberId: null, ownerContactId: null, ownerRecordedAt: expect.any(String), redactedAt: expect.any(String) }),

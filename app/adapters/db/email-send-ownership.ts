@@ -1,9 +1,10 @@
-import { and, eq, exists, inArray, isNotNull, isNull, ne, not, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, ne, not, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac, EmailSendOwner } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
+import { erasurePlaceholder, marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, members, orders, orderStaffRefunds, suppressions } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
@@ -34,7 +35,7 @@ const contactForAddress = async (db: Db, tenantId: string, address: string) => {
     .from(marketingContacts).where(and(
       eq(marketingContacts.tenantId, tenantId),
       eq(marketingContacts.email, normalizeEmail(address)),
-      ne(marketingContacts.source, 'erasure'),
+      not(marketingContactErasureProof(db, true)),
     )).limit(1);
   return row ?? null;
 };
@@ -49,14 +50,14 @@ export const contactForConsentingMember = async (db: Db, tenantId: string, addre
     eq(members.tenantId, tenantId), eq(members.id, memberId), isNull(members.deletedAt),
     eq(sql<string>`lower(btrim(${members.email}))`, email),
   )).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.email, email),
-    eq(marketingContacts.memberId, memberId), ne(marketingContacts.source, 'erasure'), notExists(liveHolders),
+    eq(marketingContacts.memberId, memberId), not(marketingContactErasureProof(db, true)), notExists(liveHolders),
   )).limit(1);
   return contact?.id ?? null;
 };
 
 export const contactForMember = async (db: Db, tenantId: string, memberId: string) => {
   const [row] = await db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
-    eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.memberId, memberId), ne(marketingContacts.source, 'erasure'),
+    eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.memberId, memberId), not(marketingContactErasureProof(db, true)),
   )).limit(1);
   return row?.id ?? null;
 };
@@ -109,9 +110,6 @@ const erasedAddressHmacProofs = (db: Db, tenantId: string | SendTable['tenantId'
 export const findErasedAddressHmacs = async (db: Db, tenantId: string, hashes: string[]): Promise<Set<string>> =>
   new Set(hashes.length === 0 ? [] : (await erasedAddressHmacProofs(db, tenantId, hashes)).map(({ hmac }) => hmac));
 
-const erasurePlaceholder = (recipient: SQLWrapper) =>
-  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
-
 const erasedMember = (db: Db, send: SendTable, id: typeof orders.memberId | typeof campaignSends.memberId | SendTable['ownerMemberId']) =>
   exists(db.select({ id: members.id }).from(members).where(and(
     eq(members.tenantId, send.tenantId), eq(members.id, id), isNotNull(members.deletedAt),
@@ -120,7 +118,7 @@ const erasedMember = (db: Db, send: SendTable, id: typeof orders.memberId | type
 const erasedContact = (db: Db, send: SendTable, id: typeof campaignSends.contactId | SendTable['ownerContactId'], legacy: boolean) =>
   exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
     eq(marketingContacts.tenantId, send.tenantId), eq(marketingContacts.id, id),
-    or(eq(marketingContacts.source, 'erasure'), legacy ? erasurePlaceholder(marketingContacts.email) : undefined),
+    marketingContactErasureProof(db, legacy),
   )));
 
 export const hasLiveCampaignRecipient = (db: Db, exceptMemberId?: string): SQL<boolean> =>

@@ -146,7 +146,10 @@ does not minimize these event and report fields.
 
 Within the tenant, erasure sets `redacted_at` only where it is still null. It
 marks sends attributed to the erased member or a contact erased in that
-transaction. It also marks owner-less sends (`owner_recorded_at` is null or
+transaction. Send reads recognize a contact's `contact_erased` directory event
+and accept a tombstone address as legacy contact evidence. Changing a contact's
+source or archive state does not change its erasure status for send history.
+Erasure also marks owner-less sends (`owner_recorded_at` is null or
 both owner IDs are null) matching the normalized current address. Marketing
 sends also match a consent row linked to the erased member. Neither match
 marks a marketing send whose send-time member ID identifies another live
@@ -226,8 +229,8 @@ referenced marketing-consent row sets `campaign_sends.consent_row_id` to null;
 the stale-pending cleanup does the same when removing never-confirmed evidence.
 Both jobs first persist `redacted_at` on unmarked, owner-less sends whose linked
 consent identifies an erased member and the send-time member ID does not
-identify a live member. The contact's current link does not count. Both jobs hold the tenant erasure
-lock. A marker survives the cleared link. The
+identify a live member. The contact's current link does not count. Both jobs
+hold the tenant erasure lock. A marker survives the cleared link. The
 [send-ownership backfill](deliverability.md#backfill-older-send-ownership) can
 persist the same proof while the link still exists; it cannot recover a proof
 from a link that has already been cleared.

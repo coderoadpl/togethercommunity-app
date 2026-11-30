@@ -40,7 +40,8 @@ On `email_outbox` and on `campaign_sends`:
 erasure. Address-based enqueue repeats the active hard-bounce, complaint and erasure suppression check; lifted
 suppressions do not block enqueue. `resolveAddressOwner` records one normalized live member match, or the address
 contact's linked member if no live member matches. Multiple live matches produce no member owner. The address
-contact must not be an erasure record and must be unlinked or linked to the resolved member. For other explicit
+contact must have neither a `contact_erased` directory event nor a legacy tombstone address and must be unlinked
+or linked to the resolved member. The contact's source and archive state are not consulted. For other explicit
 member sends, the outbox can resolve the member's contact; consent confirmation follows the narrower rule below.
 
 | path | owner |
@@ -72,8 +73,8 @@ subject. Platform-auth settlement always uses its auth kind. The timeline carrie
 before the legacy campaign recipient changes. They set `redacted_at` only where it is null. The owned match uses
 `owner_member_id` or a contact erased in that transaction. An owner-less match uses the normalized current
 address or a same-tenant marketing consent linked to that member. Neither source marks a marketing send whose
-send-time `campaign_sends.member_id` identifies another live member. Markers preserve attribution and survive consent deletion;
-retention persists eligible missing markers before deleting referenced consent rows.
+send-time `campaign_sends.member_id` identifies another live member. Markers preserve attribution and survive
+consent deletion; retention persists eligible missing markers before deleting referenced consent rows.
 
 Marked campaign subjects and marked sent transactional subjects stored in the payload are replaced with fixed
 kind values. Queued, sending and failed transactional subjects remain dispatchable; completion of a marked send
@@ -106,10 +107,11 @@ store the address HMAC without a plaintext address or raw metadata.
 - Workspace delivery log by address (`listPage`, `listByEmailAcrossKinds`): owner-less rows (ownership unknown or
   both owner IDs null) keep their content unless an erasure proof applies. Transactional proofs are a tombstone
   delivery address, an erased order buyer, or an address HMAC in `erased_member_imports.email_hmac` or
-  `suppressions` (reason `erasure`). Marketing proofs are a tombstone send or contact address, an erased campaign
-  member or linked contact, a consent linked to an erased member, or the same HMAC proof. Consent and HMAC evidence
-  do not mask a campaign send with a live send-time `member_id`. A current contact-to-member link does not count. The HMAC can mask
-  owner-less mail to a later holder of the address but never overrides a live recorded owner. Staff retain status,
+  `suppressions` (reason `erasure`). Marketing proofs are a tombstone send or legacy contact address, an erased
+  campaign member, a `contact_erased` event for the send contact, a consent linked to an erased member, or the
+  same HMAC proof. A recorded contact owner uses the directory event, not the legacy tombstone fallback.
+  Consent and HMAC evidence do not mask a campaign send with a live send-time `member_id`. A current
+  contact-to-member link does not count. The HMAC can mask owner-less mail to a later holder of the address but never overrides a live recorded owner. Staff retain status,
   delivery and message type.
 - Machine marketing lists exclude masked rows before applying the page limit when filtering by email. A masked
   marketing response has a neutral subject, `subjectRedacted`, the placeholder `redacted@anonymized.invalid`,
@@ -126,8 +128,9 @@ store the address HMAC without a plaintext address or raw metadata.
   from a linked erased owner, address HMAC or erased-member marketing consent. Only the send-time campaign
   `member_id` can override consent or address evidence for a legacy campaign send; contact-mode sends already
   copy that value from the audience snapshot. Live transactional buyers and notification recipients also
-  override address evidence in the backfill.
-  Recorded address-only marketing rows with an erased-member consent link can be marked without changing ownership.
+  override address evidence in the backfill. Backfill uses the contact's erasure event or legacy tombstone,
+  never its staff-editable fields. Recorded address-only marketing rows with an erased-member consent link can
+  be marked without changing ownership.
   Backfill neutralises stored subjects when adding a marker and repairs already-marked rows with an original subject
   without overwriting their marker. The `redacted` count includes both operations. `--apply` holds the tenant erasure
   lock for each batch; a dry run does not.

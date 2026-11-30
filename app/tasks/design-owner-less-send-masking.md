@@ -4,7 +4,7 @@ The [durable ownership rule](design-durable-send-ownership.md) separates deliver
 
 ## Proof and attribution
 
-A send is **owner-less** when `owner_recorded_at` is null or both owner IDs are null. A marker or an erased recorded owner masks either send kind. For an owner-less send, proof can also come from a stored tombstone recipient or the tenant address HMAC in `erased_member_imports` or an erasure suppression. An erased order buyer is transactional proof. An erased legacy campaign member, a legacy campaign contact marked erased or holding a tombstone address, or a same-tenant consent linked to an erased member are marketing proofs. A live marketing recipient recorded in `campaign_sends.member_id` rules out consent and HMAC evidence. Contact mode copies the member ID from the audience snapshot; a later contact link cannot change an earlier send's masking. The retained HMAC of an erased contact matched by address is proof for SES feedback correlation only. Studio, M2M and CSV reads and the send-ownership backfill do not use it.
+A send is **owner-less** when `owner_recorded_at` is null or both owner IDs are null. A marker or an erased recorded owner masks either send kind. Recorded contact owners use their `contact_erased` directory event. For an owner-less send, proof can also come from a stored tombstone recipient or the tenant address HMAC in `erased_member_imports` or an erasure suppression. An erased order buyer is transactional proof. An erased legacy campaign member, a legacy campaign contact with a `contact_erased` event or a tombstone address, or a same-tenant consent linked to an erased member are marketing proofs. A live marketing recipient recorded in `campaign_sends.member_id` rules out consent and HMAC evidence. Contact mode copies the member ID from the audience snapshot; a later contact link cannot change an earlier send's masking. The staff-editable `source` and archive fields do not establish contact erasure for send reads, owner resolution or backfill. The retained HMAC of an erased contact matched by address is proof for SES feedback correlation only. Studio, M2M and CSV reads and the send-ownership backfill do not use it.
 
 Erasure evidence only masks; it does not assign an owner or control person-list inclusion. A legacy row may appear there, masked, under the separate current-address and legacy-member/order-buyer rules. A recorded address-only row is excluded. Address proof may mask owner-less operational mail or mail to a reused address; it never overrides a recorded owner. A durable marker still takes precedence.
 
@@ -24,7 +24,7 @@ Marker writes at erasure replace the stored campaign subject and, for sent trans
 
 ## Reader matrix
 
-`adapters/db/send-redaction-matrix.integration.test.ts` checks `masked`, `unmasked` and `absent` with persisted markers and again with read-time proof only. The two phases agree on masking, not on field equality across surfaces.
+`adapters/db/send-redaction-matrix.integration.test.ts` checks `masked`, `unmasked` and `absent` with persisted markers and again with read-time proof only. The two phases agree on masking, not on field equality across surfaces. The same test file exercises send-time recipient proof at read, claim, erasure, backfill and consent retention, and contact proof independently of editable source.
 
 | Fixture | Workspace log, detail and CSV | Contact | Member history and timeline | Machine reads |
 |---|---|---|---|---|

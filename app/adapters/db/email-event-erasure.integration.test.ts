@@ -132,8 +132,9 @@ it.each(['marketing', 'transactional'] as const)('stores only an address HMAC fo
   expect(await repository.list(tenantId, { emailHmac, limit: 10 })).toMatchObject({ suppressions: [{ reason: 'complaint', email: null, meta: null }] });
 });
 
-it('scrubs feedback for an address tombstone even without a deleted-member marker', async () => {
+it('scrubs feedback for an address tombstone without proof of a send-time recipient', async () => {
   await seed('tombstone');
+  await database.db.update(campaignSends).set({ memberId: null }).where(eq(campaignSends.tenantId, 'tombstone'));
   await database.db.insert(suppressions).values({
     id: 'address-tombstone', tenantId: 'tombstone', email: null,
     emailHmac: hmac.compute('tombstone', address), reason: 'erasure', createdAt: now,

@@ -8,6 +8,7 @@ import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { needsOutboxSubjectRedaction, redactedOutboxPayload } from './email-send-erasure.js';
 import { buyerNoticeOrderId, erasedConsentRedaction, findErasedAddressHmacs, isOwnerlessSend } from './email-send-ownership.js';
+import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, emailOutbox, marketingContacts, members, notifications, orders } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
@@ -68,7 +69,7 @@ const marketingCandidates = (db: Db, tenantId: string, cursor: Cursor, limit: nu
   memberId: members.id,
   contactId: marketingContacts.id,
   liveOwner: sql<boolean>`${members.id} is not null and ${members.deletedAt} is null`,
-  ownerErased: sql<boolean>`${members.deletedAt} is not null or ${marketingContacts.source} is not distinct from 'erasure'`,
+  ownerErased: sql<boolean>`${members.deletedAt} is not null or ${marketingContactErasureProof(db, true)}`,
   ownerRecordedAt: campaignSends.ownerRecordedAt,
   consentRedaction: sql<boolean>`${erasedConsentRedaction(db)}`,
   redactedAt: campaignSends.redactedAt,

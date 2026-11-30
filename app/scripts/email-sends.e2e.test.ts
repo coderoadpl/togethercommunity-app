@@ -470,13 +470,18 @@ describe('machine email read models', () => {
     const seeded = { tenantId, email: address, campaignId: campaign.id, source: 'api', status: 'sent', createdAt: DELIVERY_NOW, sentAt: DELIVERY_NOW } as const;
     await fixture.db.insert(campaignSends).values([
       { ...seeded, id: 'aaa-legacy-marketing', subject: 'Historical update' },
-      { ...seeded, id: 'legacy-without-campaign', campaignId: null, subject: 'Other historical update', memberId: 'new-marketing-member', contactId: 'new-marketing-contact' },
+      { ...seeded, id: 'legacy-without-campaign', campaignId: null, subject: 'Other historical update', contactId: 'new-marketing-contact' },
+      { ...seeded, id: 'legacy-with-send-time-member', campaignId: null, subject: 'Member update', memberId: 'new-marketing-member', contactId: 'new-marketing-contact' },
       { ...seeded, id: 'unaffected-legacy-marketing', email: 'other-legacy@example.test', subject: 'Other update' },
       { ...seeded, id: 'zzz-current-marketing', subject: 'Current update', ownerMemberId: 'new-marketing-member', ownerRecordedAt: DELIVERY_NOW },
     ]);
     const legacyDetail = await requestM2m('/api/m2m/marketing/messages/legacy-without-campaign');
     expect(await legacyDetail.json()).toMatchObject({ ok: true, data: {
       email: 'redacted@anonymized.invalid', subject: 'api-campaign', subjectRedacted: true, memberId: null, contactId: null,
+    } });
+    const legacyMember = await requestM2m('/api/m2m/marketing/messages/legacy-with-send-time-member');
+    expect(await legacyMember.json()).toMatchObject({ ok: true, data: {
+      email: address, subject: 'Member update', memberId: 'new-marketing-member', contactId: 'new-marketing-contact',
     } });
     const path = '/api/m2m/marketing/messages?campaignKey=address-updates';
     const all = await requestM2m(path);

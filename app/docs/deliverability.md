@@ -231,10 +231,12 @@ sends, including rows with unknown ownership and recorded address-only rows,
 evidence includes a tombstone delivery address or a tenant address HMAC in
 `erased_member_imports` or an erasure suppression. Transactional sends also
 check for an erased order buyer. Marketing sends also check for an erased
-legacy campaign member, a legacy campaign contact marked erased or holding a
-tombstone address, or consent linked to an erased member. For marketing
-sends, neither consent nor HMAC evidence masks a send with a live member ID
-recorded at send time. The contact's current member link does not count.
+legacy campaign member, a `contact_erased` directory event for the recorded
+contact, a legacy contact's tombstone address, or consent linked to an erased
+member. Editing a contact's source or archive state is not proof of erasure.
+For marketing sends, neither consent nor HMAC evidence masks a send with a
+live member ID recorded at send time. The contact's current member link does
+not count.
 HMAC evidence can mask owner-less operational mail or mail to a reused address.
 It never assigns ownership or overrides a live recorded owner; a
 marker still takes precedence.

@@ -6,6 +6,7 @@ import { addMarketingListContacts, campaignTick, createCampaign, createMarketing
 
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createEmailEventRepository } from './email-events.js';
+import { contactForConsentingMember, contactForMember, resolveAddressOwner } from './email-send-ownership.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
@@ -381,4 +382,54 @@ it.each(recipientProofCases)('uses send-time recipient proof in $fixture', async
     await marker(expected.afterRetention, 'retention marker');
     await read(expected.afterRetention, 'read after retention');
   }
+});
+
+const contactProofCases = [
+  { fixture: 'staff-set-source', source: 'erasure', erased: false, legacyOnly: false },
+  { fixture: 'source-changed-after-erasure', source: 'staff', erased: true, legacyOnly: false },
+  { fixture: 'legacy-tombstone-without-event', source: 'staff', erased: false, legacyOnly: true },
+];
+
+it.each(contactProofCases)('uses durable contact proof in $fixture', async ({ fixture: key, source, erased, legacyOnly }) => {
+  const { db, deps, directory } = fixture;
+  const recipient = `${key}@example.test`;
+  const contactId = `contact-${key}`;
+  const holder = `${key}-holder`;
+  const contactEmail = legacyOnly ? memberTombstone(key).email : `${key}-contact@example.test`;
+  const subject = 'Contact private subject';
+  await addMember(key, contactEmail);
+  await addContact(key, contactEmail);
+  const legacyId = `${key}-legacy`;
+  const recordedId = `${key}-recorded`;
+  const send = { tenantId, email: recipient, subject, source: 'api', status: 'sent', createdAt: DELIVERY_NOW } as const;
+  await db.insert(campaignSends).values([
+    { ...send, id: recordedId, ownerContactId: contactId, ownerRecordedAt: DELIVERY_NOW },
+    { ...send, id: legacyId, contactId },
+  ]);
+  if (erased) {
+    await erase(key);
+    await db.update(campaignSends).set({ redactedAt: null, subject }).where(eq(campaignSends.id, recordedId));
+    await db.update(campaignSends).set({ redactedAt: null, subject }).where(eq(campaignSends.id, legacyId));
+    await addMember(holder, contactEmail);
+    await db.update(marketingContacts).set({ email: contactEmail, memberId: holder }).where(eq(marketingContacts.id, contactId));
+  }
+  expect(await directory.contacts.update(tenantId, contactId, { source })).toMatchObject({ source });
+  const memberId = erased ? holder : key;
+  const expectedContact = erased || legacyOnly ? null : contactId;
+  expect.soft(await resolveAddressOwner(db, tenantId, contactEmail)).toEqual({ memberId, contactId: expectedContact });
+  expect.soft(await contactForMember(db, tenantId, memberId)).toBe(expectedContact);
+  expect.soft(await contactForConsentingMember(db, tenantId, contactEmail, memberId)).toBe(expectedContact);
+  const checkRead = async (id: string, masked: boolean) => {
+    expect.soft(await deps.sends.findForApi(tenantId, id, deps.hmac)).toMatchObject({
+      subject: masked ? 'api-campaign' : subject, email: masked ? REDACTED_EMAIL_RECIPIENT : recipient,
+    });
+    expect.soft(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subject: masked ? 'api-campaign' : subject });
+  };
+  await checkRead(recordedId, erased);
+  await checkRead(legacyId, erased || legacyOnly);
+  await backfillSendOwnership(db, tenantId, deps.hmac, { apply: true, at: erasedAt, batchSize: 50 });
+  expect.soft(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, legacyId) })).toMatchObject({
+    ownerContactId: contactId, redactedAt: erased || legacyOnly ? expect.any(String) : null,
+  });
+  await checkRead(legacyId, erased || legacyOnly);
 });

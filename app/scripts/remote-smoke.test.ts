@@ -529,10 +529,10 @@ describe('auth-mail-serverless check', () => {
 });
 
 describe('staging smoke', () => {
-  it('accepts a staging deployment answering from the pinned staging database', async () => {
+  it('accepts the expected staging commit answering from the pinned staging database', async () => {
     const request = stubbedFetch({ health: stagingHealth() });
 
-    const result = await runStagingSmoke(stagingOptions, request);
+    const result = await runStagingSmoke({ ...stagingOptions, expectedSha: SHA }, request);
 
     expect(result.ok).toBe(true);
     expect(result.failing).toEqual([]);
@@ -554,6 +554,32 @@ describe('staging smoke', () => {
     expect(request.mock.calls).toHaveLength(12);
     expect(request.mock.calls.every(([, init]) =>
       new Headers(init?.headers).get(VERCEL_BYPASS_HEADER) === 'bypass-secret')).toBe(true);
+  });
+
+  it.each([STAGING_FINGERPRINT, null])(
+    'fails on a different staging commit with database pin %s',
+    async (expectedFingerprint) => {
+      const result = await runStagingSmoke(
+        { ...stagingOptions, expectedSha: SHA, expectedFingerprint },
+        stubbedFetch({ health: stagingHealth({ sha: 'def456' }) }),
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.failing).toEqual(['health-attestation']);
+      expect(detailOf(result, 'health-attestation'))
+        .toBe(`expected SHA ${SHA}, received def456`);
+      expect(result.unpinnedOnly).toBe(false);
+    },
+  );
+
+  it('accepts the served staging commit when no expected commit is set', async () => {
+    const result = await runStagingSmoke(
+      stagingOptions,
+      stubbedFetch({ health: stagingHealth({ sha: 'def456' }) }),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.failing).toEqual([]);
   });
 
   it('probes a staging target without deployment protection and sends no bypass header', async () => {
@@ -768,6 +794,13 @@ describe('stagingSmokeOptionsFromEnv', () => {
       expectedFingerprint: STAGING_FINGERPRINT,
       sanitized: true,
     });
+  });
+
+  it('reads the expected commit and treats an empty value as absent', () => {
+    expect(stagingSmokeOptionsFromEnv({ ...environment, EXPECTED_SHA: SHA })?.expectedSha)
+      .toBe(SHA);
+    expect(stagingSmokeOptionsFromEnv({ ...environment, EXPECTED_SHA: '' }))
+      .not.toHaveProperty('expectedSha');
   });
 
   it('defaults to sanitized when the workflow does not report otherwise', () => {

@@ -58,13 +58,18 @@ jobs:
       - name: Decide whether the smoke can run
         id: gate
         env:
+          EVENT_NAME: ${{ github.event_name }}
           STAGING_BASE_URL: ${{ steps.target.outputs.base_url }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
         run: |
           if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]; then
-            echo "::notice::$STAGING_BASE_URL is not the staging host; the bypass secret stays here"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::notice::$STAGING_BASE_URL is not the staging host; the bypass secret stays here"
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::the resolved target is not the staging host; the staging deployment could not be measured"
+            exit 1
           fi
           if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then
             echo "::error::VERCEL_AUTOMATION_BYPASS_SECRET is missing; the staging deployment could not be measured"
@@ -134,6 +139,7 @@ jobs:
         if: steps.gate.outputs.run == 'true' && steps.alias.outputs.matched == 'true'
         env:
           STAGING_BASE_URL: ${{ steps.target.outputs.base_url }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           OPERATOR_SECRET: ${{ secrets.OPERATOR_SECRET_STAGING || secrets.STAGING_OPERATOR_SECRET }}
           SANITIZED: ${{ steps.sanitize.outputs.sanitized }}
@@ -247,6 +253,8 @@ jobs:
           exit 1
       - name: Fail the run on a failing smoke
         if: steps.smoke.outputs.failed == 'true' && steps.smoke.outputs.unpinned != 'true'
+        env:
+          SMOKE_FAILING: ${{ steps.smoke.outputs.failing }}
         run: |
-          echo "::error::staging smoke failing checks: ${{ steps.smoke.outputs.failing }}"
+          echo "::error::staging smoke failing checks: $SMOKE_FAILING"
           exit 1

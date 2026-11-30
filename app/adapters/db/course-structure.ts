@@ -10,6 +10,20 @@ const storedIdsSchema = courseSchema.shape.moduleOrder;
 
 const storedChaptersSchema = chapterSchema.array();
 
+const unreadable = (): never => {
+  throw new Error('A stored course structure does not hold the shape the course reader requires');
+};
+
+const storedIds = (value: unknown) => {
+  const parsed = storedIdsSchema.safeParse(value);
+  return parsed.success ? parsed.data : unreadable();
+};
+
+const storedChapters = (value: unknown) => {
+  const parsed = storedChaptersSchema.safeParse(value);
+  return parsed.success ? parsed.data : unreadable();
+};
+
 export const createCourseStructureRepository = (db: Db): CourseStructureRepository => ({
   lessonShells: async (tenantId, lessonIds) => lessonIds.length === 0 ? [] : db.select({
     id: courseLessons.id,
@@ -38,12 +52,12 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
     }).from(courseModules).where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, moduleId))).limit(1);
     return row === undefined
       ? null
-      : { title: row.title, prefix: row.prefix, courseIds: storedIdsSchema.parse(row.courseIds), chapters: storedChaptersSchema.parse(row.chapters) };
+      : { title: row.title, prefix: row.prefix, courseIds: storedIds(row.courseIds), chapters: storedChapters(row.chapters) };
   },
   storedModuleOrder: async (tenantId, courseId) => {
     const [row] = await db.select({ moduleOrder: courses.moduleOrder }).from(courses)
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
-    return row === undefined ? null : storedIdsSchema.parse(row.moduleOrder);
+    return row === undefined ? null : storedIds(row.moduleOrder);
   },
   insertModuleInCourse: async (tenantId, courseId, module) => {
     const appended = await db.update(courses)

@@ -883,14 +883,22 @@ describe('approving lessons and modules of a new course over the database', () =
       await database.db.execute(sql`update courses set module_order = '["module-a", 2]'::jsonb where tenant_id = ${TENANT} and id = 'course-malformed'`);
       await database.db.execute(sql`insert into course_modules (id, tenant_id, course_ids, title, chapters, created_at) values
         ('module-malformed-ids', ${TENANT}, '"course-malformed"'::jsonb, 'Ids', '[]'::jsonb, ${NOW}),
-        ('module-malformed-chapters', ${TENANT}, '["course-malformed"]'::jsonb, 'Chapters', '[{"id":"c1","name":" ","contents":[]}]'::jsonb, ${NOW})`);
+        ('module-malformed-chapters', ${TENANT}, '["course-malformed"]'::jsonb, 'Chapters', '[{"id":"c1","name":" ","contents":[]}]'::jsonb, ${NOW}),
+        ('module-malformed-extra', ${TENANT}, '["course-malformed"]'::jsonb, 'Extra', '[{"id":"c1","name":"Start","contents":[],"kilnNote":"glaze-batch-417"}]'::jsonb, ${NOW})`);
       const structure = createCourseStructureRepository(database.db);
+      const reads = [
+        () => structure.storedModuleOrder(TENANT, 'course-malformed'),
+        ...['module-malformed-ids', 'module-malformed-chapters', 'module-malformed-extra'].map((id) => () => structure.moduleShell(TENANT, id)),
+      ];
 
-      await expect(structure.storedModuleOrder(TENANT, 'course-malformed')).rejects.toThrow();
-      await expect(structure.moduleShell(TENANT, 'module-malformed-ids')).rejects.toThrow();
-      await expect(structure.moduleShell(TENANT, 'module-malformed-chapters')).rejects.toThrow();
+      for (const read of reads) {
+        const thrown = await read().then(() => null, (error: unknown) => error);
+        if (!(thrown instanceof Error)) throw new Error('A malformed stored structure was read');
+        expect({ message: thrown.message, cause: thrown.cause }).toEqual({ message: 'A stored course structure does not hold the shape the course reader requires', cause: undefined });
+        expect(JSON.stringify(thrown, Object.getOwnPropertyNames(thrown))).not.toMatch(/kilnNote|glaze-batch-417|module-a/);
+      }
     } finally {
-      await database.db.delete(courseModules).where(and(eq(courseModules.tenantId, TENANT), inArray(courseModules.id, ['module-malformed-ids', 'module-malformed-chapters'])));
+      await database.db.delete(courseModules).where(and(eq(courseModules.tenantId, TENANT), inArray(courseModules.id, ['module-malformed-ids', 'module-malformed-chapters', 'module-malformed-extra'])));
       await database.db.delete(courses).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'course-malformed')));
     }
   });

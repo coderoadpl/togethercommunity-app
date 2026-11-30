@@ -3,15 +3,17 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterEach, expect, it } from 'vitest';
 
+import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { runErasureBackfillChunk, type BackfillPageMode } from '#core/server/index.js';
 import { operatorCtx } from '#core/server/testing/operator-tenant-fakes.js';
+import { processMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createErasedAddressBackfillRepository } from './backfill-erased-addresses.js';
 import { backfillAllChunks, backfillChunk, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { createMarketingContactRepository } from './marketing-contact-repositories.js';
-import { createDeliveryFixture, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createDeliveryFixture, deliveryWebhookCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import * as schema from './schema.js';
 import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, members, tenants } from './schema.js';
 
@@ -32,6 +34,9 @@ it('verifies the key using an archived contact that was never erased', async () 
 it('reads one sends and evidence snapshot in an inbox chunk', async () => {
   fixture = await createDeliveryFixture();
   const { db, deps } = fixture;
+  const sample = 'key-sample@example.test';
+  await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample, emailHmac: deps.hmac.compute(tenantId, sample),
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
   await db.insert(erasedMemberImports).values(Array.from({ length: 201 }, (_, index) => ({
     tenantId, memberId: `erased-${index}`, emailHmac: deps.hmac.compute(tenantId, `erased-${index}@example.test`), erasedAt: DELIVERY_NOW,
   })));
@@ -229,6 +234,39 @@ it('leaves an imported placeholder and its send untouched when the server key ca
   expect(await backfillAllChunks(backfillDeps(db, wrongKey, DELIVERY_NOW), true, tenantId)).toMatchObject({ unverifiedTenantIds: [tenantId], addressKeys: 0, written: 0 });
   expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, 'placeholder-event') })).toMatchObject({ meta });
   expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'placeholder-block') })).toMatchObject({ email });
+}, 60000);
+
+it('does not rewrite a pending complaint using an unconfirmed key and preserves the later block', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'complaint@example.test';
+  const emailHmac = deps.hmac.compute(tenantId, email);
+  const contactId = 'complaint-contact';
+  const sendId = 'complaint-send';
+  const messageId = 'complaint-ses';
+  await db.insert(marketingContacts).values({ id: contactId, tenantId, email, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(schema.marketingDirectoryEvents).values({ id: 'erased-contact-event', tenantId, subjectKind: 'contact', subjectId: contactId,
+    sequence: 1, type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values({ id: sendId, tenantId, contactId, email, sesMessageId: messageId, sentAt: DELIVERY_NOW,
+    source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
+  const receipt = complaintReceipt('pending-complaint', messageId, email);
+  await db.insert(marketingSnsInbox).values(receipt);
+  const readReceipt = () => db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, receipt.id) });
+  expect(await backfillAllChunks(backfillDeps(db, wrongKey, DELIVERY_NOW), true, tenantId)).toMatchObject({
+    unverifiedTenantIds: [tenantId], addressKeys: 1, receiptsToScrub: 0,
+  });
+  expect(await readReceipt()).toMatchObject({ status: 'pending', rawBody: receipt.rawBody, bodySha256: receipt.bodySha256 });
+
+  const sample = 'key-sample@example.test';
+  await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample, emailHmac: deps.hmac.compute(tenantId, sample),
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ unverifiedTenantIds: [], receiptsToScrub: 1 });
+  expect(readStoredMarketingSesEvents((await readReceipt())?.rawBody ?? null, receipt.topicArn)).toMatchObject([{ kind: 'complaint', recipientHmac: emailHmac }]);
+  const deadlineAt = new Date(Date.parse(DELIVERY_NOW) + 1000).toISOString();
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(), { workerId: 'worker', deadlineAt, maxEvents: 1 }, deps))
+    .toEqual({ ok: true, value: { processed: 1, retried: 0 } });
+  expect(await db.select().from(schema.suppressions)).toMatchObject([{ reason: 'complaint', sourceRef: sendId, emailHmac, email: null }]);
+  expect(await readReceipt()).toMatchObject({ status: 'processed' });
 }, 60000);
 
 it('refuses dry-run and apply with a mismatched server key before writing anything', async () => {

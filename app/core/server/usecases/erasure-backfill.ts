@@ -126,6 +126,7 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
   return ok(async (page) => {
     switch (page.phase) {
       case 'inbox': {
+        if (!keyConfirmed) return { ...page, phase: 'events-marketing', position: null };
         const result = await deps.repository.scrubInboxPage(tenantId, {
           hmac: deps.hmac,
           refsForMessage: (id) => ({ marketing: refs.marketingByMessage.get(id), transactional: refs.transactionalByMessage.get(id) }),

@@ -54,7 +54,7 @@ it('verifies every workspace before scrubbing and runs each phase in workspace o
     });
     const chunks = await collect(f.deps, apply);
     expect(phases).toEqual([...f.workspaceIds.map((id) => `verify:${id}`), ...f.workspaceIds.flatMap((id) =>
-      ['inbox', 'marketing', 'transactional', 'suppressions'].map((phase) => `${phase}:${id}`))]);
+      [...(id === 'workspace-b' ? [] : ['inbox']), 'marketing', 'transactional', 'suppressions'].map((phase) => `${phase}:${id}`))]);
     expect(chunks[0]).toMatchObject({ tenants: 2, unverifiedTenantIds: ['workspace-b'] });
     expect(chunks.at(-1)?.cursor).toBeNull();
     for (const data of chunks) expect(data.written).toBe(apply ? data.eventsToScrub + data.receiptsToScrub + data.suppressionsToScrub : 0);

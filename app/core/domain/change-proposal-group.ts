@@ -190,6 +190,13 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
   'course.restore': [],
   'lesson.create': [],
   'module.create': [MODULE_COURSE, MODULE_LESSONS],
+  'lesson.update': [],
+  'module.update': [],
+};
+
+const LIVE_ID_ONLY: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {
+  'lesson.update': 'a lesson rename names a live lesson by its id; a lesson an item of a group creates is named in that item',
+  'module.update': 'a module rename names a live module by its id; a module an item of a group creates is named in that item',
 };
 
 // A module of this release goes only into a course and places only lessons that earlier items of its group create, so
@@ -290,6 +297,8 @@ const referenceUses = (operation: RegisteredChangeProposalOperation, input: unkn
   for (const { path, value } of found) {
     const kind = positions.get(pathKey(path));
     if (kind === undefined) {
+      const liveOnly = LIVE_ID_ONLY[operation];
+      if (liveOnly !== undefined) return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference: ${liveOnly}`);
       return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link, course or lesson`);
     }
     const proposalId = referencedProposalId(value);

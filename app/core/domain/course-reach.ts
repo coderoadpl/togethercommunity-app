@@ -4,6 +4,7 @@ import type { ChangeProposal } from './change-proposal.js';
 import { changeProposalReference } from './change-proposal-group.js';
 import { changeProposalChangesCourseReach, changeProposalStructureCourse, parsedCourseSalesUrl } from './course-proposal.js';
 import { appError, type AppError } from './errors.js';
+import { visibleUntrustedText } from './visible-text.js';
 
 export const CHANGE_PROPOSAL_COURSE_REACH_LIMITS = {
   placedModules: 200,
@@ -243,7 +244,7 @@ export const courseReachSentences = (
   if (page === null) return null;
   const renamed: CourseReachSentence[] = facts.name === null || facts.name.before === facts.name.after
     ? []
-    : [{ kind: 'renamed', before: facts.name.before, after: facts.name.after, publicPage: pageAfter(facts) }];
+    : [{ kind: 'renamed', before: visibleUntrustedText(facts.name.before), after: facts.name.after, publicPage: pageAfter(facts) }];
   return [...renamed, ...page, ...addressSentences(facts), ...memberSentences(facts)];
 };
 

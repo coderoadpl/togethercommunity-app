@@ -44,6 +44,8 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'course.archive', family: 'courses', targetKind: 'course' },
   { operation: 'course.restore', family: 'courses', targetKind: 'course' },
   { operation: 'lesson.create', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.update', family: 'courses', targetKind: 'lesson' },
+  { operation: 'module.update', family: 'courses', targetKind: 'module' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [

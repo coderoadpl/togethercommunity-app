@@ -79,7 +79,7 @@ import type {
   QuarantinedImageRepository,
   ShopManagementKeyRepository,
 } from '../ports.js';
-import { applyLockedProposal, changeProposalGroupReferences, lockGroupCourses, previewChangeProposal } from './change-proposal-apply.js';
+import { applyLockedProposal, changeProposalGroupReferences, lockGroupRows, previewChangeProposal } from './change-proposal-apply.js';
 import {
   checkApprovalFiles,
   checkProposedFiles,
@@ -300,7 +300,7 @@ export const submitGroupedChangeProposal = async (
     if (inapplicableInside !== undefined) return err(earlierItemCannotBeApplied(inapplicableInside));
     if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
     const references = changeProposalGroupReferences();
-    await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target }], scope);
+    await lockGroupRows(tenantId, [...earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target }], scope);
     for (const [index, item] of earlier.entries()) {
       const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { keyId, earlier: earlier.slice(0, index), references }, 'submission');
       if (outcome.status === 'aborted') return err(outcome.error);
@@ -381,6 +381,11 @@ export const submitGroupedChangeProposal = async (
     case 'course_reach_after_structure':
     case 'course_structure_after_product':
     case 'product_access_after_structure':
+    case 'structure_rename_repeated':
+    case 'structure_rename_after_reach':
+    case 'course_reach_after_structure_rename':
+    case 'structure_rename_after_product':
+    case 'product_access_after_structure_rename':
       return err(changeProposalCourseGroupConflictError(added));
   }
 };
@@ -569,7 +574,7 @@ export const approveChangeProposalGroup = async (
     const halt: { current: GroupHalt | null } = { current: null };
     const notApplicable = firstInapplicable(locked.items);
     if (notApplicable === undefined) {
-      await lockGroupCourses(tenantId, locked.items, scope);
+      await lockGroupRows(tenantId, locked.items, scope);
       const expiredAfterCourseLocks = await expiry(deps.clock.nowIso());
       if (expiredAfterCourseLocks !== null) return expiredAfterCourseLocks;
     } else {

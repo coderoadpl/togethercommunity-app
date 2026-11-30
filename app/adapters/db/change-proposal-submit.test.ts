@@ -153,6 +153,8 @@ beforeAll(async () => {
     { id: 'course-public', tenantId: TENANT, name: 'Public course', description: '', publiclyVisible: true, createdAt: NOW },
     { id: 'course-old', tenantId: TENANT, name: 'Old course', description: '', archivedAt: NOW, createdAt: NOW },
   ]);
+  await database.db.insert(courseLessons).values({ id: 'lesson-tea', tenantId: TENANT, name: 'Tea', isPreview: true, createdAt: NOW });
+  await database.db.insert(courseModules).values({ id: 'module-tea', tenantId: TENANT, courseIds: ['course-public'], title: 'Tea', createdAt: NOW });
   await database.db.insert(productPrices).values([
     { id: 'price-mug', tenantId: TENANT, productId: 'mug', kind: 'one_time', amountCents: 900, currency: 'EUR', active: true, createdAt: NOW },
     { id: 'price-live', tenantId: TENANT, productId: 'live', kind: 'one_time', amountCents: 1500, currency: 'EUR', active: true, createdAt: NOW },
@@ -195,6 +197,8 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'course.archive': { courseId: 'course-intro' },
   'course.restore': { courseId: 'course-old' },
   'lesson.create': { name: 'Tea basics' },
+  'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
+  'module.update': { id: 'module-tea', prefix: 'Part 1' },
 };
 
 describe('submitChangeProposal over the database', () => {

@@ -27,7 +27,9 @@ import {
   type ChangeProposalTarget,
   type CourseIdProposalInput,
   type CourseUpdateProposalInput,
+  type LessonUpdateProposalInput,
   type ModuleCreateProposalInput,
+  type ModuleUpdateProposalInput,
   type Product,
   type ProductDownloadAsset,
   type ProductPrice,
@@ -53,6 +55,8 @@ import {
   createLessonShell,
   createModuleInCourse,
   renameCourse,
+  renameLessonInScope,
+  renameModuleInScope,
   updateCourseReach,
   updateProductAccessItems,
 } from './course-management.js';
@@ -639,6 +643,25 @@ const structureDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropos
   clock: deps.clock,
 });
 
+const lessonNameSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const [lesson] = await repositories.structure.lessonShells(tenantId, [lessonId]);
+  return lesson === undefined ? { exists: false } : { exists: true, name: lesson.name };
+};
+
+const moduleNameSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, moduleId: string): Promise<ChangeProposalSnapshot> => {
+  const module = await repositories.structure.moduleShell(tenantId, moduleId);
+  return module === null ? { exists: false } : { exists: true, title: module.title, prefix: module.prefix };
+};
+
+const lessonNotFound = (): AppError => notFound('Lesson not found');
+
+const moduleNotFound = (): AppError => notFound('Module not found');
+
+const missingAs = (refusal: () => AppError) => <T>(result: Result<T, AppError>): Result<T, AppError> =>
+  !result.ok && result.error.code === 'not_found' ? err(refusal()) : result;
+
+const MODULE_NAME_FIELDS = ['title', 'prefix'] as const;
+
 const catalogDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, accessCheck: ProductAccessCheck = 'now') => ({
   tenants: scope.repositories.tenants,
   products: scope.repositories.products,
@@ -887,6 +910,36 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: () => ({ kind: 'lesson', id: null }),
     snapshot: (repositories, tenantId, _input, resourceId) => lessonSnapshot(repositories, tenantId, resourceId),
     run: async (ctx, input, scope, deps) => resourceIdOf(await createLessonShell(ctx, { name: input.name }, structureDeps(scope, deps))),
+  }),
+  'lesson.update': entry('lesson.update', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.update'],
+    invalidInputMessage: 'Invalid lesson rename',
+    target: (input: LessonUpdateProposalInput) => ({ kind: 'lesson', id: input.id }),
+    snapshot: (repositories, tenantId, input) => lessonNameSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    effect: courseReachEffect(['name'], []),
+    missingTarget: lessonNotFound,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await renameLessonInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'module.update': entry('module.update', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['module.update'],
+    invalidInputMessage: 'Invalid module rename',
+    target: (input: ModuleUpdateProposalInput) => ({ kind: 'module', id: input.id }),
+    snapshot: (repositories, tenantId, input) => moduleNameSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    effectOf: (input) => courseReachEffect(MODULE_NAME_FIELDS.filter((field) => input[field] !== undefined), MODULE_NAME_FIELDS),
+    missingTarget: moduleNotFound,
+    run: async (ctx, input, scope, deps) => missingAs(moduleNotFound)(resourceIdOf(await renameModuleInScope(ctx, {
+      id: input.id,
+      ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+    }, { modules: scope.repositories.modules, structure: scope.repositories.structure, ids: deps.ids, clock: deps.clock }))),
   }),
   'module.create': entry('module.create', {
     schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['module.create'],

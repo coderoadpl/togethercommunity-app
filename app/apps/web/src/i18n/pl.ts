@@ -727,6 +727,8 @@ export const pl: Messages = {
       'course.restore': 'Przywrócenie kursu',
       'lesson.create': 'Nowa lekcja',
       'module.create': 'Nowy moduł',
+      'lesson.update': 'Zmiana nazwy lekcji',
+      'module.update': 'Zmiana nazwy modułu',
     },
     courseReachUpdateTitle: 'Zmiana kursu',
     unknownOperation: 'Zmiana nieznanego rodzaju',

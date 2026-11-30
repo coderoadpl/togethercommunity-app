@@ -147,6 +147,12 @@ describe('courseReachSentences', () => {
     expect(courseReachSentences(hidden)?.[0]).toEqual({ kind: 'renamed', before: 'A', after: 'B', publicPage: false });
   });
 
+  it('shows line breaks and direction overrides of the earlier course name as visible labels', () => {
+    const before = `A${String.fromCodePoint(0x0a)}${String.fromCodePoint(0x202e)}Z`;
+    const renamed = update({ name: 'B', publiclyVisible: false }, { name: { before, after: 'B' }, ...flags([true, false], [false, false]), ...NO_ADDRESS, ...placement() });
+    expect(courseReachSentences(renamed)?.[0]).toEqual({ kind: 'renamed', before: 'A[U+000A][U+202E]Z', after: 'B', publicPage: false });
+  });
+
   it('says only that member access does not change unless the item makes the course private, archives it or restores it', () => {
     const members = (sentences: CourseReachSentence[] | null) => kinds(sentences)?.filter((kind) => kind.startsWith('member')) ?? null;
     const hiddenAddress = update({ salesUrl: 'https://acme.example.test/buy' }, { ...flags([false, false], [false, false]), salesUrl: { before: null, after: 'https://acme.example.test/buy' }, previewLessonIds: kept([]) });

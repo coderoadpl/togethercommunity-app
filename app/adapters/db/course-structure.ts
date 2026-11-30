@@ -4,6 +4,7 @@ import { chapterSchema, courseSchema } from '#core/domain/index.js';
 import type { CourseStructureRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { insertEntityVersion } from './entity-versions.js';
 import { courseLessons, courseModules, courses } from './schema.js';
 
 const storedIdsSchema = courseSchema.shape.moduleOrder;
@@ -76,5 +77,21 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
       createdAt: module.createdAt,
     });
     return true;
+  },
+  renameLesson: async (tenantId, lessonId, name, version) => {
+    await insertEntityVersion(db, tenantId, version);
+    const written = await db.update(courseLessons).set({ name })
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .returning({ id: courseLessons.id });
+    return written.length > 0;
+  },
+  renameModule: async (tenantId, moduleId, changes, version) => {
+    await insertEntityVersion(db, tenantId, version);
+    const written = await db.update(courseModules).set({
+      ...(changes.title === undefined ? {} : { title: changes.title }),
+      ...(changes.prefix === undefined ? {} : { prefix: changes.prefix }),
+    }).where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, moduleId)))
+      .returning({ id: courseModules.id });
+    return written.length > 0;
   },
 });

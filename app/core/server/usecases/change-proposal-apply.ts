@@ -6,6 +6,7 @@ import {
   changeProposalNeedsGroup,
   changeProposalNotApplicableNote,
   changeProposalReference,
+  changeProposalRenameTarget,
   checkChangeProposalReferences,
   checkUngroupedChangeProposalReferences,
   describesTheRequest,
@@ -88,16 +89,27 @@ const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'tar
   return prepared.ok ? prepared.value.lockedCourseIds.filter((id) => !isChangeProposalReference(id)) : [];
 };
 
+const renameTargetsOf = (items: ReadonlyArray<Pick<ChangeProposal, 'operation' | 'input' | 'target'>>, kind: 'lesson' | 'module'): string[] =>
+  [...new Set(items.flatMap((item) => {
+    const target = changeProposalApplicable(item) ? changeProposalRenameTarget(item) : null;
+    return target === null || target.kind !== kind || isChangeProposalReference(target.id) ? [] : [target.id];
+  }))].sort();
+
 // The live write of a product's access items locks its courses before the product row; taking the courses of every
-// item, renamed ones included, before any item locks a product keeps that order, so a group never waits on it in a cycle.
-// A course the group itself creates exists only inside the transaction, so no other writer can hold it.
-export const lockGroupCourses = async (
+// item before any item locks a product keeps that order, so a group never waits on it in a cycle.
+// A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
+// modules and then renamed lessons follow, each in id order: no live writer takes a course after a module or a module
+// after a lesson, and two groups that rename the same rows take them in one order.
+export const lockGroupRows = async (
   tenantId: string,
   items: ReadonlyArray<Pick<ChangeProposal, 'operation' | 'input' | 'target'>>,
   scope: ChangeProposalTransactionScope,
 ): Promise<void> => {
   const courseIds = [...new Set(items.flatMap(coursesLockedBy))].sort();
   if (courseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, courseIds);
+  for (const kind of ['module', 'lesson'] as const) {
+    for (const id of renameTargetsOf(items, kind)) await scope.repositories.targets.lock(tenantId, { kind, id });
+  }
 };
 
 export const previewChangeProposal = async (

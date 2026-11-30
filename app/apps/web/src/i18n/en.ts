@@ -720,6 +720,8 @@ export const en: Messages = {
       'course.restore': 'Restore course',
       'lesson.create': 'New lesson',
       'module.create': 'New module',
+      'lesson.update': 'Lesson rename',
+      'module.update': 'Module rename',
     },
     courseReachUpdateTitle: 'Course change',
     unknownOperation: 'Change of an unknown kind',

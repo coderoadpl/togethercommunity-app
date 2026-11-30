@@ -10,6 +10,7 @@ import {
   changeProposalCourseGroupConflict,
   changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
+  computeCourseModuleName,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
   err,
@@ -453,6 +454,7 @@ const catalogRepositoriesOver = (
     },
     lessons: {
       existingIds: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => lesson.id),
+      findByIds: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => structuredClone(lesson)),
     },
     structure: {
       lessonShells: async (tenantId, ids) => {
@@ -480,6 +482,28 @@ const catalogRepositoriesOver = (
         if (found === undefined) return false;
         state.courses[index] = { ...found, moduleOrder: [...found.moduleOrder, module.id] };
         state.modules.push({ ...module, tenantId });
+        return true;
+      },
+      renameLesson: async (tenantId, lessonId, name, version) => {
+        structureCalls.push('renameLesson');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        state.lessons[index] = { ...found, name };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      renameModule: async (tenantId, moduleId, changes, version) => {
+        structureCalls.push('renameModule');
+        const index = state.modules.findIndex((module) => module.tenantId === tenantId && module.id === moduleId);
+        const found = state.modules[index];
+        if (found === undefined) return false;
+        const title = changes.title ?? found.title;
+        const prefix = changes.prefix === undefined ? found.prefix : changes.prefix;
+        state.modules[index] = { ...found, title, prefix, name: computeCourseModuleName(prefix, title) };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
         return true;
       },
     },

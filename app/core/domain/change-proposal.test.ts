@@ -86,6 +86,8 @@ describe('change proposal operations', () => {
       'course.archive',
       'course.restore',
       'lesson.create',
+      'lesson.update',
+      'module.update',
     ]);
     expect(registeredChangeProposalOperationSchema.options.filter((operation) => changeProposalNeedsGroup(operation))).toEqual(['module.create']);
   });

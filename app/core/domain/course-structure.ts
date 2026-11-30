@@ -5,6 +5,13 @@ import { changeProposalReference, isChangeProposalReference } from './change-pro
 import { computeCourseModuleName } from './course.js';
 import { changeProposalChangesCourseReach, changeProposalStructureCourse } from './course-proposal.js';
 import {
+  changeProposalCourseRenameConflict,
+  changeProposalCourseRenameConflictError,
+  COURSE_STRUCTURE_NAME_LIMITS,
+  structureName,
+  type CourseRenameGroupConflict,
+} from './course-rename.js';
+import {
   CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
   changeProposalCourseReachConflict,
   changeProposalCourseReachConflictError,
@@ -14,18 +21,14 @@ import {
   type CourseReachSentenceOptions,
 } from './course-reach.js';
 import { appError, type AppError } from './errors.js';
-import { singleLine } from './shipx-sender-proposal.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { strictInput } from './strict-input.js';
 
 const CHANGE_PROPOSAL_STRUCTURE_LIMITS = {
-  nameMaxLength: 200,
-  prefixMaxLength: 100,
+  ...COURSE_STRUCTURE_NAME_LIMITS,
   chaptersPerModule: 50,
   lessonsPerModule: 200,
 } as const;
-
-const structureName = (maxLength: number) => singleLine(z.string().trim().min(1).max(maxLength));
 
 export const lessonCreateProposalInputSchema = strictInput(z.object({
   name: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.nameMaxLength),
@@ -255,7 +258,7 @@ export type CourseStructureGroupConflict =
   | { kind: 'course_structure_after_product'; existingId: string }
   | { kind: 'product_access_after_structure'; existingId: string };
 
-export type CourseGroupConflict = CourseReachGroupConflict | CourseStructureGroupConflict;
+export type CourseGroupConflict = CourseReachGroupConflict | CourseStructureGroupConflict | CourseRenameGroupConflict;
 
 type ConflictItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
@@ -286,7 +289,7 @@ const structureConflict = (items: readonly ConflictItem[], candidate: ConflictCa
 };
 
 export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseGroupConflict | null =>
-  structureConflict(items, candidate) ?? changeProposalCourseReachConflict(items, candidate);
+  structureConflict(items, candidate) ?? changeProposalCourseRenameConflict(items, candidate) ?? changeProposalCourseReachConflict(items, candidate);
 
 const STRUCTURE_CONFLICT_MESSAGES: Readonly<Record<CourseStructureGroupConflict['kind'], string>> = {
   course_structure_after_reach:
@@ -311,5 +314,11 @@ export const changeProposalCourseGroupConflictError = (conflict: CourseGroupConf
     case 'course_rename_after_reach':
     case 'course_reach_unreadable':
       return changeProposalCourseReachConflictError(conflict);
+    case 'structure_rename_repeated':
+    case 'structure_rename_after_reach':
+    case 'course_reach_after_structure_rename':
+    case 'structure_rename_after_product':
+    case 'product_access_after_structure_rename':
+      return changeProposalCourseRenameConflictError(conflict);
   }
 };

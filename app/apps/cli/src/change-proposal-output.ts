@@ -3,6 +3,8 @@ import {
   changeProposalChangesCourseReach,
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
+  changeProposalRenamesCourseStructure,
+  courseRenameSentences,
   courseStructureSentences,
   courseReachKeptFields,
   courseReachSentences,
@@ -21,6 +23,7 @@ import {
   type CourseReachLabels,
   type CourseGroupFollowUp,
   type CourseReachSentence,
+  type CourseRenameSentence,
   type CourseStructureChapterLesson,
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
@@ -58,6 +61,8 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'course.restore': 'course',
   'lesson.create': 'lesson',
   'module.create': 'module',
+  'lesson.update': 'lesson',
+  'module.update': 'module',
 };
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
@@ -414,6 +419,50 @@ export const changeProposalCourseStructureLines = (
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseStructureSentenceText(sentence)}`),
       ...pointer,
+    ],
+    rest: {},
+  };
+};
+
+export const courseRenameSentenceText = (sentence: CourseRenameSentence): string => {
+  switch (sentence.kind) {
+    case 'lesson-renamed':
+      return `The lesson's name changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
+    case 'lesson-name-shown':
+      return 'The course outline members see shows the new name.';
+    case 'lesson-name-kept':
+      return 'Chapter entries that already place this lesson keep their stored earlier name, which the module editor shows.';
+    case 'module-title-changed':
+      return `The module's title changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
+    case 'module-prefix-set':
+      return `The module gets the prefix ${quoted(sentence.after)}.`;
+    case 'module-prefix-changed':
+      return `The module's prefix changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
+    case 'module-prefix-removed':
+      return `The module's prefix ${quoted(sentence.before)} is removed.`;
+    case 'module-shown-as':
+      return `It is shown as ${quoted(sentence.after)} (before: ${quoted(sentence.before)}).`;
+    case 'module-name-shown':
+      return 'The course outline members see shows the new module name.';
+    case 'no-grants-change':
+      return "No member's grants change.";
+  }
+};
+
+const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or module rename; its stored changes follow as they are';
+
+export const changeProposalCourseRenameLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
+): ChangeProposalReview | null => {
+  if (!changeProposalRenamesCourseStructure(proposal)) return null;
+  const sentences = changeProposalApplicable(proposal) ? courseRenameSentences(proposal) : null;
+  if (sentences === null) return { lines: [RENAME_UNREADABLE_LINE], rest: proposal.effect };
+  const id = proposal.input['id'];
+  return {
+    lines: [
+      `${proposal.operation === 'lesson.update' ? 'lesson' : 'module'} ${typeof id === 'string' ? terminalSafeText(id) : '(unknown)'}:`,
+      proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
+      ...sentences.map((sentence) => `  ${courseRenameSentenceText(sentence)}`),
     ],
     rest: {},
   };

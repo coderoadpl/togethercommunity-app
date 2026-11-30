@@ -14,6 +14,7 @@ import {
   courseRestoreProposalInputSchema,
   courseUpdateProposalInputSchema,
 } from './course-proposal.js';
+import { lessonUpdateProposalInputSchema, moduleUpdateProposalInputSchema } from './course-rename.js';
 import { lessonCreateProposalInputSchema, moduleCreateProposalInputSchema } from './course-structure.js';
 import {
   accessItemSchema,
@@ -66,6 +67,8 @@ export const CHANGE_PROPOSAL_INPUT_SCHEMAS = {
   'course.restore': courseRestoreProposalInputSchema,
   'lesson.create': lessonCreateProposalInputSchema,
   'module.create': moduleCreateProposalInputSchema,
+  'lesson.update': lessonUpdateProposalInputSchema,
+  'module.update': moduleUpdateProposalInputSchema,
 } as const satisfies Record<RegisteredChangeProposalOperation, z.ZodTypeAny>;
 
 const storedAccessItemsSchema = z.array(accessItemSchema).nullable().transform((items) => items ?? []);

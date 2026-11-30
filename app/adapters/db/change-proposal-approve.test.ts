@@ -1513,6 +1513,104 @@ describe('approving course reach proposals over the database', () => {
     }
     expect(await storedEffect(id)).toMatchObject({ placedModuleIds: { before: ['reach-late-module-module'], after: ['reach-late-module-module'] } });
   }, 30_000);
+
+  describe('lesson and module renames', () => {
+    const lessonRow = async (id: string, tenantId = TENANT) =>
+      (await database.db.select().from(courseLessons).where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, id))))[0];
+
+    const moduleRow = async (id: string, tenantId = TENANT) =>
+      (await database.db.select().from(courseModules).where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, id))))[0];
+
+    it('renames a lesson with one version by the owner, keeps the stored chapter entry name and bumps the content version only for a preview', async () => {
+      await seedReachCourse('rename-lesson');
+      const versionBefore = await contentVersion();
+      const paid = await submit('lesson.update', { id: 'rename-lesson-paid', name: 'Glaze' });
+      expect(await approve(paid)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await lessonRow('rename-lesson-paid')).toMatchObject({ name: 'Glaze', isPreview: false });
+      expect(await versionsOf('rename-lesson-paid')).toEqual([{ createdBy: OWNER }]);
+      expect(await contentVersion()).toBe(versionBefore);
+      expect(await storedEffect(paid)).toEqual({ name: { before: 'Paid lesson of rename-lesson', after: 'Glaze' } });
+
+      const preview = await submit('lesson.update', { id: 'rename-lesson-preview', name: 'Kiln' });
+      expect(await approve(preview)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await lessonRow('rename-lesson-preview')).toMatchObject({ name: 'Kiln' });
+      expect(await contentVersion()).toBe((versionBefore ?? 0) + 1);
+      expect((await moduleRow('rename-lesson-module'))?.chapters[0]?.contents.map(({ name }) => name)).toEqual(['Preview', 'Paid']);
+    });
+
+    it('writes only the named module columns, removes a prefix with null and records one version per approval', async () => {
+      await seedReachCourse('rename-module');
+      const titled = await submit('module.update', { id: 'rename-module-module', title: 'Firing', prefix: 'Part 1' });
+      expect(await approve(titled)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await moduleRow('rename-module-module')).toMatchObject({ title: 'Firing', prefix: 'Part 1', courseIds: ['rename-module'] });
+      const removed = await submit('module.update', { id: 'rename-module-module', prefix: null });
+      expect(await storedEffect(removed)).toEqual({ title: { before: 'Firing', after: 'Firing' }, prefix: { before: 'Part 1', after: null } });
+      expect(await approve(removed)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await moduleRow('rename-module-module')).toMatchObject({ title: 'Firing', prefix: null });
+      expect(await versionsOf('rename-module-module')).toEqual([{ createdBy: OWNER }, { createdBy: OWNER }]);
+    });
+
+    it('refuses an id of another workspace at submission and never reads, locks or writes its row at approval', async () => {
+      await seedReachCourse('rename-other', { tenantId: OTHER });
+      const refused = await submitChangeProposal(keyCtx, { operation: 'lesson.update', input: { id: 'rename-other-paid', name: 'Glaze' } }, deps());
+      expect(refused).toMatchObject({ ok: false, error: { code: 'not_found' } });
+
+      await seedReachCourse('rename-other');
+      const id = await submit('lesson.update', { id: 'rename-other-paid', name: 'Glaze' });
+      const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [OTHER, 'rename-other-paid'], async () => approveHeld(id));
+      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await lessonRow('rename-other-paid', OTHER)).toMatchObject({ name: 'Paid lesson of rename-other' });
+      expect(await versionsOf('rename-other-paid', OTHER)).toEqual([]);
+    }, 30_000);
+
+    it('ends stale with nothing written when the lesson is gone at approval', async () => {
+      await seedReachCourse('rename-gone');
+      const id = await submit('lesson.update', { id: 'rename-gone-paid', name: 'Glaze' });
+      await database.db.delete(courseLessons).where(and(eq(courseLessons.tenantId, TENANT), eq(courseLessons.id, 'rename-gone-paid')));
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+      expect(await versionsOf('rename-gone-paid')).toEqual([]);
+    });
+
+    it('waits for a live writer holding the lesson row and compares the name it committed', async () => {
+      await seedReachCourse('rename-held');
+      const id = await submit('lesson.update', { id: 'rename-held-paid', name: 'Glaze' });
+      const work = startedWork();
+      try {
+        const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'rename-held-paid'], async (holder, holderPid, observer) => {
+          const approving = work.start(() => approveHeld(id));
+          await untilBlockedBy(observer, holderPid);
+          await holder.query('update course_lessons set name = $3 where tenant_id = $1 and id = $2', [TENANT, 'rename-held-paid', 'Kiln']);
+          await holder.query('commit');
+          return approving;
+        });
+        expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+      } finally {
+        await work.settled();
+      }
+      expect(await lessonRow('rename-held-paid')).toMatchObject({ name: 'Kiln' });
+      expect(await versionsOf('rename-held-paid')).toEqual([]);
+    }, 30_000);
+
+    it('ends stale when a live writer holding the module row moves the prefix the rename keeps', async () => {
+      await seedReachCourse('rename-kept');
+      const id = await submit('module.update', { id: 'rename-kept-module', title: 'Firing' });
+      const work = startedWork();
+      try {
+        const approved = await holdingRow('select id from course_modules where tenant_id = $1 and id = $2 for update', [TENANT, 'rename-kept-module'], async (holder, holderPid, observer) => {
+          const approving = work.start(() => approveHeld(id));
+          await untilBlockedBy(observer, holderPid);
+          await holder.query('update course_modules set prefix = $3 where tenant_id = $1 and id = $2', [TENANT, 'rename-kept-module', 'Part 9']);
+          await holder.query('commit');
+          return approving;
+        });
+        expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+      } finally {
+        await work.settled();
+      }
+      expect(await moduleRow('rename-kept-module')).toMatchObject({ title: 'Module of rename-kept', prefix: 'Part 9' });
+      expect(await versionsOf('rename-kept-module')).toEqual([]);
+    }, 30_000);
+  });
 });
 
 describe('approval races with the other terminal transitions', () => {

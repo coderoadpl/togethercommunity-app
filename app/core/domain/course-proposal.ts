@@ -7,6 +7,7 @@ import { courseSchema } from './course.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { singleLine } from './shipx-sender-proposal.js';
 import { strictInput } from './strict-input.js';
+import { visibleUntrustedText } from './visible-text.js';
 
 const proposedCourseNameSchema = singleLine(z.string().trim().min(1));
 
@@ -116,7 +117,7 @@ export const changeProposalCourseReview = (
   if (!renamed.success) return null;
   return {
     operation: 'course.update',
-    nameBefore: renamed.data.before,
+    nameBefore: visibleUntrustedText(renamed.data.before),
     nameAfter: renamed.data.after,
     publiclyVisible: proposal.targetCourse?.publiclyVisible ?? null,
   };

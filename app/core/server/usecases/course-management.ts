@@ -467,6 +467,46 @@ export const createLessonShell = async (
   return ok(lesson);
 };
 
+// The proposal transaction already holds the row lock, so these write through its own repositories, the way the live
+// lesson and module editors version the row, and a preview lesson moves the content version as its live save does.
+export const renameLessonInScope = async (
+  ctx: Ctx,
+  input: { id: string; name: string },
+  deps: CourseShellDeps & { lessons: Pick<CourseLessonRepository, 'findByIds'>; structure: Pick<CourseStructureRepository, 'renameLesson'> },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.renameLesson(tenant.value, existing.id, input.name, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const renameModuleInScope = async (
+  ctx: Ctx,
+  input: { id: string } & Pick<CourseModuleFieldChanges, 'title' | 'prefix'>,
+  deps: Pick<CourseShellDeps, 'ids' | 'clock'> & { modules: Pick<CourseModuleRepository, 'findByIds'>; structure: Pick<CourseStructureRepository, 'renameModule'> },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const [existing] = await deps.modules.findByIds(tenant.value, [input.id]);
+  if (existing === undefined) return err(notFound(`No module "${input.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course_module', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const changes = {
+    ...(input.title === undefined ? {} : { title: input.title }),
+    ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+  };
+  return await deps.structure.renameModule(tenant.value, existing.id, changes, snapshot.value)
+    ? ok({ id: existing.id })
+    : err(notFound(`No module "${input.id}" in this tenant`));
+};
+
 export interface ModuleInCourseInput {
   courseId: string;
   title: string;

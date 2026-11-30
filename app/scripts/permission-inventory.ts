@@ -894,6 +894,7 @@ const beforeForUseCase = (
   if (file === 'change-proposal-images.ts') return name === 'getChangeProposalImage' ? owner : proposeShopManagementKey;
   if (file === 'change-proposal-files.ts') return owner;
   if (file === 'product-download-files.ts') return directShopManagementKey;
+  if (file === 'shop-course-reads.ts') return shopManagementKey;
   if (['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file)) return principalsForCapability(capability);
   if (file === 'activity-reports.ts') return reportApiKey;
   if (file === 'marketing-email.ts') {
@@ -983,7 +984,7 @@ const useCaseRows = (): PermissionRow[] =>
     }
     const before = beforeForUseCase(file, name, capability);
     const directory = ['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file);
-    const reachable = directory || before === reportApiKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey ? before : before === allHumans
+    const reachable = directory || before === reportApiKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey || before === shopManagementKey ? before : before === allHumans
       ? allHumans
       : before === platformOwner
         ? platformOwner
@@ -1144,6 +1145,8 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     'The direct-mode row of `GET /api/m2m/shop/integrations/shipx/sender` lists no principal. Its handler runs `shipx-sender.ts#getShipxSenderSettings`, which needs `integration:settings:read`. Among shop management key scopes only the `shop:integrations:write` scope of a propose-mode key puts that capability on a key; the owner role lists it so that the key\'s intersection with its issuing owner keeps it, and no owner-session route uses the narrow read. A direct-mode key is therefore refused with `403`; it reads the sender on `GET /api/m2m/shop/integrations/shipx` with `shop:integrations:read`. On `POST /api/m2m/shop/integrations/shipx/sender` a direct-mode key runs `shipx-sender.ts#saveShipxSender`, which needs `tenant:secret:write` with the grant of the ShipX configuration and saves the sender alone; a propose-mode key reaches it only as a `shipx.set-sender` proposal, which runs `shipx-sender.ts#applyShipxSender` in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner. That use-case reaches only the sender column of the workspace row.',
     '',
     'The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.',
+    '',
+    '`course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.',
     '',
     `Closed capability count: ${CAPABILITIES.length}. Route rows: ${routeLines.length}. Exported \`Ctx\` use-case rows: ${useCaseLines.length}.`,
     '',

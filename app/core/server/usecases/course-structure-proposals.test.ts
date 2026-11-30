@@ -293,17 +293,28 @@ describe('what a module may name', () => {
     }
   });
 
+  type Elsewhere = { later: string; otherGroup: string; otherKey: string; otherWorkspace: string; lesson: string };
+  const placing = (input: Record<string, unknown>, lessonItem: string) => ({ ...input, chapters: [{ name: 'Start', lessons: [ref(lessonItem)] }] });
+
   it.each([
     ['a literal course id', (input: Record<string, unknown>) => ({ ...input, courseId: 'course-live' })],
     ['a literal lesson id', (input: Record<string, unknown>) => ({ ...input, chapters: [{ name: 'Start', lessons: ['lesson-live'] }] })],
-    ['a reference to a later item', (input: Record<string, unknown>, later: string) => ({ ...input, chapters: [{ name: 'Start', lessons: [ref(later)] }] })],
+    ['a reference to a later item', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.later)],
+    ['a reference to an item of another group', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherGroup)],
+    ['a reference to an item of another key', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherKey)],
+    ['a reference to an item of another workspace', (input: Record<string, unknown>, items: Elsewhere) => placing(input, items.otherWorkspace)],
+    ['a lesson where the course stands', (input: Record<string, unknown>, items: Elsewhere) => ({ ...input, courseId: ref(items.lesson) })],
   ])('ends stale at approval, with nothing created, when the stored input holds %s', async (_label, change) => {
     const h = harness();
+    const otherGroup = await h.lastItem(await h.group(), 'lesson.create', { name: 'Foreign' });
+    const otherKey = await h.lastItem(await h.group(keyCtx(OTHER_KEY_ID)), 'lesson.create', { name: 'Other key' }, keyCtx(OTHER_KEY_ID));
+    const otherWorkspace = await h.lastItem(await h.group(), 'lesson.create', { name: 'Neighbour' });
+    Object.assign(h.stored(otherWorkspace), { tenantId: NEIGHBOUR });
     const groupId = await h.group();
     const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
     const moduleItem = await h.lastItem(groupId, 'module.create', { courseId: ref(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] });
     const later = await h.lastItem(groupId, 'lesson.create', { name: 'Later' });
-    h.stored(moduleItem).input = change(h.stored(moduleItem).input, later);
+    h.stored(moduleItem).input = change(h.stored(moduleItem).input, { later, otherGroup, otherKey, otherWorkspace, lesson: lessons[0] ?? '' });
     const before = liveRows(h);
 
     const approved = unwrap(await h.approveGroup(groupId));

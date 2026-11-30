@@ -47,6 +47,7 @@ import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository } f
 import { createSurveyRepository } from '#adapters/db/surveys.js';
 import type { SurveyDeps } from '#core/server/index.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from '#adapters/db/lesson-editions.js';
+import { createCourseWriteTransaction } from '#adapters/db/course-writes.js';
 import { createTelemetrySettingsRepository, createTelemetryOutbox, createTelemetryTenantDirectory } from '#adapters/db/telemetry-outbox.js';
 import { createMongoTelemetryFactory } from '#adapters/telemetry/mongodb/store.js';
 import { drainTelemetry } from '#core/server/telemetry/drain.js';
@@ -267,6 +268,7 @@ import { createCronMarketingScheduler, createDevMarketingScheduler } from '#adap
 import type {
   LessonEditionRepository,
   LessonEditionTransaction,
+  CourseWriteTransaction,
   ActivityReportRepository,
   AccountIdentityReader,
   AccountSecurityReader,
@@ -541,6 +543,7 @@ export interface AppDeps {
   entityVersions: EntityVersionRepository;
   lessonEditions: LessonEditionRepository;
   lessonEditionTransaction: LessonEditionTransaction;
+  courseWrites: CourseWriteTransaction;
   userDisplays: UserDisplayReader;
   avatarSources: AvatarSourceReader;
   accountAvatars: AccountAvatarRepository;
@@ -1652,6 +1655,7 @@ export const createDeps = (
     entityVersions: createEntityVersionRepository(db),
     lessonEditions: createLessonEditionRepository(db),
     lessonEditionTransaction: createLessonEditionTransaction(db),
+    courseWrites: createCourseWriteTransaction(db),
     userDisplays: createUserDisplayReader(db),
     avatarSources: createAvatarSourceReader(db),
     accountAvatars,

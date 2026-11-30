@@ -952,8 +952,8 @@ scopes on every shop key.
   it. The database checks only the shape of a stored operation name; a
   row whose operation the running release does not know stays readable and is
   never applied. A writer that read the row before the approval took its lock can
-  still overwrite the applied change afterwards, as between any two writers
-  today. A retention purge of settled proposals is a follow-up. The owner
+  still overwrite the applied change afterwards, as between two writers that
+  replace the same field from an older read. A retention purge of settled proposals is a follow-up. The owner
   panel's summary (`GET /api/change-proposals/summary`) is owner-only like the
   list and returns `{ pending, pendingGroups, hasProposals }`: the pending and
   pending-group counts and whether the workspace holds any proposal at all,
@@ -1007,8 +1007,8 @@ scopes on every shop key.
   checked and written. A module
   or lesson item opens that module or lesson wherever it is used, so the check
   only keeps the course shown next to it true. It is a point-in-time check:
-  the write locks only the courses, and a later module detach or lesson move
-  is not prevented. The content import, the legacy importer and lesson
+  of the rows it reads, the write locks only the courses (and the product row
+  it writes), and a later module detach or lesson move is not prevented. The content import, the legacy importer and lesson
   deletion write access items without this check; an import key can thereby
   change, with no owner approval, what members with active grants to an
   unpublished product it imported open. An excluded module stays closed only

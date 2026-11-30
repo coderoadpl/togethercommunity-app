@@ -907,13 +907,18 @@ ids from the proposal id and the positions. A name, a title and a chapter name
 are one line of at most 200 UTF-16 code units after trimming, a prefix of at
 most 100, and the prefix may be left out or `null`; a module has at most 50
 chapters and places at most 200 lessons, each once. The module is added
-after the modules earlier items of the group add. A group must keep the
+after the modules earlier items of the group add. The references are
+checked before the order of the group's items, so a literal id answers `400`
+also after an earlier item that names the same course. A group must keep the
 modules of a course before any product item that names the course and apart
-from any change of its visibility or sales address, an archive or a restore,
-and a `product.set-access` may not name a course after its module; each
-such order answers `409` naming the earlier item, stores nothing and leaves
-the earlier items as they were, and its message says how to propose the
-change instead. A module that would bring the
+from any `course.update` of it that sets its visibility or sales address, and
+a `product.set-access` may not name a course after its module; each such
+order answers `409` naming the earlier item, stores nothing and leaves the
+earlier items as they were, and its message says how to propose the change
+instead; for a course change, that is proposing the same change again once
+the group with the module is approved, naming the approved course by its id.
+An archive or a restore takes only a live course id, so it never names a
+course its group creates. A module that would bring the
 course past 200 modules or 2,000 lesson placements answers `409` with
 `details.changeProposalCap` `course_structure_size`. The receipt is the usual
 one: the validated input stored for the proposal (names trimmed, `$proposal:`
@@ -937,9 +942,10 @@ The typed client calls are `proposeLesson(input, signal?, options?)`, with
 `shop modules create --course <reference> --title <title> [--prefix <prefix>] --chapters-file <path>`,
 each with `--group <id>`. The chapters file is a JSON array of
 `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, or `-` for
-standard input. At most 1 MiB is accepted; a named path must be a regular
-file, and the content must be strict UTF-8 and valid JSON. A path that is not
-a regular file, a file that cannot be read, a larger payload, invalid UTF-8
+standard input. At most 1 MiB is accepted; a named path is checked to be a
+regular file before it is opened, and the content must be strict UTF-8 and
+valid JSON. A path that is not a regular file when it is checked, a file that
+cannot be read, a larger payload, invalid UTF-8
 and invalid JSON are each refused before any request with a fixed message
 that names the path or standard input and quotes none of the content; an
 array that does not match the module input is refused with validation

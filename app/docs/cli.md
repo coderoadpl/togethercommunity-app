@@ -404,28 +404,38 @@ They print a new lesson or module as `lesson (now -> after approval):` or
 `once you approve:` (`what the review stated:` once decided), what is
 created, in the English wording of the owner panel: the lesson's name, that
 it has no content and is not a preview lesson and that this step places it in
-no module, and, in `proposals group show`, when a later item places it,
-that a later step places it in a module; for a module, its name, the course it
-is added to, each chapter with its lessons in order, and which module it comes
-after; both end with
+no module, and, where the whole group is printed, when a later item places
+it, that a later step places it in a module; for a module, its name, the
+course it is added to, each chapter with its lessons in order, and where it
+comes among the modules of the course (`It is the first module of the
+course.` or which module it comes after); both end with
 `No member's grants change; staff can open the new lessons.` Step numbers
-need the group's items, so only `proposals group show` prints them (`the
-course created in step <n>`, each lesson as `"<name>" (step <n>)`, `It comes
-after the module that step <n> adds.`); `proposals show` of a single item
-prints `the course this group creates`, each lesson by its name alone and
-that it comes after the module, or the modules, that earlier steps of this
-group add, without their numbers, and,
+need the group's items, so only the outputs that print the whole group
+(`proposals group show`, `proposals group approve` and `proposals group
+reject`) print them (`the course created in step <n>`, each lesson as
+`"<name>" (step <n>)`, `It comes after the module that step <n> adds.`);
+there a module is printed this way only when its course and its lessons are
+created by earlier items of the group, each lesson under the name the module
+stores, and its stored module order before it is, in order, the modules that
+earlier items add to that course; otherwise it is printed as an item that
+cannot be read. `proposals show` of a single item prints `the course this
+group creates`, each lesson by its name alone and that it comes after the
+module, or the modules, that earlier steps of this group add, without their
+numbers, and,
 for a pending item of a group, a line that points to `proposals group show`.
 An item whose stored change cannot be read as a new lesson or module prints
 `this item could not be read as a new lesson or module; its stored changes
 follow as they are`, the same pointer for a pending item of a group shown on
-its own, and then `effect:` with each stored field on its own line, its name
-and its JSON values escaped. Group titles are printed with the
+its own, and then each stored field on its own line, its name and its JSON
+values escaped; a single item puts `effect:` above the fields when there is
+at least one, and the whole-group outputs list them under the item without
+that heading. Group titles are printed with the
 terminal-safe escapes of stored names (control and bidirectional characters
-and the backslash); a quoted name additionally escapes a double quote. In `proposals
-group show` a pending new course whose modules a later item adds prints that
-it is private, not archived and not on the public course list and that a later
-item adds modules to it, in place of the line that it has no modules or lessons
+and the backslash); a quoted name additionally escapes a double quote. Where
+the whole group is printed, a pending new course whose modules a later item
+adds prints that it is private, not archived and not on the public course list
+and that a later item adds modules to it, in place of the line that it has no
+modules or lessons
 ([Lessons and modules](change-proposals.md#lessons-and-modules)).
 With a key holding `shop:courses:read`, in either mode,
 `shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
@@ -469,9 +479,10 @@ proposes, only with `--group <id>`, a new module in the course an earlier
 `shop courses create` item of the group creates; the chapters file is a JSON
 array of `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, each
 lesson an earlier `shop lessons create` item of the group, or `-` for standard
-input. At most 1 MiB is accepted, a named path must be a regular file, and the
-content must be strict UTF-8 and valid JSON: a path that is not a regular
-file, a file that cannot be read, a larger payload, invalid UTF-8 and invalid
+input. At most 1 MiB is accepted, a named path is checked to be a regular
+file before it is opened, and the content must be strict UTF-8 and valid
+JSON: a path that is not a regular file when it is checked, a file that
+cannot be read, a larger payload, invalid UTF-8 and invalid
 JSON are each refused before any request with a fixed message that names the
 path (or standard input) and quotes none of its content, and an array that
 does not match the module input is refused with validation details, which can

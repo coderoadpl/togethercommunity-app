@@ -129,6 +129,32 @@ describe('operator backfill CLI process', () => {
     expectSingleEnvelope(await run([]), 2, { ok: false, error: { code: 'validation', message: 'OPERATOR_SECRET is required' } });
   }, 15_000);
 
+  it.each([302, 307, 308])('refuses a %i response without reaching the redirect target', async (status) => {
+    let targetRequests = 0;
+    const target = await listen(createServer((_request, response) => {
+      targetRequests += 1;
+      response.end();
+    }));
+    try {
+      const requests: { path: string | undefined; authorized: boolean }[] = [];
+      const source = await listen(createServer((request, response) => {
+        requests.push({ path: request.url, authorized: request.headers[SCHEDULER_OPERATOR_SECRET_HEADER] === secret });
+        response.writeHead(status, { location: target.baseUrl });
+        response.end();
+      }));
+      try {
+        const output = await run([], { OPERATOR_SECRET: secret, TOGETHER_CLI_API_URL: source.baseUrl });
+        expect(targetRequests).toBe(0);
+        expectSingleEnvelope(output, 10, { ok: false, error: { code: 'internal', message: 'Operator request refused a redirect' } });
+        expect(requests).toEqual([{ path: API_PATHS.operatorErasureBackfill, authorized: true }]);
+      } finally {
+        await source.close();
+      }
+    } finally {
+      await target.close();
+    }
+  }, 15_000);
+
   it('prints one validation envelope for a parser error', async () => {
     expectSingleEnvelope(await run(['--tenant-id']), 2, {
       ok: false, error: { code: 'validation', message: expect.stringContaining('--tenant-id') },

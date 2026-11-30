@@ -521,10 +521,9 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
-  const refuseRedirects = options.refuseRedirects !== undefined && options.refuseRedirects !== false;
-  const redirectRefused = typeof options.refuseRedirects === 'object'
+  let redirectRefused = typeof options.refuseRedirects === 'object'
     ? `${options.refuseRedirects.label} request to ${path} refused a redirect`
-    : REDIRECT_REFUSED;
+    : options.refuseRedirects === true ? REDIRECT_REFUSED : null;
   let response: Response;
   try {
     const headers: Record<string, string> = {
@@ -533,24 +532,23 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       ...options.headers?.(),
       ...raw?.headers,
     };
+    if (Object.keys(headers).some((name) => name.toLowerCase() === SCHEDULER_OPERATOR_SECRET_HEADER)) {
+      redirectRefused = OPERATOR_REDIRECT_REFUSED;
+    }
     response = await fetchImpl(`${options.baseUrl}${path}`, {
       method,
       headers,
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
-      ...(!refuseRedirects && headers[SCHEDULER_OPERATOR_SECRET_HEADER] === undefined
-        ? {}
-        : { redirect: 'error' as const }),
+      ...(redirectRefused === null ? {} : { redirect: 'error' as const }),
       signal: signal ?? null,
     });
   } catch (cause) {
-    if (isRedirectFailure(cause) && (raw?.redactErrors === true || refuseRedirects)) {
-      return err(internal(raw?.redactErrors === true ? OPERATOR_REDIRECT_REFUSED : redirectRefused));
-    }
+    if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
     return err(failedAt('network', internal(raw?.redactErrors === true ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
-  if (refuseRedirects && (response.redirected || (response.status >= 300 && response.status < 400))) {
+  if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
     return err(internal(redirectRefused));
   }
 

@@ -36,3 +36,11 @@ it('does not expose an unexpected secret field, network failure, or non-JSON res
     expect(JSON.stringify(result)).not.toContain(secret);
   }
 });
+
+it('refuses a redirect response even when the fetch implementation returns a valid chunk envelope', async () => {
+  const api = createApiClient({ baseUrl: 'https://example.test', fetchImpl: async () =>
+    Response.json({ ok: true, data }, { status: 308 }) });
+  await expect(api.operatorErasureBackfillChunk(input, secret)).resolves.toEqual({
+    ok: false, error: { code: 'internal', message: 'Operator request refused a redirect' },
+  });
+});

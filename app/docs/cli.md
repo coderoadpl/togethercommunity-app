@@ -456,6 +456,8 @@ partial summary. `--help` works without API or credential configuration.
 Exit codes: `0` success, `2` validation (including a missing secret or an invalid
 or expired cursor), `3` unauthorized, `6` conflict, `7` workspace not found,
 `10` internal, `20` unavailable, and `41` erasure key mismatch (no scrub writes).
+A redirect stops the run with `internal` (exit 10); the operator secret is not
+forwarded.
 
 ## Organizations
 

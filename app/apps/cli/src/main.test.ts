@@ -48,7 +48,7 @@ interface Hoisted {
   shipxSettings: ReturnType<typeof vi.fn>;
   shipxConfigure: ReturnType<typeof vi.fn>;
   provisionOperatorTenant: ReturnType<typeof vi.fn>;
-  backfillRequestHeaders: ReturnType<typeof vi.fn>;
+  backfillRequestHeaders: ReturnType<typeof vi.fn<(headers: Record<string, string>) => void>>;
   operatorErasureBackfillChunk: ReturnType<typeof vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>>;
   getOperatorTenantReadiness: ReturnType<typeof vi.fn>;
   activitySummary: ReturnType<typeof vi.fn>;
@@ -164,7 +164,7 @@ const h = vi.hoisted(
     shipxSettings: vi.fn(),
     shipxConfigure: vi.fn(),
     provisionOperatorTenant: vi.fn(),
-    backfillRequestHeaders: vi.fn(),
+    backfillRequestHeaders: vi.fn<(headers: Record<string, string>) => void>(),
     operatorErasureBackfillChunk: vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>(),
     getOperatorTenantReadiness: vi.fn(),
     activitySummary: vi.fn(),

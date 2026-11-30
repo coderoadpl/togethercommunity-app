@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import { z } from 'zod';
 
-import type { ApiClient } from '#core/client/index.js';
+import { isRedirectRefusal, type ApiClient } from '#core/client/index.js';
 import { createOrganizationInputSchema, erasureBackfillInputSchema, erasureBackfillSummarySchema, operatorTenantSlugSchema, organizationLimitsSchema, provisionTenantInputSchema, type ErasureBackfillInput, type ErasureBackfillSummary, type OperatorTenantReadiness } from '#core/contract/index.js';
 import { err, internal, ok, validation, type AppError, type Result } from '#core/domain/index.js';
 
@@ -57,7 +57,9 @@ const backfillAddresses = async (
   let current = input;
   for (let index = 0; index < MAX_BACKFILL_CHUNKS; index += 1) {
     let result = await read(current);
-    if (!result.ok && (result.error.code === 'internal' || result.error.code === 'unavailable')) result = await read(current);
+    if (!result.ok && !isRedirectRefusal(result.error) && (result.error.code === 'internal' || result.error.code === 'unavailable')) {
+      result = await read(current);
+    }
     if (!result.ok) return result;
     const data = result.value;
     for (const key of ['tenants', 'addressKeys', 'suppressionsToScrub', 'receiptsToScrub', 'eventsToScrub', 'written'] as const) summary[key] += data[key];

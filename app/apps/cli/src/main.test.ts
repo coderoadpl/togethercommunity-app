@@ -3126,7 +3126,7 @@ describe('owner change proposal commands', () => {
     expect(group).toContain('  giftWrap: false -> true');
     expect(group.join('\n')).not.toContain('senderPhone');
   });
-  it('prints a new course and a course rename as text, with stored names escaped and the public page named only for a public course', async () => {
+  it('prints a new course and a course rename as text, with hidden characters of stored names labelled and the public page named only for a public course', async () => {
     const created = {
       exists: { before: false, after: true }, name: { before: null, after: 'Field "course"\u202e' }, description: { before: null, after: '' },
       publiclyVisible: { before: null, after: false }, archived: { before: null, after: false }, moduleOrder: { before: null, after: [] },
@@ -3137,7 +3137,7 @@ describe('owner change proposal commands', () => {
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(printed).toEqual(expect.arrayContaining([
       'target: course (new)',
-      String.raw`new course: "Field \"course\"\u202e"`,
+      String.raw`new course: "Field \"course\"[U+202E]"`,
       '  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name',
     ]));
     expect(printed.join('\n')).not.toContain('nobody');
@@ -3177,7 +3177,7 @@ describe('owner change proposal commands', () => {
       'course (now -> after approval):',
       '  archived: no -> yes',
       'once you approve:',
-      String.raw`  The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson "Taste \u202e" stops being open to anyone on the internet.`,
+      String.raw`  The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson "Taste [U+202E]" stops being open to anyone on the internet.`,
       '  An archived course is not on the course list of any member.',
       '  A signed-in member of this workspace who has its address can still see its name and outline.',
     ]);
@@ -3196,7 +3196,7 @@ describe('owner change proposal commands', () => {
     expect(group).toContain('    course $proposal:proposal-1: "Field course" (created by an earlier item of this group)');
     expect(group.join('\n')).not.toContain('no longer exists');
   });
-  it('names a granted course by its final name in the group, for a new product and for set-access, escaped in text and as stored in JSON', async () => {
+  it('names a granted course by its final name in the group, for a new product and for set-access, labelled in text and as stored in JSON', async () => {
     const live = 'course-live';
     const created = '$proposal:proposal-1';
     const grants = [{ level: 'course', courseId: created }, { level: 'course', courseId: live }];
@@ -3216,8 +3216,8 @@ describe('owner change proposal commands', () => {
     ]) }));
     await run('proposals', 'group', 'show', 'group-1');
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    const createdLine = String.raw`    course $proposal:proposal-1: "Field \"course\"\u202e" (created by an earlier item of this group)`;
-    const liveLine = String.raw`    course course-live: "Live \u001b[2J final" (renamed in this group)`;
+    const createdLine = String.raw`    course $proposal:proposal-1: "Field \"course\"[U+202E]" (created by an earlier item of this group)`;
+    const liveLine = '    course course-live: "Live [U+001B][2J final" (renamed in this group)';
     expect(group.filter((line) => line === createdLine)).toHaveLength(2);
     expect(group.filter((line) => line === liveLine)).toHaveLength(2);
     expect(['\u001b', '\u202e'].filter((character) => group.join('\n').includes(character))).toEqual([]);
@@ -3226,12 +3226,46 @@ describe('owner change proposal commands', () => {
     await run('--json', 'proposals', 'group', 'show', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{}, {}, {}, { effect: { accessItems: { after: grants } }, accessLabels }, { input: { accessItems: [{ courseId: created }, { courseId: live }, {}] } }, {}] } } });
   });
-  it('prints a live course title under names: with control and direction characters as visible escapes', async () => {
+  it('labels each hidden character of a created course, its later name, a live lesson and a new lesson once, in the whole group view', async () => {
+    const created = '$proposal:proposal-1';
+    const grants = [{ level: 'course', courseId: created }, { level: 'lessons', courseId: 'course-live', lessonIds: ['lesson-1'] }];
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Cera­mics' }, effect: { name: { before: null, after: 'Cera­mics' } } }),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: created }, input: { id: created, name: 'Pottery⁠' },
+        effect: { name: { before: 'Cera­mics', after: 'Pottery⁠' } } }),
+      groupItem(3, { operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: 'Gl\u{E0041}aze' },
+        effect: { exists: { before: false, after: true }, name: { before: null, after: 'Gl\u{E0041}aze' }, isPreview: { before: null, after: false }, contentBlocks: { before: null, after: 0 } } }),
+      groupItem(4, { operation: 'product.set-access', input: { id: 'product-1', accessItems: grants }, effect: { accessItems: { before: [], after: grants } },
+        accessLabels: { courses: [{ id: created, title: null }, { id: 'course-live', title: 'Live' }], modules: [], lessons: [{ id: 'lesson-1', title: 'Cl​ay' }] } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed.slice(printed.indexOf('item 1: course.create [pending] course (new) (proposal-1)'), printed.findIndex((line) => line.startsWith('items digest:')))).toEqual([
+      'item 1: course.create [pending] course (new) (proposal-1)',
+      '  new course: "Cera[U+00AD]mics"',
+      'item 2: course.update [pending] course $proposal:proposal-1 (proposal-2)',
+      '  course name (now -> after approval): "Cera[U+00AD]mics" -> "Pottery[U+2060]"',
+      'item 3: lesson.create [pending] lesson (new) (proposal-3)',
+      '  lesson (now -> after approval):',
+      '    name: (none) -> "Gl[U+E0041]aze"',
+      '  once you approve:',
+      '    A new lesson "Gl[U+E0041]aze" is created.',
+      '    It has no content and is not a preview lesson; this step places it in no module.',
+      '    No member\'s grants change; staff can open the new lessons.',
+      'item 4: product.set-access [pending] product product-1 (proposal-4)',
+      `  accessItems: [] -> ${JSON.stringify(grants)}`,
+      '  names:',
+      '    course $proposal:proposal-1: "Pottery[U+2060]" (created by an earlier item of this group)',
+      '    course course-live: Live',
+      '    lesson lesson-1: Cl[U+200B]ay',
+    ]);
+  });
+  it('prints a live course title under names: with control and direction characters labelled', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'product.set-access', events: [],
       effect: { accessItems: { before: [], after: [{ level: 'course', courseId: 'course-1' }] } },
       accessLabels: { courses: [{ id: 'course-1', title: 'Intro \u202ecourse' }], modules: [], lessons: [] } } }));
     await run('proposals', 'show', 'proposal-1');
-    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain(String.raw`  course course-1: Intro \u202ecourse`);
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain('  course course-1: Intro [U+202E]course');
   });
   it('claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: {

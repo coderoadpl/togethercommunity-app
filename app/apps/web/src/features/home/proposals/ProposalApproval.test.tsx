@@ -665,13 +665,6 @@ const EVERY_KIND: StoredAccessItem[] = [
   { level: 'lessons', courseId: 'course-intro', lessonIds: ['lesson-welcome', 'lesson-goodbye'] },
 ];
 
-const textOutsideBdi = (element: Element): string => {
-  const outside = element.cloneNode(true);
-  if (!(outside instanceof Element)) throw new Error('not an element');
-  outside.querySelectorAll('bdi').forEach((bdi) => bdi.remove());
-  return outside.textContent ?? '';
-};
-
 const groupWithNewProduct = groupReferences([
   { id: 'item-product', operation: 'product.create', input: { title: 'Starter pack' }, targetLabel: null, groupPosition: 1 },
 ]);
@@ -720,8 +713,9 @@ describe('the approval confirmation of what a product grants', () => {
     expect(pl.changeProposals.accessNameWithId({ name: 'Intro', id: 'lesson-first' })).toBe('„Intro” (lesson-first)');
   });
 
-  it('isolates every course, module and lesson title in the sentence', () => {
+  it('isolates every course, module and lesson title in the sentence, its hidden characters labelled', () => {
     const marked = (title: string) => `${title}${OVERRIDE}desrever`;
+    const shown = (title: string) => `${title}[U+202E]desrever`;
     const labels = {
       ...LABELS,
       courses: LABELS.courses.map((entry) => ({ ...entry, title: marked(entry.title) })),
@@ -731,9 +725,9 @@ describe('the approval confirmation of what a product grants', () => {
     render(<ApprovalSummary proposal={accessChange(EVERY_KIND, labels)} />);
     const summary = screen.getByTestId('proposal-approve-summary');
     expect([...summary.querySelectorAll('bdi')].map((bdi) => bdi.textContent)).toEqual([
-      'Mug', marked('Intro course'), marked('Extras'), marked('Basics'), marked('Deep course'), marked('Welcome'), marked('Goodbye'), marked('Intro course'),
+      'Mug', shown('Intro course'), shown('Extras'), shown('Basics'), shown('Deep course'), shown('Welcome'), shown('Goodbye'), shown('Intro course'),
     ]);
-    expect(textOutsideBdi(summary)).not.toContain(OVERRIDE);
+    expect(summary.textContent).not.toContain(OVERRIDE);
   });
 
   it('says that approving would change nothing as the shop is now, and what the list grants if it passes when the owner approves', () => {
@@ -975,10 +969,10 @@ describe('the approval confirmation of a course proposal', () => {
     expect(text).not.toContain('Field pack');
   });
 
-  it('isolates a course name written by a key in the sentences', () => {
+  it('isolates a course name written by a key in the sentences, its hidden characters labelled', () => {
     const name = 'Field \u202ecourse';
     const { container, unmount } = render(<GroupCourseSentences items={[{ ...newCourse, effect: { ...newCourse.effect, name: { before: null, after: name } } }]} />);
-    expect([...container.querySelectorAll('bdi')].map((element) => element.textContent)).toEqual([name]);
+    expect([...container.querySelectorAll('bdi')].map((element) => element.textContent)).toEqual(['Field [U+202E]course']);
     unmount();
   });
 });

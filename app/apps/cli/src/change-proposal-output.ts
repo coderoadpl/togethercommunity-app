@@ -193,7 +193,7 @@ export const changeProposalGroupCourseNames = (items: readonly GroupCourseItem[]
   for (const item of items) {
     const name = inputText(item.input, 'name');
     const id = item.operation === 'course.create' ? changeProposalReference(item.id) : item.operation === 'course.update' ? inputText(item.input, 'id') : null;
-    if (id !== null && name !== null) names.set(id, name);
+    if (id !== null && name !== null) names.set(id, visibleUntrustedText(name));
   }
   return names;
 };
@@ -213,7 +213,7 @@ export const changeProposalAccessCourseTitle = (
   if (createdBefore.has(entry.id)) return finalName === undefined ? CREATED_IN_GROUP : `${quoted(finalName)} (${CREATED_IN_GROUP})`;
   if (entry.title === null) return grouped && isChangeProposalReference(entry.id) ? 'a reference to an item of its group' : 'no longer exists';
   const renamed = renamedLiveCourse(entry.id, finalNames);
-  return renamed === null ? terminalSafeText(entry.title) : `${quoted(renamed)} (renamed in this group)`;
+  return renamed === null ? terminalSafeText(visibleUntrustedText(entry.title)) : `${quoted(renamed)} (renamed in this group)`;
 };
 
 export const changeProposalCreatedProductCourseLines = (

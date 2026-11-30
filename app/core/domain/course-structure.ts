@@ -23,6 +23,7 @@ import {
 import { appError, type AppError } from './errors.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { strictInput } from './strict-input.js';
+import { visibleUntrustedText } from './visible-text.js';
 
 const CHANGE_PROPOSAL_STRUCTURE_LIMITS = {
   ...COURSE_STRUCTURE_NAME_LIMITS,
@@ -199,7 +200,7 @@ export const courseStructureSentences = (
     const { group } = options;
     const placedLater = group !== undefined && lessonGroupFollowUp(group.items, group.index) === 'placed-later';
     return [
-      { kind: 'lesson-created', name: lesson.data.name.after },
+      { kind: 'lesson-created', name: visibleUntrustedText(lesson.data.name.after) },
       { kind: 'lesson-unplaced' },
       ...(placedLater ? [{ kind: 'lesson-placed-later' } as const] : []),
       STAFF_OPEN,
@@ -213,14 +214,14 @@ export const courseStructureSentences = (
   if (!consistentWithGroup(module.data, input.data, options)) return null;
   const chapters = module.data.chapters.after;
   return [
-    { kind: 'module-created', name: module.data.name.after, courseStep: stepOf(input.data.courseId, options) },
+    { kind: 'module-created', name: visibleUntrustedText(module.data.name.after), courseStep: stepOf(input.data.courseId, options) },
     ...(chapters.length === 0
       ? [{ kind: 'module-no-chapters' } as const]
       : chapters.map((chapter, index) => ({
         kind: 'module-chapter' as const,
         position: index + 1,
-        name: chapter.name,
-        lessons: chapter.contents.map((entry) => ({ name: entry.name, step: stepOf(entry.lessonId, options) })),
+        name: visibleUntrustedText(chapter.name),
+        lessons: chapter.contents.map((entry) => ({ name: visibleUntrustedText(entry.name), step: stepOf(entry.lessonId, options) })),
       }))),
     { kind: 'module-position', afterSteps: module.data.courseModuleOrder.before.map((reference) => stepOf(reference, options)) },
     STAFF_OPEN,

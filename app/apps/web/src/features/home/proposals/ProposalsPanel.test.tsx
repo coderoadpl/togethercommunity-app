@@ -1835,6 +1835,47 @@ describe('ProposalsPanel course structure proposals', () => {
     },
   );
 
+  it('labels each hidden character of a created course, a reference to it, its access line and a new lesson once, on the group card and in the confirmation', async () => {
+    const course = '$proposal:proposal-ceramics-course';
+    const named = (item: ChangeProposalOwnerView, name: string): ChangeProposalOwnerView =>
+      ({ ...item, input: { ...item.input, name }, effect: { ...item.effect, name: { before: null, after: name } } });
+    const shown: ChangeProposalOwnerView[] = structureGroupProposals.map((item) =>
+      item.id === 'proposal-ceramics-course' ? named(item, 'Cera­mics') : item.id === 'proposal-ceramics-clay' ? named(item, 'Cl​ay') : item);
+    const [created] = shown;
+    if (created === undefined) throw new Error('fixture');
+    shown.push({
+      ...created,
+      id: 'proposal-ceramics-rename',
+      groupPosition: 8,
+      operation: 'course.update',
+      target: { kind: 'course', id: course },
+      input: { id: course, name: 'Pottery⁠' },
+      effect: { name: { before: 'Cera­mics', after: 'Pottery⁠' } },
+    });
+    usePending(shown, { ...structureChangeProposalGroup, items: shown.map((item) => ({ ...item, events: [] })) });
+
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${STRUCTURE_GROUP_ID}`);
+    const step = (id: string) => within(group).getByTestId(`proposal-group-item-${id}`);
+    expect(await within(group).findByTestId('proposal-group-item-proposal-ceramics-rename')).toHaveTextContent(
+      `${t.targetKind.course}: ${t.referenceWithLabel({ thing: t.referenceKind.course, position: 1, label: 'Cera[U+00AD]mics' })}`,
+    );
+    expect(within(step('proposal-ceramics-course')).getByTestId('proposal-field-name')).toHaveTextContent('Cera[U+00AD]mics');
+    expect(within(step('proposal-ceramics-pack')).getByTestId('access-created-course')).toHaveTextContent(t.accessCreatedCourse({ name: 'Pottery[U+2060]', position: 1 }));
+    expect(within(step('proposal-ceramics-clay')).getByTestId('proposal-course-reach-lesson-created')).toHaveTextContent(t.courseStructureLessonCreated({ name: 'Cl[U+200B]ay' }));
+
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-course')).toHaveTextContent(t.approveCourseCreate({ name: 'Cera[U+00AD]mics' }));
+    expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-clay')).toHaveTextContent(t.courseStructureLessonCreated({ name: 'Cl[U+200B]ay' }));
+    expect(dialog).toHaveTextContent(t.accessCreatedCourse({ name: 'Pottery[U+2060]', position: 1 }));
+    for (const scope of [group, dialog]) {
+      expect(scope.textContent).not.toMatch(/[­​⁠]/u);
+      expect(scope.textContent).not.toContain('[U+005B]');
+    }
+  });
+
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'opens a decided step of a group split across two history pages with the whole group, and names what was created (%s)',
     async (language, words) => {

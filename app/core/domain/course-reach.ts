@@ -179,7 +179,10 @@ export interface CourseReachLabels {
 
 const NO_LABELS: CourseReachLabels = { modules: [], lessons: [] };
 
-const titleOf = (titled: TitledIds, id: string): string | null => titled.find((entry) => entry.id === id)?.title ?? null;
+const titleOf = (titled: TitledIds, id: string): string | null => {
+  const title = titled.find((entry) => entry.id === id)?.title ?? null;
+  return title === null ? null : visibleUntrustedText(title);
+};
 
 const labelled = (ids: readonly string[], titled: TitledIds): CourseReachLabel[] =>
   ids.map((id) => ({ id, title: titleOf(titled, id) }));

@@ -59,15 +59,17 @@ describe('lesson.create and module.create inputs', () => {
     }
   });
 
-  it('applies the course name rule to every name and bounds its length', () => {
-    for (const name of ['', '   ', 'Line\nbreak', 'Bidi‮text', 'Separator here', 'Control\u0007', 'x'.repeat(201)]) {
+  it('applies the course name rule to every name and the prefix, and bounds their length', () => {
+    const broken = ['', '   ', 'Line\nbreak', 'Bidi\u202etext', 'Separator\u2028here', 'Control\u0007'];
+    for (const name of [...broken, 'x'.repeat(201)]) {
       expect(parse('lesson.create', { name }).success, JSON.stringify(name)).toBe(false);
       expect(parse('module.create', moduleInput({ title: name })).success, JSON.stringify(name)).toBe(false);
       expect(parse('module.create', moduleInput({ chapters: [{ name, lessons: [] }] })).success, JSON.stringify(name)).toBe(false);
     }
+    for (const prefix of [...broken, 'x'.repeat(101)]) expect(parse('module.create', moduleInput({ prefix })).success, JSON.stringify(prefix)).toBe(false);
     expect(parse('lesson.create', { name: 'x'.repeat(200) }).success).toBe(true);
+    expect(parse('module.create', moduleInput({ title: 'x'.repeat(200), chapters: [{ name: 'y'.repeat(200), lessons: [] }] })).success).toBe(true);
     expect(parse('module.create', moduleInput({ prefix: 'x'.repeat(100) })).success).toBe(true);
-    expect(parse('module.create', moduleInput({ prefix: 'x'.repeat(101) })).success).toBe(false);
     expect(parse('module.create', moduleInput({ prefix: null })).success).toBe(true);
   });
 
@@ -124,11 +126,35 @@ describe('references of module.create', () => {
     expect(lesson.ok ? null : lesson.error.message).toContain('"chapters.0.lessons.0" must name a lesson an earlier item of this group creates');
   });
 
-  it('refuses a created module or lesson in a product access item, and any reference outside a group', () => {
-    const lessonGrant = { title: 'Mug', accessItems: [{ courseId: ref('p-course'), level: 'lessons', lessonIds: [ref('p-l1')] }] };
-    expect(checkChangeProposalReferences('product.create', lessonGrant, earlier).ok).toBe(false);
-    const moduleGrant = { title: 'Mug', accessItems: [{ courseId: ref('p-course'), level: 'modules', moduleIds: [ref('p-module')] }] };
-    expect(checkChangeProposalReferences('product.create', moduleGrant, [...earlier, item('p-module', 'module.create', moduleInput(), 4)]).ok).toBe(false);
+  describe.each([
+    ['product.create', { title: 'Mug' }],
+    ['product.set-access', { id: 'product-live' }],
+  ] as const)('%s', (operation, fields) => {
+    const withModule = [...earlier, item('p-module', 'module.create', moduleInput(), 4)];
+    const refusal = (accessItem: Record<string, unknown>) => {
+      const checked = checkChangeProposalReferences(operation, { ...fields, accessItems: [accessItem] }, withModule);
+      return checked.ok ? null : checked.error.message;
+    };
+    const wholeCourseOnly = '"accessItems.0" names a course an earlier item of this group creates, so it may only grant the whole course, without modules, lessons or excluded modules';
+
+    it('refuses a created lesson or module where only a live id stands', () => {
+      expect(refusal({ courseId: 'course-live', level: 'lessons', lessonIds: [ref('p-l1')] })).toBe(
+        `"accessItems.0.lessonIds.0" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link, course or lesson`,
+      );
+      expect(refusal({ courseId: 'course-live', level: 'modules', moduleIds: [ref('p-module')] })).toBe(
+        `"accessItems.0.moduleIds.0" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link, course or lesson`,
+      );
+    });
+
+    it('grants a created course only whole', () => {
+      expect(refusal({ courseId: ref('p-course'), level: 'lessons', lessonIds: ['lesson-live'] })).toBe(wholeCourseOnly);
+      expect(refusal({ courseId: ref('p-course'), level: 'modules', moduleIds: ['module-live'] })).toBe(wholeCourseOnly);
+      expect(refusal({ courseId: ref('p-course'), level: 'course', excludedModuleIds: ['module-live'] })).toBe(wholeCourseOnly);
+      expect(refusal({ courseId: ref('p-course'), level: 'course' })).toBeNull();
+    });
+  });
+
+  it('refuses any reference outside a group', () => {
     expect(checkUngroupedChangeProposalReferences(moduleInput()).ok).toBe(false);
   });
 });

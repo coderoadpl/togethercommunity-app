@@ -9,19 +9,15 @@ import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } 
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
-import { isRasterPinActive, rasterPinSwitch, rasterPinWorkaround } from './storybook-raster-pin.js';
+import { assertRasterPinActive, parseRasterizationFacts, rasterPinSwitch, type RasterizationFacts } from './storybook-raster-pin.js';
 import { SCREENS, VIEWPORTS, includesViewport, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
 
-const rasterizationFactsSchema = z.object({
-  driverBugWorkarounds: z.array(z.string()).default([]),
-  featureStatus: z.record(z.string()).nullable().default(null),
-});
 const readRasterizationFacts = async (browser: Browser) => {
   const session = await browser.newBrowserCDPSession();
   try {
     const { gpu } = await session.send('SystemInfo.getInfo');
-    return rasterizationFactsSchema.parse(gpu);
+    return parseRasterizationFacts(gpu);
   } finally {
     await session.detach().catch(() => undefined);
   }
@@ -62,15 +58,13 @@ const browser = await chromium.launch({
 const browserVersion = browser.version();
 const measurements: unknown[] = [];
 const startedAt = Date.now();
-let rasterizationFacts: z.infer<typeof rasterizationFactsSchema> | undefined;
+let rasterizationFacts: RasterizationFacts | undefined;
 const writeMeasurements = () => writeFileSync(join(output, 'measurements.json'), JSON.stringify({
   browserVersion, ...rasterizationFacts, milliseconds: Date.now() - startedAt, measurements,
 }, null, 2));
 try {
   rasterizationFacts = await readRasterizationFacts(browser);
-  if (!isRasterPinActive(rasterizationFacts.driverBugWorkarounds)) {
-    throw new Error(`Missing GPU workaround ${rasterPinWorkaround}; captures would not match goldens recorded under it.`);
-  }
+  assertRasterPinActive(rasterizationFacts);
   const captureScreens: readonly ScreenSpec[] = [...pageScreens, ...componentScreens, ...[...serverHtmlScreenNames].map((name) => {
     const screen = SCREENS.find((entry) => entry.name === name);
     if (!screen) throw new Error(`Missing server HTML screen ${name}`);
@@ -176,11 +170,11 @@ try {
   process.exitCode = 1;
   throw error;
 } finally {
+  writeMeasurements();
   try {
     await browser.close();
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
   console.log(`storybook-capture: ${process.exitCode === 1 ? 'FAIL' : 'PASS'} — ${measurements.length} captures compared with committed goldens`);
-  writeMeasurements();
 }

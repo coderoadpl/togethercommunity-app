@@ -23,16 +23,18 @@ Lesson player captures derive long text in the page story from the unchanged rec
 
 ## Rasterization pin
 
-Under the default launch on the CI runner, the same shape could use either
-four-sample antialiasing or coverage antialiasing, producing two different
-images. Launching with `--msaa_is_slow_2` disables multisampling for that path
-and produced one image across all measured launches.
+Under the default launch on the CI runner, the browser drew the same small
+shapes with one of two antialiasing results, producing two different images of
+one settled page. The capture browser is therefore launched with the browser's
+`msaa_is_slow_2` GPU workaround (`--msaa_is_slow_2`), which produced one image
+in each of 12 measured launches on the CI runner.
 
-All goldens must be recorded with this workaround active. Both comparison and
-authoring check for `msaa_is_slow_2` in the browser's GPU workaround list before
-the first capture. When bumping the browser version, verify that the workaround
-still appears in the list. `measurements.json` records `driverBugWorkarounds`
-and `featureStatus` alongside `browserVersion`.
+Goldens are recorded and compared under this workaround. Before the first
+screenshot, comparison and authoring read the browser's GPU workaround list and
+stop when `msaa_is_slow_2` is missing, so a browser version that drops or
+renames the workaround fails the job instead of comparing on an unpinned path.
+`measurements.json` records `driverBugWorkarounds` and `featureStatus`
+alongside `browserVersion`.
 
 ## Storybook
 

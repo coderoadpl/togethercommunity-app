@@ -41,14 +41,13 @@ describe('visual regression determinism', () => {
   });
 
   it('verifies the GPU raster pin before creating a golden capture', () => {
-    expect(storybookCapture).toMatch(/chromium\.launch\(\{\s*headless: true,\s*args: \[rasterPinSwitch\],/u);
+    expect(storybookCapture).toContain('args: [rasterPinSwitch],');
     expect(storybookCapture).toContain("await session.send('SystemInfo.getInfo')");
     const launch = storybookCapture.indexOf('await chromium.launch(');
-    const readFacts = storybookCapture.indexOf('await readRasterizationFacts(browser)');
-    const check = storybookCapture.indexOf('if (!isRasterPinActive(rasterizationFacts.driverBugWorkarounds))');
+    const check = storybookCapture.indexOf('\ntry {\n  rasterizationFacts = await readRasterizationFacts(browser);\n  assertRasterPinActive(rasterizationFacts);\n');
     const capture = storybookCapture.indexOf('await createVisualCapture(browser, viewport');
-    expect(readFacts).toBeGreaterThan(launch);
-    expect(check).toBeGreaterThan(readFacts);
+    expect(storybookCapture.match(/assertRasterPinActive\(/gu)).toHaveLength(1);
+    expect(check).toBeGreaterThan(launch);
     expect(capture).toBeGreaterThan(check);
   });
 

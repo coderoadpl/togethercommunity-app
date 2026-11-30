@@ -544,7 +544,9 @@ fixtures. Locker scenarios use `WAW01M`. No caller-selected buyer, product,
 price, amount, workspace, return URL or payment mode is accepted. A missing test
 slot or any configured live slot refuses checkout. The workspace cap is 40
 checkouts per UTC day, including pending checkouts; a repeated key/run/scenario
-returns the existing checkout rather than creating another.
+returns the existing checkout rather than creating another. That retry still
+needs a valid key, an unchanged test slot and no live slot, but not unchanged
+fixture settings or products.
 
 Reseeding preserves existing purchase-purpose keys, revocation state, original
 absolute expiry, request and lifecycle audit, rate-limit buckets and checkout
@@ -556,8 +558,10 @@ run id after reseeding; retained bindings keep the daily cap from resetting.
 
 Receipts are written in the same transaction that applies a payment or refund
 event to that order (a state change, or a larger cumulative refunded amount),
-never on signature acceptance or event handling alone. A late partial
-refund after a full refund and a duplicate full refund produce no new receipt.
+never on signature acceptance or event handling alone. An unpaid completion
+writes none; its later asynchronous settlement writes the paying receipt. A late
+partial refund after a full refund and a duplicate full refund produce no new
+receipt.
 A provider refund tests
 inbound refund reconciliation, not staff refund authorization or dispatch.
 The runner needs a separate restricted provider key from this same exclusive

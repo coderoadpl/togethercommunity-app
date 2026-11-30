@@ -174,6 +174,16 @@ describe('exclusive purchase smoke use cases', () => {
     expect(paymentCreate).not.toHaveBeenCalled();
   });
 
+  it('returns a committed checkout on retry after the fixture changed, but refuses a new run', async () => {
+    const created = await checkout();
+    await deps.products.setPublished(SMOKE_TENANT_ID, 'product-acme-course', false);
+    expect(await start()).toEqual({ ok: true, value: created });
+    expect((await start({ runId: 'run-2', scenario: 'digital-course' })).ok).toBe(false);
+    await setSecret('stripe.restrictedKey', 'rk_live_fixture');
+    expect((await start()).ok).toBe(false);
+    expect(paymentCreate).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a fixture shipping rate that a free-delivery threshold would discount', async () => {
     await deps.tenants.changeSettings(SMOKE_TENANT_ID, async (current) => ok({
       shippingRates: (current.shippingRates ?? []).map((rate) => ({ ...rate, freeFromCents: 1 })),
@@ -375,6 +385,23 @@ it('records paid and partial/full refund evidence only after successful applicat
     } });
   }
   expect(await database.db.query.productGrants.findMany({ where: (table, { eq }) => eq(table.mode, 'live') })).toEqual(originalLiveGrants);
+});
+
+it('records the settlement of an unpaid completion as the paying receipt', async () => {
+  const created = await checkout();
+  const tenant = await deps.tenants.findById(SMOKE_TENANT_ID);
+  const snapshot = (await database.db.query.checkoutSnapshots.findMany()).find((row) => row.providerSessionId === created.sessionId);
+  if (tenant === null || snapshot === undefined) throw new Error('Missing fixture');
+  const paid = paidEvent(created, snapshot.id);
+  if (paid.checkoutSession === null) throw new Error('Missing checkout session');
+  const unpaid = { ...paid, id: `evt_unpaid_${created.sessionId}`, checkoutSession: { ...paid.checkoutSession, paymentStatus: 'unpaid' as const } };
+  expect(await fulfillStripeWebhook(tenant, unpaid, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: false } });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
+  const settled = { ...paid, id: `evt_settled_${created.sessionId}`, type: 'checkout.session.async_payment_succeeded' };
+  expect(await fulfillStripeWebhook(tenant, settled, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: true } });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: {
+    paid: true, receipts: [expect.objectContaining({ eventId: settled.id, type: 'checkout.session.async_payment_succeeded' })],
+  } });
 });
 
 it('records cumulative partial advances, but not smaller, equal or duplicate deliveries', async () => {

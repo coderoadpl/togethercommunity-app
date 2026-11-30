@@ -1413,9 +1413,10 @@ export const fulfillStripeWebhook = async (
         if (result.value.processed) {
           await enqueueAutoInvoice(tenant.id, event, deps, transactionDeps);
           if (event.mode === 'test' && provider === 'stripe' && transactionDeps.purchaseSmoke !== undefined
-            && (event.type === 'checkout.session.completed' || event.type === 'charge.refunded')) {
+            && (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
+              || event.type === 'charge.refunded')) {
             const refundEvidence = event.type === 'charge.refunded' ? result.value.refundEvidence : undefined;
-            const order = event.type === 'checkout.session.completed' ? result.value.paidOrder : refundEvidence?.order;
+            const order = event.type === 'charge.refunded' ? refundEvidence?.order : result.value.paidOrder;
             const sessionId = order?.providerObjectIds['checkoutSession'];
             if (order?.mode === 'test' && sessionId !== undefined) {
               await transactionDeps.purchaseSmoke.recordAppliedEvent(tenant.id, sessionId, {

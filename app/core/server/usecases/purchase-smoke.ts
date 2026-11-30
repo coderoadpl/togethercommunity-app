@@ -90,6 +90,8 @@ const startLocked = async (
   const test = await getPaymentConfig(SMOKE_TENANT_ID, deps, 'test');
   if (!test.ok) return test;
   if (!test.value.stripeConfigured) return err(validation('Purchase smoke test payments are not configured'));
+  const existing = await deps.purchaseSmoke.findRun(SMOKE_TENANT_ID, keyId, input);
+  if (existing !== null) return ok(existing);
   const settings = await deps.tenants.findSettings(SMOKE_TENANT_ID);
   if (settings?.termsUrl !== SMOKE_PURCHASE_TERMS_URL || settings.privacyUrl !== SMOKE_PURCHASE_PRIVACY_URL
     || SMOKE_PURCHASE_SHIPPING_RATES.some((rate) => !settings.shippingRates?.some((candidate) =>
@@ -108,8 +110,6 @@ const startLocked = async (
   if (!fixtureSelectionMatches(selection.value, input.scenario)) return err(validation('Purchase fixture products or prices do not match'));
   const consent = await validateTermsConsent(SMOKE_TENANT_ID, true, deps.tenants, { requireLegalUrls: true });
   if (!consent.ok) return consent;
-  const existing = await deps.purchaseSmoke.findRun(SMOKE_TENANT_ID, keyId, input);
-  if (existing !== null) return ok(existing);
   const now = deps.clock.nowIso();
   const since = new Date(Math.floor(Date.parse(now) / 86_400_000) * 86_400_000).toISOString();
   if (await deps.purchaseSmoke.countSince(SMOKE_TENANT_ID, since) >= PURCHASE_SMOKE_DAILY_CHECKOUT_LIMIT) {

@@ -93,11 +93,7 @@ it.each([false, true])('uses one pooled connection including checkout cleanup (f
   const resolver = createTenantSecretResolver(createTenantSecretRepository(single), secretCrypto);
   const resolve = vi.spyOn(resolver, 'resolve');
   const fake = createFakePaymentProvider(resolver);
-  const createCheckoutSession: typeof fake.createCheckoutSession = async (input, credential) => {
-    const result = await fake.createCheckoutSession(input, credential);
-    return result.ok ? ok({ ...result.value, sessionId: 'cs_test_single' }) : result;
-  };
-  const payment = { ...fake, createCheckoutSession: vi.fn(createCheckoutSession), expireCheckoutSession: vi.fn(fake.expireCheckoutSession) };
+  const payment = { ...fake, createCheckoutSession: vi.fn(fake.createCheckoutSession), expireCheckoutSession: vi.fn(fake.expireCheckoutSession) };
   const transaction = createPurchaseSmokeTransaction(single, { payment, secretCrypto, ids, clock });
   try {
     const result = startPurchaseSmokeCheckout(keyCtx(), { runId: 'single-pool', scenario: 'digital-course' }, {
@@ -111,11 +107,11 @@ it.each([false, true])('uses one pooled connection including checkout cleanup (f
     if (failOrderWrite) {
       await expect(result).rejects.toThrow('Injected order failure');
       expect(payment.expireCheckoutSession).toHaveBeenCalledExactlyOnceWith(
-        { tenantId: SMOKE_TENANT_ID, mode: 'test', sessionId: 'cs_test_single' }, { restrictedKey: 'rk_test_fixture' },
+        { tenantId: SMOKE_TENANT_ID, mode: 'test', sessionId: expect.stringMatching(/^cs_test_fake_/) }, { restrictedKey: 'rk_test_fixture' },
       );
       expect(await database.db.query.purchaseSmokeCheckouts.findMany()).toEqual([]);
     } else {
-      expect(await result).toMatchObject({ ok: true, value: { sessionId: 'cs_test_single' } });
+      expect(await result).toMatchObject({ ok: true, value: { sessionId: expect.stringMatching(/^cs_test_fake_/) } });
     }
     expect(payment.createCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test' }), { restrictedKey: 'rk_test_fixture' });
     expect(resolve).not.toHaveBeenCalled();

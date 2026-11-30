@@ -10,6 +10,8 @@ import {
   evaluateStagingFreeze,
   evaluateWorkflowRuns,
   renderPromotionComment,
+  toWorkflowRuns,
+  unfinishedWorkflows,
   workflowReasons,
   workflowRunQueryArgs,
   type WorkflowRun,
@@ -33,6 +35,13 @@ const run = (
 
 const ciSuccess = run('ci.yml', 'completed', 'success', 1);
 const smokeSuccess = run('staging-smoke.yml', 'completed', 'success', 2);
+const rawCiSuccess = {
+  event: ciSuccess.event,
+  status: ciSuccess.status,
+  conclusion: ciSuccess.conclusion,
+  html_url: ciSuccess.url,
+  created_at: ciSuccess.created_at,
+};
 
 const waitHarness = (reads: WorkflowRun[][]) => {
   let clock = 0;
@@ -114,6 +123,31 @@ describe('promotion guard', () => {
       '--field', 'event=push',
       '--field', 'per_page=100',
     ]);
+  });
+
+  it('does not pass a push run with a null status and a success conclusion', () => {
+    const runs = toWorkflowRuns('ci.yml', {
+      total_count: 1,
+      workflow_runs: [{ ...rawCiSuccess, status: null }],
+    });
+
+    expect(runs).toEqual([{ ...ciSuccess, status: 'unknown' }]);
+    expect(evaluateWorkflowRuns(runs)[0]).toMatchObject({ workflow: 'ci.yml', passed: false });
+    expect(unfinishedWorkflows(runs)).toContainEqual({ workflow: 'ci.yml', state: 'running' });
+  });
+
+  it('rejects an incomplete list of push runs', () => {
+    expect(() => toWorkflowRuns('ci.yml', {
+      total_count: 2,
+      workflow_runs: [rawCiSuccess],
+    })).toThrow('ci.yml: the list of push runs is incomplete (1 returned of 2 reported), so the promotion cannot be judged');
+  });
+
+  it('accepts a page with all reported push runs', () => {
+    expect(toWorkflowRuns('ci.yml', {
+      total_count: 1,
+      workflow_runs: [rawCiSuccess],
+    })).toEqual([ciSuccess]);
   });
 
   it('requires successful ci and staging smoke runs for the staging branch head', () => {
@@ -377,6 +411,16 @@ describe('promotion guard waiting for the staging runs', () => {
     });
   });
 
+  it.each([true, false])('reports a completed failure over a tied unfinished run (unfinished first: %s)', (unfinishedFirst) => {
+    const running = run('staging-smoke.yml', 'in_progress', null, 3, 'push', smokeSuccess.created_at);
+    const failure = { ...smokeSuccess, conclusion: 'failure' };
+    const tiedRuns = unfinishedFirst ? [running, failure] : [failure, running];
+
+    expect(evaluateWorkflowRuns([ciSuccess, ...tiedRuns])[1]).toEqual({
+      workflow: 'staging-smoke.yml', passed: false, url: failure.url, conclusion: 'failure',
+    });
+  });
+
   it.each([true, false])('waits for an unfinished run tied with a success (success first: %s)', async (successFirst) => {
     const running = run('staging-smoke.yml', 'in_progress', null, 3, 'push', smokeSuccess.created_at);
     const tiedRuns = successFirst ? [smokeSuccess, running] : [running, smokeSuccess];
@@ -405,7 +449,7 @@ describe('promotion guard waiting for the staging runs', () => {
     const { deps, sleep } = waitHarness([initialRuns, [ciSuccess, smokeSuccess]]);
 
     expect(evaluateWorkflowRuns(initialRuns)[1]).toEqual({
-      workflow: 'staging-smoke.yml', passed: false, url: running.url, conclusion: 'success',
+      workflow: 'staging-smoke.yml', passed: false, url: running.url, conclusion: null,
     });
 
     const wait = await awaitWorkflowRuns(deps);
@@ -590,14 +634,14 @@ describe('promotion guard waiting for the staging runs', () => {
     expect(comment.split('\n').slice(-1)).toEqual(['Waited 4 min 30 s for the staging runs of the head SHA to finish.']);
   });
 
-  it('renders an unfinished latest run as unfinished', () => {
+  it('renders an unfinished latest run as unfinished even with a success conclusion', () => {
     const comment = renderPromotionComment({
       passed: false,
       reasons: [],
       includedPullRequests: [],
       migrations: [],
       areas: [],
-      workflows: evaluateWorkflowRuns([ciSuccess, run('staging-smoke.yml', 'in_progress', null, 2)]),
+      workflows: evaluateWorkflowRuns([ciSuccess, { ...smokeSuccess, status: 'in_progress' }]),
     });
 
     expect(comment).toContain('- `staging-smoke.yml`: missing successful staging run ([latest unfinished run](https://github.com/example/repo/actions/runs/2))');

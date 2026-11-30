@@ -103,6 +103,7 @@ const runtimeEnvSchema = z.object({
 });
 
 const workflowRunResponseSchema = z.object({
+  total_count: z.number().int().nonnegative(),
   workflow_runs: z.array(z.object({
     event: z.string(),
     conclusion: z.string().nullable(),
@@ -189,14 +190,15 @@ function latestStagingPushRuns(runs: WorkflowRun[], workflow: RequiredWorkflow):
 export function evaluateWorkflowRuns(runs: WorkflowRun[]): WorkflowEvidence[] {
   return requiredWorkflows.map((workflow) => {
     const latest = latestStagingPushRuns(runs, workflow);
-    const firstNonPassing = latest.find((run) => run.status !== 'completed' || run.conclusion !== 'success');
+    const firstNonPassing = latest.find((run) => run.status === 'completed' && run.conclusion !== 'success')
+      ?? latest.find((run) => run.status !== 'completed');
     const reported = firstNonPassing ?? latest[0];
 
     return {
       workflow,
       passed: latest.length > 0 && firstNonPassing === undefined,
       url: reported?.url ?? null,
-      conclusion: reported?.conclusion ?? null,
+      conclusion: reported?.status === 'completed' ? reported.conclusion : null,
     };
   });
 }
@@ -491,20 +493,25 @@ export function workflowRunQueryArgs(repo: string, workflow: RequiredWorkflow, h
   ];
 }
 
-function readWorkflowRuns(env: RuntimeEnv): WorkflowRun[] {
-  return requiredWorkflows.flatMap((workflow) => {
-    const response = ghJson(env, workflowRunQueryArgs(env.REPO, workflow, env.HEAD_SHA));
-    const parsed = workflowRunResponseSchema.parse(response);
+export function toWorkflowRuns(workflow: RequiredWorkflow, response: unknown): WorkflowRun[] {
+  const { total_count: totalCount, workflow_runs: runs } = workflowRunResponseSchema.parse(response);
+  if (totalCount > runs.length) {
+    throw new Error(`${workflow}: the list of push runs is incomplete (${String(runs.length)} returned of ${String(totalCount)} reported), so the promotion cannot be judged`);
+  }
 
-    return parsed.workflow_runs.map((run) => ({
-      workflow,
-      event: run.event,
-      status: run.status ?? 'unknown',
-      conclusion: run.conclusion,
-      url: run.html_url,
-      created_at: run.created_at,
-    }));
-  });
+  return runs.map((run) => ({
+    workflow,
+    event: run.event,
+    status: run.status ?? 'unknown',
+    conclusion: run.conclusion,
+    url: run.html_url,
+    created_at: run.created_at,
+  }));
+}
+
+function readWorkflowRuns(env: RuntimeEnv): WorkflowRun[] {
+  return requiredWorkflows.flatMap((workflow) =>
+    toWorkflowRuns(workflow, ghJson(env, workflowRunQueryArgs(env.REPO, workflow, env.HEAD_SHA))));
 }
 
 function readIncludedPullRequests(env: RuntimeEnv): IncludedPullRequest[] {

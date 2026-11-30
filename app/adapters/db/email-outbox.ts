@@ -6,7 +6,7 @@ import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.j
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { redactedOutboxPayload } from './email-send-erasure.js';
+import { cancelErasedOwnerOutboxSends, redactedOutboxPayload } from './email-send-erasure.js';
 import { contactForMember, erasedAddressWithoutNewRelationship, finishSendRedaction, isOwnerlessSend, memberForAuthUser, ownedSendRedaction, resolveAddressOwner, resolveConsentConfirmationOwner, sendRedaction } from './email-send-ownership.js';
 import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
@@ -239,7 +239,7 @@ export const createEmailOutboxRepository = (
             eq(emailOutbox.status, 'sending'),
             lt(emailOutbox.nextAttemptAt, staleBefore),
           ));
-        const claimed = await tx
+        const candidates = await tx
           .select({
             id: emailOutbox.id,
             tenantId: emailOutbox.tenantId,
@@ -266,6 +266,8 @@ export const createEmailOutboxRepository = (
           .orderBy(emailOutbox.nextAttemptAt, emailOutbox.createdAt)
           .limit(input.limit)
           .for('update', { skipLocked: true });
+        const cancelled = await cancelErasedOwnerOutboxSends(tx, candidates.map((row) => row.id), input.now);
+        const claimed = candidates.filter((row) => !cancelled.has(row.id));
         const ids = claimed.map((row) => row.id);
         if (ids.length > 0) {
           await tx
@@ -365,6 +367,8 @@ export const createEmailOutboxRepository = (
   markFailed: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        const [scope] = await tx.select({ tenantId: emailOutbox.tenantId }).from(emailOutbox).where(eq(emailOutbox.id, input.id));
+        if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const [row] = await tx.update(emailOutbox).set({
           status: 'failed',
           attempts: input.attempts,
@@ -390,6 +394,7 @@ export const createEmailOutboxRepository = (
             },
             createdAt: input.failedAt,
           }));
+          await cancelErasedOwnerOutboxSends(tx, [input.id], input.failedAt);
         }
       });
       return ok(undefined);

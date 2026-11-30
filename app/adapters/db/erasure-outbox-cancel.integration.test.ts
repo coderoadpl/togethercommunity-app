@@ -208,3 +208,51 @@ it('rolls back the queued-send cancellation and skipped event when a later erasu
   expect(await send(row.id)).toMatchObject(terminal);
   expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
 });
+
+const markFailed = async (id: string, attempts: number) => {
+  const result = await createEmailOutboxRepository(database.db).markFailed({
+    id, attempts, nextAttemptAt: deletedAt, failedAt: deletedAt, error: 'Provider unavailable', errorCode: 'unavailable',
+    transport: 'platform', runId: 'worker',
+  });
+  if (!result.ok) throw new Error(result.error.message);
+};
+
+it('cancels a send that was handed to the dispatcher before erasure once it returns to the queue', async () => {
+  const { tenantId, memberId, row } = await setup('stale-sending');
+  const { db } = database;
+  await db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 1 });
+  await erase(tenantId, memberId);
+
+  expect(await claim(5)).not.toContain(row.id);
+  expect.soft(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
+  expect(await claim(5)).not.toContain(row.id);
+});
+
+it('cancels a send whose dispatch fails after erasure instead of scheduling a retry', async () => {
+  const { tenantId, memberId, row } = await setup('failed-after-erasure');
+  const { db } = database;
+  await db.insert(emailOutbox).values([
+    { ...row, status: 'sending', attempts: 1, nextAttemptAt: deletedAt },
+    { ...row, id: 'ownerless-after-erasure', ownerMemberId: null, status: 'sending', attempts: 1, nextAttemptAt: deletedAt },
+  ]);
+  await erase(tenantId, memberId);
+  await markFailed(row.id, 1);
+  await markFailed('ownerless-after-erasure', 1);
+
+  expect.soft(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
+  expect(await send('ownerless-after-erasure')).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
+  const claimed = await claim(5);
+  expect(claimed).not.toContain(row.id);
+  expect(claimed).toContain('ownerless-after-erasure');
+});
+
+it('keeps scheduling retries for a failed send whose owner is not erased', async () => {
+  const { row } = await setup('failed-live-owner');
+  await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 1, nextAttemptAt: deletedAt });
+  await markFailed(row.id, 1);
+
+  expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
+  expect(await claim(5)).toContain(row.id);
+});

@@ -169,10 +169,16 @@ mail whose recorded contact owner is one of the contacts erased with the member.
 This includes failed sends that have exhausted their attempts. Each cancelled
 row ends as failed with code `suppressed` and a skipped event with reason
 `erasure`. Cancelled M2M and support messages replace their stored subject
-with the message-kind label. Mail that the dispatcher is handing to the
-provider can go out, including on a later retry. Erasure does not cancel mail
-without a recorded owner, auth mail or mail to the workspace support address.
-A dispatcher that finishes after erasure can overwrite the cancelled state.
+with the message-kind label. Erasure does not cancel mail without a recorded
+owner, auth mail or mail to the workspace support address.
+
+The dispatcher applies the same rule to mail that was in `sending` when the
+member was erased. When it claims mail, including mail returned to the queue
+after an interrupted dispatch, and when it records a failed attempt, a row with
+an erased recorded owner, or with an erasure marker and a recorded owner, ends
+cancelled with the same code, event and subject label instead of being sent or
+retried. A message already handed to the provider cannot be recalled; a
+dispatch that completes after erasure records the mail as sent.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
 it completed (queued, sending or failed) may retain its original stored subject

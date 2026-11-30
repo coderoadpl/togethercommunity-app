@@ -1556,12 +1556,13 @@ export const applyVerifiedSesEvent = async (
   ) => {
     if (recipientHmac === undefined) return;
     const redactAddress = await recipientErased() || erased;
+    const written = lifecycleEvent(deps, tenantId.value, mailKind, sendId, 'suppressed_written', { reason }, event.occurredAt);
     await deps.suppressions.record(tenantId.value, {
       id: deps.ids.nextId(), tenantId: tenantId.value,
       email: redactAddress ? null : recipient ?? null, emailHmac: recipientHmac, reason, sourceRef: sendId,
       meta: redactAddress || recipient === undefined ? null : event.raw,
       createdAt: deps.clock.nowIso(), liftedAt: null, liftedBy: null,
-    }, feedbackEvent(deps, tenantId.value, mailKind, sendId, 'suppressed_written', { reason }, event.occurredAt), subject);
+    }, redactAddress ? scrubErasedEmailEvent(written) : written, subject);
   };
   let send = await deps.sends.correlateBySesMessageId(tenantId.value, event.messageId, deps.hmac);
   if (send === null && event.campaignSendId !== undefined) send = await deps.sends.findById(tenantId.value, event.campaignSendId, deps.hmac);

@@ -53,7 +53,6 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { lockEmailEventErasure } from './email-event-erasure.js';
 import { isSuppressionSubjectErased, scrubAddressSuppressions, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {

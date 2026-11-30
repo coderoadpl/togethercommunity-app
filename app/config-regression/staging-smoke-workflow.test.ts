@@ -74,17 +74,26 @@ describe('staging-smoke workflow', () => {
   });
 
   it('smokes the pushed commit and lets a dispatch name its own target', () => {
-    const resolve = step('Resolve the deployment under test').run ?? '';
+    const resolve = step('Resolve the deployment under test');
 
-    expect(step('Resolve the deployment under test').env)
-      .toMatchObject({ DISPATCH_BASE_URL: '${{ inputs.base_url }}' });
-    expect(step('Resolve the deployment under test').env)
-      .toMatchObject({ DISPATCH_SHA: '${{ inputs.expected_sha }}' });
-    expect(step('Resolve the deployment under test').env)
-      .toMatchObject({ PUSH_SHA: '${{ github.sha }}' });
-    expect(resolve).toContain('echo "expected_sha=$PUSH_SHA"');
-    expect(resolve).toContain('elif [ "$EVENT_NAME" = "push" ]; then\n  echo "base_url=$STAGING_HOST_URL"');
-    expect(resolve).toContain('echo "base_url=${DISPATCH_BASE_URL:-$STAGING_HOST_URL}"');
+    expect(resolve.env).toMatchObject({
+      EVENT_NAME: '${{ github.event_name }}',
+      DISPATCH_BASE_URL: '${{ inputs.base_url }}',
+      DISPATCH_SHA: '${{ inputs.expected_sha }}',
+      PUSH_SHA: '${{ github.sha }}',
+    });
+    expect(resolve.run).toContain([
+      'elif [ "$EVENT_NAME" = "push" ]; then',
+      '  echo "base_url=$STAGING_HOST_URL" >> "$GITHUB_OUTPUT"',
+      '  echo "expected_sha=$PUSH_SHA" >> "$GITHUB_OUTPUT"',
+    ].join('\n'));
+    expect(resolve.run).toContain([
+      'else',
+      '  echo "base_url=$STAGING_HOST_URL" >> "$GITHUB_OUTPUT"',
+      '  echo "expected_sha=" >> "$GITHUB_OUTPUT"',
+      'fi',
+    ].join('\n'));
+    expect(resolve.run).toContain('echo "base_url=${DISPATCH_BASE_URL:-$STAGING_HOST_URL}"');
   });
 
   it('waits for the staging alias to serve the expected commit before smoking', () => {
@@ -100,10 +109,12 @@ describe('staging-smoke workflow', () => {
   });
 
   it('reports a stale alias as its own failure without running the smoke', () => {
+    const fail = step('Fail the run on a stale staging alias');
+
     expect(step('Smoke the staging deployment').if)
       .toBe("steps.gate.outputs.run == 'true' && steps.alias.outputs.matched == 'true'");
-    expect(step('Fail the run on a stale staging alias').if)
-      .toBe("steps.alias.outputs.matched == 'false'");
+    expect(fail.if).toBe("steps.alias.outputs.matched == 'false'");
+    expect(fail.run?.trimEnd()).toMatch(/(?:^|\n)\s*exit 1$/);
     expect(step('Collect the failing checks').run).toContain('failing="deployment-alias"');
   });
 
@@ -203,16 +214,20 @@ describe('staging-smoke workflow', () => {
     ].join('\n'));
   });
 
-  it('requires the bypass secret before enabling the smoke', () => {
-    const gate = step('Decide whether the smoke can run');
+  it('requires the bypass secret after checking the target and before enabling the smoke', () => {
+    const run = step('Decide whether the smoke can run').run ?? '';
+    const foreignTarget = 'if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]; then';
+    const missingSecret = 'if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then';
 
-    expect(gate.run).toContain([
-      'if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then',
+    expect(run).toContain(foreignTarget);
+    expect(run).toContain([
+      missingSecret,
       '  echo "::error::VERCEL_AUTOMATION_BYPASS_SECRET is missing; the staging deployment could not be measured"',
       '  exit 1',
       'fi',
     ].join('\n'));
-    expect(gate.run?.trimEnd().endsWith('echo "run=true" >> "$GITHUB_OUTPUT"')).toBe(true);
+    expect(run.indexOf(foreignTarget)).toBeLessThan(run.indexOf(missingSecret));
+    expect(run.trimEnd().endsWith('echo "run=true" >> "$GITHUB_OUTPUT"')).toBe(true);
   });
 
   it('decides whether to smoke before installing dependencies', () => {
@@ -233,7 +248,13 @@ describe('staging-smoke workflow', () => {
 
     expect(fail.env?.['SMOKE_FAILING']).toBe('${{ steps.smoke.outputs.failing }}');
     expect(fail.run).toContain('echo "::error::staging smoke failing checks: $SMOKE_FAILING"');
-    expect(fail.run).not.toContain('${{');
+    expect(fail.run?.trimEnd()).toMatch(/(?:^|\n)\s*exit 1$/);
+  });
+
+  it('does not interpolate workflow expressions into any shell script', () => {
+    for (const { name, run } of job.steps) {
+      if (run !== undefined) expect(run, name).not.toContain('${{');
+    }
   });
 
   it('passes green with the pin instruction while the staging fingerprint is unpinned', () => {

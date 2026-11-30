@@ -568,6 +568,11 @@ describe('staging smoke', () => {
       expect(result.failing).toEqual(['health-attestation']);
       expect(detailOf(result, 'health-attestation'))
         .toBe(`expected SHA ${SHA}, received def456`);
+      for (const check of ['staging-environment', 'database-fingerprint']) {
+        expect(result.skipped).toContain(check);
+        expect(detailOf(result, check)).toBe('the health attestation did not pass');
+      }
+      expect(result.observedFingerprint).toBeNull();
       expect(result.unpinnedOnly).toBe(false);
     },
   );

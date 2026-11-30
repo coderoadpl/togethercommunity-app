@@ -1,16 +1,19 @@
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, memberTombstone, REDACTED_EMAIL_RECIPIENT, type EmailEvent, type Result, type AppError, type TenantApiKey } from '#core/domain/index.js';
-import { exportEmailSends, getEmailSend, getM2mTransactionalMessage, listEmailSends, listMemberEmailSends, sendMarketingMessages } from '#core/server/index.js';
+import { capabilitiesForApiKey, DELETED_MEMBER_DISPLAY, memberTombstone, REDACTED_EMAIL_RECIPIENT, REDACTED_MARKETING_SEND_SUBJECT, type EmailEvent, type Result, type AppError, type TenantApiKey } from '#core/domain/index.js';
+import { addMarketingListContacts, campaignTick, createCampaign, createMarketingList, exportEmailSends, getEmailSend, getM2mTransactionalMessage, listEmailSends, listMemberEmailSends, scheduleCampaign, sendMarketingMessages } from '#core/server/index.js';
 
+import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
+import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { directoryValue } from './marketing-contact-test-fixture.js';
-import { createDeliveryFixture, deliveryCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createMemberErasureRepository, createMemberRepository } from './repositories.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, memberEvents, members, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, memberEvents, members, user } from './schema.js';
+import { backfillSendOwnership } from './send-ownership-backfill.js';
 
 const tenantId = 'delivery-a';
 const erasedAt = '2026-09-10T10:00:00.000Z';
@@ -25,12 +28,12 @@ const apiCtx = { ...ctx, capabilities: capabilitiesForApiKey(apiKey) };
 type Kind = 'marketing' | 'transactional';
 type State = 'masked' | 'unmasked' | 'absent';
 type Send = { id: string; kind: Kind; email: string; subject: string; memberId: string; contactId: string; marker: boolean };
-let fixture: Awaited<ReturnType<typeof createDeliveryFixture>>;
+let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
 const sendGroups = new Map<string, Send[]>();
 
-const addMember = async (id: string, email: string) => {
+const addMember = async (id: string, email: string, createdAt = DELIVERY_NOW) => {
   await fixture.db.insert(user).values({ id, email: `${id}@auth.example.test`, name: 'Member' });
-  await fixture.db.insert(members).values({ id, userId: id, tenantId, email, createdAt: DELIVERY_NOW });
+  await fixture.db.insert(members).values({ id, userId: id, tenantId, email, createdAt });
 };
 const addContact = async (memberId: string, email: string) => {
   await fixture.db.insert(marketingContacts).values({ id: `contact-${memberId}`, memberId, tenantId, email,
@@ -83,7 +86,7 @@ const addPair = async (group: string, email: string, memberId: string, owner: st
 };
 
 beforeAll(async () => {
-  fixture = await createDeliveryFixture();
+  fixture = await createContactCampaignFixture();
   await addConsentSend('F1', false);
   await addConsentSend('F2', true);
   const erasedEmail = 'owned@example.test';
@@ -234,4 +237,148 @@ describe('after clearing all markers', () => {
     await fixture.db.update(emailOutbox).set({ redactedAt: null }).where(eq(emailOutbox.tenantId, tenantId));
   });
   checkMatrix();
+});
+
+const snapshotSend = async (contactId: string, memberId: string, subject: string) => {
+  const list = directoryValue(await createMarketingList(ctx, { key: 'proof-recipients', name: 'Proof recipients' }, fixture.directory)).list;
+  directoryValue(await addMarketingListContacts(ctx, { listId: list.id, contactIds: [contactId] }, fixture.directory));
+  const draft = directoryValue(await createCampaign(ctx, { name: 'Recipient proof', subject, bodyHtml: '<p>Message</p>', consentDefinitionId: 'consent',
+    audience: { version: 2, includeLists: [list.id], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: false } }, fixture.deps));
+  const campaign = directoryValue(await scheduleCampaign(ctx, { campaignId: draft.id, sendAt: DELIVERY_NOW }, fixture.deps));
+  directoryValue(await campaignTick(deliveryWorkerCtx(), { campaignId: campaign.id, workerId: 'proof-worker', tickSeconds: 50 }, {
+    ...fixture.deps, marketingOutbox: { ...fixture.deps.marketingOutbox, claim: async () => null },
+  }));
+  const [row] = await fixture.deps.sends.listByCampaign(tenantId, campaign.id);
+  expect(row).toMatchObject({ memberId, contactId, audienceSnapshotId: campaign.audienceSnapshotId });
+  if (row === undefined) throw new Error('Missing snapshot send');
+  return row.id;
+};
+
+type RecipientProofCase = {
+  fixture: string;
+  proof: 'consent' | 'member' | 'snapshot' | 'address';
+  timing?: 'legacy' | 'after-erasure' | 'new-owner';
+  addressChanged?: boolean;
+  relink?: boolean;
+  liveMemberAtAddress?: boolean;
+  expect: { read: boolean; afterBackfill: boolean; afterErasureMarker: boolean | null; afterRetention: boolean | null };
+};
+
+const recipientProofCases: RecipientProofCase[] = [
+  { fixture: 't5-reimport', proof: 'consent', addressChanged: true, relink: true,
+    expect: { read: true, afterBackfill: true, afterErasureMarker: true, afterRetention: true } },
+  { fixture: 't5c-member', proof: 'member', addressChanged: true, relink: true,
+    expect: { read: false, afterBackfill: false, afterErasureMarker: false, afterRetention: false } },
+  { fixture: 't5c-snapshot', proof: 'snapshot', addressChanged: true, relink: true,
+    expect: { read: false, afterBackfill: false, afterErasureMarker: false, afterRetention: false } },
+  { fixture: 't1-legacy-address', proof: 'address', timing: 'legacy', addressChanged: true, relink: true,
+    expect: { read: true, afterBackfill: true, afterErasureMarker: false, afterRetention: null } },
+  { fixture: 't3-before-erasure', proof: 'address',
+    expect: { read: true, afterBackfill: true, afterErasureMarker: true, afterRetention: null } },
+  { fixture: 't4-after-erasure', proof: 'address', timing: 'after-erasure',
+    expect: { read: true, afterBackfill: true, afterErasureMarker: null, afterRetention: null } },
+  { fixture: 't5c-address-member', proof: 'address', timing: 'legacy', liveMemberAtAddress: true,
+    expect: { read: false, afterBackfill: false, afterErasureMarker: false, afterRetention: null } },
+  { fixture: 't7-rejoined-owner', proof: 'address', timing: 'new-owner',
+    expect: { read: false, afterBackfill: false, afterErasureMarker: null, afterRetention: null } },
+  { fixture: 't8-reassigned-owner', proof: 'address', timing: 'new-owner', relink: true,
+    expect: { read: false, afterBackfill: false, afterErasureMarker: null, afterRetention: null } },
+];
+
+it.each(recipientProofCases)('uses send-time recipient proof in $fixture', async ({
+  fixture: key, proof, timing, addressChanged, relink, liveMemberAtAddress, expect: expected,
+}) => {
+  const { db, deps, directory } = fixture;
+  const email = `${key}@example.test`;
+  const former = `${key}-former`;
+  const current = `${key}-${timing === 'new-owner' && !relink ? 'rejoined' : 'new-holder'}`;
+  const subject = `Private subject ${key}`;
+  const afterErasure = '2026-09-11T10:00:00.000Z';
+  const contact = relink && timing !== 'new-owner' ? (await directory.contacts.upsertByEmail(tenantId, { email })).contact : null;
+  if (contact !== null) expect(contact.memberId).toBeNull();
+  await addMember(former, email);
+  if (proof !== 'address') await fixture.consent(email, former);
+  const consent = await db.query.marketingConsents.findFirst({ where: and(eq(marketingConsents.tenantId, tenantId), eq(marketingConsents.memberId, former)) });
+  const moveFormerHolder = () => db.update(members).set({ email: `${key}-moved@example.test` }).where(eq(members.id, former));
+  if (addressChanged && proof !== 'consent') await moveFormerHolder();
+  if (proof === 'member' || proof === 'snapshot' || liveMemberAtAddress) await addMember(current, email);
+  if (proof === 'snapshot' && contact !== null) {
+    expect((await directory.contacts.upsertByEmail(tenantId, { email })).contact).toMatchObject({ id: contact.id, memberId: current });
+  }
+  const isNew = timing === 'new-owner' || timing === 'after-erasure';
+  const previousId = `${key}-previous`;
+  if (timing === 'new-owner') {
+    await db.insert(campaignSends).values({ id: previousId, tenantId, email, subject: 'Earlier private subject', source: 'api', status: 'sent', createdAt: DELIVERY_NOW });
+  }
+  if (isNew) await erase(former);
+  if (timing === 'new-owner') await addMember(current, email, afterErasure);
+  const newContactId = timing === 'new-owner' && relink ? (await directory.contacts.upsertByEmail(tenantId, { email })).contact.id : null;
+  const owner = timing === 'new-owner' ? current : null;
+  const memberId = owner ?? (proof === 'member' || proof === 'snapshot' || liveMemberAtAddress ? current : null);
+  const ownership = { ownerMemberId: owner, ownerContactId: newContactId, ownerRecordedAt: timing === 'legacy' ? null : isNew ? afterErasure : DELIVERY_NOW };
+  let id = key;
+  if (proof === 'snapshot' && contact !== null) {
+    id = await snapshotSend(contact.id, current, subject);
+    await db.update(campaignSends).set({ ...ownership, consentRowId: consent?.id ?? null, status: 'sent', sentAt: DELIVERY_NOW }).where(eq(campaignSends.id, id));
+    await db.update(marketingContacts).set({ memberId: null }).where(eq(marketingContacts.id, contact.id));
+  } else if (isNew) {
+    expect(await deps.sends.claimRecipient(tenantId, { id, tenantId, email, subject, source: 'api', status: 'sent', createdAt: afterErasure,
+      memberId, contactId: newContactId, consentRowId: null, campaignId: null, unsubscribeTokenId: null, skipReason: null,
+      sesMessageId: null, deliveryStatus: null, deliveryOccurredAt: null, idempotencySource: null, renderedBodyPurgedAt: null, sentAt: afterErasure,
+    }, [], deps.hmac)).toBe(true);
+  } else {
+    await db.insert(campaignSends).values({ id, tenantId, email, subject, source: 'api', status: 'sent', createdAt: DELIVERY_NOW,
+      memberId, contactId: contact?.id ?? null, consentRowId: consent?.id ?? null, ...ownership });
+  }
+  const reimport = async () => {
+    const imported = await directory.contacts.upsertByEmail(tenantId, { email });
+    expect(imported.contact).toMatchObject({ id: contact?.id, memberId: current });
+  };
+  if (proof === 'consent' || proof === 'member') {
+    if (proof === 'consent') {
+      await moveFormerHolder();
+      await addMember(current, email);
+    }
+    await reimport();
+  }
+  if (!isNew) await erase(former);
+  if (proof === 'address' && contact !== null) {
+    await addMember(current, email, afterErasure);
+    await reimport();
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: `${key}-imported-erasure`, emailHmac: deps.hmac.compute(tenantId, email), erasedAt });
+  }
+  const neutralLabel = proof === 'snapshot' ? REDACTED_MARKETING_SEND_SUBJECT : 'api-campaign';
+  const read = async (masked: boolean, stage: string) => {
+    expect.soft(await deps.sends.findForApi(tenantId, id, deps.hmac), stage).toMatchObject({
+      subject: masked ? neutralLabel : subject, email: masked ? REDACTED_EMAIL_RECIPIENT : email,
+    });
+    expect.soft(await sends().findById(tenantId, 'marketing', id), stage).toMatchObject({ subject: masked ? neutralLabel : subject });
+    expect.soft((await deps.sends.listPage(tenantId, { email, limit: 30 }, deps.hmac)).sends.some((send) => send.id === id), stage).toBe(!masked);
+  };
+  const marker = async (masked: boolean, stage: string) => {
+    expect.soft(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) }), stage).toMatchObject({
+      redactedAt: masked ? expect.any(String) : null, subject: masked ? REDACTED_MARKETING_SEND_SUBJECT : subject,
+    });
+  };
+  const reset = (fields = ownership) => db.update(campaignSends).set({ ...fields, redactedAt: null, subject }).where(eq(campaignSends.id, id));
+  if (expected.afterErasureMarker !== null) await marker(expected.afterErasureMarker, 'erasure marker');
+  if (isNew) await marker(timing === 'after-erasure', 'claim marker');
+  if (timing === 'new-owner') {
+    expect(await deps.sends.findForApi(tenantId, previousId, deps.hmac)).toMatchObject({ subject: 'api-campaign', email: REDACTED_EMAIL_RECIPIENT });
+  }
+  await reset();
+  await read(expected.read, 'read without marker');
+  if (!isNew || timing === 'after-erasure') await reset({ ...ownership, ownerRecordedAt: null });
+  await backfillSendOwnership(db, tenantId, deps.hmac, { apply: true, at: afterErasure, batchSize: 50 });
+  await marker(expected.afterBackfill, 'backfill marker');
+  await read(expected.read, 'read after backfill');
+  if (expected.afterRetention !== null) {
+    if (consent === undefined) throw new Error('Missing consent fixture');
+    await reset();
+    await db.update(marketingConsents).set({ retentionStartedAt: erasedAt }).where(eq(marketingConsents.id, consent.id));
+    expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, afterErasure, { batchSize: 20, deadlineMs: Date.now() + 10000 })).toBeGreaterThan(0);
+    expect(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) })).toMatchObject({ consentRowId: null });
+    await marker(expected.afterRetention, 'retention marker');
+    await read(expected.afterRetention, 'read after retention');
+  }
 });

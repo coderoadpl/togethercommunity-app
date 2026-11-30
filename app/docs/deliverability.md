@@ -232,10 +232,11 @@ evidence includes a tombstone delivery address or a tenant address HMAC in
 `erased_member_imports` or an erasure suppression. Transactional sends also
 check for an erased order buyer. Marketing sends also check for an erased
 legacy campaign member, a legacy campaign contact marked erased or holding a
-tombstone address, or consent linked to an erased member. Consent evidence
-does not mask a send whose own member or contact link identifies a live
-member. HMAC evidence can mask owner-less operational mail or mail to a reused
-address. It never assigns ownership or overrides a live recorded owner; a
+tombstone address, or consent linked to an erased member. For marketing
+sends, neither consent nor HMAC evidence masks a send with a live member ID
+recorded at send time. The contact's current member link does not count.
+HMAC evidence can mask owner-less operational mail or mail to a reused address.
+It never assigns ownership or overrides a live recorded owner; a
 marker still takes precedence.
 
 Masked Studio JSON sends set `subjectRedacted` and return `failureMessage: null`.
@@ -283,11 +284,11 @@ notification was created. The mapping is `dm-message` → `direct-message`,
 Only rows with `owner_recorded_at IS NULL` can receive owner IDs; marketing
 links use existing campaign member or contact IDs. An unmarked legacy row can
 receive a marker from a linked erased owner, address HMAC, or (for marketing)
-consent linked to an erased member. Consent evidence from another member does
-not mark a send whose own member or contact link identifies a live member.
-Address HMAC proof does not mark a row when the same run links it to a live
-member, directly or through a contact linked to that member; the recorded live
-owner then takes precedence over address proof on read. A legacy row can be
+consent linked to an erased member. A live send-time member prevents either
+consent or HMAC evidence from marking a marketing send. Contact-mode sends
+use the member copied from the audience snapshot, not the contact's current
+member link. A live order buyer or notification member proven by the backfill
+also prevents HMAC masking of the transactional send. A legacy row can be
 linked and marked in the same run. With ownership already recorded, the
 command can add a marker only to ownerless marketing rows with erased-member
 consent. It also repairs already-marked rows that still store the original

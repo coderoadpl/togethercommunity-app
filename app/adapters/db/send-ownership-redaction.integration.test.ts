@@ -236,23 +236,21 @@ it('keeps the confirmed recipient subject when another member supplies the erase
   const [consent] = await db.select().from(marketingConsents).where(eq(marketingConsents.memberId, consentOwner));
   if (consent === undefined) throw new Error('Missing consent fixture');
   const base = { tenantId, email, subject, source: 'api', status: 'sent', createdAt: at, consentRowId: consent.id } as const;
-  const owned = [
-    { ...base, id: 'prior-consent-member-send', memberId: recipient },
-    { ...base, id: 'prior-consent-contact-send', contactId },
-  ];
-  const ownerlessId = 'prior-consent-ownerless-send';
-  await db.insert(campaignSends).values([...owned, { ...base, id: ownerlessId }]);
+  const ownedId = 'prior-consent-member-send';
+  const ownerlessIds = ['prior-consent-ownerless-send', 'prior-consent-contact-send'];
+  await db.insert(campaignSends).values([
+    { ...base, id: ownedId, memberId: recipient },
+    ...ownerlessIds.map((id) => ({ ...base, id, contactId: id === 'prior-consent-contact-send' ? contactId : null })),
+  ]);
   await erase(consentOwner);
   const expectSubjects = async () => {
-    for (const { id } of owned) {
-      expect.soft(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) })).toMatchObject({ subject, redactedAt: null });
-      expect.soft(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subject });
-      expect.soft(await deps.sends.findForApi(tenantId, id, deps.hmac)).toMatchObject({ subject });
-    }
-    expect(await sends().findById(tenantId, 'marketing', ownerlessId)).toMatchObject({ subjectRedacted: true });
+    expect.soft(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, ownedId) })).toMatchObject({ subject, redactedAt: null });
+    expect.soft(await sends().findById(tenantId, 'marketing', ownedId)).toMatchObject({ subject });
+    expect.soft(await deps.sends.findForApi(tenantId, ownedId, deps.hmac)).toMatchObject({ subject });
+    for (const id of ownerlessIds) expect.soft(await sends().findById(tenantId, 'marketing', id)).toMatchObject({ subjectRedacted: true });
   };
   await expectSubjects();
-  await db.update(campaignSends).set({ subject, redactedAt: null }).where(inArray(campaignSends.id, [...owned.map(({ id }) => id), ownerlessId]));
+  await db.update(campaignSends).set({ subject, redactedAt: null }).where(inArray(campaignSends.id, [ownedId, ...ownerlessIds]));
   await expectSubjects();
   await db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
   expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, '2001-01-01T00:00:00.000Z', {

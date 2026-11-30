@@ -73,7 +73,7 @@ export const markOwnerlessSendsRedacted = async (
     ownerless(emailOutbox), sql`lower(btrim(${emailOutbox.to})) = ${address}`,
   ));
   await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
-    ownerless(campaignSends), eq(campaignSends.email, address),
+    ownerless(campaignSends), eq(campaignSends.email, address), not(hasLiveCampaignRecipient(db, input.memberId)),
   ));
   await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(and(
     ownerless(campaignSends), inArray(campaignSends.consentRowId, memberConsents), not(hasLiveCampaignRecipient(db, input.memberId)),

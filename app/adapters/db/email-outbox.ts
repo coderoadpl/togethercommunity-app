@@ -410,7 +410,7 @@ export const createEmailOutboxRepository = (
         tenantTransportRequired: emailOutbox.tenantTransportRequired,
       },
       redacted: sendRedaction(db, emailOutbox),
-      ownerless: isOwnerlessSend(emailOutbox),
+      addressErasureEligible: isOwnerlessSend(emailOutbox),
     }).from(emailOutbox).where(and(
       eq(emailOutbox.tenantId, tenantId),
       eq(emailOutbox.sesMessageId, sesMessageId),
@@ -418,7 +418,7 @@ export const createEmailOutboxRepository = (
     if (row === undefined) return null;
     const { send } = row;
     const addressErased = hmac !== undefined && (await finishSendRedaction(db, hmac, tenantId, [row], (item) => item.to))(send);
-    const redacted = row.redacted || addressErased || (row.ownerless && hmac !== undefined
+    const redacted = row.redacted || addressErased || (row.addressErasureEligible && hmac !== undefined
       && await createSuppressionRepository(db).isErased(tenantId, { email: send.to, emailHmac: hmac.compute(tenantId, send.to) }));
     return {
       ...send,

@@ -13,7 +13,7 @@ import {
 import type { EmailHmac, EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { finishSendRedaction, isOwnerlessSend, sendBuyerOrders, sendRedaction } from './email-send-ownership.js';
+import { campaignSendMayUseAddressErasure, finishSendRedaction, isOwnerlessSend, sendBuyerOrders, sendRedaction } from './email-send-ownership.js';
 import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders } from './schema.js';
 
 interface Cursor {
@@ -179,7 +179,7 @@ const transactionalRows = async (
   const sorted = db.select({
     send: emailOutbox,
     redacted: sendRedaction(db, emailOutbox),
-    ownerless: isOwnerlessSend(emailOutbox),
+    addressErasureEligible: isOwnerlessSend(emailOutbox),
     legacyPersonRedacted: legacyPersonRedaction(emailOutbox, person),
   }).from(emailOutbox)
     .where(and(...filters, personSendFilter(emailOutbox, recipient, person, legacyOwner)))
@@ -217,7 +217,7 @@ const marketingRows = async (
     send: campaignSends,
     campaignName: campaigns.name,
     redacted: sendRedaction(db, campaignSends),
-    ownerless: isOwnerlessSend(campaignSends),
+    addressErasureEligible: campaignSendMayUseAddressErasure(db),
     legacyPersonRedacted: legacyPersonRedaction(campaignSends, person),
   }).from(campaignSends)
     .leftJoin(campaigns, and(

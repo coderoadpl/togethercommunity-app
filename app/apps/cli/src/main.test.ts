@@ -6,7 +6,7 @@ import type * as ClientModule from '#core/client/index.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
-import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
+import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COURSES_READ_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
 
 import pkg from '../../../package.json' with { type: 'json' };
 
@@ -1590,7 +1590,7 @@ describe('activity report CLI parsing', () => {
     expect(h.createApiKey).toHaveBeenCalledWith({ name: 'Reporting', scopes: ['report:read'] });
   });
   it('creates a shop management key under the shop-management group with scopes and expiry', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Shop' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Shop', scopes: ['shop:catalog:read', 'shop:orders:read'] }, secret: 'shop-secret' }));
     await run(
       'api-keys', 'shop-management', 'create', 'Shop', '--scope', 'shop:catalog:read', 'shop:orders:read',
       '--expires-at', '1998-08-08T00:00:00.000Z', '--json',
@@ -1683,7 +1683,7 @@ describe('activity report CLI parsing', () => {
     expect(soleJson()).toEqual({ ok: true, data: { events: [], nextCursor: null } });
   });
   it('creates a propose-mode shop management key with --mode propose and refuses an unknown mode', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Agent', mode: 'propose' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Agent', mode: 'propose', scopes: ['shop:catalog:read', 'shop:catalog:write'] }, secret: 'shop-secret' }));
     await run('api-key', 'shop-management', 'create', 'Agent', '--scope', 'shop:catalog:read', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose');
     expect(h.createShopManagementKey).toHaveBeenCalledWith({
       name: 'Agent', scopes: ['shop:catalog:read', 'shop:catalog:write'], expiresAt: '1998-08-08T00:00:00.000Z', mode: 'propose',
@@ -1696,10 +1696,45 @@ describe('activity report CLI parsing', () => {
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
   it('keeps the direct-mode create confirmation line unchanged', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct', scopes: ['shop:catalog:write'] }, secret: 'shop-secret' }));
     await run('api-key', 'shop-management', 'create', 'Backend', '--scope', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z');
     expect(h.createShopManagementKey).toHaveBeenCalledWith({ name: 'Backend', scopes: ['shop:catalog:write'], expiresAt: '1998-08-08T00:00:00.000Z' });
     expect(logSpy).toHaveBeenCalledWith('created shop management key Backend (key)\nsecret (shown once): shop-secret');
+  });
+  it.each(['direct', 'propose'] as const)('creates a %s-mode key with shop:courses:read and states what the scope shows', async (mode) => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Courses', mode, scopes: ['shop:courses:read'] }, secret: 'shop-secret' }));
+    await run('api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', mode);
+    expect(h.createShopManagementKey).toHaveBeenCalledWith({ name: 'Courses', scopes: ['shop:courses:read'], expiresAt: '1998-08-08T00:00:00.000Z', mode });
+    expect(logSpy).toHaveBeenCalledWith([
+      `created ${mode === 'propose' ? 'propose-mode ' : ''}shop management key Courses (key)`,
+      'secret (shown once): shop-secret',
+      `note: ${SHOP_COURSES_READ_DISCLOSURE}`,
+    ].join('\n'));
+  });
+  it.each(['direct', 'propose'] as const)('creates a %s-mode key with shop:courses:read in --json mode with one unchanged envelope on stdout and the note on stderr', async (mode) => {
+    const created = { apiKey: { id: 'key', name: 'Courses', mode, scopes: ['shop:catalog:read', 'shop:courses:read'] }, secret: 'shop-secret' };
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok(created));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:catalog:read', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', mode);
+    expect(soleJson()).toEqual({ ok: true, data: created });
+    expect(errorSpy.mock.calls).toEqual([[`note: ${SHOP_COURSES_READ_DISCLOSURE}`]]);
+  });
+  it('prints no note in --json mode for a key without shop:courses:read or when the creation fails', async () => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct', scopes: ['shop:catalog:read'] }, secret: 'shop-secret' }));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Backend', '--scope', 'shop:catalog:read', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(soleJson()).toMatchObject({ ok: true });
+    h.createShopManagementKey.mockReset().mockResolvedValue(err(appError('forbidden', 'Only a verified owner may create a shop management key')));
+    logSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+  it('states what shop:courses:read shows in the key creation help', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await run('api-key', 'shop-management', 'create', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('shop:integrations:write, shop:courses:read.');
+    expect(help).toContain(SHOP_COURSES_READ_DISCLOSURE);
   });
   it('keeps the legacy api-key create free of shop options', async () => {
     h.createApiKey.mockReset();

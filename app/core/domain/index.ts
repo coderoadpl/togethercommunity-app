@@ -27,6 +27,7 @@ export * from './grant.js';
 export * from './api-key.js';
 export * from './import-audit.js';
 export * from './shop-management-key.js';
+export * from './shop-course-catalog.js';
 export * from './shop-management-key-event.js';
 export * from './change-proposal.js';
 export * from './change-proposal-inputs.js';

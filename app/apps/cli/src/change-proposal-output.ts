@@ -456,6 +456,32 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
 
 const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or module rename; its stored changes follow as they are';
 
+export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string | null => {
+  const { id } = proposal.target;
+  if (!changeProposalRenamesCourseStructure(proposal) || id === null) return null;
+  const label = proposal.targetLabel === null ? 'no longer exists' : quoted(visibleUntrustedText(proposal.targetLabel));
+  return `${proposal.operation === 'lesson.update' ? 'lesson' : 'module'} ${label}, id ${terminalSafeText(visibleUntrustedText(id))}`;
+};
+
+type JsonValue = Extract<ChangeProposalEffect[string], { before: unknown }>['before'];
+
+const visibleStoredValue = (value: JsonValue): JsonValue => {
+  if (typeof value === 'string') return visibleUntrustedText(value);
+  if (Array.isArray(value)) return value.map(visibleStoredValue);
+  return value === null || typeof value !== 'object'
+    ? value
+    : Object.fromEntries(Object.entries(value).map(([field, entry]) => [visibleUntrustedText(field), visibleStoredValue(entry)]));
+};
+
+export const changeProposalLiteralEffectLines = (effect: ChangeProposalEffect, operation: string): string[] => {
+  const visible = changeProposalRenamesCourseStructure({ operation });
+  const shown = (value: JsonValue): string => terminalSafeText(JSON.stringify(visible ? visibleStoredValue(value) : value));
+  return Object.entries(effect).map(([field, change]) => {
+    const name = terminalSafeText(visible ? visibleUntrustedText(field) : field);
+    return 'delta' in change ? `  ${name}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}` : `  ${name}: ${shown(change.before)} -> ${shown(change.after)}`;
+  });
+};
+
 export const changeProposalCourseRenameLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
   context: CourseStructureContext = null,
@@ -464,10 +490,8 @@ export const changeProposalCourseRenameLines = (
   const pointer = context !== null && 'shownAloneFromGroup' in context && proposal.status === 'pending' ? [groupShownLine(context.shownAloneFromGroup)] : [];
   const sentences = changeProposalApplicable(proposal) ? courseRenameSentences(proposal) : null;
   if (sentences === null) return { lines: [RENAME_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
-  const id = proposal.input['id'];
   return {
     lines: [
-      `${proposal.operation === 'lesson.update' ? 'lesson' : 'module'} ${typeof id === 'string' ? terminalSafeText(id) : '(unknown)'}:`,
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseRenameSentenceText(sentence)}`),
       ...pointer,

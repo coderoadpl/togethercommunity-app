@@ -3954,4 +3954,74 @@ describe('owner review of a grouped lesson rename', () => {
     expect(group.split('\n').map((line) => line.trim())).toContain(last);
     expect(group).not.toContain(pointer);
   });
+
+  const printedLines = async (...args: string[]): Promise<string[]> => {
+    logSpy.mockClear();
+    await run(...args);
+    return String(logSpy.mock.calls[0]?.[0]).split('\n');
+  };
+
+  it('names the live label of a rename target, or that it no longer exists, and its id, in the single and the group view', async () => {
+    const moved = { ...renameOf('Glaze'), targetLabel: 'Kiln­' };
+    const gone = groupItem(3, {
+      operation: 'module.update', target: { kind: 'module', id: 'module-wheel' }, targetLabel: null, input: { id: 'module-wheel', title: 'Throwing' },
+      effect: { title: { before: 'Wheel', after: 'Throwing' }, prefix: { before: null, after: null } },
+    });
+    h.getChangeProposal.mockReset().mockResolvedValueOnce(ok({ proposal: moved })).mockResolvedValueOnce(ok({ proposal: gone }));
+    expect(await printedLines('proposals', 'show', 'proposal-2')).toContain('target: lesson "Kiln[U+00AD]", id lesson-clay');
+    expect(await printedLines('proposals', 'show', 'proposal-3')).toContain('target: module no longer exists, id module-wheel');
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [moved, gone]) }));
+    expect((await printedLines('proposals', 'group', 'show', 'group-1')).filter((line) => line.startsWith('item '))).toEqual([
+      'item 2: lesson.update [pending] lesson "Kiln[U+00AD]", id lesson-clay (proposal-2)',
+      'item 3: module.update [pending] module no longer exists, id module-wheel (proposal-3)',
+    ]);
+  });
+
+  it('tells two same-named lessons apart by an id whose hidden character it labels', async () => {
+    const twin = { ...renameOf('Glaze'), id: 'proposal-3', groupPosition: 3, target: { kind: 'lesson', id: 'lesson-clay​' }, input: { id: 'lesson-clay​', name: 'Glaze' } };
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [renameOf('Glaze'), twin]) }));
+    expect((await printedLines('proposals', 'group', 'show', 'group-1')).filter((line) => line.startsWith('item '))).toEqual([
+      'item 2: lesson.update [pending] lesson "Clay", id lesson-clay (proposal-2)',
+      'item 3: lesson.update [pending] lesson "Clay", id lesson-clay[U+200B] (proposal-3)',
+    ]);
+  });
+
+  it('prints the stored effect of an unreadable rename with its hidden characters labelled in both views, and keeps them raw in JSON', async () => {
+    const effect = { 'name​': { before: 'Clay­', after: { 'tag\u{e0041}': ['Glaze​', 1] } } };
+    const proposal = { ...renameOf('Other'), groupId: null, groupTitle: null, groupPosition: null, effect };
+    const literal = '  name[U+200B]: "Clay[U+00AD]" -> {"tag[U+E0041]":["Glaze[U+200B]",1]}';
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal }));
+    expect(await printedLines('proposals', 'show', 'proposal-2')).toEqual([
+      'proposal proposal-2: lesson.update [pending]',
+      'target: lesson "Clay", id lesson-clay',
+      'proposed by key: Catalogue agent (shop-key, active), issued by owner-1',
+      'created: 1998-08-01T00:00:00.000Z',
+      'expires: 1998-08-31T00:00:00.000Z',
+      'this item could not be read as a lesson or module rename; its stored changes follow as they are',
+      'effect:',
+      literal,
+      'history:',
+    ]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-2');
+    expect(soleJson()).toEqual({ ok: true, data: { proposal } });
+    const group = ownerGroup('open', [{ ...renameOf('Other'), id: 'proposal-3', groupPosition: 3, effect }]);
+    const digest = changeProposalGroupItemsDigest(['proposal-3']);
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group }));
+    expect(await printedLines('proposals', 'group', 'show', 'group-1')).toEqual([
+      'group group-1: Spring launch [open]',
+      'proposed by key: Catalogue agent (shop-key, active), issued by owner-1',
+      'created: 1998-08-01T00:00:00.000Z',
+      'expires: 1998-08-31T00:00:00.000Z',
+      'items: 1',
+      'item 3: lesson.update [pending] lesson "Clay", id lesson-clay (proposal-3)',
+      '  this item could not be read as a lesson or module rename; its stored changes follow as they are',
+      literal,
+      `items digest: ${digest}`,
+      `approve exactly these items with: together --tenant one proposals group approve group-1 --items-digest ${digest}`,
+    ]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    expect(soleJson()).toMatchObject({ ok: true, data: { group } });
+  });
 });

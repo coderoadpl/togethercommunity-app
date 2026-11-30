@@ -1074,6 +1074,82 @@ const trackPrintedItem = (deps: CheckoutDeps) => {
   return { stock, release };
 };
 
+describe('workspace payment readiness for coupon checkout', () => {
+  const couponCheckout = async (patch: Partial<Coupon> = {}) => {
+    const h = await directCouponCheckout(patch);
+    const { stock } = trackPrintedItem(h.deps);
+    const providerCalls = [
+      h.ensurePromotion,
+      vi.spyOn(h.deps.payment, 'createCheckoutSession'),
+      vi.spyOn(h.deps.payment, 'expireCheckoutSession'),
+      vi.spyOn(h.deps.payment, 'cancelSubscription'),
+      vi.spyOn(h.deps.payment, 'verifyWebhookEvent'),
+      vi.spyOn(h.deps.payment, 'test'),
+    ];
+    const { createCheckoutSession } = await import('./checkout.js');
+    const start = (code = 'SAVE') => createCheckoutSession(tenant, 'https://workspace.example.com', {
+      productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: code,
+    }, h.deps);
+    return { ...h, start, stock, providerCalls };
+  };
+
+  it.each([
+    { reason: 'the webhook signing secret is missing', keyMode: 'live', hasSigningSecret: false },
+    { reason: 'both Stripe secrets are missing', keyMode: null, hasSigningSecret: false },
+    { reason: 'the restricted key is missing', keyMode: null, hasSigningSecret: true },
+    { reason: 'the restricted key is for test mode', keyMode: 'test', hasSigningSecret: true },
+  ])('refuses a payable coupon checkout when $reason', async ({ keyMode, hasSigningSecret }) => {
+    const h = await couponCheckout();
+    const configuredFind = h.deps.tenantSecrets.findByKey;
+    const findByKey = vi.spyOn(h.deps.tenantSecrets, 'findByKey').mockImplementation((tenantId, key) =>
+      (key === 'stripe.restrictedKey' && keyMode === null) || (key === 'stripe.webhookSecret' && !hasSigningSecret)
+        ? Promise.resolve(null) : configuredFind(tenantId, key));
+    if (keyMode === 'test') {
+      if (h.deps.secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+      vi.spyOn(h.deps.secretCrypto, 'decrypt').mockReturnValue(ok('rk_test_available'));
+    }
+
+    expect(await h.start()).toEqual(err(validation('Stripe is not configured for this tenant')));
+    expect(findByKey.mock.calls).toEqual([[tenant.id, 'stripe.restrictedKey'], [tenant.id, 'stripe.webhookSecret']]);
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(0);
+    expect(h.stock.reservations).toHaveLength(0);
+  });
+
+  it('completes a fully discounted one-time checkout without configured payments', async () => {
+    const h = await couponCheckout({ value: 100 });
+    const findByKey = vi.spyOn(h.deps.tenantSecrets, 'findByKey').mockResolvedValue(null);
+
+    expect(await h.start()).toEqual(ok({
+      url: 'https://workspace.example.com/offer/collection?status=success&purchase_kind=one_time',
+      coupon: {
+        couponId: h.coupon.id, code: 'SAVE', originalCents: 7000, discountCents: 7000, finalCents: 0,
+        lowestPriceLast30DaysCents: 7000, currency: 'PLN',
+      },
+      couponCheckoutSessionId: 'id-2', checkoutSnapshotId: 'id-1', free: true,
+    }));
+    expect(findByKey).not.toHaveBeenCalled();
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(1);
+    expect(h.stock.reservations).toHaveLength(1);
+  });
+
+  it.each(['unknown', 'expired', 'exhausted'] as const)('refuses an %s coupon before checking payment readiness', async (reason) => {
+    const h = await couponCheckout(reason === 'expired' ? { endsAt: '2026-09-01T00:00:00.000Z' }
+      : reason === 'exhausted' ? { maxRedemptions: 1 } : {});
+    const findByKey = vi.spyOn(h.deps.tenantSecrets, 'findByKey').mockResolvedValue(null);
+    if (h.deps.coupons === undefined || h.deps.couponRedemptions === undefined) throw new Error('Missing coupon fixture');
+    if (reason === 'unknown') h.deps.coupons.findByCode = async () => null;
+    if (reason === 'exhausted') h.deps.couponRedemptions.counts = async () => ({ total: 1, member: 0 });
+
+    expect(await h.start()).toEqual(err(validation('Coupon cannot be applied')));
+    expect(findByKey).not.toHaveBeenCalled();
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(0);
+    expect(h.stock.reservations).toHaveLength(0);
+  });
+});
+
 it('surfaces the snapshot binding failure and still releases the SPA stock hold when expiring the session fails too', async () => {
   const h = bundleCheckout();
   const held = trackPrintedItem(h.deps);

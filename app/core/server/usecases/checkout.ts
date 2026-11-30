@@ -322,6 +322,7 @@ export const startCheckoutSession = async (
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
+    if (!freeCoupon && !await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
     const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
     if (!capturedCoupon.ok) return capturedCoupon;
     const checkoutSessionId = capturedCoupon.value;

@@ -620,7 +620,10 @@ it never reads the workspace's own secrets.
 **Workspace source** (no row): each reader applies its own rule to the
 workspace's stored rows, as before, and the payment fields of the setup
 checklist, the operator readiness answer and the masked list come from the one
-list of rows that answer loaded.
+list of rows that answer loaded. A payable checkout, with or without a coupon,
+returns `Stripe is not configured for this tenant` when payments for that mode
+are not ready, before any call to the payment provider. One-time orders that
+charge nothing still complete without configured payments.
 
 **Organization source**: the payment provider would use the organization's key
 for that mode, but no organization webhook endpoint exists yet, so no checkout

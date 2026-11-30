@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CourseReachSentence } from '#core/domain/index.js';
+import type { ChangeProposal, CourseReachSentence, CourseStructureSentence } from '#core/domain/index.js';
 
 import {
   changeProposalAppliedLine,
   changeProposalCourseReachLines,
   changeProposalCourseReviewLines,
+  changeProposalCourseStructureLines,
   changeProposalSenderLines,
   courseReachSentenceText,
+  courseStructureSentenceText,
   effectOutsideSenderReview,
 } from './change-proposal-output.js';
 
@@ -25,6 +27,8 @@ describe('changeProposalAppliedLine', () => {
     ['course.update', 'course-1', 'applied: course course-1'],
     ['course.archive', 'course-1', 'applied: course course-1'],
     ['course.restore', 'course-1', 'applied: course course-1'],
+    ['lesson.create', 'lesson-1', 'applied: lesson lesson-1'],
+    ['module.create', 'module-1', 'applied: module module-1'],
   ] as const)('labels the resource %s applied as it is', (operation, appliedResourceId, line) => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });
@@ -308,5 +312,92 @@ describe('changeProposalCourseReachLines', () => {
 
   it('has no reach review for a name-only rename, which keeps its own lines', () => {
     expect(changeProposalCourseReachLines({ ...visibility, input: { id: 'course-1', name: 'B' }, effect: { name: { before: 'A', after: 'B' } } })).toBeNull();
+  });
+});
+
+describe('courseStructureSentenceText', () => {
+  it.each<[CourseStructureSentence, string]>([
+    [{ kind: 'lesson-created', name: 'Clay "wet"' }, 'A new lesson "Clay \\"wet\\"" is created.'],
+    [{ kind: 'lesson-unplaced' }, 'It has no content, and this step places it in no module.'],
+    [{ kind: 'lesson-placed-later' }, 'A later step of this group places it in a module.'],
+    [{ kind: 'module-created', name: 'Part 1 - Basics', courseStep: 1 }, 'A new module "Part 1 - Basics" is added to the course created in step 1.'],
+    [{ kind: 'module-created', name: 'Basics', courseStep: null }, 'A new module "Basics" is added to the course this group creates.'],
+    [{ kind: 'module-chapter', position: 2, name: 'Start', lessons: ['Glaze', 'Clay'] }, 'Chapter 2, "Start", places in this order: "Glaze", "Clay".'],
+    [{ kind: 'module-chapter', position: 1, name: 'Empty', lessons: [] }, 'Chapter 1, "Empty", places no lesson.'],
+    [{ kind: 'module-no-chapters' }, 'It has no chapters.'],
+    [{ kind: 'module-position', afterSteps: [] }, 'It is the first module of the course.'],
+    [{ kind: 'module-position', afterSteps: [5] }, 'It comes after the module that step 5 adds.'],
+    [{ kind: 'module-position', afterSteps: [5, 6, 8] }, 'It comes after the modules that steps 5, 6 and 8 add.'],
+    [{ kind: 'module-position', afterSteps: [5, null] }, 'It comes after the modules that earlier steps of this group add.'],
+    [{ kind: 'staff-open-new-lessons' }, 'No member\'s grants change; staff can open the new lessons.'],
+  ])('says %j as %s', (sentence, text) => {
+    expect(courseStructureSentenceText(sentence)).toBe(text);
+  });
+
+  it('prints control and direction characters of a name as visible escapes', () => {
+    expect(courseStructureSentenceText({ kind: 'lesson-created', name: 'Clay\u202e' })).toBe(String.raw`A new lesson "Clay\u202e" is created.`);
+  });
+});
+
+const groupItem = (id: string, position: number, operation: string, input: ChangeProposal['input'], effect: ChangeProposal['effect']) => ({
+  id, groupPosition: position, operation, input, effect, status: 'pending' as const, target: { kind: 'course', id: null },
+});
+
+describe('changeProposalCourseStructureLines', () => {
+  const course = groupItem('p-course', 1, 'course.create', { name: 'Ceramics' }, {});
+  const lesson = groupItem('p-clay', 2, 'lesson.create', { name: 'Clay' }, { exists: { before: false, after: true }, name: { before: null, after: 'Clay' } });
+  const module = groupItem('p-basics', 3, 'module.create', { courseId: '$proposal:p-course', title: 'Basics', chapters: [{ name: 'Start', lessons: ['$proposal:p-clay'] }] }, {
+    exists: { before: false, after: true },
+    title: { before: null, after: 'Basics' },
+    name: { before: null, after: 'Basics' },
+    courseIds: { before: null, after: ['$proposal:p-course'] },
+    chapters: { before: null, after: [{ id: 'p-basics.c1', name: 'Start', contents: [{ id: 'p-basics.c1.e1', name: 'Clay', lessonId: '$proposal:p-clay' }] }] },
+    courseModuleOrder: { before: [], after: ['$proposal:p-basics'] },
+  });
+  const items = [course, lesson, module];
+
+  it('prints a lesson of a group with the step that places it and the access sentence', () => {
+    expect(changeProposalCourseStructureLines(lesson, { items, index: 1 })?.lines).toEqual([
+      'lesson (now -> after approval):',
+      '  name: (none) -> "Clay"',
+      'once you approve:',
+      '  A new lesson "Clay" is created.',
+      '  It has no content, and this step places it in no module.',
+      '  A later step of this group places it in a module.',
+      '  No member\'s grants change; staff can open the new lessons.',
+    ]);
+  });
+
+  it('prints a module with its course step, chapters and lessons in order and points a single view to the group', () => {
+    expect(changeProposalCourseStructureLines(module, { items, index: 2 })?.lines).toEqual([
+      'module (now -> after approval):',
+      '  name: (none) -> "Basics"',
+      '  title: (none) -> "Basics"',
+      'once you approve:',
+      '  A new module "Basics" is added to the course created in step 1.',
+      '  Chapter 1, "Start", places in this order: "Clay".',
+      '  It is the first module of the course.',
+      '  No member\'s grants change; staff can open the new lessons.',
+    ]);
+    expect(changeProposalCourseStructureLines(module, { shownAloneFromGroup: 'group-1' })?.lines).toEqual(expect.arrayContaining([
+      '  A new module "Basics" is added to the course this group creates.',
+      '  this item is one step of a group; read the whole group with: together proposals group show group-1',
+    ]));
+    expect(changeProposalCourseStructureLines({ ...module, status: 'applied' as const }, { items, index: 2 })?.lines).toContain('what the review stated:');
+  });
+
+  it('has no structure lines for another operation or an effect it cannot read', () => {
+    expect(changeProposalCourseStructureLines(course)).toBeNull();
+    expect(changeProposalCourseStructureLines({ ...module, effect: {} })).toBeNull();
+  });
+
+  it('replaces the private and empty note of a new course that later items give modules', () => {
+    const created = { operation: 'course.create', status: 'pending' as const, input: { name: 'Ceramics' }, effect: {
+      exists: { before: false, after: true }, name: { before: null, after: 'Ceramics' }, publiclyVisible: { before: null, after: false }, moduleOrder: { before: null, after: [] },
+    } };
+    expect(changeProposalCourseReviewLines(created, 'gets-modules')?.lines).toEqual([
+      'new course: "Ceramics"',
+      '  private, not archived and not on the public course list; a later item of this group adds modules to it',
+    ]);
   });
 });

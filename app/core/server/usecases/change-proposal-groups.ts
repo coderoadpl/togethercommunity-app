@@ -9,8 +9,8 @@ import {
   changeProposalImageMissingNote,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalCapExceeded,
-  changeProposalCourseReachConflict,
-  changeProposalCourseReachConflictError,
+  changeProposalCourseGroupConflict,
+  changeProposalCourseGroupConflictError,
   changeProposalExpiresAt,
   changeProposalGroupCapExceeded,
   changeProposalGroupConflict,
@@ -277,8 +277,8 @@ export const submitGroupedChangeProposal = async (
   if (earlier.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return err(changeProposalGroupCapExceeded('group_items'));
   const repeatedBefore = changeProposalGroupRepeatedItem(earlier, operationName);
   if (repeatedBefore !== null) return err(changeProposalGroupItemRepeated(operationName, repeatedBefore));
-  const reachBefore = changeProposalCourseReachConflict(earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target });
-  if (reachBefore !== null) return err(changeProposalCourseReachConflictError(reachBefore));
+  const courseBefore = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target });
+  if (courseBefore !== null) return err(changeProposalCourseGroupConflictError(courseBefore));
   const referencesChecked = checkChangeProposalReferences(operationName, parsedRequest.data.input, earlier);
   if (!referencesChecked.ok) return referencesChecked;
   const storedReferencesChecked = checkChangeProposalReferences(operationName, prepared.value.input, earlier);
@@ -310,11 +310,11 @@ export const submitGroupedChangeProposal = async (
     if (resolved === null) return err(validation('A proposal reference names an item that created nothing'));
     const runnable = operation.prepare(resolved);
     if (!runnable.ok) return runnable;
-    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references }, { keyId, stage: 'submission' });
+    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references }, { keyId, stage: 'submission', proposalId });
   }, { groupId }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;
-  const reachAfter = changeProposalCourseReachConflict(earlier, { operation: operationName, input: prepared.value.input, effect: dryRun.value, target: prepared.value.target });
-  if (reachAfter !== null) return err(changeProposalCourseReachConflictError(reachAfter));
+  const courseAfter = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, effect: dryRun.value, target: prepared.value.target });
+  if (courseAfter !== null) return err(changeProposalCourseGroupConflictError(courseAfter));
   const images = await checkProposedImages(tenantId, keyId, operationName, dryRun.value, operation.invalidInputMessage, deps);
   if (!images.ok) return images;
 
@@ -377,7 +377,11 @@ export const submitGroupedChangeProposal = async (
     case 'course_reach_shares_preview':
     case 'course_rename_after_reach':
     case 'course_reach_unreadable':
-      return err(changeProposalCourseReachConflictError(added));
+    case 'course_structure_after_reach':
+    case 'course_reach_after_structure':
+    case 'course_structure_after_product':
+    case 'product_access_after_structure':
+      return err(changeProposalCourseGroupConflictError(added));
   }
 };
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
 import { changeProposalReference } from './change-proposal-group.js';
-import { changeProposalChangesCourseReach, parsedCourseSalesUrl } from './course-proposal.js';
+import { changeProposalChangesCourseReach, changeProposalStructureCourse, parsedCourseSalesUrl } from './course-proposal.js';
 import { appError, type AppError } from './errors.js';
 
 export const CHANGE_PROPOSAL_COURSE_REACH_LIMITS = {
@@ -255,7 +255,7 @@ export const courseReachKeptFields = (item: Pick<ChangeProposal, 'operation' | '
 
 type GroupItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
-export type CourseGroupFollowUp = 'page-changes' | 'renamed' | null;
+export type CourseGroupFollowUp = 'page-changes' | 'renamed' | 'gets-modules' | null;
 
 const changesPublicPage = (item: GroupItem): boolean => {
   if (!changeProposalChangesCourseReach(item)) return false;
@@ -277,6 +277,7 @@ export const courseGroupFollowUp = (items: readonly GroupItem[], index: number):
   if (courseId === null) return null;
   const later = items.slice(index + 1).filter((entry) => entry.target.id === courseId);
   if (later.some(changesPublicPage)) return 'page-changes';
+  if (item.operation === 'course.create' && items.slice(index + 1).some((entry) => changeProposalStructureCourse(entry) === courseId)) return 'gets-modules';
   return item.operation === 'course.update' && later.some(changesName) ? 'renamed' : null;
 };
 

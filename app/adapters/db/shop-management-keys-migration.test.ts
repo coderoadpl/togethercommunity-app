@@ -33,6 +33,7 @@ import { uniqueTestDatabaseName } from './test-database-name.js';
 const LAST_MIGRATION_WITHOUT_SHOP_KEYS = 154;
 const LAST_MIGRATION_WITHOUT_COURSE_READS = 177;
 const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 178;
+const LAST_MIGRATION_WITHOUT_STRUCTURE_TARGETS = 179;
 const SCOPES_BEFORE_COURSE_READS = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:fulfilment:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:integrations:write'];
 const TEST_DB = uniqueTestDatabaseName('together_shop_management_keys_test');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -55,6 +56,9 @@ let db: Db;
 let partialMigrations: string;
 let migrationsBeforeCourseReads: string;
 let migrationsBeforeCourseWrites: string;
+let migrationsBeforeStructureTargets: string;
+let checksBeforeStructureTargets: Array<{ table: string; conname: string; definition: string }> = [];
+let proposalsBeforeStructureTargets: unknown[] = [];
 let legacyShapeBefore: unknown;
 let otherKeyChecksBefore: unknown;
 let otherKeyChecksAfterCourseReads: unknown;
@@ -123,7 +127,12 @@ const PROPOSALS_BEFORE_COURSE_WRITES = [
     input: { name: 'Acme shop' }, effect: { name: { before: 'Acme', after: 'Acme shop' } } },
 ] as const;
 
-const insertProposal = (proposal: (typeof PROPOSALS_BEFORE_COURSE_WRITES)[number]) => pool.query(
+const COURSE_PROPOSAL_BEFORE_STRUCTURE_TARGETS = {
+  id: 'before-structure-course', operation: 'course.create', targetKind: 'course', targetId: null, status: 'pending',
+  input: { name: 'Ceramics' }, effect: { exists: { before: false, after: true } },
+} as const;
+
+const insertProposal = (proposal: (typeof PROPOSALS_BEFORE_COURSE_WRITES)[number] | typeof COURSE_PROPOSAL_BEFORE_STRUCTURE_TARGETS) => pool.query(
   `insert into change_proposals (id, tenant_id, operation, input, effect, target_kind, target_id, status, proposed_by_key_id, proposed_by_key_name,
      proposed_by_issuer_user_id, created_at, expires_at, decided_by_user_id, decided_at, applied_resource_id)
    values ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, 'before-writes-propose', 'Before writes', 'user-owner', $9, $10, $11, $12, $13)`,
@@ -174,6 +183,7 @@ beforeAll(async () => {
   partialMigrations = migrationsUpTo(LAST_MIGRATION_WITHOUT_SHOP_KEYS);
   migrationsBeforeCourseReads = migrationsUpTo(LAST_MIGRATION_WITHOUT_COURSE_READS);
   migrationsBeforeCourseWrites = migrationsUpTo(LAST_MIGRATION_WITHOUT_COURSE_WRITES);
+  migrationsBeforeStructureTargets = migrationsUpTo(LAST_MIGRATION_WITHOUT_STRUCTURE_TARGETS);
 
   pool = new pg.Pool({ connectionString: testUrl });
   db = drizzle(pool, { schema: dbSchema });
@@ -206,6 +216,10 @@ beforeAll(async () => {
   for (const [id, scopes, mode] of KEYS_BEFORE_COURSE_WRITES) await insertScopes(id, scopes, mode);
   for (const proposal of PROPOSALS_BEFORE_COURSE_WRITES) await insertProposal(proposal);
   proposalsBeforeCourseWrites = await storedProposals();
+  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeStructureTargets });
+  checksBeforeStructureTargets = await checksOfBothTables();
+  await insertProposal(COURSE_PROPOSAL_BEFORE_STRUCTURE_TARGETS);
+  proposalsBeforeStructureTargets = await storedProposals();
   await runMigrations({ connectionString: testUrl, migrationsFolder: 'drizzle' });
 }, 120_000);
 
@@ -214,6 +228,7 @@ afterAll(async () => {
   rmSync(partialMigrations, { recursive: true, force: true });
   rmSync(migrationsBeforeCourseReads, { recursive: true, force: true });
   rmSync(migrationsBeforeCourseWrites, { recursive: true, force: true });
+  rmSync(migrationsBeforeStructureTargets, { recursive: true, force: true });
   const admin = new pg.Client({ connectionString: baseDatabaseUrl });
   await admin.connect();
   await admin.query(`DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)`);
@@ -344,7 +359,7 @@ describe('course write scope migration', () => {
   });
 
   it('leaves every other check of both tables exactly as it was and only adds the course kind to the target check', async () => {
-    const after = await checksOfBothTables();
+    const after = checksBeforeStructureTargets;
     const untouched = (rows: typeof after) => rows.filter((row) => !COURSE_WRITE_CHECKS.includes(row.conname));
     expect(untouched(after)).toEqual(untouched(checksBeforeCourseWrites));
     expect(untouched(after).length).toBeGreaterThan(5);
@@ -357,9 +372,8 @@ describe('course write scope migration', () => {
 
   it('keeps a stored proposal of each earlier target kind exactly as it was', async () => {
     expect(proposalsBeforeCourseWrites).toHaveLength(PROPOSALS_BEFORE_COURSE_WRITES.length);
-    expect(await storedProposals()).toEqual(proposalsBeforeCourseWrites);
-    const kinds = (await pool.query<{ target_kind: string }>('select target_kind from change_proposals')).rows.map((row) => row.target_kind).sort();
-    expect(kinds).toEqual(['price', 'product', 'sales-link', 'settings']);
+    const earlier: readonly string[] = PROPOSALS_BEFORE_COURSE_WRITES.map((proposal) => proposal.id);
+    expect((await storedProposals()).filter((row) => earlier.includes(String(row.id)))).toEqual(proposalsBeforeCourseWrites);
   });
 
   it('keeps every key stored before it valid and readable with its scopes', async () => {
@@ -785,5 +799,51 @@ describe('shop management key rollback guide', () => {
     expect(rollback).toMatch(/`\.github\/workflows\/prod-health\.yml`/u);
     expect(rollback).toMatch(/so it alerts once/u);
     expect(rollback).toMatch(/same failing set and sends none/u);
+  });
+});
+
+describe('lesson and module target kind migration', () => {
+  const insertTarget = (id: string, targetKind: string) => pool.query(
+    `insert into change_proposals (id, tenant_id, operation, input, effect, target_kind, target_id, status, proposed_by_key_id, proposed_by_key_name,
+       proposed_by_issuer_user_id, created_at, expires_at)
+     values ($1, $2, $3, '{}'::jsonb, '{}'::jsonb, $4, null, 'pending', 'before-writes-propose', 'Before writes', 'user-owner', $5, $6)`,
+    [id, TENANT, `${targetKind}.create`, targetKind, NOW, EXPIRY],
+  );
+
+  it('leaves every other check of both tables exactly as it was and only adds the lesson and module kinds, validated', async () => {
+    const after = await checksOfBothTables();
+    const untouched = (rows: typeof after) => rows.filter((row) => row.conname !== 'change_proposals_target_kind_check');
+    expect(untouched(after)).toEqual(untouched(checksBeforeStructureTargets));
+    expect(untouched(after).length).toBeGreaterThan(5);
+    const kinds = (rows: typeof after) => [...(rows.find((row) => row.conname === 'change_proposals_target_kind_check')?.definition ?? '').matchAll(/'([a-z-]+)'::text/gu)]
+      .map((match) => match[1]);
+    expect(kinds(checksBeforeStructureTargets)).toEqual(['product', 'price', 'sales-link', 'settings', 'course']);
+    expect(kinds(after)).toEqual([...kinds(checksBeforeStructureTargets), 'lesson', 'module']);
+    const validated = await pool.query<{ validated: boolean }>("select convalidated as validated from pg_constraint where conname = 'change_proposals_target_kind_check'");
+    expect(validated.rows).toEqual([{ validated: true }]);
+  });
+
+  it('keeps every stored proposal exactly as it was', async () => {
+    expect(await storedProposals()).toEqual(proposalsBeforeStructureTargets);
+  });
+
+  it('accepts a lesson and a module target and still refuses an unknown kind by the constraint name', async () => {
+    await insertTarget('structure-lesson', 'lesson');
+    await insertTarget('structure-module', 'module');
+    await expect(insertTarget('structure-chapter', 'chapter')).rejects.toThrow(/change_proposals_target_kind_check/u);
+    await pool.query("delete from change_proposals where id in ('structure-lesson', 'structure-module')");
+  });
+
+  it('bounds its lock wait and statement time and changes only the target kind check', () => {
+    const migration = readFileSync('drizzle/0180_change_proposal_structure_targets.sql', 'utf8');
+    expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
+    expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
+    expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(1);
+    expect(migration.match(/ALTER TABLE "(\w+)" (\w+) CONSTRAINT "(\w+)"/gu)).toEqual([
+      'ALTER TABLE "change_proposals" DROP CONSTRAINT "change_proposals_target_kind_check"',
+      'ALTER TABLE "change_proposals" ADD CONSTRAINT "change_proposals_target_kind_check"',
+      'ALTER TABLE "change_proposals" VALIDATE CONSTRAINT "change_proposals_target_kind_check"',
+    ]);
+    expect(migration.trimEnd()).toMatch(/SET LOCAL statement_timeout = DEFAULT;$/u);
   });
 });

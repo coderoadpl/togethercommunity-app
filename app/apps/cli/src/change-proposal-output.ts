@@ -1,6 +1,8 @@
 import {
   changeProposalChangesCourseReach,
+  changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
+  courseStructureSentences,
   courseReachKeptFields,
   courseReachSentences,
   changeProposalCreatedProductAccess,
@@ -18,6 +20,8 @@ import {
   type CourseReachLabels,
   type CourseGroupFollowUp,
   type CourseReachSentence,
+  type CourseStructureSentence,
+  type CourseStructureSentenceOptions,
   type CourseSalesAddress,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
@@ -50,6 +54,8 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'course.update': 'course',
   'course.archive': 'course',
   'course.restore': 'course',
+  'lesson.create': 'lesson',
+  'module.create': 'module',
 };
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
@@ -120,6 +126,8 @@ const PUBLIC_PAGE_LINE = {
 
 const LATER_STEP_LINE = '  a later item of this group changes who can see this course';
 
+const LATER_MODULES_LINE = '  private, not archived and not on the public course list; a later item of this group adds modules to it';
+
 const groupDecidesLine = (groupId: string): string =>
   `  who can see this course after approval can depend on later items of its group; read them with: together proposals group show ${terminalSafeText(groupId)}`;
 
@@ -146,7 +154,8 @@ export const changeProposalCourseReviewLines = (
   const pending = proposal.status === 'pending';
   const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
   if (summary.operation === 'course.create') {
-    const note = !pending ? [] : groupLine !== null ? [groupLine] : followUp === 'page-changes' ? [LATER_STEP_LINE] : summary.privateAndEmpty
+    const note = !pending ? [] : groupLine !== null ? [groupLine] : followUp === 'page-changes' ? [LATER_STEP_LINE]
+      : followUp === 'gets-modules' ? [LATER_MODULES_LINE] : summary.privateAndEmpty
       ? ['  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name']
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
@@ -320,6 +329,82 @@ export const changeProposalCourseReachLines = (
       ...changed,
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseReachSentenceText(sentence)}`),
+    ],
+    rest: {},
+  };
+};
+
+const quotedList = (names: readonly string[]): string => names.map(quoted).join(', ');
+
+const stepList = (steps: readonly number[]): string => {
+  const named = steps.map(String);
+  const last = named.at(-1) ?? '';
+  return named.length === 1 ? last : `${named.slice(0, -1).join(', ')} and ${last}`;
+};
+
+const modulePositionText = (afterSteps: ReadonlyArray<number | null>): string => {
+  if (afterSteps.length === 0) return 'It is the first module of the course.';
+  const steps = afterSteps.filter((step): step is number => step !== null);
+  if (steps.length < afterSteps.length) return 'It comes after the modules that earlier steps of this group add.';
+  return `It comes after ${plural(steps.length, 'the module', 'the modules')} that ${plural(steps.length, 'step', 'steps')} ${stepList(steps)} ${plural(steps.length, 'adds', 'add')}.`;
+};
+
+export const courseStructureSentenceText = (sentence: CourseStructureSentence): string => {
+  switch (sentence.kind) {
+    case 'lesson-created':
+      return `A new lesson ${quoted(sentence.name)} is created.`;
+    case 'lesson-unplaced':
+      return 'It has no content, and this step places it in no module.';
+    case 'lesson-placed-later':
+      return 'A later step of this group places it in a module.';
+    case 'module-created':
+      return sentence.courseStep === null
+        ? `A new module ${quoted(sentence.name)} is added to the course this group creates.`
+        : `A new module ${quoted(sentence.name)} is added to the course created in step ${String(sentence.courseStep)}.`;
+    case 'module-chapter':
+      return sentence.lessons.length === 0
+        ? `Chapter ${String(sentence.position)}, ${quoted(sentence.name)}, places no lesson.`
+        : `Chapter ${String(sentence.position)}, ${quoted(sentence.name)}, places in this order: ${quotedList(sentence.lessons)}.`;
+    case 'module-no-chapters':
+      return 'It has no chapters.';
+    case 'module-position':
+      return modulePositionText(sentence.afterSteps);
+    case 'staff-open-new-lessons':
+      return 'No member\'s grants change; staff can open the new lessons.';
+  }
+};
+
+const STRUCTURE_FIELD_LABEL: Readonly<Record<string, string>> = {
+  name: 'name',
+  title: 'title',
+  prefix: 'prefix',
+};
+
+export type CourseStructureContext = CourseStructureSentenceOptions['group'] | { shownAloneFromGroup: string } | null;
+
+const groupShownLine = (groupId: string): string =>
+  `  this item is one step of a group; read the whole group with: together proposals group show ${terminalSafeText(groupId)}`;
+
+export const changeProposalCourseStructureLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>,
+  context: CourseStructureContext = null,
+): ChangeProposalReview | null => {
+  if (!changeProposalChangesCourseStructure(proposal)) return null;
+  const alone = context !== null && 'shownAloneFromGroup' in context ? context.shownAloneFromGroup : null;
+  const group = context !== null && !('shownAloneFromGroup' in context) ? context : undefined;
+  const sentences = courseStructureSentences(proposal, group === undefined ? {} : { group });
+  if (sentences === null) return null;
+  const changed = Object.entries(STRUCTURE_FIELD_LABEL).flatMap(([field, label]) => {
+    const change = proposal.effect[field];
+    return change === undefined || !('before' in change) ? [] : [`  ${label}: ${reachValue(change.before)} -> ${reachValue(change.after)}`];
+  });
+  return {
+    lines: [
+      `${proposal.operation === 'lesson.create' ? 'lesson' : 'module'} (now -> after approval):`,
+      ...changed,
+      proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
+      ...sentences.map((sentence) => `  ${courseStructureSentenceText(sentence)}`),
+      ...(alone === null || proposal.status !== 'pending' ? [] : [groupShownLine(alone)]),
     ],
     rest: {},
   };

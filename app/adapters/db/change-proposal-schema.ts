@@ -68,7 +68,7 @@ export const changeProposals = pgTable('change_proposals', {
   check('change_proposals_operation_check', sql`char_length(${table.operation}) <= 64 AND ${table.operation} ~ '^[a-z]+(-[a-z]+)*[.][a-z]+(-[a-z]+)*$'`),
   check('change_proposals_input_check', sql`jsonb_typeof(${table.input}) = 'object'`),
   check('change_proposals_effect_check', sql`jsonb_typeof(${table.effect}) = 'object'`),
-  check('change_proposals_target_kind_check', sql`${table.targetKind} IN ('product', 'price', 'sales-link', 'settings', 'course')`),
+  check('change_proposals_target_kind_check', sql`${table.targetKind} IN ('product', 'price', 'sales-link', 'settings', 'course', 'lesson', 'module')`),
   check('change_proposals_target_id_length_check', sql`char_length(${table.targetId}) BETWEEN 1 AND 200`),
   check('change_proposals_status_check', sql`${table.status} IN ('pending', 'applied', 'rejected', 'stale', 'withdrawn', 'failed')`),
   check('change_proposals_key_name_length_check', sql`char_length(${table.proposedByKeyName}) BETWEEN 1 AND 120`),

@@ -555,6 +555,14 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
         if (target.id === null) return true;
         return lockedRowExists(db.select({ id: courses.id }).from(courses)
           .where(and(eq(courses.tenantId, tenantId), eq(courses.id, target.id))).for('update'));
+      case 'lesson':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: courseLessons.id }).from(courseLessons)
+          .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, target.id))).for('update'));
+      case 'module':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: courseModules.id }).from(courseModules)
+          .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, target.id))).for('update'));
       case 'sales-link':
         // Sales-link writes take this workspace lock before their row lock; taking it first here keeps that order.
         await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);

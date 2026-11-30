@@ -9,9 +9,10 @@ import type {
   ActivitySummary,
   ActivitySummaryQuery,
   AppError,
+  Chapter,
   Course,
+  CourseGroupConflict,
   CourseLesson,
-  CourseReachGroupConflict,
   LessonAttachment,
   CourseModule,
   DmBlockDirections,
@@ -366,6 +367,31 @@ export interface CourseReachRepository {
   findStoredReachState(tenantId: string, courseId: string): Promise<CourseStoredReachState | null>;
   lockPlacement(tenantId: string, courseId: string, limits: { placedModules: number; lessonPlacements: number }): Promise<CoursePlacementFacts>;
   patchReach(tenantId: string, courseId: string, changes: CourseReachChanges, version: EntityVersionRecord): Promise<Course | null>;
+}
+
+export interface CourseStructureLessonShell {
+  id: string;
+  name: string;
+  isPreview: boolean;
+  contentBlocks: number;
+}
+
+export interface CourseStructureModuleShell {
+  title: string;
+  prefix: string | null;
+  courseIds: string[];
+  chapters: Chapter[];
+}
+
+/** The narrow writes of the lesson and module proposals, bound to the proposal transaction. */
+export interface CourseStructureRepository {
+  /** Names and flags exactly as stored, without the lesson body. */
+  lessonShells(tenantId: string, lessonIds: readonly string[]): Promise<CourseStructureLessonShell[]>;
+  createLesson(tenantId: string, lesson: CourseLesson): Promise<void>;
+  moduleShell(tenantId: string, moduleId: string): Promise<CourseStructureModuleShell | null>;
+  storedModuleOrder(tenantId: string, courseId: string): Promise<string[] | null>;
+  /** Appends the module to the course's stored order, then inserts it; false, with nothing written, when the course is missing. */
+  insertModuleInCourse(tenantId: string, courseId: string, module: CourseModule): Promise<boolean>;
 }
 
 export interface CourseArchiveRepository {
@@ -3336,7 +3362,7 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'group_full' }
   | { kind: 'group_changed' }
   | { kind: 'repeated_item'; existingId: string }
-  | CourseReachGroupConflict;
+  | CourseGroupConflict;
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3625,6 +3651,7 @@ export interface ChangeProposalRepositories {
   courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository & CourseReachRepository & CourseArchiveRepository;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
   lessons: CourseLessonIdLookup;
+  structure: CourseStructureRepository;
   stock: StockRepository;
   productDrafts: ProductDraftRepository;
   salesLinks: SalesLinkRepository;

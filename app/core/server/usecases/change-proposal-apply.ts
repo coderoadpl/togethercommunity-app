@@ -1,10 +1,9 @@
 import {
   appError,
-  CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
-  changeProposalCourseReachTooLarge,
   changeProposalApplicable,
   changeProposalCreatedKind,
   changeProposalExpired,
+  changeProposalNeedsGroup,
   changeProposalNotApplicableNote,
   changeProposalReference,
   checkChangeProposalReferences,
@@ -112,7 +111,7 @@ export const previewChangeProposal = async (
   const locked = await lockTarget(operation, tenantId, scope);
   if (!locked && operation.missingTarget !== null) return err(operation.missingTarget);
   const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
-  if (operation.exceedsBounds(before)) return err(changeProposalCourseReachTooLarge());
+  if (operation.exceedsBounds(before)) return err(operation.tooLarge.error());
   const ran = await operation.run(ctx, scope, deps, proposer);
   if (!ran.ok) return ran;
   recordCreated(group, ran.value);
@@ -134,7 +133,7 @@ const runnableOperation = (
   known: RegisteredChangeProposalOperation,
   group: GroupContext | null,
 ): PreparedChangeProposalOperation | null => {
-  if (group !== null && !checkChangeProposalReferences(known, proposal.input, group.earlier).ok) return null;
+  if (group === null ? changeProposalNeedsGroup(known) : !checkChangeProposalReferences(known, proposal.input, group.earlier).ok) return null;
   const stored = CHANGE_PROPOSAL_OPERATIONS[known].prepare(proposal.input);
   if (!stored.ok || !sameTarget(stored.value.target, proposal.target)) return null;
   if (group === null) return stored.value;
@@ -167,11 +166,11 @@ export const applyLockedProposal = async (
   if (changeProposalExpired(proposal, at)) return { status: 'expired', at };
   if (snapshot === null) return { status: 'stale', note: null, at };
   const before = storedForm(operation, itemContext, snapshot);
-  if (operation.exceedsBounds(before)) return { status: 'stale', note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE, at };
+  if (operation.exceedsBounds(before)) return { status: 'stale', note: operation.tooLarge.note, at };
   if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable)) return { status: 'stale', note: null, at };
   const effectChanged = appError('conflict', 'The live state changed since this change was proposed');
   const applied = await scope.savepoint(async (nested) => {
-    const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage });
+    const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage, proposalId: proposal.id });
     if (!ran.ok) return ran;
     recordCreated(itemContext, ran.value);
     const after = storedForm(operation, itemContext, await operation.snapshotAfter(nested.repositories, tenantId, ran.value ?? operation.target.id));

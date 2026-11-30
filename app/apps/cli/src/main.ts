@@ -90,6 +90,7 @@ import {
   changeProposalAppliedLine,
   changeProposalCourseReachLines,
   changeProposalCourseReviewLines,
+  changeProposalCourseStructureLines,
   changeProposalCreatedProductCourseLines,
   changeProposalGroupCourseNames,
   changeProposalNoteText,
@@ -98,6 +99,7 @@ import {
   effectOutsideSenderReview,
   type ChangeProposalReview,
   type CourseReviewContext,
+  type CourseStructureContext,
 } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
@@ -4367,21 +4369,26 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
 
 type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
 
-const changeProposalReview = (proposal: ReviewedProposal, context: CourseReviewContext = null): ChangeProposalReview | null => {
+const changeProposalReview = (
+  proposal: ReviewedProposal,
+  context: CourseReviewContext = null,
+  structure: CourseStructureContext = null,
+): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
+  return changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
-  const review = changeProposalReview(proposal, proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId });
+  const alone = proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId };
+  const review = changeProposalReview(proposal, alone, alone);
   if (review === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
   const rest = changeProposalEffectLines(review.rest);
   return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
 };
 
-const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp): string[] => {
-  const review = changeProposalReview(item, followUp);
+const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp, structure: CourseStructureContext): string[] => {
+  const review = changeProposalReview(item, followUp, structure);
   return review === null
     ? changeProposalEffectLines(item.effect)
     : [...review.lines.map((line) => `  ${line}`), ...changeProposalEffectLines(review.rest)];
@@ -4560,7 +4567,7 @@ const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): stri
   const finalCourseNames = changeProposalGroupCourseNames(group.items);
   return group.items.flatMap((item, index) => [
     `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalItemChangeLines(item, courseGroupFollowUp(group.items, index)),
+    ...changeProposalItemChangeLines(item, courseGroupFollowUp(group.items, index), { items: group.items, index }),
     ...changeProposalAccessLabelLines(item, coursesCreatedBefore(group.items, index), finalCourseNames).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),

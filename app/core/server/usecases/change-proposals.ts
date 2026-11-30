@@ -9,12 +9,14 @@ import {
   changeProposalExpired,
   changeProposalExpiresAt,
   changeProposalIdInputSchema,
+  changeProposalNeedsGroup,
   changeProposalListInputSchema,
   changeProposalsBusy,
   checkUngroupedChangeProposalReferences,
   err,
   forbidden,
   groupedChangeProposalDecisionRefused,
+  MODULE_CREATE_NEEDS_GROUP,
   notFound,
   ok,
   rejectChangeProposalInputSchema,
@@ -22,6 +24,7 @@ import {
   toChangeProposalKeyReceipt,
   toChangeProposalOwnerDetail,
   toChangeProposalOwnerView,
+  validation,
   type AppError,
   type ChangeProposal,
   type ChangeProposalEffect,
@@ -173,6 +176,7 @@ export const submitChangeProposal = async (
   const key = authorizeProposalFamily(ctx, parsedRequest.data.operation);
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
+  if (changeProposalNeedsGroup(parsedRequest.data.operation)) return err(validation(MODULE_CREATE_NEEDS_GROUP));
 
   const prepared = operation.prepare(parsedRequest.data.input);
   if (!prepared.ok) return prepared;

@@ -1,17 +1,23 @@
 import {
   CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
+  CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
+  CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE,
   CHANGE_PROPOSAL_INPUT_SCHEMAS,
   CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS,
+  changeProposalCourseReachTooLarge,
+  changeProposalCourseStructureTooLarge,
   changeProposalInputSchema,
   changeProposalSubmitCapability,
   codeUnitOrder,
   comparableAccessList,
+  computeCourseModuleName,
   err,
   notFound,
   ok,
   shipxSenderSnapshot,
   shopSettingsSchema,
   storedProductCompliance,
+  MODULE_CREATE_NEEDS_GROUP,
   validation,
   type AppError,
   type Capability,
@@ -21,6 +27,7 @@ import {
   type ChangeProposalTarget,
   type CourseIdProposalInput,
   type CourseUpdateProposalInput,
+  type ModuleCreateProposalInput,
   type Product,
   type ProductDownloadAsset,
   type ProductPrice,
@@ -40,7 +47,15 @@ import type {
   IdGenerator,
   StorageProvider,
 } from '../ports.js';
-import { changeCourseArchiveInScope, createCourse, renameCourse, updateCourseReach, updateProductAccessItems } from './course-management.js';
+import {
+  changeCourseArchiveInScope,
+  createCourse,
+  createLessonShell,
+  createModuleInCourse,
+  renameCourse,
+  updateCourseReach,
+  updateProductAccessItems,
+} from './course-management.js';
 import { attachStagedProductDownload, removeProductDownloadFile } from './product-download-files.js';
 import { createProductPrice, deactivateProductPrice } from './product-prices.js';
 import { deleteProductDraft } from './product-drafts.js';
@@ -65,7 +80,18 @@ export interface ChangeProposalRunDeps {
 export interface ChangeProposalProposer {
   keyId: string;
   stage: 'submission' | 'approval';
+  /** The proposal's own id, the same in the dry run of its submission and at its approval; absent for a single proposal's submission. */
+  proposalId?: string;
 }
+
+interface ChangeProposalTooLarge {
+  error(): AppError;
+  note: string;
+}
+
+const REACH_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseReachTooLarge, note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE };
+
+const STRUCTURE_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseStructureTooLarge, note: CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE };
 
 const accessCheckOf = (proposer: ChangeProposalProposer): ProductAccessCheck => proposer.stage === 'submission' ? 'at-approval' : 'now';
 
@@ -84,6 +110,7 @@ export interface PreparedChangeProposalOperation {
   comparable: ChangeProposalComparable;
   refusesEmptyEffect: boolean;
   exceedsBounds(snapshot: ChangeProposalSnapshot): boolean;
+  tooLarge: ChangeProposalTooLarge;
   missingTarget: AppError | null;
   invalidInputMessage: string;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
@@ -114,6 +141,7 @@ interface ChangeProposalOperationDefinition<I> {
   effect?(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
   effectOf?(input: I): (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot) => ChangeProposalEffect;
   comparable?: ChangeProposalComparable;
+  tooLarge?: ChangeProposalTooLarge;
   missingTarget?(): AppError;
   run(ctx: Ctx, input: I, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
@@ -495,6 +523,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     comparable: definition.comparable ?? asStored,
     refusesEmptyEffect: definition.refusesEmptyEffect === true,
     exceedsBounds: (snapshot) => snapshot[TOO_LARGE] === true,
+    tooLarge: definition.tooLarge ?? REACH_TOO_LARGE,
     missingTarget: definition.missingTarget?.() ?? null,
     invalidInputMessage: definition.invalidInputMessage,
     run: (ctx, scope, deps, proposer) => definition.run(ctx, input, scope, deps, proposer),
@@ -557,6 +586,58 @@ const courseArchiveDefinition = (archived: boolean): ChangeProposalOperationDefi
   effect: courseReachEffect(['archived'], archived ? ARCHIVE_KEPT : RESTORE_KEPT),
   run: async (ctx, input, scope, deps) =>
     courseMissingForKey(resourceIdOf(await changeCourseArchiveInScope(ctx, { courseId: input.courseId, archived }, courseDeps(scope, deps)))),
+});
+
+const lessonSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string | null): Promise<ChangeProposalSnapshot> => {
+  const [lesson] = lessonId === null ? [] : await repositories.structure.lessonShells(tenantId, [lessonId]);
+  return lesson === undefined ? { exists: false } : { exists: true, name: lesson.name, isPreview: lesson.isPreview, contentBlocks: lesson.contentBlocks };
+};
+
+const placedLessonCount = (input: ModuleCreateProposalInput): number =>
+  input.chapters.reduce((total, chapter) => total + chapter.lessons.length, 0);
+
+// The course is created earlier in the same group, so the modules and placements counted here are rows of this
+// transaction; the bounds are the reach proposals' bounds, so a course built by proposals stays eligible for them.
+const moduleSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  input: ModuleCreateProposalInput,
+  moduleId: string | null,
+): Promise<ChangeProposalSnapshot> => {
+  const courseModuleOrder = await repositories.structure.storedModuleOrder(tenantId, input.courseId);
+  if (moduleId === null) {
+    if (courseModuleOrder === null) return { exists: false, courseModuleOrder: null };
+    const placement = await repositories.courses.lockPlacement(tenantId, input.courseId, {
+      placedModules: CHANGE_PROPOSAL_COURSE_REACH_LIMITS.placedModules - 1,
+      lessonPlacements: CHANGE_PROPOSAL_COURSE_REACH_LIMITS.lessonPlacements - placedLessonCount(input),
+    });
+    return placement.kind === 'too_large' ? { exists: false, courseModuleOrder, [TOO_LARGE]: true } : { exists: false, courseModuleOrder };
+  }
+  const module = await repositories.structure.moduleShell(tenantId, moduleId);
+  if (module === null) return { exists: false, courseModuleOrder };
+  return toSnapshot({
+    exists: true,
+    title: module.title,
+    prefix: module.prefix,
+    name: computeCourseModuleName(module.prefix, module.title),
+    courseIds: module.courseIds,
+    chapters: module.chapters,
+    courseModuleOrder,
+  });
+};
+
+// Derived from the proposal's own id and the positions, so the ids are new to the workspace and the same in the dry
+// run of the submission and at the approval, where the stored effect compares them.
+const chapterIdsOf = (proposalId: string, input: ModuleCreateProposalInput) => input.chapters.map((chapter, chapterIndex) => ({
+  id: `${proposalId}.c${String(chapterIndex + 1)}`,
+  name: chapter.name,
+  entries: chapter.lessons.map((lessonId, lessonIndex) => ({ id: `${proposalId}.c${String(chapterIndex + 1)}.e${String(lessonIndex + 1)}`, lessonId })),
+}));
+
+const structureDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps) => ({
+  structure: scope.repositories.structure,
+  ids: deps.ids,
+  clock: deps.clock,
 });
 
 const catalogDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, accessCheck: ProductAccessCheck = 'now') => ({
@@ -801,4 +882,27 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
   },
   'course.archive': entry('course.archive', courseArchiveDefinition(true)),
   'course.restore': entry('course.restore', courseArchiveDefinition(false)),
+  'lesson.create': entry('lesson.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.create'],
+    invalidInputMessage: 'Invalid lesson',
+    target: () => ({ kind: 'lesson', id: null }),
+    snapshot: (repositories, tenantId, _input, resourceId) => lessonSnapshot(repositories, tenantId, resourceId),
+    run: async (ctx, input, scope, deps) => resourceIdOf(await createLessonShell(ctx, { name: input.name }, structureDeps(scope, deps))),
+  }),
+  'module.create': entry('module.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['module.create'],
+    invalidInputMessage: 'Invalid module',
+    target: () => ({ kind: 'module', id: null }),
+    snapshot: moduleSnapshot,
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.module,
+    tooLarge: STRUCTURE_TOO_LARGE,
+    run: async (ctx, input, scope, deps, proposer) => proposer.proposalId === undefined
+      ? err(validation(MODULE_CREATE_NEEDS_GROUP))
+      : courseMissingForKey(resourceIdOf(await createModuleInCourse(ctx, {
+        courseId: input.courseId,
+        title: input.title,
+        prefix: input.prefix ?? null,
+        chapters: chapterIdsOf(proposer.proposalId, input),
+      }, structureDeps(scope, deps)))),
+  }),
 };

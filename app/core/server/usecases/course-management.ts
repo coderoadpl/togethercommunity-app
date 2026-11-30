@@ -53,6 +53,7 @@ import type {
   CourseReachRepository,
   CourseRenameRepository,
   CourseStoredReachState,
+  CourseStructureRepository,
   CourseWriteTransaction,
   EntityVersionRecord,
   IdGenerator,
@@ -444,6 +445,63 @@ export const changeCourseArchiveInScope = async (
   if (saved.kind === 'referenced') return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.namedByProduct));
   await deps.products.bumpContentVersion(tenant.value);
   return ok(saved.course);
+};
+
+export const createLessonShell = async (
+  ctx: Ctx,
+  input: { name: string },
+  deps: Pick<CourseShellDeps, 'ids' | 'clock'> & { structure: Pick<CourseStructureRepository, 'createLesson'> },
+): Promise<Result<CourseLesson, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const lesson: CourseLesson = {
+    id: deps.ids.nextId(),
+    tenantId: tenant.value,
+    name: input.name,
+    isPreview: false,
+    contents: [],
+    legacyId: null,
+    createdAt: deps.clock.nowIso(),
+  };
+  await deps.structure.createLesson(tenant.value, lesson);
+  return ok(lesson);
+};
+
+export interface ModuleInCourseInput {
+  courseId: string;
+  title: string;
+  prefix: string | null;
+  chapters: Array<{ id: string; name: string; entries: Array<{ id: string; lessonId: string }> }>;
+}
+
+export const createModuleInCourse = async (
+  ctx: Ctx,
+  input: ModuleInCourseInput,
+  deps: Pick<CourseShellDeps, 'ids' | 'clock'> & { structure: Pick<CourseStructureRepository, 'lessonShells' | 'insertModuleInCourse'> },
+): Promise<Result<CourseModule, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const lessonIds = unique(input.chapters.flatMap((chapter) => chapter.entries.map((entry) => entry.lessonId)));
+  const shells = await deps.structure.lessonShells(tenant.value, lessonIds);
+  const names = new Map(shells.map((shell) => [shell.id, shell.name]));
+  if (lessonIds.some((lessonId) => !names.has(lessonId))) return err(validation('Module chapters may only reference lessons from the same tenant'));
+  const module: CourseModule = {
+    id: deps.ids.nextId(),
+    tenantId: tenant.value,
+    courseIds: [input.courseId],
+    title: input.title,
+    prefix: input.prefix,
+    name: computeCourseModuleName(input.prefix, input.title),
+    chapters: input.chapters.map((chapter) => ({
+      id: chapter.id,
+      name: chapter.name,
+      contents: chapter.entries.map((entry) => ({ id: entry.id, name: names.get(entry.lessonId) ?? '', lessonId: entry.lessonId })),
+    })),
+    legacyId: null,
+    createdAt: deps.clock.nowIso(),
+  };
+  const inserted = await deps.structure.insertModuleInCourse(tenant.value, input.courseId, module);
+  return inserted ? ok(module) : err(notFound(`No course "${input.courseId}" in this tenant`));
 };
 
 export const createModule = async (

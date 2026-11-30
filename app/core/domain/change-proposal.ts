@@ -5,7 +5,7 @@ import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import { appError, type AppError } from './errors.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 
-const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course']);
+const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course', 'lesson', 'module']);
 
 export type ChangeProposalTargetKind = z.output<typeof changeProposalTargetKindSchema>;
 
@@ -43,6 +43,7 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'course.update', family: 'courses', targetKind: 'course' },
   { operation: 'course.archive', family: 'courses', targetKind: 'course' },
   { operation: 'course.restore', family: 'courses', targetKind: 'course' },
+  { operation: 'lesson.create', family: 'courses', targetKind: 'lesson' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
@@ -51,14 +52,21 @@ const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
   { operation: 'download.remove', family: 'catalog', targetKind: 'product' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
+const CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS = [
+  { operation: 'module.create', family: 'courses', targetKind: 'module' },
+] as const satisfies readonly ChangeProposalOperationDefinition[];
+
 const REGISTERED_OPERATION_DEFINITIONS: readonly ChangeProposalOperationDefinition[] = [
   ...CHANGE_PROPOSAL_OPERATION_DEFINITIONS,
   ...CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS,
+  ...CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS,
 ];
 
 type ChangeProposalOperationName = (typeof CHANGE_PROPOSAL_OPERATION_DEFINITIONS)[number]['operation'];
 
 type ChangeProposalFileOperationName = (typeof CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS)[number]['operation'];
+
+type ChangeProposalGroupedOperationName = (typeof CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS)[number]['operation'];
 
 const nonEmpty = <T extends string>(values: readonly T[]): [T, ...T[]] => {
   const [first, ...rest] = values;
@@ -76,15 +84,24 @@ const changeProposalFileOperationSchema = z.enum(
   nonEmpty<ChangeProposalFileOperationName>(CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS.map((definition) => definition.operation)),
 );
 
+const changeProposalGroupedOperationSchema = z.enum(
+  nonEmpty<ChangeProposalGroupedOperationName>(CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS.map((definition) => definition.operation)),
+);
+
 /**
  * Every operation the registry of this release applies, which the owner panel and the CLI display and approve.
- * `changeProposalOperationSchema` leaves out the three file operations: each needs a staged file or a ready product
- * file before it can be proposed, so a table that proposes every operation of that list runs without one.
+ * `changeProposalOperationSchema` leaves out the three file operations, each of which needs a staged file or a ready
+ * product file, and `module.create`, which only an item of a group can propose after the items that create its course
+ * and its lessons; so a table that proposes every operation of that list alone runs without either.
  */
 export const registeredChangeProposalOperationSchema = z.enum([
   ...changeProposalOperationSchema.options,
   ...changeProposalFileOperationSchema.options,
+  ...changeProposalGroupedOperationSchema.options,
 ]);
+
+export const changeProposalNeedsGroup = (operation: RegisteredChangeProposalOperation): boolean =>
+  changeProposalGroupedOperationSchema.safeParse(operation).success;
 
 export type RegisteredChangeProposalOperation = z.output<typeof registeredChangeProposalOperationSchema>;
 

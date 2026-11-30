@@ -30,6 +30,8 @@ import { createNotificationRepository, createTenantSecretRepository } from './re
 import {
   changeProposalEvents,
   changeProposals,
+  courseLessons,
+  courseModules,
   courses,
   emailOutbox,
   entityVersions,
@@ -120,6 +122,8 @@ const liveTables = async () => ({
   salesLinks: await database.db.select().from(salesLinks).where(eq(salesLinks.tenantId, TENANT)).orderBy(asc(salesLinks.id)),
   salesLinkEvents: await database.db.select().from(salesLinkEvents).where(eq(salesLinkEvents.tenantId, TENANT)),
   courses: await database.db.select().from(courses).where(eq(courses.tenantId, TENANT)).orderBy(asc(courses.id)),
+  lessons: await database.db.select().from(courseLessons).where(eq(courseLessons.tenantId, TENANT)).orderBy(asc(courseLessons.id)),
+  modules: await database.db.select().from(courseModules).where(eq(courseModules.tenantId, TENANT)).orderBy(asc(courseModules.id)),
 });
 
 const insertProduct = async (id: string, values: { type: 'physical' | 'digital_download'; published?: boolean }) => {
@@ -190,6 +194,7 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'course.update': { id: 'course-public', name: 'Public tea course' },
   'course.archive': { courseId: 'course-intro' },
   'course.restore': { courseId: 'course-old' },
+  'lesson.create': { name: 'Tea basics' },
 };
 
 describe('submitChangeProposal over the database', () => {

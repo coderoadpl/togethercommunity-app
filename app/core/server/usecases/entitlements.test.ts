@@ -1116,3 +1116,26 @@ it('hides archived courses from member lists while preserving granted lesson acc
   courses[0] = c1;
   expect(await listMyCourses(ctx({}), d)).toMatchObject({ ok: true, value: [{ id: 'c1' }] });
 });
+
+describe('lessons and modules a proposal creates in a new course', () => {
+  const created = course('c-new', ['m-new']);
+  const placed = lesson('l-placed');
+  const unplaced = lesson('l-unplaced');
+  const newModule = module('m-new', '1998-03-01T00:00:00.000Z', [{ id: 'ch-new', name: 'Start', contents: [{ id: 'e-new', name: placed.name, lessonId: placed.id }] }], ['c-new']);
+  const active = [grant('g1', 'p-course', '1998-05-01T00:00:00.000Z', '1998-07-01T00:00:00.000Z')];
+  const built = deps(active, [pCourse], [c1, created], [m1, m2, newModule], [], [...lessons, placed, unplaced]);
+  const before = deps(active, [pCourse]);
+  const staffMember = ctx({ staffRole: 'admin', tenantAccess: 'staff', memberId: 'mem1' });
+
+  it('lets an identity with a staff role and a member id open both new lessons at once, placed or not', async () => {
+    expect(await isLessonAccessible(staffMember, placed.id, built)).toEqual({ ok: true, value: undefined });
+    expect(await isLessonAccessible(staffMember, unplaced.id, built)).toEqual({ ok: true, value: undefined });
+  });
+
+  it('changes no grant of a member: the same member opens neither new lesson and keeps the lessons it opened before', async () => {
+    expect(await resolveMemberEntitlements(ctx({}), built)).toEqual(await resolveMemberEntitlements(ctx({}), before));
+    expect(await isLessonAccessible(ctx({}), placed.id, built)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await isLessonAccessible(ctx({}), unplaced.id, built)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await isLessonAccessible(ctx({}), 'l1', built)).toEqual({ ok: true, value: undefined });
+  });
+});

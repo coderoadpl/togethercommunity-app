@@ -14,6 +14,7 @@ import {
   changeProposalFamily,
   changeProposalKeyReceiptSchema,
   changeProposalKeyState,
+  changeProposalNeedsGroup,
   changeProposalNotApplicableNote,
   changeProposalOperationSchema,
   changeProposalOwnerDetailSchema,
@@ -24,6 +25,7 @@ import {
   changeProposalTargetKind,
   knownChangeProposalTargetKind,
   registeredChangeProposalOperation,
+  registeredChangeProposalOperationSchema,
   storedChangeProposalSchema,
   toChangeProposalKeyReceipt,
   toChangeProposalOwnerDetail,
@@ -83,16 +85,18 @@ describe('change proposal operations', () => {
       'course.update',
       'course.archive',
       'course.restore',
+      'lesson.create',
     ]);
+    expect(registeredChangeProposalOperationSchema.options.filter((operation) => changeProposalNeedsGroup(operation))).toEqual(['module.create']);
   });
 
   it('submits every operation under its family\'s proposal capability', () => {
     const familyOf = (operation: string) => {
       if (operation === 'settings.update') return 'settings';
-      if (operation.startsWith('course.')) return 'courses';
+      if (['course.', 'lesson.', 'module.'].some((prefix) => operation.startsWith(prefix))) return 'courses';
       return operation === 'shipx.set-sender' ? 'integrations' : 'catalog';
     };
-    for (const operation of changeProposalOperationSchema.options) {
+    for (const operation of [...changeProposalOperationSchema.options, 'module.create' as const]) {
       expect(changeProposalFamily(operation)).toBe(familyOf(operation));
       expect(changeProposalSubmitCapability(operation)).toBe(`proposal:submit:${familyOf(operation)}`);
     }
@@ -111,6 +115,8 @@ describe('change proposal operations', () => {
     expect(changeProposalTargetKind('shipx.set-sender')).toBe('settings');
     expect(changeProposalTargetKind('course.create')).toBe('course');
     expect(changeProposalTargetKind('course.update')).toBe('course');
+    expect(changeProposalTargetKind('lesson.create')).toBe('lesson');
+    expect(changeProposalTargetKind('module.create')).toBe('module');
   });
 
   it('targets the price only when deactivating it, and the sales link or the settings for their operations', () => {

@@ -1,0 +1,59 @@
+import { and, eq, inArray, sql } from 'drizzle-orm';
+
+import type { CourseStructureRepository } from '#core/server/index.js';
+
+import type { Db } from './client.js';
+import { courseLessons, courseModules, courses } from './schema.js';
+
+export const createCourseStructureRepository = (db: Db): CourseStructureRepository => ({
+  lessonShells: async (tenantId, lessonIds) => lessonIds.length === 0 ? [] : db.select({
+    id: courseLessons.id,
+    name: courseLessons.name,
+    isPreview: courseLessons.isPreview,
+    contentBlocks: sql<number>`jsonb_array_length(${courseLessons.contents})::int`,
+  }).from(courseLessons).where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, [...lessonIds]))),
+  createLesson: async (tenantId, lesson) => {
+    await db.insert(courseLessons).values({
+      id: lesson.id,
+      tenantId,
+      name: lesson.name,
+      isPreview: lesson.isPreview,
+      contents: lesson.contents,
+      durationMinutes: lesson.durationMinutes ?? null,
+      legacyId: lesson.legacyId,
+      createdAt: lesson.createdAt,
+    });
+  },
+  moduleShell: async (tenantId, moduleId) => {
+    const [row] = await db.select({
+      title: courseModules.title,
+      prefix: courseModules.prefix,
+      courseIds: courseModules.courseIds,
+      chapters: courseModules.chapters,
+    }).from(courseModules).where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, moduleId))).limit(1);
+    return row ?? null;
+  },
+  storedModuleOrder: async (tenantId, courseId) => {
+    const [row] = await db.select({ moduleOrder: courses.moduleOrder }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
+    return row?.moduleOrder ?? null;
+  },
+  insertModuleInCourse: async (tenantId, courseId, module) => {
+    const appended = await db.update(courses)
+      .set({ moduleOrder: sql`${courses.moduleOrder} || jsonb_build_array(${module.id}::text)` })
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId)))
+      .returning({ id: courses.id });
+    if (appended.length === 0) return false;
+    await db.insert(courseModules).values({
+      id: module.id,
+      tenantId,
+      courseIds: module.courseIds,
+      title: module.title,
+      prefix: module.prefix,
+      chapters: module.chapters,
+      legacyId: module.legacyId,
+      createdAt: module.createdAt,
+    });
+    return true;
+  },
+});

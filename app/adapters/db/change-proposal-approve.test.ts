@@ -15,6 +15,7 @@ import {
   ok,
   type ChangeProposalOperation,
   type Identity,
+  type RegisteredChangeProposalOperation,
   type ShopManagementKey,
   type ShopManagementKeyEvent,
 } from '#core/domain/index.js';
@@ -740,6 +741,122 @@ describe('approving course proposals over the database', () => {
     expect(await courseRow('course-held')).toMatchObject({ name: 'Held course, renamed' });
     expect((await productRow('draft'))?.accessItems).toEqual([{ level: 'course', courseId: 'course-intro' }]);
   }, 30_000);
+});
+
+describe('approving lessons and modules of a new course over the database', () => {
+  const STUDIO = 't-change-proposal-approve-studio';
+
+  beforeAll(async () => {
+    await database.db.insert(tenants).values({ id: STUDIO, slug: 'studio-structure', name: 'Studio', createdAt: NOW });
+    await database.db.insert(courses).values({ id: 'course-studio', tenantId: STUDIO, name: 'Studio course', description: '', createdAt: NOW });
+    await database.db.insert(courseLessons).values({ id: 'lesson-studio', tenantId: STUDIO, name: 'Studio lesson', createdAt: NOW });
+    await database.db.insert(courseModules).values({ id: 'module-studio', tenantId: STUDIO, courseIds: ['course-studio'], title: 'Studio module', createdAt: NOW });
+  });
+
+  type Step = readonly [RegisteredChangeProposalOperation, (steps: readonly string[]) => unknown];
+
+  const proposeGroup = async (steps: readonly Step[], proposer = deps()) => {
+    const group = await createChangeProposalGroup(keyCtx, { title: 'Ceramics launch' }, proposer);
+    if (!group.ok) throw new Error(group.error.message);
+    const ids: string[] = [];
+    for (const [operation, input] of steps) {
+      const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation, input: input(ids.map(changeProposalReference)) }, proposer);
+      if (!joined.ok) throw new Error(`${operation}: ${joined.error.message}`);
+      ids.push(joined.value.items.at(-1)?.id ?? '');
+    }
+    const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
+    if (!shown.ok) throw new Error(shown.error.message);
+    return shown.value;
+  };
+
+  const CERAMICS: readonly Step[] = [
+    ['course.create', () => ({ name: 'Ceramics' })],
+    ['lesson.create', () => ({ name: 'Clay' })],
+    ['lesson.create', () => ({ name: 'Glaze' })],
+    ['lesson.create', () => ({ name: 'Kiln' })],
+    ['module.create', ([course, clay, glaze]) => ({ courseId: course, title: 'Basics', chapters: [{ name: 'Start', lessons: [glaze, clay] }] })],
+    ['module.create', ([course, , , kiln]) => ({ courseId: course, title: 'Firing', prefix: 'Part 2', chapters: [{ name: 'Heat', lessons: [kiln] }, { name: 'Cool', lessons: [] }] })],
+    ['product.create', ([course]) => ({ title: 'Ceramics pack', slug: 'ceramics-pack', type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems: [{ level: 'course', courseId: course }] })],
+  ];
+
+  const structureRows = async () => ({
+    courses: await database.db.select().from(courses).orderBy(asc(courses.tenantId), asc(courses.id)),
+    modules: await database.db.select().from(courseModules).orderBy(asc(courseModules.tenantId), asc(courseModules.id)),
+    lessons: await database.db.select().from(courseLessons).orderBy(asc(courseLessons.tenantId), asc(courseLessons.id)),
+  });
+
+  const studioRows = async () => (await structureRows()).courses.filter((row) => row.tenantId === STUDIO);
+
+  it('leaves nothing behind at submission, then creates the course, lessons, modules and product together with the ids and order the review recorded', async () => {
+    const before = await structureRows();
+    const group = await proposeGroup(CERAMICS);
+    expect(await structureRows()).toEqual(before);
+
+    const approved = await approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, deps());
+
+    if (!approved.ok) throw new Error(approved.error.message);
+    expect(approved.value.status).toBe('applied');
+    const [courseId, clayId, glazeId, kilnId, basicsId, firingId, packId] = approved.value.items.map((item) => item.appliedResourceId ?? '');
+    const [, , , , basicsItem, firingItem] = group.items.map((item) => item.id);
+    const [course] = await database.db.select().from(courses).where(and(eq(courses.tenantId, TENANT), eq(courses.id, courseId ?? '')));
+    expect(course).toMatchObject({ name: 'Ceramics', publiclyVisible: false, moduleOrder: [basicsId, firingId] });
+    const lessons = await database.db.select({ id: courseLessons.id, name: courseLessons.name, isPreview: courseLessons.isPreview, contents: courseLessons.contents, durationMinutes: courseLessons.durationMinutes })
+      .from(courseLessons).where(and(eq(courseLessons.tenantId, TENANT), eq(courseLessons.name, 'Clay')));
+    expect(lessons).toEqual([{ id: clayId, name: 'Clay', isPreview: false, contents: [], durationMinutes: null }]);
+    const modules = await database.db.select().from(courseModules).where(eq(courseModules.tenantId, TENANT)).orderBy(asc(courseModules.createdAt), asc(courseModules.id));
+    const basics = modules.find((row) => row.id === basicsId);
+    const firing = modules.find((row) => row.id === firingId);
+    expect(basics).toMatchObject({
+      courseIds: [courseId], title: 'Basics', prefix: null,
+      chapters: [{ id: `${basicsItem}.c1`, name: 'Start', contents: [{ id: `${basicsItem}.c1.e1`, name: 'Glaze', lessonId: glazeId }, { id: `${basicsItem}.c1.e2`, name: 'Clay', lessonId: clayId }] }],
+    });
+    expect(firing).toMatchObject({
+      courseIds: [courseId], title: 'Firing', prefix: 'Part 2',
+      chapters: [{ id: `${firingItem}.c1`, name: 'Heat', contents: [{ id: `${firingItem}.c1.e1`, name: 'Kiln', lessonId: kilnId }] }, { id: `${firingItem}.c2`, name: 'Cool', contents: [] }],
+    });
+    const recorded = group.items[4]?.effect['chapters'];
+    expect(recorded && 'after' in recorded ? recorded.after : null).toEqual([
+      { id: `${basicsItem}.c1`, name: 'Start', contents: [
+        { id: `${basicsItem}.c1.e1`, name: 'Glaze', lessonId: changeProposalReference(group.items[2]?.id ?? '') },
+        { id: `${basicsItem}.c1.e2`, name: 'Clay', lessonId: changeProposalReference(group.items[1]?.id ?? '') },
+      ] },
+    ]);
+    expect((await productRow(packId ?? ''))?.accessItems).toEqual([{ level: 'course', courseId }]);
+    expect((await structureRows()).courses.filter((row) => row.tenantId === STUDIO)).toEqual(before.courses.filter((row) => row.tenantId === STUDIO));
+  });
+
+  it('creates nothing when its last item fails at approval', async () => {
+    const group = await proposeGroup(CERAMICS.map(([operation, input]) => [operation, (steps) => {
+      const made = input(steps);
+      return operation === 'product.create' && typeof made === 'object' && made !== null ? { ...made, slug: 'taken-ceramics' } : made;
+    }] as const));
+    await insertProduct('taken-ceramics');
+    const before = await structureRows();
+
+    const approved = await approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, deps());
+
+    expect(approved).toMatchObject({ ok: true, value: { status: 'failed' } });
+    expect(await structureRows()).toEqual(before);
+  });
+
+  it('never waits for, reads or writes the rows of another workspace while it builds the course', async () => {
+    const holder = await connectedClient();
+    try {
+      await holder.query('begin');
+      await holder.query('select id from courses where tenant_id = $1 for update', [STUDIO]);
+      await holder.query('select id from course_modules where tenant_id = $1 for update', [STUDIO]);
+      await holder.query('select id from course_lessons where tenant_id = $1 for update', [STUDIO]);
+      const bounded = deps(database.db, { lockWaitMs: 2_000 });
+      const before = await studioRows();
+      const group = await proposeGroup(CERAMICS, bounded);
+      const approved = await approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, bounded);
+      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await studioRows()).toEqual(before);
+    } finally {
+      await holder.query('rollback');
+      await holder.end();
+    }
+  });
 });
 
 describe('approving course reach proposals over the database', () => {

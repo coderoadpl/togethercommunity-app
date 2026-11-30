@@ -38,6 +38,7 @@ export * from './change-proposal-download.js';
 export * from './change-proposal-refusals.js';
 export * from './course-proposal.js';
 export * from './course-reach.js';
+export * from './course-structure.js';
 export * from './strict-input.js';
 export * from './import.js';
 export * from './course.js';

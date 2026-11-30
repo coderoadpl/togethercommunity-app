@@ -1,0 +1,253 @@
+import { z } from 'zod';
+
+import type { ChangeProposal } from './change-proposal.js';
+import { changeProposalReference } from './change-proposal-group.js';
+import { changeProposalChangesCourseReach, changeProposalStructureCourse } from './course-proposal.js';
+import {
+  CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
+  changeProposalCourseReachConflict,
+  changeProposalCourseReachConflictError,
+  courseReachSentences,
+  type CourseReachGroupConflict,
+  type CourseReachSentence,
+  type CourseReachSentenceOptions,
+} from './course-reach.js';
+import { appError, type AppError } from './errors.js';
+import { singleLine } from './shipx-sender-proposal.js';
+import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
+import { strictInput } from './strict-input.js';
+
+export const CHANGE_PROPOSAL_STRUCTURE_LIMITS = {
+  nameMaxLength: 200,
+  prefixMaxLength: 100,
+  chaptersPerModule: 50,
+  lessonsPerModule: 200,
+} as const;
+
+const structureName = (maxLength: number) => singleLine(z.string().trim().min(1).max(maxLength));
+
+export const lessonCreateProposalInputSchema = strictInput(z.object({
+  name: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.nameMaxLength),
+}).strict());
+
+export type LessonCreateProposalInput = z.output<typeof lessonCreateProposalInputSchema>;
+
+const moduleChapterSchema = z.object({
+  name: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.nameMaxLength),
+  lessons: z.array(shopCourseCatalogIdSchema).max(CHANGE_PROPOSAL_STRUCTURE_LIMITS.lessonsPerModule),
+}).strict();
+
+export const moduleCreateProposalInputSchema = strictInput(z.object({
+  courseId: shopCourseCatalogIdSchema,
+  title: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.nameMaxLength),
+  prefix: structureName(CHANGE_PROPOSAL_STRUCTURE_LIMITS.prefixMaxLength).nullable().optional(),
+  chapters: z.array(moduleChapterSchema).max(CHANGE_PROPOSAL_STRUCTURE_LIMITS.chaptersPerModule),
+}).strict().superRefine((input, context) => {
+  const placed = input.chapters.flatMap((chapter, chapterIndex) => chapter.lessons.map((lesson, lessonIndex) => ({ lesson, path: ['chapters', chapterIndex, 'lessons', lessonIndex] })));
+  if (placed.length > CHANGE_PROPOSAL_STRUCTURE_LIMITS.lessonsPerModule) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['chapters'], message: `A module places at most ${String(CHANGE_PROPOSAL_STRUCTURE_LIMITS.lessonsPerModule)} lessons` });
+    return;
+  }
+  const seen = new Set<string>();
+  for (const { lesson, path } of placed) {
+    if (seen.has(lesson)) context.addIssue({ code: z.ZodIssueCode.custom, path, message: 'A module places a lesson at most once' });
+    seen.add(lesson);
+  }
+}));
+
+export type ModuleCreateProposalInput = z.output<typeof moduleCreateProposalInputSchema>;
+
+export const MODULE_CREATE_NEEDS_GROUP =
+  'A module.create proposal needs a group: its course and its lessons are created by earlier items of the same group';
+
+const CHANGE_PROPOSAL_COURSE_STRUCTURE_CAP = 'course_structure_size';
+
+export const changeProposalCourseStructureTooLarge = (): AppError => appError(
+  'conflict',
+  `With this module the course would place more than ${String(CHANGE_PROPOSAL_COURSE_REACH_LIMITS.placedModules)} modules or more than ${
+    String(CHANGE_PROPOSAL_COURSE_REACH_LIMITS.lessonPlacements)} lessons in them, which is more than a proposal can review; nothing was stored`,
+  { changeProposalCap: CHANGE_PROPOSAL_COURSE_STRUCTURE_CAP },
+);
+
+export const CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE =
+  'With this module the course would place more modules or lessons than a proposal can review, so nothing was changed';
+
+export type CourseStructureSentence =
+  | { kind: 'lesson-created'; name: string }
+  | { kind: 'lesson-unplaced' }
+  | { kind: 'lesson-placed-later' }
+  | { kind: 'module-created'; name: string; courseStep: number | null }
+  | { kind: 'module-chapter'; position: number; name: string; lessons: string[] }
+  | { kind: 'module-no-chapters' }
+  | { kind: 'module-position'; afterSteps: Array<number | null> }
+  | { kind: 'staff-open-new-lessons' };
+
+export type CourseReviewSentence = CourseReachSentence | CourseStructureSentence;
+
+type GroupItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'groupPosition'>;
+
+export interface CourseStructureSentenceOptions {
+  /** The items of the group the item belongs to and its index there; without them a step number stays unknown. */
+  group?: { items: readonly GroupItem[]; index: number };
+}
+
+const createdTextSchema = z.object({ before: z.null(), after: z.string() }).strict();
+
+const lessonEffectSchema = z.object({ name: createdTextSchema });
+
+const moduleEffectSchema = z.object({
+  name: createdTextSchema,
+  chapters: z.object({
+    before: z.null(),
+    after: z.array(z.object({ name: z.string(), contents: z.array(z.object({ name: z.string() })) })),
+  }).strict(),
+  courseIds: z.object({ before: z.null(), after: z.tuple([z.string()]) }).strict(),
+  courseModuleOrder: z.object({ before: z.array(z.string()), after: z.array(z.string()) }).strict(),
+});
+
+const placedLessonsOf = (item: Pick<GroupItem, 'operation' | 'input'>): string[] => {
+  if (item.operation !== 'module.create') return [];
+  const chapters = item.input['chapters'];
+  if (!Array.isArray(chapters)) return [];
+  return chapters.flatMap((chapter) => {
+    if (chapter === null || typeof chapter !== 'object' || Array.isArray(chapter)) return [];
+    const lessons = chapter['lessons'];
+    return Array.isArray(lessons) ? lessons.filter((lesson): lesson is string => typeof lesson === 'string') : [];
+  });
+};
+
+export type LessonGroupFollowUp = 'placed-later' | null;
+
+export const lessonGroupFollowUp = (items: readonly Pick<GroupItem, 'id' | 'operation' | 'input'>[], index: number): LessonGroupFollowUp => {
+  const item = items[index];
+  if (item?.operation !== 'lesson.create') return null;
+  const reference = changeProposalReference(item.id);
+  return items.slice(index + 1).some((later) => placedLessonsOf(later).includes(reference)) ? 'placed-later' : null;
+};
+
+const stepOf = (reference: string, options: CourseStructureSentenceOptions): number | null =>
+  options.group?.items.find((item) => changeProposalReference(item.id) === reference)?.groupPosition ?? null;
+
+const STAFF_OPEN: CourseStructureSentence = { kind: 'staff-open-new-lessons' };
+
+export const courseStructureSentences = (
+  item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>,
+  options: CourseStructureSentenceOptions = {},
+): CourseStructureSentence[] | null => {
+  if (item.operation === 'lesson.create') {
+    const lesson = lessonEffectSchema.safeParse(item.effect);
+    if (!lesson.success) return null;
+    const { group } = options;
+    const placedLater = group !== undefined && lessonGroupFollowUp(group.items, group.index) === 'placed-later';
+    return [
+      { kind: 'lesson-created', name: lesson.data.name.after },
+      { kind: 'lesson-unplaced' },
+      ...(placedLater ? [{ kind: 'lesson-placed-later' } as const] : []),
+      STAFF_OPEN,
+    ];
+  }
+  if (item.operation !== 'module.create') return null;
+  const module = moduleEffectSchema.safeParse(item.effect);
+  const courseId = changeProposalStructureCourse(item);
+  if (!module.success || courseId === null || module.data.courseIds.after[0] !== courseId) return null;
+  const chapters = module.data.chapters.after;
+  return [
+    { kind: 'module-created', name: module.data.name.after, courseStep: stepOf(courseId, options) },
+    ...(chapters.length === 0
+      ? [{ kind: 'module-no-chapters' } as const]
+      : chapters.map((chapter, index) => ({ kind: 'module-chapter' as const, position: index + 1, name: chapter.name, lessons: chapter.contents.map((entry) => entry.name) }))),
+    { kind: 'module-position', afterSteps: module.data.courseModuleOrder.before.map((reference) => stepOf(reference, options)) },
+    STAFF_OPEN,
+  ];
+};
+
+export const changeProposalChangesCourseStructure = (item: Pick<ChangeProposal, 'operation'>): boolean =>
+  item.operation === 'lesson.create' || item.operation === 'module.create';
+
+/** One entry for every course proposal that has typed sentences, so the panel and the CLI read them from one place. */
+export const courseReviewSentences = (
+  item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>,
+  options: CourseReachSentenceOptions & CourseStructureSentenceOptions = {},
+): CourseReviewSentence[] | null =>
+  changeProposalChangesCourseStructure(item) ? courseStructureSentences(item, options) : courseReachSentences(item, options);
+
+const reachCourseOf = (item: Pick<ChangeProposal, 'operation' | 'input' | 'target'>): string | null =>
+  changeProposalChangesCourseReach(item) ? item.target.id : null;
+
+const PRODUCT_ACCESS_OPERATIONS: readonly string[] = ['product.create', 'product.set-access'];
+
+const productCoursesOf = (item: Pick<ChangeProposal, 'operation' | 'input'>): string[] => {
+  if (!PRODUCT_ACCESS_OPERATIONS.includes(item.operation)) return [];
+  const items = item.input['accessItems'];
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const courseId = entry['courseId'];
+    return typeof courseId === 'string' ? [courseId] : [];
+  });
+};
+
+export type CourseStructureGroupConflict =
+  | { kind: 'course_structure_after_reach'; existingId: string }
+  | { kind: 'course_reach_after_structure'; existingId: string }
+  | { kind: 'course_structure_after_product'; existingId: string }
+  | { kind: 'product_access_after_structure'; existingId: string };
+
+export type CourseGroupConflict = CourseReachGroupConflict | CourseStructureGroupConflict;
+
+type ConflictItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
+
+type ConflictCandidate = Pick<ChangeProposal, 'operation' | 'input' | 'target'> & { effect?: ChangeProposal['effect'] };
+
+const structureConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseStructureGroupConflict | null => {
+  const structureCourse = changeProposalStructureCourse(candidate);
+  if (structureCourse !== null) {
+    const reach = items.find((item) => reachCourseOf(item) === structureCourse);
+    if (reach !== undefined) return { kind: 'course_structure_after_reach', existingId: reach.id };
+    const product = items.find((item) => productCoursesOf(item).includes(structureCourse));
+    if (product !== undefined) return { kind: 'course_structure_after_product', existingId: product.id };
+  }
+  const reachCourse = reachCourseOf(candidate);
+  if (reachCourse !== null) {
+    const structure = items.find((item) => changeProposalStructureCourse(item) === reachCourse);
+    if (structure !== undefined) return { kind: 'course_reach_after_structure', existingId: structure.id };
+  }
+  if (candidate.operation === 'product.set-access') {
+    const named = productCoursesOf(candidate);
+    const structure = items.find((item) => {
+      const course = changeProposalStructureCourse(item);
+      return course !== null && named.includes(course);
+    });
+    if (structure !== undefined) return { kind: 'product_access_after_structure', existingId: structure.id };
+  }
+  return null;
+};
+
+export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseGroupConflict | null =>
+  structureConflict(items, candidate) ?? changeProposalCourseReachConflict(items, candidate);
+
+const STRUCTURE_CONFLICT_MESSAGES: Readonly<Record<CourseStructureGroupConflict['kind'], string>> = {
+  course_structure_after_reach:
+    'An earlier item of this group changes who can see this course; propose its modules in a separate group, or put the modules first and change who can see the course in a later group; nothing was stored',
+  course_reach_after_structure:
+    'An earlier item of this group adds a module to this course; change who can see the course in a separate group once this one is approved; nothing was stored',
+  course_structure_after_product:
+    'An earlier item of this group grants this course through a product; propose the modules of the course before any product that grants it; nothing was stored',
+  product_access_after_structure:
+    'An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored',
+};
+
+export const changeProposalCourseGroupConflictError = (conflict: CourseGroupConflict): AppError => {
+  switch (conflict.kind) {
+    case 'course_structure_after_reach':
+    case 'course_reach_after_structure':
+    case 'course_structure_after_product':
+    case 'product_access_after_structure':
+      return appError('conflict', STRUCTURE_CONFLICT_MESSAGES[conflict.kind], { changeProposalGroupItem: conflict.existingId });
+    case 'course_reach_repeated':
+    case 'course_reach_shares_preview':
+    case 'course_rename_after_reach':
+    case 'course_reach_unreadable':
+      return changeProposalCourseReachConflictError(conflict);
+  }
+};

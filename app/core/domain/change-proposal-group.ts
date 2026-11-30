@@ -128,7 +128,7 @@ export const groupedChangeProposalDecisionRefused = (proposal: Pick<ChangePropos
 export const changeProposalGroupItemNote = (offending: Pick<ChangeProposal, 'id' | 'groupPosition'>): string =>
   `Not applied: item ${String(offending.groupPosition ?? 0)} (${offending.id}) of this group could not be applied, so nothing in the group was changed`;
 
-export type ChangeProposalReferenceKind = 'product' | 'price' | 'sales-link' | 'course';
+export type ChangeProposalReferenceKind = 'product' | 'price' | 'sales-link' | 'course' | 'lesson' | 'module';
 
 const CHANGE_PROPOSAL_REFERENCE_PREFIX = '$proposal:';
 
@@ -157,6 +157,10 @@ const productId = (field: string): ChangeProposalReferencePath => at('product', 
 
 const ACCESS_ITEM_COURSES = at('course', 'accessItems', '*', 'courseId');
 
+const MODULE_COURSE = at('course', 'courseId');
+
+const MODULE_LESSONS = at('lesson', 'chapters', '*', 'lessons', '*');
+
 const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, readonly ChangeProposalReferencePath[]>> = {
   'product.create': [ACCESS_ITEM_COURSES],
   'product.update': [productId('id')],
@@ -181,6 +185,19 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
   'course.update': [at('course', 'id')],
   'course.archive': [],
   'course.restore': [],
+  'lesson.create': [],
+  'module.create': [MODULE_COURSE, MODULE_LESSONS],
+};
+
+// A module of this release goes only into a course and places only lessons that earlier items of its group create, so
+// these positions hold a reference at submission and at approval; a literal id there is refused, never resolved.
+const REQUIRED_REFERENCE_POSITIONS: Readonly<Partial<Record<RegisteredChangeProposalOperation, readonly ChangeProposalReferencePath[]>>> = {
+  'module.create': [MODULE_COURSE, MODULE_LESSONS],
+};
+
+const REQUIRED_REFERENCE_MESSAGES: Readonly<Partial<Record<ChangeProposalReferenceKind, string>>> = {
+  course: 'must name the course an earlier item of this group creates, as $proposal:<item id>; a new module goes only into a course proposed in the same group',
+  lesson: 'must name a lesson an earlier item of this group creates, as $proposal:<item id>; a new module places only lessons proposed in the same group',
 };
 
 const CREATED_KIND: Readonly<Partial<Record<RegisteredChangeProposalOperation, ChangeProposalReferenceKind>>> = {
@@ -188,6 +205,8 @@ const CREATED_KIND: Readonly<Partial<Record<RegisteredChangeProposalOperation, C
   'price.create': 'price',
   'sales-link.create': 'sales-link',
   'course.create': 'course',
+  'lesson.create': 'lesson',
+  'module.create': 'module',
 };
 
 export const changeProposalCreatedKind = (operation: string): ChangeProposalReferenceKind | null => {
@@ -201,6 +220,7 @@ export const CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS = {
   price: [productId('productId')],
   salesLink: [at('product', 'productIds', '*')],
   productAccess: [ACCESS_ITEM_COURSES],
+  module: [at('course', 'courseIds', '*'), at('lesson', 'chapters', '*', 'contents', '*', 'lessonId'), at('module', 'courseModuleOrder', '*')],
 } as const satisfies Record<string, readonly ChangeProposalReferencePath[]>;
 
 interface ReferenceUse {
@@ -267,7 +287,7 @@ const referenceUses = (operation: RegisteredChangeProposalOperation, input: unkn
   for (const { path, value } of found) {
     const kind = positions.get(pathKey(path));
     if (kind === undefined) {
-      return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link or course`);
+      return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link, course or lesson`);
     }
     const proposalId = referencedProposalId(value);
     if (proposalId === null) return referenceRefused(`"${pathLabel(path)}" is not a valid proposal reference; write ${CHANGE_PROPOSAL_REFERENCE_PREFIX}<proposal id>`);
@@ -282,7 +302,24 @@ const createdCourseGrantRefusal = (operation: RegisteredChangeProposalOperation,
     if (!isRecord(item) || typeof item['courseId'] !== 'string' || !isChangeProposalReference(item['courseId'])) continue;
     const excluded = item['excludedModuleIds'];
     if (item['level'] !== 'course' || (Array.isArray(excluded) && excluded.length > 0)) {
-      return referenceRefused(`"accessItems.${String(index)}" names a course an earlier item of this group creates, which has no modules or lessons yet, so it may only grant the whole course, without modules, lessons or excluded modules`);
+      return referenceRefused(`"accessItems.${String(index)}" names a course an earlier item of this group creates, so it may only grant the whole course, without modules, lessons or excluded modules`);
+    }
+  }
+  return ok(undefined);
+};
+
+const valueAt = (value: unknown, path: InputPath): unknown => path.reduce<unknown>((entry, key) => {
+  if (typeof key === 'number') return Array.isArray(entry) ? entry[key] : undefined;
+  return isRecord(entry) ? entry[key] : undefined;
+}, value);
+
+const requiredReferencesMissing = (operation: RegisteredChangeProposalOperation, input: unknown): Result<void, AppError> => {
+  for (const position of REQUIRED_REFERENCE_POSITIONS[operation] ?? []) {
+    for (const path of concretePaths(input, position.path)) {
+      const value = valueAt(input, path);
+      if (typeof value !== 'string' || !isChangeProposalReference(value)) {
+        return referenceRefused(`"${pathLabel(path)}" ${REQUIRED_REFERENCE_MESSAGES[position.kind] ?? `must hold a proposal reference to a ${position.kind}`}`);
+      }
     }
   }
   return ok(undefined);
@@ -295,6 +332,8 @@ export const checkChangeProposalReferences = (
 ): Result<void, AppError> => {
   const uses = referenceUses(operation, input);
   if (!uses.ok) return uses;
+  const required = requiredReferencesMissing(operation, input);
+  if (!required.ok) return required;
   const grants = createdCourseGrantRefusal(operation, input);
   if (!grants.ok) return grants;
   for (const use of uses.value) {

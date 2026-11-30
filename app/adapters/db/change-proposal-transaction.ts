@@ -25,6 +25,7 @@ import {
 } from './change-proposals.js';
 import type { Db } from './client.js';
 import { createCourseReachRepository } from './course-reach.js';
+import { createCourseStructureRepository } from './course-structure.js';
 import { createChangeProposalProductFiles, createKeyDownloadAttachRepository } from './key-download-files.js';
 import { createProductDraftRepository } from './product-drafts.js';
 import {
@@ -84,6 +85,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       list: (tenantId) => modules.list(tenantId),
     },
     lessons: { existingIds: (tenantId, ids) => lessons.existingIds(tenantId, ids) },
+    structure: createCourseStructureRepository(tx),
     stock: createStockRepository(tx),
     productDrafts: createProductDraftRepository(tx),
     salesLinks: createSalesLinkRepository(tx),

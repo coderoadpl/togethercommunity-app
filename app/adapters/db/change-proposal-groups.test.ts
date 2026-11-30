@@ -14,6 +14,7 @@ import {
   ok,
   type AppError,
   type ChangeProposalEffect,
+  type ChangeProposalInput,
   type ChangeProposalOperation,
   type Identity,
   type Result,
@@ -629,6 +630,43 @@ describe('group storage rules', () => {
     expect(await addAt({ ...archive('reach-after-address', 'course-f', ['lesson-shared']), groupId: addressFirst }))
       .toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-address-first' });
     expect(await itemIdsOf(addressFirst)).toEqual(['reach-address-first']);
+  });
+
+  it('refuses, under the group lock, a module after a reach or product item of its course, and a reach or product access item after a module of its course', async () => {
+    const repository = createChangeProposalGroupRepository(database.db);
+    const createdAt = NOW;
+    const item = (groupId: string, id: string, position: number, operation: string, target: { kind: string; id: string | null }, input: ChangeProposalInput, effect: ChangeProposalEffect) => ({
+      id, tenantId: TENANT, groupId, groupPosition: position, operation, input, effect, target, status: 'pending' as const,
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt, expiresAt: changeProposalExpiresAt(createdAt),
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    const addAt = (proposal: ReturnType<typeof item>) =>
+      repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
+    const created = { exists: { before: false, after: true } };
+    const course = '$proposal:structure-course';
+    const moduleAt = (groupId: string, id: string, position: number) =>
+      item(groupId, id, position, 'module.create', { kind: 'module', id: null }, { courseId: course, title: 'Basics', chapters: [] }, created);
+    const reachAt = (groupId: string, id: string, position: number) =>
+      item(groupId, id, position, 'course.update', { kind: 'course', id: course }, { id: course, publiclyVisible: true }, {
+        publiclyVisible: { before: false, after: true }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
+        placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+      });
+    const productAt = (groupId: string, id: string, position: number, operation: string) =>
+      item(groupId, id, position, operation, { kind: 'product', id: operation === 'product.create' ? null : 'live' }, { id: 'live', accessItems: [{ level: 'course', courseId: course }] }, created);
+
+    const modulesFirst = await newGroup(keyCtx(), 'Modules first');
+    expect(await addAt(item(modulesFirst, 'structure-course', 1, 'course.create', { kind: 'course', id: null }, { name: 'Ceramics' }, created))).toMatchObject({ kind: 'created' });
+    expect(await addAt(moduleAt(modulesFirst, 'structure-module', 2))).toMatchObject({ kind: 'created' });
+    expect(await addAt(reachAt(modulesFirst, 'structure-reach', 3))).toEqual({ kind: 'course_reach_after_structure', existingId: 'structure-module' });
+    expect(await addAt(productAt(modulesFirst, 'structure-access', 3, 'product.set-access'))).toEqual({ kind: 'product_access_after_structure', existingId: 'structure-module' });
+    expect(await addAt(productAt(modulesFirst, 'structure-product', 3, 'product.create'))).toMatchObject({ kind: 'created' });
+    expect(await addAt(moduleAt(modulesFirst, 'structure-late-module', 4))).toEqual({ kind: 'course_structure_after_product', existingId: 'structure-product' });
+    expect(await itemIdsOf(modulesFirst)).toEqual(['structure-course', 'structure-module', 'structure-product']);
+
+    const reachFirst = await newGroup(keyCtx(), 'Reach first');
+    expect(await addAt(reachAt(reachFirst, 'structure-reach-first', 1))).toMatchObject({ kind: 'created' });
+    expect(await addAt(moduleAt(reachFirst, 'structure-module-after-reach', 2))).toEqual({ kind: 'course_structure_after_reach', existingId: 'structure-reach-first' });
+    expect(await itemIdsOf(reachFirst)).toEqual(['structure-reach-first']);
   });
 
   it('caps the open groups of a key and stops counting expired, settled and stale empty ones', async () => {

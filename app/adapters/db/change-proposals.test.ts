@@ -489,9 +489,11 @@ describe('change proposal storage checks', () => {
     await expect(insertRaw({ operation: 'image.attach-cover' })).resolves.toMatchObject({ command: 'INSERT' });
   });
 
-  it('stores a proposal on a course target', async () => {
+  it('stores a proposal on a course, lesson or module target, and no other course structure kind', async () => {
     await expect(insertRaw({ operation: 'course.update', targetKind: 'course' })).resolves.toMatchObject({ command: 'INSERT' });
-    await expect(insertRaw({ operation: 'course.update', targetKind: 'lesson' }))
+    await expect(insertRaw({ operation: 'lesson.create', targetKind: 'lesson' })).resolves.toMatchObject({ command: 'INSERT' });
+    await expect(insertRaw({ operation: 'module.create', targetKind: 'module' })).resolves.toMatchObject({ command: 'INSERT' });
+    await expect(insertRaw({ operation: 'module.create', targetKind: 'chapter' }))
       .rejects.toMatchObject({ cause: { message: expect.stringMatching(/change_proposals_target_kind_check/u) } });
   });
 

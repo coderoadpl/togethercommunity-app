@@ -6,7 +6,7 @@ import {
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
-  changeProposalCourseReachConflict,
+  changeProposalCourseGroupConflict,
   changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
   knownChangeProposalTargetKind,
@@ -271,6 +271,10 @@ const fakeTargetFound = (state: FakeCatalogState, tenantId: string, target: Chan
       return id === null || state.products.some((candidate) => candidate.tenantId === tenantId && candidate.id === id);
     case 'course':
       return id === null || state.courses.some((course) => course.tenantId === tenantId && course.id === id);
+    case 'lesson':
+      return id === null || state.lessons.some((lesson) => lesson.tenantId === tenantId && lesson.id === id);
+    case 'module':
+      return id === null || state.modules.some((module) => module.tenantId === tenantId && module.id === id);
   }
 };
 
@@ -447,6 +451,27 @@ const catalogRepositoriesOver = (
     },
     lessons: {
       existingIds: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => lesson.id),
+    },
+    structure: {
+      lessonShells: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id))
+        .map((lesson) => ({ id: lesson.id, name: lesson.name, isPreview: lesson.isPreview, contentBlocks: lesson.contents.length })),
+      createLesson: async (tenantId, lesson) => {
+        state.lessons.push({ ...lesson, tenantId });
+      },
+      moduleShell: async (tenantId, moduleId) => {
+        const found = state.modules.find((module) => module.tenantId === tenantId && module.id === moduleId);
+        return found === undefined ? null : { title: found.title, prefix: found.prefix, courseIds: [...found.courseIds], chapters: structuredClone(found.chapters) };
+      },
+      storedModuleOrder: async (tenantId, courseId) =>
+        state.courses.find((course) => course.tenantId === tenantId && course.id === courseId)?.moduleOrder.slice() ?? null,
+      insertModuleInCourse: async (tenantId, courseId, module) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return false;
+        state.courses[index] = { ...found, moduleOrder: [...found.moduleOrder, module.id] };
+        state.modules.push({ ...module, tenantId });
+        return true;
+      },
     },
     stock: stockRepositoryOver(state),
     productDrafts: {
@@ -708,7 +733,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       }
       const repeated = changeProposalGroupRepeatedItem(current.items, proposal.operation);
       if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
-      const reach = changeProposalCourseReachConflict(current.items, proposal);
+      const reach = changeProposalCourseGroupConflict(current.items, proposal);
       if (reach !== null) return reach;
       const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
       if (cap !== null) return { kind: 'cap_exceeded', cap };

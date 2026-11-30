@@ -298,6 +298,7 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'course.update': { id: 'course-intro', name: 'Intro to tea' },
   'course.archive': { courseId: 'course-intro' },
   'course.restore': { courseId: 'course-old' },
+  'lesson.create': { name: 'Tea basics' },
 };
 
 describe('submitChangeProposal dry run', () => {

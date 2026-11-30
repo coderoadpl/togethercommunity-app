@@ -89,6 +89,11 @@ export const changeProposalChangesCourseReach = (item: { operation: string; inpu
   item.operation === 'course.archive' || item.operation === 'course.restore'
   || (item.operation === 'course.update' && courseUpdateChangesReach(item.input));
 
+export const changeProposalStructureCourse = (item: { operation: string; input: ChangeProposalInput }): string | null => {
+  const courseId = item.operation === 'module.create' ? item.input['courseId'] : undefined;
+  return typeof courseId === 'string' ? courseId : null;
+};
+
 export type ChangeProposalCourseReview =
   | { operation: 'course.create'; name: string }
   | { operation: 'course.update'; nameBefore: string; nameAfter: string; publiclyVisible: boolean | null };

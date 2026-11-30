@@ -2,7 +2,7 @@ import { appError, err, memberTombstone, normalizeEmail, ok } from '#core/domain
 
 import type { BackfillDeliveryCandidate, BackfillDeliveryCandidates, ErasedAddressEvidence } from './ports.js';
 
-export const historicalRecipients = (tenantId: string, evidence: ErasedAddressEvidence[], hash: (email: string) => string) => {
+export const historicalRecipients = (tenantId: string, evidence: ErasedAddressEvidence[], hash: (email: string) => string, keyConfirmed: boolean) => {
   const cutoffs = new Map<string, number>();
   const keys = new Set<string>();
   const placeholders = new Set<string>();
@@ -10,7 +10,7 @@ export const historicalRecipients = (tenantId: string, evidence: ErasedAddressEv
   const contactIds = new Set<string>();
   for (const row of evidence) {
     if (row.erasedAt === null) {
-      if (row.placeholder === null || hash(row.placeholder) === row.emailHmac) continue;
+      if (!keyConfirmed || row.placeholder === null || hash(row.placeholder) === row.emailHmac) continue;
     } else {
       const erasedAt = Date.parse(row.erasedAt);
       if (!Number.isFinite(erasedAt)) {

@@ -3,6 +3,10 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterEach, expect, it } from 'vitest';
 
+import { runErasureBackfillChunk } from '#core/server/index.js';
+import { operatorCtx } from '#core/server/testing/operator-tenant-fakes.js';
+
+import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createErasedAddressBackfillRepository } from './backfill-erased-addresses.js';
 import { backfillAllChunks, backfillChunk, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { createDeliveryFixture, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
@@ -146,4 +150,60 @@ it('does not scrub an event if its contact gained a live member after the candid
   };
   expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ eventsToScrub: 0 });
   expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, 'late-linked-event') })).toMatchObject({ meta });
+}, 60000);
+
+const wrongKey = createEmailHmac(Buffer.alloc(32, 8).toString('base64'));
+
+it('leaves an imported placeholder and its send untouched when the server key cannot be confirmed', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'deleted-imported@anonymized.invalid';
+  const emailHmac = deps.hmac.compute(tenantId, email);
+  const meta = { rawProviderPayload: { delivery: { recipients: [email] } } };
+  await db.insert(marketingContacts).values({ id: 'placeholder', tenantId, email, emailHmac, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values({ id: 'placeholder-send', tenantId, contactId: 'placeholder', email, source: 'api', subject: 'News', status: 'sent', createdAt: DELIVERY_NOW });
+  await db.insert(emailEvents).values({ id: 'placeholder-event', tenantId, mailKind: 'marketing', refId: 'placeholder-send', type: 'delivered', meta,
+    occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  await db.insert(schema.suppressions).values({ id: 'placeholder-block', tenantId, emailHmac, email, reason: 'manual', createdAt: DELIVERY_NOW });
+
+  expect(await backfillAllChunks(backfillDeps(db, wrongKey, DELIVERY_NOW), true, tenantId)).toMatchObject({ unverifiedTenantIds: [tenantId], addressKeys: 0, written: 0 });
+  expect(await db.query.emailEvents.findFirst({ where: eq(emailEvents.id, 'placeholder-event') })).toMatchObject({ meta });
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'placeholder-block') })).toMatchObject({ email });
+}, 60000);
+
+it('refuses dry-run and apply with a mismatched server key before writing anything', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'erased@example.test';
+  const emailHmac = deps.hmac.compute(tenantId, email);
+  const live = 'key-sample@example.test';
+  await db.insert(marketingContacts).values({ id: 'live-contact', tenantId, email: live, emailHmac: deps.hmac.compute(tenantId, live), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(schema.suppressions).values({ id: 'erasure-block', tenantId, emailHmac, email, reason: 'erasure', createdAt: DELIVERY_NOW });
+  const onlyBlock = { where: eq(schema.suppressions.id, 'erasure-block') };
+  const before = await db.query.suppressions.findFirst(onlyBlock);
+  const backfill = backfillDeps(db, wrongKey, DELIVERY_NOW);
+
+  for (const apply of [false, true]) {
+    expect(await runErasureBackfillChunk(operatorCtx, { apply, tenantId }, backfill)).toMatchObject({ ok: false, error: { code: 'erasure_key_mismatch' } });
+    expect(await db.query.suppressions.findFirst(onlyBlock)).toEqual(before);
+  }
+}, 60000);
+
+it('refuses to scrub on an invalid stored erasure timestamp', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'erased@example.test';
+  const emailHmac = deps.hmac.compute(tenantId, email);
+  await db.insert(erasedMemberImports).values({ tenantId, memberId: 'invalid-record', emailHmac, erasedAt: 'invalid date' });
+  await db.insert(schema.suppressions).values({ id: 'erasure-block', tenantId, emailHmac, email, reason: 'erasure', createdAt: DELIVERY_NOW });
+  const onlyBlock = { where: eq(schema.suppressions.id, 'erasure-block') };
+  const before = await db.query.suppressions.findFirst(onlyBlock);
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+
+  for (const apply of [false, true]) {
+    const { cursor } = await backfillChunk(backfill, apply, tenantId);
+    if (cursor === null) throw new Error('Expected continuation');
+    expect(await runErasureBackfillChunk(operatorCtx, { apply, tenantId, cursor }, backfill)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await db.query.suppressions.findFirst(onlyBlock)).toEqual(before);
+  }
 }, 60000);

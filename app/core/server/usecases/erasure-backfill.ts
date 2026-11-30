@@ -102,8 +102,9 @@ const scrubEventPage = async (state: EventCursor, ids: string[], apply: boolean,
 
 const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps): Promise<Result<PhaseHandler, AppError>> => {
   const { tenantId } = state;
+  const keyConfirmed = state.checkedWorkspaces.find(({ id }) => id === tenantId)?.keyConfirmed === true;
   const snapshot = await deps.repository.readSnapshot(tenantId, async (reader) => {
-    const recipients = historicalRecipients(tenantId, await reader.readEvidence(), (email) => deps.hmac.compute(tenantId, email));
+    const recipients = historicalRecipients(tenantId, await reader.readEvidence(), (email) => deps.hmac.compute(tenantId, email), keyConfirmed);
     if (!recipients.ok) return recipients;
     const candidates = recipients.value.keys.length === 0 ? { marketing: [], transactional: [] } : await reader.readDeliveryCandidates();
     return ok({ recipients: recipients.value, refs: historicDeliveryRefs(candidates, recipients.value) });

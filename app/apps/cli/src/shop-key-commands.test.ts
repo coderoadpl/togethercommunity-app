@@ -1753,6 +1753,49 @@ describe('shop course proposal CLI', () => {
   });
 });
 
+describe('shop lesson and module proposal CLI', () => {
+  beforeEach(() => { h.fetchImpl = groupFetch; });
+
+  const withChapters = async (chapters: unknown, action: (file: string) => Promise<void>) => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-'));
+    try {
+      const file = join(directory, 'chapters.json');
+      await writeFile(file, JSON.stringify(chapters));
+      await action(file);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
+
+  it('proposes a lesson by its name and a module of a group with its chapters and lessons in the order of the file', async () => {
+    const chapters = [{ name: 'Start', lessons: ['$proposal:proposal-3', '$proposal:proposal-2'] }, { name: 'Later', lessons: [] }];
+    await run('shop', 'lessons', 'create', '--name', 'Clay', '--group', 'group-1');
+    await withChapters(chapters, async (file) => {
+      await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--prefix', 'Part 1', '--chapters-file', file);
+    });
+    expect(calls.map((call) => ({ path: call.path, body: call.body, group: call.headers.get('x-proposal-group') }))).toEqual([
+      { path: '/api/m2m/shop/lessons', body: { name: 'Clay' }, group: 'group-1' },
+      { path: '/api/m2m/shop/modules', body: { courseId: '$proposal:proposal-1', title: 'Basics', prefix: 'Part 1', chapters }, group: 'group-1' },
+    ]);
+  });
+
+  it('refuses a module without a group, a chapter id and a lesson name the server would refuse, before any request', async () => {
+    await withChapters([{ name: 'Start', lessons: [] }], async (file) => {
+      await run('shop', 'modules', 'create', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'A module.create proposal needs a group: its course and its lessons are created by earlier items of the same group' } });
+    });
+    logSpy.mockClear();
+    await withChapters([{ id: 'chapter-1', name: 'Start', lessons: [] }], async (file) => {
+      await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    });
+    logSpy.mockClear();
+    await run('shop', 'lessons', 'create', '--name', 'Clay\nbody');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('shop course structure CLI', () => {
   it('lists courses with the env key, the paging options and escaped stored names', async () => {
     await runPlain('shop', 'courses', 'list', '--limit', '10', '--cursor', 'abc');

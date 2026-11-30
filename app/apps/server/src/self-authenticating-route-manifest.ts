@@ -158,6 +158,8 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: SHOP_COURSE_ROUTES.updateCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.archiveCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.restoreCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.createLesson.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.createModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
 ] as const;
 
 export const selfAuthenticatingRouteManifestEntry = (

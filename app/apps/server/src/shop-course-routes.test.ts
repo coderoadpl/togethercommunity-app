@@ -94,7 +94,7 @@ const posted = (key: string, path: string, body: unknown, extra: Record<string, 
 
 const WRITE_ROUTES = [
   SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse, SHOP_COURSE_ROUTES.updateCourse,
-  SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse,
+  SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse, SHOP_COURSE_ROUTES.createLesson, SHOP_COURSE_ROUTES.createModule,
 ] as const;
 
 const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
@@ -551,7 +551,7 @@ describe('course write routes for a shop management key', () => {
 
   it('refuse a key without the write scope, in either mode, with 403', async () => {
     for (const key of ['direct', 'propose']) {
-      for (const path of [SHOP_COURSE_ROUTES.createCourse.path, ...WRITE_ROUTES.filter((route) => route.path.includes(':id')).map((route) => pathOf(route))]) {
+      for (const path of WRITE_ROUTES.map(routeFor)) {
         const response = await posted(key, path, { name: 'Proposed' });
         expect(response.status, `${key} ${path}`).toBe(403);
         expect(await errorOf(response)).toEqual({ code: 'forbidden', message: 'shop:courses:write is not permitted' });
@@ -790,6 +790,45 @@ describe('course write routes for a shop management key', () => {
       proposal: { operation: 'course.update', target: { kind: 'course', id: `$proposal:${item.id}` } },
       group: { id: group.id, items: [{ id: item.id }, { operation: 'course.update' }] },
     });
+  });
+
+  it('build a course with a lesson and a module in one group, answering the key its own input and recording no resource id', async () => {
+    const created = await posted('course-writer', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: 'Ceramics launch' });
+    const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
+    const inGroup = { 'x-proposal-group': group.id };
+    const courseItem = proposedSchema.parse(await (await posted('course-writer', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Ceramics' }, inGroup)).json()).data.proposal;
+    const history = await keyEventIds();
+    const lessonResponse = await posted('course-writer', SHOP_COURSE_ROUTES.createLesson.path, { name: 'Clay' }, inGroup);
+    expect(lessonResponse.status).toBe(202);
+    const lessonItem = proposedSchema.parse(await lessonResponse.json()).data.proposal;
+    const moduleBody = { courseId: `$proposal:${courseItem.id}`, title: 'Basics', chapters: [{ name: 'Start', lessons: [`$proposal:${lessonItem.id}`] }] };
+    const moduleResponse = await posted('course-writer', SHOP_COURSE_ROUTES.createModule.path, moduleBody, inGroup);
+    expect(moduleResponse.status).toBe(202);
+    const moduleItem = proposedSchema.parse(await moduleResponse.json()).data.proposal;
+    expect(Object.keys(moduleItem).sort()).toEqual(receiptKeys);
+    expect({ ...moduleItem, id: null, createdAt: null, expiresAt: null }).toEqual({
+      id: null, createdAt: null, expiresAt: null, status: 'pending', operation: 'module.create', target: { kind: 'module', id: null }, groupId: group.id,
+      input: moduleBody, decisionNote: null, appliedResourceId: null, failureCode: null,
+    });
+    expect(lessonItem).toMatchObject({ operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: 'Clay' } });
+    expect((await keyEventsAfter(history)).map(({ route, resourceId }) => ({ route, resourceId })).sort((left, right) => (left.route ?? '').localeCompare(right.route ?? ''))).toEqual([
+      { route: SHOP_COURSE_ROUTES.createLesson.path, resourceId: null },
+      { route: SHOP_COURSE_ROUTES.createModule.path, resourceId: null },
+    ]);
+  });
+
+  it.each([
+    ['a module outside a group', SHOP_COURSE_ROUTES.createModule.path, { courseId: 'course-private', title: 'Basics', chapters: [] }],
+    ['a lesson id in the body', SHOP_COURSE_ROUTES.createLesson.path, { id: 'lesson-1', name: 'Clay' }],
+    ['a preview flag', SHOP_COURSE_ROUTES.createLesson.path, { name: 'Clay', isPreview: true }],
+    ['a chapter id', SHOP_COURSE_ROUTES.createModule.path, { courseId: 'course-private', title: 'Basics', chapters: [{ id: 'chapter-1', name: 'Start', lessons: [] }] }],
+    ['51 chapters', SHOP_COURSE_ROUTES.createModule.path, { courseId: 'course-private', title: 'Basics', chapters: Array.from({ length: 51 }, () => ({ name: 'Start', lessons: [] })) }],
+  ])('answer 400 to %s and store nothing', async (_label, path, body) => {
+    const count = (await database.db.select().from(changeProposals)).length;
+    const response = await posted('course-writer', path, body);
+    expect(response.status).toBe(400);
+    expect((await errorOf(response)).code).toBe('validation');
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
   });
 });
 

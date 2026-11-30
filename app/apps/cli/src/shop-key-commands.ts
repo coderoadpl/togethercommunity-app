@@ -38,6 +38,7 @@ import {
   orderSortFieldSchema,
   isChangeProposalReference,
   KEY_DOWNLOAD_CONTENT_TYPE_BY_EXTENSION,
+  MODULE_CREATE_NEEDS_GROUP,
   keyDownloadAttachInputSchema,
   notFound,
   ok,
@@ -202,6 +203,16 @@ const salesLinkFileInput = async <S extends z.ZodTypeAny>(source: string, schema
   if (!fields.success) return err(validation('Invalid sales-link update'));
   if (fields.data['id'] !== undefined && fields.data['id'] !== id) return err(validation('Sales-link id must match the command argument'));
   return contractInput(schema, { ...fields.data, id }, 'Invalid sales-link update');
+};
+
+const moduleChaptersInput = async (source: string): Promise<Result<unknown, AppError>> => {
+  let raw: string;
+  try {
+    raw = source === '-' ? await readStdin() : await readFile(source, 'utf8');
+  } catch (cause) {
+    return err(validation(`Could not read the chapters JSON from "${source}": ${String(cause)}`));
+  }
+  return inlineJson(raw, 'chapters');
 };
 
 const fileNoteSchema = keyOnlySchema.extend({ note: keyDownloadAttachInputSchema.shape.versionNote });
@@ -1049,13 +1060,37 @@ export const registerShopKeyCommands = (
   proposableKeyed(courses.command('restore <id>').description(`Propose restoring an archived course: once approved, it is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons (a grant of a whole course counts only for that course), and, when it is publicly visible, its public page opens again (${courseReachNote}; ${courseWriteNote})`))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
       client.proposeCourseRestore(id, undefined, proposal), proposedLines));
-  const modules =shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
+  const structureNote = 'the owner reviews what is created and approves or rejects it; nothing changes before that';
+  const modules = shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
+  proposableKeyed(modules.command('create').description(`Propose, as an item of a group, a new module in the course an earlier item of the group creates, with chapters that place lessons earlier items of the group create; the server makes the module, chapter and entry ids, and the module is added after the modules earlier items add (${structureNote}; ${courseWriteNote})`)
+    .requiredOption('--course <reference>', 'the course an earlier item of the group creates, as $proposal:<proposal id>')
+    .requiredOption('--title <title>', 'the module title, one line')
+    .option('--prefix <prefix>', 'shown before the title as "<prefix> - <title>", one line')
+    .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin'))
+    .action(run(z.tuple([keyOnlySchema.extend({ course: z.string(), title: z.string(), prefix: z.string().optional(), chaptersFile: z.string().min(1) })]), async (client, [options], proposal) => {
+      if (proposal.groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));
+      const chapters = await moduleChaptersInput(options.chaptersFile);
+      if (!chapters.ok) return chapters;
+      const input = contractInput(shopCourseContracts.createModule.input, {
+        courseId: options.course,
+        title: options.title,
+        ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
+        chapters: chapters.value,
+      }, 'Invalid module');
+      return input.ok ? client.proposeModule(input.value, undefined, proposal) : input;
+    }, proposedLines));
   keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
       const query = catalogQuery(options);
       return query.ok ? client.listModules(query.value) : query;
     }, (data) => [...(data.modules.length === 0 ? ['no modules'] : data.modules.map(moduleLines)), ...nextPageLine(data.nextCursor)].join('\n')));
   const lessons = shop.command('lessons').description(`Lessons of the key's workspace, unplaced ones and those of paid courses included (${courseReadNote})`);
+  proposableKeyed(lessons.command('create').description(`Propose a new lesson by its name; once the owner approves, it is created without content, not a preview and placed in no module, and a later item of its group can place it in a new module (${structureNote}; ${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the lesson name, one line'))
+    .action(run(z.tuple([keyOnlySchema.extend({ name: z.string() })]), (client, [options], proposal) => {
+      const input = contractInput(shopCourseContracts.createLesson.input, { name: options.name }, 'Invalid lesson');
+      return input.ok ? client.proposeLesson(input.value, undefined, proposal) : input;
+    }, proposedLines));
   keyed(withPaging(lessons.command('list').description('List lessons in creation order with their block types and ready attachment counts')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
       const query = catalogQuery(options);

@@ -648,4 +648,21 @@ describe('shop management client course structure calls', () => {
       { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/restore', body: '{}' },
     ]);
   });
+
+  it('sends a new lesson and a new module to their routes with the group header', async () => {
+    const seen: Array<{ url: string; body: string | null; group: string | null }> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push({ url: String(input), body: typeof init?.body === 'string' ? init.body : null, group: new Headers(init?.headers).get('x-proposal-group') });
+      return new Response(JSON.stringify({ ok: false, error: { code: 'validation', message: 'Invalid module' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    const module = { courseId: '$proposal:p-course', title: 'Basics', chapters: [{ name: 'Start', lessons: ['$proposal:p-clay'] }] };
+
+    await client.proposeLesson({ name: 'Clay' }, undefined, { groupId: 'group-1' });
+    await client.proposeModule(module, undefined, { groupId: 'group-1' });
+    expect(seen).toEqual([
+      { url: 'https://platform.example.test/api/m2m/shop/lessons', body: JSON.stringify({ name: 'Clay' }), group: 'group-1' },
+      { url: 'https://platform.example.test/api/m2m/shop/modules', body: JSON.stringify(module), group: 'group-1' },
+    ]);
+  });
 });

@@ -3507,6 +3507,10 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       courseIdRequest(routes.archiveCourse, id, signal, proposal),
     proposeCourseRestore: (id: string, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       courseIdRequest(routes.restoreCourse, id, signal, proposal),
+    proposeLesson: (input: z.input<typeof contracts.createLesson.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createLesson.method, routes.createLesson.path, contracts.createLesson.output, input, signal, proposalHeaders(proposal)),
+    proposeModule: (input: z.input<typeof contracts.createModule.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createModule.method, routes.createModule.path, contracts.createModule.output, input, signal, proposalHeaders(proposal)),
   };
 };
 

@@ -13,6 +13,8 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
   changeProposalEvents,
   changeProposals,
+  courseLessons,
+  courseModules,
   courses,
   emailOutbox,
   entityVersions,
@@ -154,6 +156,8 @@ const liveState = async () => {
     files: forWorkspace(await database.db.select().from(productDownloadAssets)),
     secrets: forWorkspace(await database.db.select().from(tenantSecrets)),
     courses: forWorkspace(await database.db.select().from(courses)),
+    modules: forWorkspace(await database.db.select().from(courseModules)),
+    lessons: forWorkspace(await database.db.select().from(courseLessons)),
   });
 };
 
@@ -233,7 +237,11 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_COURSE_ROUTES.updateCourse.path]: { publiclyVisible: true },
   [SHOP_COURSE_ROUTES.archiveCourse.path]: {},
   [SHOP_COURSE_ROUTES.restoreCourse.path]: {},
+  [SHOP_COURSE_ROUTES.createLesson.path]: { name: 'Proposed lesson' },
+  [SHOP_COURSE_ROUTES.createModule.path]: { courseId: '$proposal:no-earlier-item', title: 'Proposed module', chapters: [] },
 });
+
+const NEEDS_EARLIER_ITEMS = `POST ${SHOP_COURSE_ROUTES.createModule.path}`;
 
 const SENDER_ROUTES: ReadonlySet<string> = new Set([
   `${SHOP_INTEGRATION_ROUTES.shipxSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSender.path}`,
@@ -470,6 +478,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/courses/:id/update': 'proposal course.update',
       'POST /api/m2m/shop/courses/:id/archive': 'proposal course.archive',
       'POST /api/m2m/shop/courses/:id/restore': 'proposal course.restore',
+      'POST /api/m2m/shop/lessons': 'proposal lesson.create',
+      'POST /api/m2m/shop/modules': 'proposal module.create',
     });
   });
 
@@ -477,7 +487,7 @@ describe('shop route classification', () => {
     expect(registeredShopRoutes().filter((route) => route.method !== 'GET' && route.proposeMode.kind === 'proposal' && route.proposeMode.directMode === 'refuse')
       .map((route) => `${route.method} ${route.path}`)).toEqual([
       'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id', 'POST /api/m2m/shop/courses/:id/update',
-      'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore',
+      'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore', 'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules',
     ]);
   });
 
@@ -506,6 +516,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/courses/:id/update': 'proposal course.update',
       'POST /api/m2m/shop/courses/:id/archive': 'proposal course.archive',
       'POST /api/m2m/shop/courses/:id/restore': 'proposal course.restore',
+      'POST /api/m2m/shop/lessons': 'proposal lesson.create',
+      'POST /api/m2m/shop/modules': 'proposal module.create',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -553,6 +565,11 @@ describe('a propose-mode key on every registered shop route', () => {
         outcomes.push(`${label} read`);
         continue;
       }
+      if (mode.kind === 'proposal' && label === NEEDS_EARLIER_ITEMS) {
+        expect(response.status, label).toBe(400);
+        outcomes.push(`${label} needs a group`);
+        continue;
+      }
       if (mode.kind === 'proposal') {
         expect(response.status, label).toBe(202);
         const receipt = envelope(changeProposalProposedOutputSchema).parse(await response.json()).data;
@@ -567,11 +584,12 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(24);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(25);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
+    expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(23);
+    expect(stored).toHaveLength(24);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
       .toEqual(['shipx.set-sender']);
   });
@@ -602,6 +620,8 @@ describe('a propose-mode key on every registered shop route', () => {
         expect(await directRoute(grouper.secret, route, candidate, { 'x-proposal-group': group.id }), label).toBe(200);
       } else if (mode === undefined) {
         expect([401, 403], label).not.toContain(response.status);
+      } else if (mode.kind === 'proposal' && label === NEEDS_EARLIER_ITEMS) {
+        expect(response.status, label).toBe(400);
       } else if (mode.kind === 'proposal') {
         expect(response.status, label).toBe(202);
         const receipt = envelope(changeProposalProposedOutputSchema).parse(await response.json()).data;
@@ -616,10 +636,10 @@ describe('a propose-mode key on every registered shop route', () => {
     }
     expect(await liveState()).toBe(before);
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
-    expect(proposed).toHaveLength(24);
+    expect(proposed).toHaveLength(25);
     const stored = (await database.db.select().from(changeProposals))
       .filter((row) => row.proposedByKeyId === grouper.apiKey.id || row.proposedByKeyId === senderGrouper.apiKey.id);
-    expect(stored).toHaveLength(24);
+    expect(stored).toHaveLength(25);
     expect(stored.every((row) => row.groupId !== null && row.groupPosition === 1)).toBe(true);
   });
 

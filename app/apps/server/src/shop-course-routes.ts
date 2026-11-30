@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import type { ZodTypeAny } from 'zod';
 
 import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
 import { err, ok, validation, type AppError, type Result } from '#core/domain/index.js';
@@ -33,6 +34,12 @@ const courseIdInput = (message: string) => async (c: Context<AppVars>): Promise<
   const parsed = shopCourseContracts.archiveCourse.input.safeParse(await readJson(c.req.raw));
   return parsed.success ? ok({ courseId: c.req.param('id') ?? '' }) : err(validation(message, parsed.error.flatten()));
 };
+
+const structureInput = (contract: ZodTypeAny, message: string) =>
+  async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+    const parsed = contract.safeParse(await readJson(c.req.raw));
+    return parsed.success ? ok(parsed.data) : err(validation(message, parsed.error.flatten()));
+  };
 
 const refusedForDirectMode = () => respond(err(directModeRefusal()));
 
@@ -81,6 +88,18 @@ export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
   {
     ...SHOP_COURSE_ROUTES.restoreCourse,
     proposeMode: { kind: 'proposal', operation: 'course.restore', toInput: courseIdInput('Invalid course restore'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.createLesson,
+    recordsResourceId: false,
+    proposeMode: { kind: 'proposal', operation: 'lesson.create', toInput: structureInput(shopCourseContracts.createLesson.input, 'Invalid lesson'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.createModule,
+    recordsResourceId: false,
+    proposeMode: { kind: 'proposal', operation: 'module.create', toInput: structureInput(shopCourseContracts.createModule.input, 'Invalid module'), directMode: 'refuse' },
     handler: refusedForDirectMode,
   },
 ];

@@ -278,10 +278,11 @@ it('records a complaint when a concurrent staff lift of the erasure block wins',
   const staff = new pg.Client({ connectionString: database.url });
   const feedbackPool = new pg.Pool({ connectionString: database.url });
   const queries: string[] = [];
-  const updateStarted = Promise.withResolvers<void>();
+  let notifyUpdate: (() => void) | undefined;
+  const updateStarted = new Promise<void>((resolve) => { notifyUpdate = resolve; });
   const feedbackDb = drizzle(feedbackPool, { schema: dbSchema, logger: { logQuery: (query) => {
     queries.push(query);
-    if (query.startsWith('update "suppressions"')) updateStarted.resolve();
+    if (query.startsWith('update "suppressions"')) notifyUpdate?.();
   } } });
   await staff.connect();
   try {
@@ -291,7 +292,7 @@ it('records a complaint when a concurrent staff lift of the erasure block wins',
       .toMatchObject({ id: erasure.id, liftedBy: 'staff' });
     const feedbackRepos = createMarketingDeliveryRepos(feedbackDb);
     const complaint = feedbackRepos.suppressions.record(tenantId, { ...erasure, id: `${tenantId}-complaint`, reason: 'complaint' });
-    await Promise.race([updateStarted.promise, complaint]);
+    await Promise.race([updateStarted, complaint]);
     await staff.query('commit');
     expect(await complaint).toBe(true);
     expect(await feedbackRepos.suppressions.findActive(tenantId, emailHmac))

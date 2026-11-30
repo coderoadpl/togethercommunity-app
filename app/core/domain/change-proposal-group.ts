@@ -108,6 +108,9 @@ export const changeProposalGroupOpen = (
   now: string,
 ): boolean => changeProposalGroupStatus(group, items, now) === 'open';
 
+export const changeProposalGroupHeldByKey = (items: readonly Pick<ChangeProposal, 'proposedByKeyId'>[], keyId: string): boolean =>
+  items.every((item) => item.proposedByKeyId === keyId);
+
 export const changeProposalGroupConflict = (
   group: Pick<ChangeProposalGroup, 'id' | 'createdAt'>,
   items: readonly Pick<ChangeProposal, 'id' | 'status' | 'expiresAt'>[],

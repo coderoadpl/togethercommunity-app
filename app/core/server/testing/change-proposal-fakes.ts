@@ -5,6 +5,7 @@ import {
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
+  changeProposalGroupHeldByKey,
   changeProposalGroupOpen,
   changeProposalCourseGroupConflict,
   changeProposalGroupRepeatedItem,
@@ -706,6 +707,10 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
     group === undefined ? null : { group: { ...group }, items: itemsOf(group.tenantId, group.id).map((item) => ({ ...item })) };
   const groupNamed = (tenantId: string, id: string, keyId?: string): ChangeProposalGroup | undefined =>
     groupRows.find((group) => group.tenantId === tenantId && group.id === id && (keyId === undefined || group.proposedByKeyId === keyId));
+  const keyGroup = (tenantId: string, id: string, keyId?: string): ChangeProposalGroupWithItems | null => {
+    const found = withItems(groupNamed(tenantId, id, keyId));
+    return found === null || keyId === undefined || changeProposalGroupHeldByKey(found.items, keyId) ? found : null;
+  };
   const groups: ChangeProposalGroupRepository = {
     create: async (tenantId, group, now) => {
       if (!keyActive(tenantId, group.proposedByKeyId, now)) return { kind: 'key_inactive' };
@@ -716,13 +721,13 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       return { kind: 'created', group: { ...group } };
     },
     findById: async (tenantId, id) => withItems(groupNamed(tenantId, id)),
-    findByKey: async (tenantId, keyId, id) => withItems(groupNamed(tenantId, id, keyId)),
+    findByKey: async (tenantId, keyId, id) => keyGroup(tenantId, id, keyId),
     listByIds: async (tenantId, ids) => groupRows.filter((group) => group.tenantId === tenantId && ids.includes(group.id)).map((group) => ({ ...group })),
     addItem: async (tenantId, proposal, event, clock, images = []) => {
       if (!changeProposalEffectWithinLimit(proposal.effect)) return { kind: 'cap_exceeded', cap: 'effect_size' };
       if (!keyActive(tenantId, proposal.proposedByKeyId, clock.nowIso())) return { kind: 'key_inactive' };
       if (!imagesPresent(tenantId, proposal.proposedByKeyId, images)) return { kind: 'image_missing' };
-      const current = withItems(groupNamed(tenantId, proposal.groupId ?? '', proposal.proposedByKeyId));
+      const current = keyGroup(tenantId, proposal.groupId ?? '', proposal.proposedByKeyId);
       if (current === null) return { kind: 'not_found' };
       const now = clock.nowIso();
       if (!changeProposalGroupOpen(current.group, current.items, now)) return { kind: 'group_closed', current, at: now };
@@ -743,7 +748,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
     },
     lock: async (tenantId, id) => withItems(groupNamed(tenantId, id)),
     decide: async (tenantId, id, guard, decide) => {
-      const locked = withItems(groupNamed(tenantId, id, guard.keyId));
+      const locked = keyGroup(tenantId, id, guard.keyId);
       if (locked === null) return { kind: 'not_found' };
       const decision = decide(locked);
       if (decision.kind === 'refuse') return { kind: 'decided', decision, ...locked };
@@ -767,8 +772,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       };
     },
     transition: async (tenantId, id, transitions, guard = {}) => {
-      const group = groupNamed(tenantId, id, guard.keyId);
-      if (group === undefined) return null;
+      if (keyGroup(tenantId, id, guard.keyId) === null) return null;
       const items = itemsOf(tenantId, id);
       const sameItems = items.length > 0 && items.length === transitions.length && items.every((item, index) => item.id === transitions[index]?.id);
       const movable = items.every((item) => item.status === 'pending' && (guard.unexpiredAt === undefined || item.expiresAt > guard.unexpiredAt));

@@ -3,6 +3,7 @@ import { and, asc, count, eq, gt, inArray, lte, ne, or, sql } from 'drizzle-orm'
 import {
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalEffectWithinLimit,
+  changeProposalGroupHeldByKey,
   changeProposalGroupOpen,
   changeProposalCourseGroupConflict,
   changeProposalGroupRepeatedItem,
@@ -64,10 +65,14 @@ const itemsOf = async (executor: Db, tenantId: string, groupId: string): Promise
     .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, groupId)))
     .orderBy(asc(changeProposals.groupPosition))).map(parseProposal);
 
+const heldBy = async (executor: Db, tenantId: string, row: ChangeProposalGroupRow, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
+  const items = await itemsOf(executor, tenantId, row.id);
+  return keyId === undefined || changeProposalGroupHeldByKey(items, keyId) ? { group: parseGroup(row), items } : null;
+};
+
 const findGroup = async (executor: Db, tenantId: string, id: string, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
   const [row] = await executor.select().from(changeProposalGroups).where(groupRow(tenantId, id, keyId)).limit(1);
-  if (row === undefined) return null;
-  return { group: parseGroup(row), items: await itemsOf(executor, tenantId, row.id) };
+  return row === undefined ? null : heldBy(executor, tenantId, row, keyId);
 };
 
 const lockGroup = async (executor: Db, tenantId: string, id: string, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
@@ -80,7 +85,7 @@ const lockGroup = async (executor: Db, tenantId: string, id: string, keyId?: str
     .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, row.id)))
     .orderBy(asc(changeProposals.createdAt), asc(changeProposals.id))
     .for('update');
-  return { group: parseGroup(row), items: await itemsOf(executor, tenantId, row.id) };
+  return heldBy(executor, tenantId, row, keyId);
 };
 
 const countOpenGroups = async (executor: Db, tenantId: string, keyId: string, now: string): Promise<number> => {

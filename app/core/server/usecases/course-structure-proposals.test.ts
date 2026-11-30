@@ -36,6 +36,7 @@ import {
   getChangeProposalGroup,
   getOwnChangeProposalGroup,
   submitGroupedChangeProposal,
+  withdrawOwnChangeProposalGroup,
 } from './change-proposal-groups.js';
 import { CHANGE_PROPOSAL_OPERATIONS } from './change-proposal-operations.js';
 import { approveChangeProposal, getChangeProposal, submitChangeProposal } from './change-proposals.js';
@@ -366,7 +367,7 @@ describe('what a module may name', () => {
     expect(liveRows(h)).toEqual(before);
   });
 
-  it('refuses an item after an earlier item of another key at submission, and ends the group stale at approval', async () => {
+  it('answers the key as for a missing group once an item of another key sits in it, and ends the group stale at approval', async () => {
     const h = harness();
     const groupId = await h.group();
     const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
@@ -374,16 +375,16 @@ describe('what a module may name', () => {
     const moduleItem = await h.lastItem(groupId, 'module.create', moduleInput);
     const lessonRow = h.stored(lessons[0] ?? '');
     lessonRow.proposedByKeyId = OTHER_KEY_ID;
+    const missing = { ok: false, error: { code: 'not_found', message: `No change proposal group "${groupId}" for this key` } };
+    const rows = structuredClone(h.store.proposals);
+    const calls = h.transaction.calls.length;
 
-    expect(await h.join(groupId, 'lesson.create', { name: 'Glaze' })).toEqual({
-      ok: false,
-      error: {
-        code: 'conflict',
-        message: 'Item 2 of this group no longer applies to the live state, so the group can no longer be applied as recorded; nothing was stored',
-        details: { changeProposalGroupItem: lessonRow.id },
-      },
-    });
-    expect(h.store.proposals).toHaveLength(3);
+    expect(await h.join(groupId, 'lesson.create', { name: 'Glaze' })).toEqual(missing);
+    expect(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps)).toEqual(missing);
+    expect(await withdrawOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps)).toEqual(missing);
+    expect(await h.store.groups.decide(TENANT, groupId, { keyId: KEY_ID }, () => { throw new Error('No decision is expected'); })).toEqual({ kind: 'not_found' });
+    expect(h.store.proposals).toEqual(rows);
+    expect(h.transaction.calls).toHaveLength(calls);
     const before = liveRows(h);
 
     const approved = unwrap(await h.approveGroup(groupId));

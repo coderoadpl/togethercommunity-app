@@ -3864,4 +3864,47 @@ describe('owner review of new lessons and modules', () => {
     expect(decided).toContain('what the review stated:');
     expect(decided).not.toContain('read the whole group with');
   });
+
+  describe('an unreadable step with spoofing characters in what was stored', () => {
+    const field = 'na\u2028me\u202e';
+    const keyName = 'Agent\none';
+    const odd = groupItem(2, {
+      operation: 'lesson.create', target: { kind: 'lesson', id: null }, targetLabel: null, input: { name: 'Clay' },
+      effect: { ...lessonEffect('Clay'), [field]: { before: null, after: 'Clay\u2028\u202e' } },
+      proposedBy: { ...ownerProposal.proposedBy, keyName },
+    });
+    const storedLines = [
+      'exists: false -> true',
+      'name: null -> "Clay"',
+      'isPreview: null -> false',
+      'contentBlocks: null -> 0',
+      String.raw`na\u2028me\u202e: null -> "Clay\u2028\u202e"`,
+    ];
+    const raw = (lines: readonly string[]): string[] => ['\u2028', '\u202e'].filter((character) => lines.join('\n').includes(character));
+
+    it('prints the stored field names, values and the key name as visible escapes, and keeps them in JSON', async () => {
+      h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: odd }));
+      await run('proposals', 'show', 'proposal-2');
+      const single = String(logSpy.mock.calls[0]?.[0]).split('\n');
+      expect(single).toContain(String.raw`proposed by key: Agent\u000aone (shop-key, active), issued by owner-1`);
+      const effect = single.indexOf('effect:');
+      expect(single.slice(effect + 1, effect + 1 + storedLines.length)).toEqual(storedLines.map((line) => `  ${line}`));
+      expect(raw(single)).toEqual([]);
+      logSpy.mockClear();
+      await run('--json', 'proposals', 'show', 'proposal-2');
+      expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { effect: { [field]: { after: 'Clay\u2028\u202e' } }, proposedBy: { keyName } } } });
+      logSpy.mockClear();
+      h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: { ...ownerGroup('open', [structureGroup.items[0], odd].filter((item) => item !== undefined)), proposedBy: { ...structureGroup.proposedBy, keyName } } }));
+      await run('proposals', 'group', 'show', 'group-1');
+      const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+      expect(group).toContain(String.raw`proposed by key: Agent\u000aone (shop-key, active), issued by owner-1`);
+      const unreadable = group.findIndex((line) => line.trim() === 'this item could not be read as a new lesson or module; its stored changes follow as they are');
+      expect(group.slice(unreadable + 1).map((line) => line.trim()).slice(0, storedLines.length)).toEqual(storedLines);
+      expect(raw(group)).toEqual([]);
+      logSpy.mockClear();
+      h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [odd], nextCursor: null }));
+      await run('proposals', 'list');
+      expect(logSpy).toHaveBeenCalledWith(`1998-08-01T00:00:00.000Z\tpending\tlesson.create\tlesson:(new)\tAgent\\u000aone\tgroup Spring launch #2 (group-1)\t(proposal-2)`);
+    });
+  });
 });

@@ -4364,8 +4364,8 @@ const changeProposalListOptionsSchema = z.object({
 
 const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
   Object.entries(effect).map(([field, change]) => 'delta' in change
-    ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
-    : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
+    ? `  ${terminalSafeText(field)}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
+    : `  ${terminalSafeText(field)}: ${terminalSafeText(JSON.stringify(change.before))} -> ${terminalSafeText(JSON.stringify(change.after))}`);
 
 type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
 
@@ -4408,7 +4408,7 @@ const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'ta
   `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
 
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${proposal.proposedBy.keyName}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
 
 const changeProposalFileState = (pending: boolean, available: boolean): string => {
   if (!pending) return '';
@@ -4444,7 +4444,7 @@ const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
   `proposal ${proposal.id}: ${terminalSafeText(proposal.operation)} [${proposal.status}]${notApplicableLabel(proposal)}`,
   ...(proposal.groupId === null ? [] : [`in ${changeProposalGroupLabel(proposal)}; decide it with the whole group`]),
   `target: ${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`,
-  `proposed by key: ${proposal.proposedBy.keyName} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
+  `proposed by key: ${terminalSafeText(proposal.proposedBy.keyName)} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
   ...changeProposalChangeLines(proposal),
@@ -4554,7 +4554,7 @@ changeProposals
 
 const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[] => [
   `group ${group.id}: ${terminalSafeText(group.title)} [${group.status}]`,
-  `proposed by key: ${group.proposedBy.keyName ?? '(unknown)'} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
+  `proposed by key: ${group.proposedBy.keyName === null ? '(unknown)' : terminalSafeText(group.proposedBy.keyName)} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,
   `items: ${String(group.items.length)}`,

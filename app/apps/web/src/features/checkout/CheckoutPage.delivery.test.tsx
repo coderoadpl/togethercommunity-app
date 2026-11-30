@@ -315,10 +315,12 @@ describe('checkout delivery step', () => {
     expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.payBlockedLocker);
     expect(screen.queryByTestId('checkout-inpost-geowidget')).not.toBeInTheDocument();
     expect(document.getElementById('inpost-geowidget-script')).toBeNull();
+    expect(document.getElementById('inpost-geowidget-style')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerKnowCode }));
     await userEvent.type(screen.getByLabelText(en.shipping.lockerCodeLabel), 'waw01m');
     await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
     expect(document.getElementById('inpost-geowidget-script')).toBeNull();
+    expect(document.getElementById('inpost-geowidget-style')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerChoose }));
     expect(await screen.findByTestId('checkout-inpost-geowidget')).toBeInTheDocument();
     expect(document.getElementById('inpost-geowidget-script')).toHaveAttribute('src', 'https://geowidget.inpost.pl/inpost-geowidget.js');

@@ -78,8 +78,8 @@ locker**, the code, name and address and a **Change** button that reopens the
 picker, and the typed-code field closes. Without a map (no Geowidget token, a staff session or test mode, or
 a map that failed to load) the option shows the code input directly, with one
 short reason when there is one. Both checkout layouts show a mobile phone
-field for any selected InPost rate. The pay button stays disabled until the
-buyer has chosen a delivery option and supplied a valid locker code and Polish
+field for any selected InPost rate. The pay button stays disabled until a
+delivery option is selected and the buyer has supplied a valid locker code and Polish
 mobile number when required. The single-product form names the missing
 requirement below the pay button; the cart form names a missing phone or a
 rejected locker.

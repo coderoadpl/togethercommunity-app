@@ -149,11 +149,17 @@ export const backfillErasedAddresses = async (db: Db, tenantId: string, hmac: Em
       const eventCount = await scrubDeliveryEvents(tx, tenantId, refs, apply, countedEvents);
       return { last, addressKeys: recipients.keys.length, suppressionsToScrub: suppressionCount, receiptsToScrub: inbox.changed, eventsToScrub: eventCount };
     });
-    if (page === null) return totals;
+    if (page === null) break;
     cursor = page.last;
     totals.addressKeys += page.addressKeys;
     totals.suppressionsToScrub += page.suppressionsToScrub;
     totals.receiptsToScrub += page.receiptsToScrub;
     totals.eventsToScrub += page.eventsToScrub;
   }
+  const canonicalized = await db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
+    return scrubStoredEmailInbox(tx, tenantId, () => false, apply, hmac, { counted: countedReceipts });
+  });
+  totals.receiptsToScrub += canonicalized.changed;
+  return totals;
 };

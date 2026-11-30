@@ -51,6 +51,14 @@ const receipt = (id: string, recipients: string[], messageId = id, workspace = t
     verifiedAt: after, receivedAt: after, status: 'pending', nextAttemptAt: after };
 };
 
+const unsignedReceipts = [
+  { unsignedRecipient: address }, { SubscribeURL: { recipient: address } }, { SubscribeURL: null, unsignedRecipient: address },
+].map((fields, index) => {
+  const row = receipt(`unsigned-${index}`, [sourceOnlyAddress]);
+  const rawBody = JSON.stringify({ ...z.record(z.unknown()).parse(JSON.parse(row.rawBody ?? '')), ...fields });
+  return { signed: row, legacy: { ...row, rawBody, bodySha256: createContentHash().sha256(rawBody) } };
+});
+
 beforeAll(async () => {
   database = await createTestDatabase('together_address_backfill', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   const db = database.db;
@@ -120,6 +128,7 @@ beforeAll(async () => {
     receipt('by-recipients', [address, separateAddress]),
     receipt('unrelated', [sourceOnlyAddress]),
     receipt('other-receipt', [address], 'other-ses', otherTenant),
+    ...unsignedReceipts.map(({ legacy }) => legacy),
   ]);
 }, 60000);
 afterAll(async () => { await database?.close(); });
@@ -142,9 +151,9 @@ const snapshot = async () => ({
 it('previews and applies the same tenant-scoped redactions without removing a live block or touching a live send', async () => {
   const seeded = await snapshot();
   const preview = await run('--tenant', tenantId);
-  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 2, eventsToScrub: 5, written: 0 });
+  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 5, written: 0 });
   expect(await snapshot()).toEqual(seeded);
-  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 13 });
+  expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 16 });
   const result = await snapshot();
   const findBlock = (id: string) => result.blocks.find((row) => row.id === id);
   expect(findBlock('holder-complaint')).toMatchObject({ email: null, meta: null, emailHmac, reason: 'complaint', sourceRef: 'holder-send', liftedAt: null });
@@ -159,6 +168,11 @@ it('previews and applies the same tenant-scoped redactions without removing a li
     expect(row?.rawBody).not.toContain('@example.test');
     expect(row?.bodySha256).toBe(seeded.receipts.find((value) => value.id === id)?.bodySha256);
     expect(readStoredMarketingSesEvents(row?.rawBody ?? null, 'topic')[0]).toMatchObject({ kind: 'complaint', recipientHmac: id === 'by-recipients' ? emailHmac : hmac.compute(tenantId, 'previous@example.test') });
+  }
+  for (const { signed } of unsignedReceipts) {
+    const row = result.receipts.find(({ id }) => id === signed.id);
+    expect(row).toMatchObject({ rawBody: signed.rawBody, bodySha256: signed.bodySha256 });
+    expect(readStoredMarketingSesEvents(row?.rawBody ?? null, 'topic')).toMatchObject([{ kind: 'complaint', recipient: sourceOnlyAddress }]);
   }
   for (const id of ['unrelated', 'other-receipt']) expect(result.receipts.find((row) => row.id === id)).toEqual(seeded.receipts.find((row) => row.id === id));
   expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0 });

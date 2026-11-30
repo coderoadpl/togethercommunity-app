@@ -3930,14 +3930,14 @@ describe('owner review of new lessons and modules', () => {
 
 describe('owner review of a grouped lesson rename', () => {
   const pointer = 'this item is one step of a group; read the whole group with: together proposals group show group-1';
-  const rename = groupItem(2, {
+  const renameOf = (after: string) => groupItem(2, {
     operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: 'Clay', input: { id: 'lesson-clay', name: 'Glaze' },
-    effect: { name: { before: 'Clay', after: 'Glaze' } },
+    effect: { name: { before: 'Clay', after } },
   });
 
   it.each([
-    ['readable', rename, "No member's grants change."],
-    ['unreadable', { ...rename, effect: { name: { before: 'Clay', after: 'Other' } } }, 'this item could not be read as a lesson or module rename; its stored changes follow as they are'],
+    ['readable', renameOf('Glaze'), "No member's grants change."],
+    ['unreadable', renameOf('Other'), 'this item could not be read as a lesson or module rename; its stored changes follow as they are'],
   ])('points the single view of a pending %s rename to the group view, but neither a decided one nor the group view', async (_kind, proposal, last) => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal }));
     await run('proposals', 'show', 'proposal-2');

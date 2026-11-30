@@ -135,12 +135,16 @@ const appendsOwnModule = (order: ModuleEffect['courseModuleOrder'], ownId: strin
 const consistentWithGroup = (effect: ModuleEffect, input: ModuleCreateProposalInput, options: CourseStructureSentenceOptions): boolean => {
   const { group } = options;
   if (group === undefined) return true;
-  const earlier = group.items.slice(0, group.index);
-  const created = (reference: string, operation: string) =>
-    earlier.find((candidate) => candidate.operation === operation && changeProposalReference(candidate.id) === reference);
-  return created(input.courseId, 'course.create') !== undefined
-    && effect.chapters.after.every((chapter) => chapter.contents.every((entry) => created(entry.lessonId, 'lesson.create')?.input['name'] === entry.name))
-    && effect.courseModuleOrder.before.every((reference) => created(reference, 'module.create')?.input['courseId'] === input.courseId);
+  const createdEarlier = (reference: string, operation: string, agrees: (earlier: GroupItem) => boolean): boolean => {
+    const position = group.items.findIndex((candidate) => changeProposalReference(candidate.id) === reference);
+    const found = group.items[position];
+    return found === undefined || (position < group.index && found.operation === operation && agrees(found));
+  };
+  return createdEarlier(input.courseId, 'course.create', () => true)
+    && effect.chapters.after.every((chapter) => chapter.contents.every((entry) =>
+      createdEarlier(entry.lessonId, 'lesson.create', (earlier) => earlier.input['name'] === entry.name)))
+    && effect.courseModuleOrder.before.every((reference) =>
+      createdEarlier(reference, 'module.create', (earlier) => earlier.input['courseId'] === input.courseId));
 };
 
 const moduleEffectMatchesInput = (effect: ModuleEffect, input: ModuleCreateProposalInput, ownId: string | undefined): boolean => {

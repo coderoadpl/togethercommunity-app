@@ -282,6 +282,8 @@ describe('the review of lessons and modules', () => {
     const twins = { ...placing, effect: moduleEffect('p-m1', [], [{ name: 'Start', contents: [{ name: 'Clay', lessonId: ref('p-l1') }, { name: 'Clay', lessonId: ref('p-l2') }] }]) };
     expect(courseStructureSentences(twins, { group: { items: [course, lessonOne, { ...lessonTwo, input: { name: 'Clay' } }, twins], index: 3 } })?.[1])
       .toEqual({ kind: 'module-chapter', position: 1, name: 'Start', lessons: [{ name: 'Clay', step: 2 }, { name: 'Clay', step: 3 }] });
+    expect(courseStructureSentences(second, { group: { items: [course, second], index: 1 } }))
+      .toEqual(expect.arrayContaining([{ kind: 'module-created', name: 'Basics', courseStep: 1 }, { kind: 'module-position', afterSteps: [null] }]));
   });
 
   it('replaces the private and empty note of a new course with the follow-up of its modules', () => {

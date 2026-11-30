@@ -183,7 +183,7 @@ try {
       const { driverBugWorkarounds } = rasterizationFacts;
       try {
         const { runBadgeOverlapExperiment } = await import('./visual-badge-overlap.js');
-        await runBadgeOverlapExperiment({ output, port: address.port, browser, browserVersion, driverBugWorkarounds, groups: experimentGroups });
+        await runBadgeOverlapExperiment({ output, port: address.port, browser, browserVersion, driverBugWorkarounds, comparisonMs: Date.now() - startedAt, groups: experimentGroups });
       } catch (error) {
         throw new Error(`Badge overlap experiment failed: ${String(error)}`, { cause: error });
       }

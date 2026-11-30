@@ -10,8 +10,9 @@ import { repaintLocator, repaintUnreadBadge, type ScreenSpec, type VIEWPORTS } f
 
 const targets = ['course--shadcn--desktop', 'course--shadcn--mobile-375', 'start--shadcn--desktop'] as const;
 const arms = ['control', 'candidate'] as const;
-const iterationsPerArm = 20;
-const budgetMs = 5 * 60_000;
+const iterationsPerArm = 12;
+const budgetMs = 4 * 60_000;
+const comparisonLimitMs = 9 * 60_000;
 const overlapMargin = 2;
 const enlargement = 8;
 const badgeWrapper = 'notification-badge';
@@ -138,18 +139,17 @@ interface ExperimentOptions {
   browser: Browser;
   browserVersion: string;
   driverBugWorkarounds: readonly string[];
+  comparisonMs: number;
   groups: readonly OverlapGroup[];
 }
 
-const captureSample = async ({ browser, port }: ExperimentOptions, target: ReturnType<typeof findTarget>, arm: Arm, signal: AbortSignal) => {
-  signal.throwIfAborted();
+const captureSample = async ({ browser, port }: ExperimentOptions, target: ReturnType<typeof findTarget>, arm: Arm) => {
   const { spec, viewport, preceding } = target;
   const { context, page } = await createVisualCapture(browser, viewport);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   try {
     if (preceding) await takeFrame(page, errors, preceding, viewport, port);
-    signal.throwIfAborted();
     const png = await takeFrame(page, errors, spec, viewport, port, arm);
     const geometry = await readGeometry(page);
     const { overlapBox, digitBox } = deriveOverlapBoxes(geometry.bell, geometry.badge, geometry.digit, viewport);
@@ -168,41 +168,37 @@ const captureSample = async ({ browser, port }: ExperimentOptions, target: Retur
 };
 
 export const runBadgeOverlapExperiment = async (options: ExperimentOptions) => {
-  const { output, browserVersion, driverBugWorkarounds, groups } = options;
+  const { output, browserVersion, driverBugWorkarounds, comparisonMs, groups } = options;
   const imageDir = 'overlap-experiment';
   const reportPath = join(output, 'overlap-experiment.json');
   const captures: (Awaited<ReturnType<typeof captureSample>>['row'] & { iteration: number; overlapPng: string })[] = [];
   const saved = new Set<string>();
   const startedAt = performance.now();
-  const checkpoint = (failure?: string) => writeFileSync(reportPath, `${JSON.stringify({
-    browserVersion, driverBugWorkarounds, iterationsPerArm, budgetMs, milliseconds: Math.round(performance.now() - startedAt),
-    captures, summary: summarizeOverlapHashes(captures), failure,
+  const checkpoint = (state: { failure?: string; skipped?: string; truncated?: boolean } = {}) => writeFileSync(reportPath, `${JSON.stringify({
+    browserVersion, driverBugWorkarounds, iterationsPerArm, budgetMs, comparisonMs, milliseconds: Math.round(performance.now() - startedAt),
+    captures, summary: summarizeOverlapHashes(captures), ...state,
   }, null, 2)}\n`);
-  const controller = new AbortController();
-  const signal = controller.signal;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new Error(`Exceeded ${String(budgetMs / 60_000)} minutes after ${String(captures.length)} captures`);
-      controller.abort(error);
-      reject(error);
-    }, budgetMs);
-  });
+
+  if (comparisonMs > comparisonLimitMs) {
+    const skipped = `comparison took ${String(Math.round(comparisonMs / 1000))} s, over the ${String(comparisonLimitMs / 1000)} s that leave room for the experiment in the job time limit`;
+    checkpoint({ skipped });
+    console.log(`Badge overlap experiment: skipped, ${skipped}`);
+    return;
+  }
 
   const captureAll = async () => {
-    for (const screen of targets) {
-      const target = findTarget(groups, screen);
-      for (let iteration = 1; iteration <= iterationsPerArm; iteration++) {
+    const resolved = targets.map((screen) => ({ screen, target: findTarget(groups, screen) }));
+    for (let iteration = 1; iteration <= iterationsPerArm; iteration++) {
+      for (const { screen, target } of resolved) {
         for (const arm of arms) {
+          if (performance.now() - startedAt > budgetMs) return true;
           try {
-            const { row, overlapPixels } = await captureSample(options, target, arm, signal);
-            signal.throwIfAborted();
+            const { row, overlapPixels } = await captureSample(options, target, arm);
             const overlapPng = `${imageDir}/${row.screen}--${arm}--${row.overlapSha256}.png`;
             if (!saved.has(overlapPng)) {
               const { width, height } = row.overlapBox;
               const enlarged = await sharp(overlapPixels, { raw: { width, height, channels: 4 } })
                 .resize(width * enlargement, height * enlargement, { kernel: 'nearest' }).png().toBuffer();
-              signal.throwIfAborted();
               writeFileSync(join(output, overlapPng), enlarged);
               saved.add(overlapPng);
             }
@@ -214,18 +210,18 @@ export const runBadgeOverlapExperiment = async (options: ExperimentOptions) => {
         }
       }
     }
+    return false;
   };
 
   try {
     mkdirSync(join(output, imageDir), { recursive: true });
     checkpoint();
-    console.log(`Badge overlap experiment: ${String(iterationsPerArm)} captures per screen and arm`);
-    await Promise.race([deadline, captureAll()]);
-    console.log(`Badge overlap experiment: ${String(captures.length)} captures written to ${reportPath}`);
+    console.log(`Badge overlap experiment: up to ${String(iterationsPerArm)} captures per screen and arm`);
+    const truncated = await captureAll();
+    checkpoint({ truncated });
+    console.log(`Badge overlap experiment: ${String(captures.length)} captures written to ${reportPath}${truncated ? '; stopped at the time budget' : ''}`);
   } catch (error) {
-    checkpoint(String(error));
+    checkpoint({ failure: String(error) });
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
 };

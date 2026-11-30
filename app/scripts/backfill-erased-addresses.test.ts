@@ -14,7 +14,7 @@ const execute = promisify(execFile);
 const key = Buffer.alloc(32, 7).toString('base64');
 const hmac = createEmailHmac(key);
 const tenantId = 'backfill';
-const otherTenant = 'other-workspace';
+const otherTenant = 'alternate-workspace';
 const address = 'reused@example.test';
 const separateAddress = 'former-contact@example.test';
 const sourceOnlyAddress = 'editable-source@example.test';
@@ -31,7 +31,7 @@ const sourceOnlyHmac = hmac.compute(tenantId, sourceOnlyAddress);
 const suppressionOnlyHmac = hmac.compute(tenantId, 'block@example.test');
 const delivery = { rawProviderPayload: { delivery: { timestamp: after, recipients: [address] }, mail: { commonHeaders: { to: ['Recipient'] } } } };
 const scrubbedDelivery = { rawProviderPayload: { delivery: { timestamp: after }, mail: {} } };
-const reportSchema = z.object({ mode: z.enum(['dry-run', 'apply']), tenants: z.number(), addressKeys: z.number(), suppressionsToScrub: z.number(), receiptsToScrub: z.number(), eventsToScrub: z.number(), written: z.number() }).strict();
+const reportSchema = z.object({ mode: z.enum(['dry-run', 'apply']), tenants: z.number(), unverifiedTenantIds: z.array(z.string()), addressKeys: z.number(), suppressionsToScrub: z.number(), receiptsToScrub: z.number(), eventsToScrub: z.number(), written: z.number() }).strict();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 const block = (id: string, key: string, email: string, overrides?: Partial<typeof suppressions.$inferInsert>): typeof suppressions.$inferInsert => ({
@@ -65,7 +65,7 @@ beforeAll(async () => {
   await db.insert(tenants).values([tenantId, otherTenant].map((id) => ({ id, slug: id, name: 'Example', createdAt: before })));
   await db.insert(members).values([
     { id: 'former', tenantId, userId: 'deleted:former', email: 'deleted-former@anonymized.invalid', deletedAt: erased, createdAt: before },
-    { id: 'holder', tenantId, userId: 'holder-user', email: address, createdAt: after },
+    { id: 'holder', tenantId, userId: 'holder-user', email: address, createdAt: before },
   ]);
   await db.insert(erasedMemberImports).values([
     { tenantId, memberId: 'former', emailHmac, erasedAt: erased },
@@ -108,7 +108,7 @@ beforeAll(async () => {
   ]);
   await db.insert(emailOutbox).values([
     ...[{ id: 'former-outbox', to: address, createdAt: before }, { id: 'holder-verify-outbox', to: address, createdAt: after },
-      { id: 'legacy-unattributed-outbox', to: 'legacy@example.test', createdAt: before }].map((row) => ({
+      { id: 'legacy-unattributed-outbox', to: 'legacy@example.test', createdAt: before }].map<typeof emailOutbox.$inferInsert>((row) => ({
       ...row, tenantId, kind: 'verify-email', payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' },
       status: 'sent', nextAttemptAt: row.createdAt,
     })),
@@ -151,7 +151,7 @@ const snapshot = async () => ({
 it('previews and applies the same tenant-scoped redactions without removing a live block or touching a live send', async () => {
   const seeded = await snapshot();
   const preview = await run('--tenant', tenantId);
-  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 5, written: 0 });
+  expect(preview).toEqual({ mode: 'dry-run', tenants: 1, unverifiedTenantIds: [], addressKeys: 105, suppressionsToScrub: 6, receiptsToScrub: 5, eventsToScrub: 5, written: 0 });
   expect(await snapshot()).toEqual(seeded);
   expect(await run('--tenant', tenantId, '--apply')).toEqual({ ...preview, mode: 'apply', written: 16 });
   const result = await snapshot();
@@ -180,8 +180,42 @@ it('previews and applies the same tenant-scoped redactions without removing a li
 }, 60000);
 
 it('defaults to all workspaces and reports request failures on one stderr line without stdout', async () => {
-  expect(await run()).toMatchObject({ mode: 'dry-run', tenants: 2, addressKeys: 106, written: 0 });
+  expect(await run()).toMatchObject({ mode: 'dry-run', tenants: 2, unverifiedTenantIds: [otherTenant], addressKeys: 106, written: 0 });
   await expect(execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-erased-addresses.ts', '--tenant', 'missing'], {
     env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: key },
   })).rejects.toMatchObject({ code: 1, stdout: '', stderr: 'backfill-erased-addresses: Tenant id was not found\n' });
+}, 60000);
+
+
+it.each([false, true])('rejects a mismatched master key before changing any workspace (apply=%s)', async (apply) => {
+  const seeded = await snapshot();
+  await expect(execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-erased-addresses.ts', ...(apply ? ['--apply'] : [])], {
+    env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') },
+  })).rejects.toMatchObject({ code: 1, stdout: '',
+    stderr: `backfill-erased-addresses: SECRETS_MASTER_KEY does not match stored address keys (tenant: ${JSON.stringify(tenantId)})\n`,
+  });
+  expect(await snapshot()).toEqual(seeded);
+}, 60000);
+
+it('handles an invalid erasure timestamp separately and reports its workspace without dumping the row', async () => {
+  const tenantId = 'date-check';
+  await database.db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Date check', createdAt: before });
+  await database.db.insert(erasedMemberImports).values({ tenantId, memberId: 'malformed', emailHmac: hmac.compute(tenantId, address), erasedAt: address });
+  const seeded = await snapshot();
+  await expect(execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-erased-addresses.ts', '--tenant', tenantId, '--apply'], {
+    env: { ...process.env, DATABASE_URL: database.url, SECRETS_MASTER_KEY: key },
+  })).rejects.toMatchObject({ code: 1, stdout: '',
+    stderr: `backfill-erased-addresses: An erasure record has an invalid timestamp (tenant: ${JSON.stringify(tenantId)})\n`,
+  });
+  expect(await snapshot()).toEqual(seeded);
+}, 60000);
+
+it('reports database failures without connection details', async () => {
+  const missingDatabase = new URL(database.url);
+  missingDatabase.pathname += '_missing';
+  await expect(execute(process.execPath, ['--import', 'tsx', 'scripts/backfill-erased-addresses.ts'], {
+    env: { ...process.env, DATABASE_URL: missingDatabase.href, SECRETS_MASTER_KEY: key },
+  })).rejects.toMatchObject({ code: 1, stdout: '',
+    stderr: 'backfill-erased-addresses: Database backfill failed; check connectivity and schema, then rerun the dry run\n',
+  });
 }, 60000);

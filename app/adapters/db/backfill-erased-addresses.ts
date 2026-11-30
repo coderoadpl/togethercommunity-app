@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, not, notExists, sql, type SQLWrapper } from 'drizzle-orm';
 
 import { memberTombstone, normalizeEmail } from '#core/domain/index.js';
 import type { EmailHmac } from '#core/server/index.js';
@@ -10,6 +10,22 @@ import { contactErasureEventMatch, lockErasureAddresses, scrubAddressSuppression
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, suppressions } from './schema.js';
 
 const KEY_PAGE_SIZE = 100;
+const KEY_CHECK_SAMPLE_SIZE = 10;
+
+export class InvalidErasureTimestampError extends Error {
+  constructor() { super('An erasure record has an invalid timestamp'); }
+}
+
+export const checkBackfillAddressKey = async (db: Db, tenantId: string, hmac: EmailHmac) => {
+  const erasedContact = db.select({ id: marketingDirectoryEvents.id }).from(marketingDirectoryEvents)
+    .where(contactErasureEventMatch(tenantId, marketingContacts.id));
+  const sample = await db.select({ email: marketingContacts.email, emailHmac: marketingContacts.emailHmac }).from(marketingContacts)
+    .where(and(eq(marketingContacts.tenantId, tenantId), isNull(marketingContacts.archivedAt),
+      not(erasurePlaceholder(marketingContacts.email)), notExists(erasedContact)))
+    .orderBy(marketingContacts.id).limit(KEY_CHECK_SAMPLE_SIZE);
+  if (sample.length === 0) return 'unverified';
+  return sample.some(({ email, emailHmac }) => hmac.compute(tenantId, email) === emailHmac) ? 'matches' : 'mismatch';
+};
 
 const addressEvidence = (db: Db, tenantId: string) => db.select({
   emailHmac: erasedMemberImports.emailHmac,
@@ -54,7 +70,7 @@ const historicalRecipients = (evidence: Awaited<ReturnType<typeof readEvidence>>
       if (row.placeholder === null || hash(row.placeholder) === row.emailHmac) continue;
     } else {
       const erasedAt = Date.parse(row.erasedAt);
-      if (!Number.isFinite(erasedAt)) throw new Error('Invalid erasure timestamp');
+      if (!Number.isFinite(erasedAt)) throw new InvalidErasureTimestampError();
       cutoffs.set(row.emailHmac, Math.max(cutoffs.get(row.emailHmac) ?? -Infinity, erasedAt));
       if (row.memberId !== null) placeholders.add(normalizeEmail(memberTombstone(row.memberId).email));
       if (row.placeholder !== null) placeholders.add(normalizeEmail(row.placeholder));

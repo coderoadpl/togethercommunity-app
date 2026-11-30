@@ -394,10 +394,9 @@ them, as
 fields of its raw effect that the review accounts for. A new course name is
 printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`; the earlier and the new name of a
-course rename show their control, line break, bidirectional formatting,
-invisible and tag characters as `[U+XXXX]` labels, as
+course rename show the characters that
 [Lesson and module renames](change-proposals.md#lesson-and-module-renames)
-describes, and then backslashes as escapes and a double quote as `\"`. They print a proposal that changes who
+lists as `[U+XXXX]` labels, and then backslashes as escapes and a double quote as `\"`. They print a proposal that changes who
 can see a course as `course (now -> after approval):` with each changed entry,
 then, under `once you approve:` (`what the review stated:` once decided), one
 line per sentence of its review, in the English wording of the owner panel, and
@@ -508,15 +507,19 @@ of the course reads or that is `.` or `..`, a module rename that names
 nothing, and `--prefix` together with `--no-prefix` ("Pass either --prefix
 <prefix> or --no-prefix, not both"). The server refuses a `'$proposal:<id>'`
 id, an id that names no lesson or module of the workspace, a rename that
-would change nothing, and a rename whose effect, with the stored values it
-replaces, exceeds the size limit. The receipt carries the key's own input,
-the status, a generic failure code and the decision note; from these outcomes
-the key learns that an id exists in its workspace, whether a proposed value
-equals the stored one and that the stored values the rename would replace are
-very large ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+would change nothing, and a rename whose stored effect is over the size cap;
+that effect records the earlier and the new values and, for a module, also the
+title or prefix the rename keeps. The receipt carries the key's own input,
+the status, a generic failure code and the note the owner writes when
+rejecting it; from these outcomes the key learns that an id exists in its
+workspace, whether a proposed value equals the stored one and that the stored
+effect of the rename is over the size cap. A key that also proposes product
+changes can learn from the refusal of a group that a product's current access
+list names the lesson or module, a list its `shop:catalog:read` scope already
+returns ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
 The owner's `proposals show` and group outputs state a rename in English,
-with control, line break, bidirectional formatting, invisible and tag
-characters of the earlier and the proposed value shown as `[U+XXXX]` labels.
+with the characters that section lists shown as `[U+XXXX]` labels in the
+earlier and the proposed value.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

@@ -692,10 +692,15 @@ scopes on every shop key.
   issued with the scope earlier can propose these too. The approving owner's session applies each, and the
   approval of a course rename writes the name and no other column. The
   receipt of a lesson or module rename carries the key's own input, the
-  status, a generic failure code and the decision note; its outcomes tell the
-  key that the lesson or module id exists in the workspace, whether a
-  proposed value equals the stored one and, through the size refusal, that
-  the stored values the rename would replace are very large. A rename of a
+  status, a generic failure code and the note the owner writes when rejecting
+  it; its outcomes tell the key that the lesson or module id exists in the
+  workspace, whether a proposed value equals the stored one and, through the
+  size refusal, that the stored effect of the rename is over the size cap;
+  that effect records the earlier and the new values and, for a module, also
+  the title or prefix the rename keeps. A key that also holds
+  `shop:catalog:write` can learn from the refusal of a group that a product's
+  current access list names the lesson or module, a list its
+  `shop:catalog:read` scope already returns. A rename of a
   course that is publicly visible and not archived changes its public page:
   the effect records both facts as they were at submission, the review states
   the public page only then, and an approval ends `stale` when the stored

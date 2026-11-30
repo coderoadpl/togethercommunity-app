@@ -590,20 +590,14 @@ and a `module.update` that this release stored, its assertions show:
 - the copied reader reads every row as pending; the copied target kind list
   accepts both kinds, the copied registry knows neither rename, and each
   rename row carries the note naming its own operation;
-- the copied single decision moves each pending single rename (asserted with
-  a rejection), and the copied group decision moves every item of the open
+- the copied single decision moves each pending single rename when the owner
+  rejects it, and the copied group decision moves every item of the open
   group to rejected by the owner or withdrawn by the key;
 - the copied search names the `lesson.update` that follows the applicable
   `lesson.create` as the first item of the group that does not apply, and
   finds a single `module.update` to be one that does not apply.
 
-Read from that build's code, not tested: its group approval runs that search
-before it applies any item and, when the search names an item, applies no
-item of the group and ends that item `stale` with its note; its single
-approval ends such a proposal `stale` with the same note; and its proposal
-list filters by the workspace, the status with the expiry time, the group and
-the page cursor, never by the operation, so it lists these rows. Before such
-a rollback, count the pending renames:
+Before such a rollback, count the pending renames:
 
 ```sql
 select count(*) from change_proposals where status = 'pending'
@@ -4053,8 +4047,8 @@ name, a title and a prefix follow the rules of a new lesson or module
 Unicode without control, bidirectional formatting or line separator
 characters, trimmed, not empty, at most 200 UTF-16 code units, a prefix at
 most 100. `prefix: null` removes the prefix; a module body that names neither
-field answers `400` "A module update names at least one of title and
-prefix". The `id` names a live lesson or module; a
+field answers `400` "Invalid module rename", with "A module update names at
+least one of title and prefix" in its details. The `id` names a live lesson or module; a
 [reference](#references) there answers `400`, for example `"id" cannot hold a
 proposal reference: a lesson rename names a live lesson by its id; a lesson
 an item of a group creates is named in that item`. An id that names no lesson
@@ -4071,9 +4065,15 @@ not name, and a named column equal to the stored value, is a kept entry with
 the stored value. At approval an item ends `stale` with nothing written when
 its lesson or module no longer exists, when a column of its effect, kept or
 changed, no longer holds the value the review recorded, or when its stored
-effect is not a rename that agrees with its stored input (each changed value
-equal to the proposed one, a column the input does not name unchanged, at
-least one value changed).
+input and effect do not form a rename. For a lesson, that is an input its
+schema refuses or an effect other than exactly a `name` entry of two strings
+whose `after` is the proposed name and differs from its `before`. For a
+module, it is an input its schema refuses, an effect other than exactly a
+`title` entry of two strings and a `prefix` entry of two strings or nulls, a
+named column whose `after` is not the proposed value, a column the input does
+not name that changes, or no column that changes. A stored row that the
+general decoder of stored proposals cannot read fails the approval, as for
+every operation.
 
 **Locks.** Before a dry run or an approval runs any item, it locks rows in
 advance, in one order: the courses the items name, in id order, then the
@@ -4103,13 +4103,19 @@ other column of the row changes, and no member's grants change. The review
 states neither the version record nor the move of the content version.
 
 **What a rename reaches.** The course outline and lesson player members see,
-the outline of a public course page, the staff lesson list and editor and the
-product access editor read the live lesson name; the two outlines fall back to
-the name stored in the chapter entry only when the lesson row is gone. A
-chapter entry stores the name its lesson had when the entry was written and
-keeps it after a rename; the staff module editor shows that stored name and,
+the outline of a public course page, the preview lessons of the public offer,
+the staff lesson list and editor and the product access editor read the live
+lesson name; the two outlines fall back to the label of the chapter entry only
+when the lesson row is gone, and the player shows the name stored with a saved
+edition when that edition is selected. Chapter entries keep their own labels,
+which staff edit in the module editor; that editor shows the label and,
 beside it, the live lesson name when the two differ. A saved edition of the
-lesson keeps the name it was saved with. The edition marked as current for
+lesson keeps the name it was saved with, and a notification keeps the lesson
+name it was created with. A public course page answers a conditional read
+with `304` while its validator is unchanged; a rename moves that validator
+only for a preview lesson, through the content version, so after a module
+rename or a rename of a lesson that is not a preview lesson a browser that
+already loaded the page can keep the earlier name. The edition marked as current for
 readers is the latest one whose saved name, content and duration match the
 live lesson, so a rename can change which edition is marked current or leave
 none marked. A
@@ -4127,41 +4133,56 @@ naming the earlier item, in either order, through the same steps as the
 | a second rename of the same lesson or module | An earlier item of this group already renames this lesson or module; put both changes into that item, or propose this one again in a new group once this group is approved; nothing was stored |
 | a rename after a [reach item](#course-reach) | An earlier item of this group sets the visibility or sales address of a course, archives it or restores it, so no lesson or module rename can join this group; propose the rename in a separate group or on its own; nothing was stored |
 | a reach item after a rename | An earlier item of this group renames a lesson or module, so no item that sets the visibility or sales address of a course, archives it or restores it can join this group; propose that course change in a separate group or on its own; nothing was stored |
-| a rename of a lesson or module that an earlier `product.create` or `product.set-access` names by its live id, in the access list it proposes or in the list that list replaces | An earlier item of this group names this lesson or module in a product access list, so its rename cannot join this group; propose the rename in a separate group or on its own; nothing was stored |
-| a `product.create` or `product.set-access` that names a lesson or module an earlier item renames, in the access list it proposes or in the list that list replaces | An earlier item of this group renames a lesson or module this access list names; propose the product change in a separate group or on its own; nothing was stored |
+| a rename of a lesson or module that an earlier `product.create`, `product.set-access` or `product.delete-draft` names by its live id, in the access list it proposes or in the current list it replaces or deletes | An earlier item of this group names this lesson or module in a product access list, so its rename cannot join this group; propose the rename in a separate group or on its own; nothing was stored |
+| a `product.create`, `product.set-access` or `product.delete-draft` that names a lesson or module an earlier item renames, in the access list it proposes or in the current list it replaces or deletes | An earlier item of this group renames a lesson or module this access list names; propose the product change in a separate group or on its own; nothing was stored |
 
 **What the key learns.** The receipt of a rename carries the key's own input,
-the status, a generic failure code and the decision note, which holds the
-note the owner writes when deciding or the note an approval records for an
-item it does not apply, as every [receipt](#receipts). From the outcomes of its renames a
-key learns that a lesson or module id exists in its workspace, that a
+the status, a generic failure code and the note the owner writes when
+rejecting it, as every [receipt](#receipts). From the outcomes of its renames
+a key learns that a lesson or module id exists in its workspace, whether a
 proposed value equals the stored one, and, through the `effect_size` refusal
-of [Limits](#limits), that the stored values the rename would replace are
-very large. The `shop:courses:read` scope that such a key holds already
+of [Limits](#limits), that the stored effect of the rename is over the size
+cap; that effect records the earlier and the new values and, for a module,
+also the title or prefix the rename keeps. A key that also holds
+`shop:catalog:write` can learn from the refusal of a group that a product's
+current access list names the lesson or module, a list its
+`shop:catalog:read` scope already returns. The `shop:courses:read` scope that such a key holds already
 answers the names, titles and prefixes as stored
 ([Course structure routes](shop-management-keys.md#course-structure-routes)). A
 lesson or module of another workspace is never read, locked or written and
 answers as an id that does not exist.
 
-**Review.** The owner CLI prints the item's kind and id, for example `lesson
-<id>:`, then `once you approve:` while it is pending or `what the review
-stated:` once it is decided, and states the change in English. For a lesson:
-`The lesson's name changes from "Glaze" to "Glazing".`, `Course outlines that
-list this lesson show the new name, for members and on public course pages.`,
-`Saved editions of this lesson keep the name they were saved with.`, `The
-saved edition marked as current for readers can change.`, `Chapter entries
-that place this lesson keep the name stored in them.` and `No member's grants
-change.`. For a module, one sentence for each changed column (`The module's
-title changes from … to ….`, `The module gets the prefix ….`, `The module's
-prefix changes from … to ….`, `The module's prefix … is removed.`), then, when
-the display name changes, `It is shown as "Kiln firing" (before: "Part 1 -
-Firing").` and `Course outlines that list this module show the new name, for
-members and on public course pages.`, and last `No member's grants change.`.
+**Review.** The owner CLI prints the target line `target: lesson "<label>",
+id <id>` (or `module`), with the live name as the label or `no longer exists`
+when the row is gone; in group output each item reads `item <n>: <operation>
+[<status>] <target> (<id>)`. Then it prints `once you approve:` while the item
+is pending or `what the review stated:` once it is decided, and states the
+change in English. For a lesson: `The lesson's name changes from "Glaze" to
+"Glazing".`, `The new name is shown wherever the lesson's name is read live,
+such as course outlines for members, public course pages and the preview
+lessons of the public offer.`, `Unless the lesson is a preview lesson, a
+browser that already loaded a public course page can keep showing the earlier
+name there.`, `Copies stored earlier keep their text: saved editions, chapter
+entry labels and notifications already created.`, `A saved edition is marked
+as current only while its saved name, content and duration match the lesson,
+so after this rename another edition, or none, can be marked as current.` and
+`No member's grants change.`. For a module, one sentence for each changed
+column (`The module's title changes from … to ….`, `The module gets the
+prefix ….`, `The module's prefix changes from … to ….`, `The module's prefix
+… is removed.`), then, when the display name changes, `It is shown as "Kiln
+firing" (before: "Part 1 - Firing").`, `The new name is shown wherever the
+module's name is read live, such as course outlines for members and public
+course pages.` and `A browser that already loaded a public course page can
+keep showing the earlier name there.`, and last `No member's grants change.`.
 A stored earlier value can predate the name rule. Every earlier and proposed
-value is shown with each control, line break, bidirectional formatting,
-invisible or tag character, and each zero width joiner that does not join two
-pictographs, as a visible label such as `[U+202E]`; a literal text shaped like
-such a label gets its bracket labelled too. The review of a `course.update`
+value is shown with these characters as a visible label such as `[U+202E]`:
+U+0000 to U+001F, U+007F to U+009F, U+00AD, U+034F, U+061C, U+180E, U+200B,
+U+200C, U+200E, U+200F, U+2028 to U+202E, U+2060 to U+2064, U+2066 to
+U+2069, U+FEFF, U+E0000 to U+E007F, a lone surrogate, a zero width joiner
+(U+200D) unless it follows a pictograph, optionally with skin tone modifiers
+or U+FE0F after it, and comes before another pictograph, and a `[` that opens
+a literal text shaped like such a label. Variation selectors and the other
+formatting characters outside this list are shown as they are. The review of a `course.update`
 shows the earlier and the new course name the same way. `proposals show` of a
 pending rename that belongs to a group adds `this item is one step of a group;
 read the whole group with: together proposals group show <group-id>`. An item
@@ -4234,9 +4255,9 @@ revision column and is out of scope.
 Two live writes reach a renamed lesson or module this way. A live lesson save
 reads the lesson and then writes it without a lock taken first: when an
 approval holds the lesson row, the save waits for the approval to commit, and
-its write counts as made after the approval. The save writes the name it
-read, also when its request names no name, so it can write the earlier name
-back over an approved rename. Deleting a lesson reads every module and then
+its write counts as made after the approval. The save writes the name its
+request supplies or, when it supplies none, the name it read, so it can write
+the earlier name back over an approved rename. Deleting a lesson reads every module and then
 rewrites the whole row of each module that placed the lesson from that read,
 so it can write a module's earlier title or prefix back over a rename
 approved in between.

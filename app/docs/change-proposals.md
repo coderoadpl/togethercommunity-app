@@ -31,7 +31,7 @@ exactly the effect the owner saw, or applies nothing.
 | A dedicated review of a sender proposal in the owner panel and the owner CLI ([InPost sender review](#inpost-sender-review)) | Available |
 | Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
 | Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, and the review sentences in the owner panel and the owner CLI ([Course reach](#course-reach)) | Available |
-| Lessons and modules: a new lesson without content, and a new module with its chapters and lessons in a course created earlier in the same group, with chapter ids made by the server ([Lessons and modules](#lessons-and-modules)) | Available |
+| Lessons and modules: a new lesson without content, and a new module with its chapters and lessons in a course created earlier in the same group, with chapter ids made by the server ([Lessons and modules](#lessons-and-modules)); a new name for a lesson and a new title or prefix for a module, with its review in the owner panel and the owner CLI ([Lesson and module renames](#lesson-and-module-renames)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -4092,16 +4092,29 @@ lesson's name changes from "Glaze" to "Glazing".`, `The course outline members
 see shows the new name.`, `Chapter entries that already place this lesson keep
 their stored earlier name, which the module editor shows.` and `No member's
 grants change.`; for a module `The module's title changes from …`, `The
-module gets the prefix …`, `The module's prefix … is removed.` and, when the
-display name changes, `It is shown as "Kiln firing" (before: "Part 1 -
-Firing").`. A stored earlier value can predate the name rule and hold control,
-line break or bidirectional formatting characters; the review shows each as a
-visible label such as `[U+202E]`, and so does the review of a course rename
-for the earlier course name. An item whose stored change the review cannot
-read as a rename prints `this item could not be read as a lesson or module
-rename; its stored changes follow as they are` and the stored fields. The
-owner panel titles the cards "Lesson rename" and "Module rename" and lists
-their stored changes field by field.
+module gets the prefix …`, `The module's prefix … changes from …`, `The
+module's prefix … is removed.` and, when the display name changes, `It is
+shown as "Kiln firing" (before: "Part 1 - Firing").` with `The course outline
+members see shows the new module name.`. A stored earlier value can predate
+the name rule and hold control, line break or bidirectional formatting
+characters; the review shows each as a visible label such as `[U+202E]`, and
+so does the review of a course rename for the earlier course name. An item
+whose stored change the review cannot read as a rename prints `this item could
+not be read as a lesson or module rename; its stored changes follow as they
+are` and the stored fields.
+
+The owner panel titles the cards "Lesson rename" and "Module rename" and
+states the same sentences in the owner's language, English or Polish, each
+value as text with the same visible labels: as a list on the card, under
+"Once you approve" while the item is pending and under "What the review
+stated" once it is decided; in a single confirmation, under "When you
+approve:" and closed by "Nothing else changes."; and
+in a group view and a group confirmation, on each rename's own step. The
+panel reads no name for a lesson or module target, so a rename card shows no
+target line; its sentences name the lesson or module by its earlier and new
+values. An item the review cannot read as a rename says so and lists its
+stored fields literally, as for [new lessons and modules](#lessons-and-modules),
+and its single confirmation uses the generic approval sentence.
 
 ## Not yet available
 

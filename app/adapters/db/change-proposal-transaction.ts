@@ -37,6 +37,7 @@ import {
   createTenantRepository,
 } from './repositories.js';
 import { createSalesLinkRepository } from './sales-links.js';
+import { createShipxSenderStore } from './shipx-sender.js';
 import { createStockRepository } from './stock.js';
 
 type PostCommitEffect = () => Promise<void>;
@@ -81,6 +82,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
     quarantinedImages: createQuarantinedImageLocks(tx),
     keyDownloadAttach: createKeyDownloadAttachRepository(tx),
     productFiles: createChangeProposalProductFiles(tx),
+    shipxSender: createShipxSenderStore(tx),
   };
 };
 

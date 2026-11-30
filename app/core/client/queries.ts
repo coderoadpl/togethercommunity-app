@@ -152,6 +152,7 @@ import {
 } from './http.js';
 import type { LessonAttachmentFileUpload } from './http.js';
 import { salesLinkScopes } from './sales-links.js';
+import { shipxSettingsInvalidates } from './shipx.js';
 
 /**
  * Identity helpers that type descriptors against `@tanstack/query-core` option
@@ -1867,6 +1868,7 @@ export const approveChangeProposalInvalidates = () => [
   { queryKey: productDownloadsScopes.all() },
   { queryKey: salesLinkScopes.all() },
   { queryKey: tenantSettingsScopes.all() },
+  shipxSettingsInvalidates(),
 ];
 
 export const setTenantSecretMutation = (api: ApiClient) =>

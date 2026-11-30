@@ -1233,6 +1233,13 @@
       "when": 1795576525000,
       "tag": "0175_shipx_sending_method",
       "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "7",
+      "when": 1795577523900,
+      "tag": "0176_propose_integration_scope",
+      "breakpoints": true
     }
   ]
 }

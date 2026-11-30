@@ -14,7 +14,7 @@ export const knownChangeProposalTargetKind = (kind: string): ChangeProposalTarge
   return known.success ? known.data : null;
 };
 
-export type ChangeProposalFamily = 'catalog' | 'settings';
+export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations';
 
 interface ChangeProposalOperationDefinition {
   operation: string;
@@ -38,6 +38,7 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'sales-link.delete', family: 'catalog', targetKind: 'sales-link' },
   { operation: 'settings.update', family: 'settings', targetKind: 'settings' },
   { operation: 'product.set-access', family: 'catalog', targetKind: 'product' },
+  { operation: 'shipx.set-sender', family: 'integrations', targetKind: 'settings' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
@@ -104,9 +105,10 @@ const operationDefinition = (operation: RegisteredChangeProposalOperation): Chan
   return found;
 };
 
-const submitCapabilityByFamily: Record<ChangeProposalFamily, Capability> = {
-  catalog: 'proposal:submit:catalog',
-  settings: 'proposal:submit:settings',
+export const CHANGE_PROPOSAL_FAMILY_CAPABILITIES: Readonly<Record<ChangeProposalFamily, { submit: Capability; read: Capability }>> = {
+  catalog: { submit: 'proposal:submit:catalog', read: 'product:read' },
+  settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
+  integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
 };
 
 export const changeProposalFamily = (operation: RegisteredChangeProposalOperation): ChangeProposalFamily =>
@@ -136,7 +138,7 @@ export const changeProposalApplicable = (proposal: { operation: string; target: 
   changeProposalNotApplicableNote(proposal) === null;
 
 export const changeProposalSubmitCapability = (operation: RegisteredChangeProposalOperation): Capability =>
-  submitCapabilityByFamily[changeProposalFamily(operation)];
+  CHANGE_PROPOSAL_FAMILY_CAPABILITIES[changeProposalFamily(operation)].submit;
 
 export const changeProposalStatusSchema = z.enum(['pending', 'applied', 'rejected', 'stale', 'withdrawn', 'failed']);
 

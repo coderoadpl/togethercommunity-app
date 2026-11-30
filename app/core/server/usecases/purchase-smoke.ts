@@ -93,7 +93,8 @@ const startLocked = async (
   if (settings?.termsUrl !== SMOKE_PURCHASE_TERMS_URL || settings.privacyUrl !== SMOKE_PURCHASE_PRIVACY_URL
     || SMOKE_PURCHASE_SHIPPING_RATES.some((rate) => !settings.shippingRates?.some((candidate) =>
       candidate.id === rate.id && candidate.active && candidate.amountCents === rate.amountCents
-      && candidate.vatRatePercent === rate.vatRatePercent && candidate.carrier === rate.carrier && candidate.pickupPoint === rate.pickupPoint))) {
+      && candidate.freeFromCents === undefined && candidate.vatRatePercent === rate.vatRatePercent
+      && candidate.carrier === rate.carrier && candidate.pickupPoint === rate.pickupPoint))) {
     return err(validation('Purchase fixture settings do not match'));
   }
   const member = await deps.members.findByEmail(SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL);

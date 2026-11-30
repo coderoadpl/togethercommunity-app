@@ -141,6 +141,14 @@ describe('exclusive purchase smoke use cases', () => {
     expect(paymentCreate).not.toHaveBeenCalled();
   });
 
+  it('refuses a fixture shipping rate that a free-delivery threshold would discount', async () => {
+    await deps.tenants.changeSettings(SMOKE_TENANT_ID, async (current) => ok({
+      shippingRates: (current.shippingRates ?? []).map((rate) => ({ ...rate, freeFromCents: 1 })),
+    }));
+    expect((await start({ runId: 'free-delivery', scenario: 'parcel-courier' })).ok).toBe(false);
+    expect(paymentCreate).not.toHaveBeenCalled();
+  });
+
   it.each(['stripe.webhookSecret', 'stripe.webhookEndpointId'] as const)('refuses a live slot with %s before provider writes', async (name) => {
     await setSecret(name, 'live-fixture');
     expect(await start()).toMatchObject({ ok: false, error: { code: 'forbidden', message: 'Purchase smoke requires an empty live payment slot' } });

@@ -11,7 +11,7 @@ import type { ShopMachineRoute } from './shop-machine-auth.js';
 
 export const purchaseSmokeRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   {
-    ...PURCHASE_SMOKE_ROUTES.start, scope: null, proposeMode: { kind: 'purchase-smoke' },
+    ...PURCHASE_SMOKE_ROUTES.start, scope: null, proposeMode: { kind: 'purchase-smoke' }, recordsResourceId: false,
     handler: async (c, request) => {
       return respond(await startPurchaseSmokeCheckout(request.apiKey, await readJson(c.req.raw), {
         purchaseSmoke: deps.purchaseSmoke,

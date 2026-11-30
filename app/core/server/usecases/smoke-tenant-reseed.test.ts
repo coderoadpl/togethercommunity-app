@@ -103,6 +103,19 @@ describe('reseedSmokeTenant', () => {
       detail: 'connection terminated unexpectedly',
     })]);
   });
+
+  it('keeps bound query parameters out of the failure audit', async () => {
+    const harness = deps(async () => {
+      throw new Error('Failed query: insert into "shop_management_keys" values ($1)\nparams: bound-parameter-marker');
+    });
+
+    await reseedSmokeTenant(harness.deps);
+
+    expect(harness.recorded).toEqual([expect.objectContaining({
+      status: 'failed',
+      detail: 'Failed query: insert into "shop_management_keys" values ($1)',
+    })]);
+  });
 });
 
 type ConfigureWebhook = NonNullable<PaymentProvider['configureWebhook']>;

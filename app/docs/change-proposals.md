@@ -4163,7 +4163,7 @@ answers as an id that does not exist.
 **Review.** The owner CLI prints the target line `target: lesson "<label>",
 id <id>` (or `module`), with the live name as the label or `no longer exists`
 when the row is gone; in group output each item reads `item <n>: <operation>
-[<status>] <target> (<id>)`. Then it prints `once you approve:` while the item
+[<status>] <target> (<proposal-id>)`. Then it prints `once you approve:` while the item
 is pending or `what the review stated:` once it is decided, and states the
 change in English. For a lesson: `The lesson's name changes from "Glaze" to
 "Glazing".`, `The new name is shown wherever the lesson's name is read live,

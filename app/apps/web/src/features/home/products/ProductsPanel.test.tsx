@@ -1206,6 +1206,25 @@ describe('ProductsPanel', () => {
       expect(rendered.updateInputs[0]).not.toHaveProperty('images');
     });
 
+    it('keeps an edit undone while the gallery save is in flight and sends it on the next save', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second')]);
+      const update = holdRequest();
+      server.use(http.post('/api/products/update', async () => { await update.hold; }, { once: true }));
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
+      update.release();
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(galleryAlt(1)).toHaveValue('First');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('b', 'Second'), galleryImage('a', 'First')] });
+      expect(rendered.updateInputs[1]).toMatchObject({ images: [galleryImage('a', 'First'), galleryImage('b', 'Second')] });
+    });
+
     it('shows a newer stored gallery after saving and does not overwrite it on a title-only save', async () => {
       const user = userEvent.setup();
       const rendered = await renderWithGallery([galleryImage('a')]);

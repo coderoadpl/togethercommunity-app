@@ -64,13 +64,15 @@ Global unsubscribe links issued before erasure still work; any new suppression
 for the erased address is stored by HMAC, without an email address or metadata.
 If a suppression was stored without those details, later writes for the same
 workspace and HMAC do not restore them, even if the earlier block was lifted.
-SES complaints and permanent bounces can still block an erased address, including
+SES complaints and permanent bounces can block an erased address, including
 when a later recipient uses it. They use the feedback recipient's HMAC and store
 neither the address nor raw metadata in the suppression. If an erasure block
 is active, the feedback block replaces it and the old row remains as lifted
 erasure evidence. Staff can lift a permanent bounce block; complaint blocks
-remain permanent. Lifting a replacement bounce block unblocks the address and does
-not reactivate the lifted erasure block. The cleanup runs as part of a member erasure; see
+remain permanent. Lifting a replacement bounce block unblocks the address for marketing mail and does
+not reactivate the lifted erasure block; transactional M2M mail to an address with a
+recorded member erasure follows
+[the relationship rule](member-erasure.md#transactional-m2m-after-erasure). The cleanup runs as part of a member erasure; see
 [Member erasure](member-erasure.md), which also describes the operator backfill for completed erasures.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with

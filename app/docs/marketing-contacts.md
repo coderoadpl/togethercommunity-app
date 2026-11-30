@@ -229,7 +229,7 @@ pnpm --silent run cli campaign sends --contact contact-id
 setter uses `POST /api/marketing/campaigns/audience` and only accepts drafts.
 The send journal accepts `contactId` on list and CSV-export queries. A send
 recorded for the contact shows its subject only when its recorded member is
-still the contact's linked member, or both member IDs are empty. The card also
+the contact's linked member, or both member IDs are empty. The card also
 includes sends recorded for the linked member without a recorded contact.
 A former linkage or erasure masks the send. Owner-unknown rows can appear only
 at the contact's current address and only when the campaign member or order

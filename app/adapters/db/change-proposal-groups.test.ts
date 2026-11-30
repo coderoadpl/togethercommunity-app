@@ -691,6 +691,76 @@ describe('group storage rules', () => {
     expect(await itemIdsOf(reachFirst)).toEqual(['structure-reach-first']);
   });
 
+  describe('renames', () => {
+    const renameItem = (groupId: string, id: string, position: number, operation: string, target: { kind: string; id: string | null }, input: ChangeProposalInput, effect: ChangeProposalEffect) => ({
+      id, tenantId: TENANT, groupId, groupPosition: position, operation, input, effect, target, status: 'pending' as const,
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW),
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    type Build = (groupId: string, id: string, position: number) => ReturnType<typeof renameItem>;
+    const lessonGrant = [{ level: 'lessons', courseId: 'course-a', lessonIds: ['lesson-b'] }];
+    const moduleGrant = [{ level: 'modules', courseId: 'course-a', moduleIds: ['module-b'] }];
+    const renameLesson: Build = (groupId, id, position) =>
+      renameItem(groupId, id, position, 'lesson.update', { kind: 'lesson', id: 'lesson-b' }, { id: 'lesson-b', name: 'Wet clay' }, { name: { before: 'Clay', after: 'Wet clay' } });
+    const renameModule: Build = (groupId, id, position) => renameItem(groupId, id, position, 'module.update', { kind: 'module', id: 'module-b' }, { id: 'module-b', title: 'Shaping' }, {
+      title: { before: 'Basics', after: 'Shaping' }, prefix: { before: null, after: null },
+    });
+    const reach: Build = (groupId, id, position) => renameItem(groupId, id, position, 'course.update', { kind: 'course', id: 'course-a' }, { id: 'course-a', publiclyVisible: true }, {
+      publiclyVisible: { before: false, after: true }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
+      placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+    });
+    const setAccess = (accessItems: ChangeProposalInput[]): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, 'product.set-access', { kind: 'product', id: 'live' }, { id: 'live', accessItems }, { accessItems: { before: [], after: accessItems } });
+    const deleteDraft: Build = (groupId, id, position) => renameItem(groupId, id, position, 'product.delete-draft', { kind: 'product', id: 'draft' }, { productId: 'draft' }, {
+      exists: { before: true, after: false }, accessItems: { before: lessonGrant, after: null },
+    });
+    const addAt = (proposal: ReturnType<typeof renameItem>, repository = createChangeProposalGroupRepository(database.db, { lockWaitMs: 5_000 })) =>
+      repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW }, { nowIso: () => NOW });
+
+    it.each([
+      ['a second rename of one lesson', 'structure_rename_repeated', renameLesson, renameLesson],
+      ['a rename after a course reach item', 'structure_rename_after_reach', reach, renameModule],
+      ['a course reach item after a rename', 'course_reach_after_structure_rename', renameLesson, reach],
+      ['a rename after a product naming the lesson', 'structure_rename_after_product', setAccess(lessonGrant), renameLesson],
+      ['a product naming the module after its rename', 'product_access_after_structure_rename', renameModule, setAccess(moduleGrant)],
+      ['a rename after deleting a draft that grants the lesson', 'structure_rename_after_product', deleteDraft, renameLesson],
+      ['deleting a draft that grants the lesson after its rename', 'product_access_after_structure_rename', renameLesson, deleteDraft],
+    ] as const)('refuses %s under the group lock, keeping only the earlier row', async (_label, kind, first, second) => {
+      const groupId = await newGroup();
+      expect(await addAt(first(groupId, `${groupId}-first`, 1))).toMatchObject({ kind: 'created' });
+
+      expect(await addAt(second(groupId, `${groupId}-second`, 2))).toEqual({ kind, existingId: `${groupId}-first` });
+      expect(await itemIdsOf(groupId)).toEqual([`${groupId}-first`]);
+    });
+
+    it('keeps one of two competing appends after a rename, each in its own transaction', async () => {
+      const groupId = await newGroup();
+      expect(await addAt(renameModule(groupId, 'race-rename', 1))).toMatchObject({ kind: 'created' });
+      const first = createDb('node-postgres', database.url, { max: 1 });
+      const second = createDb('node-postgres', database.url, { max: 1 });
+      const blocker = await connectedClient();
+      const observer = await connectedClient();
+      try {
+        await blocker.query('begin');
+        await blocker.query('select id from change_proposal_groups where tenant_id = $1 and id = $2 for update', [TENANT, groupId]);
+        const competitor = addAt(setAccess(lessonGrant)(groupId, 'race-access', 2), createChangeProposalGroupRepository(first, { lockWaitMs: 5_000 }));
+        await untilLockWaiters(observer, 1);
+        const candidate = addAt(renameLesson(groupId, 'race-lesson', 2), createChangeProposalGroupRepository(second, { lockWaitMs: 5_000 }));
+        await untilLockWaiters(observer, 2);
+        await blocker.query('commit');
+
+        expect(await competitor).toMatchObject({ kind: 'created' });
+        expect(await candidate).toEqual({ kind: 'group_changed' });
+      } finally {
+        await blocker.end();
+        await observer.end();
+        await closeDb(first);
+        await closeDb(second);
+      }
+      expect(await itemIdsOf(groupId)).toEqual(['race-rename', 'race-access']);
+    }, 30_000);
+  });
+
   it('caps the open groups of a key and stops counting expired, settled and stale empty ones', async () => {
     for (let index = 0; index < CHANGE_PROPOSAL_GROUP_LIMITS.openGroupsPerKey; index += 1) await newGroup(keyCtx(), `Group ${String(index)}`);
 

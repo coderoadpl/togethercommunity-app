@@ -856,7 +856,7 @@ describe('approving lessons and modules of a new course over the database', () =
             module: await structure.moduleShell(TENANT, 'module-studio'),
             order: await structure.storedModuleOrder(TENANT, 'course-studio'),
             appended: await structure.insertModuleInCourse(TENANT, 'course-studio', {
-              id: 'module-studio-copy', courseIds: ['course-studio'], title: 'Copy', prefix: null, chapters: [], legacyId: null, createdAt: NOW,
+              id: 'module-studio-copy', tenantId: TENANT, courseIds: ['course-studio'], title: 'Copy', prefix: null, name: 'Copy', chapters: [], legacyId: null, createdAt: NOW,
             }),
           };
         });

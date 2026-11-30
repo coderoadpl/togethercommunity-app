@@ -183,7 +183,8 @@ describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(25);
     for (const operation of registeredChangeProposalOperationSchema.options) {
-      expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
+      const ending = FACTS_ONLY.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
+      expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${ending}$`, 'u'));
       expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
     }
   });

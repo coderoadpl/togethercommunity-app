@@ -56,18 +56,13 @@ export const scrubInboxPage = async (
   return { ...totals, next: rows.length === INBOX_PAGE_SIZE ? rows.at(-1)?.id : undefined };
 };
 
-export const scrubStoredEmailInbox = async (
+const scrubStoredEmailInbox = async (
   db: Db, tenantId: string, matches: (event: MarketingSesCorrelation) => boolean, apply: boolean, hmac: EmailHmac,
-  options: { lockEachPage?: boolean } = {},
 ): Promise<{ matched: number; changed: number }> => {
   const totals = { matched: 0, changed: 0 };
   let cursor: string | undefined;
   do {
-    const page = (tx: Db) => scrubInboxPage(tx, tenantId, matches, apply, hmac, cursor);
-    const result = options.lockEachPage ? await db.transaction(async (tx) => {
-      await lockEmailEventErasure(tx, tenantId);
-      return page(tx);
-    }) : await page(db);
+    const result = await scrubInboxPage(db, tenantId, matches, apply, hmac, cursor);
     totals.matched += result.matched;
     totals.changed += result.changed;
     cursor = result.next;

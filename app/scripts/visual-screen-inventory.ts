@@ -131,7 +131,7 @@ export const repaintForStableAntialiasing = async (steps: AntialiasRepaint): Pro
   await steps.repaint();
 };
 
-const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintForStableAntialiasing({
+export const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintForStableAntialiasing({
   waitForTarget: () => locator.first().waitFor(visible),
   setHidden: async (hidden) => {
     await locator.evaluateAll((elements, hide) => {
@@ -144,7 +144,7 @@ const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintF
   repaint: () => waitForPaint(page),
 });
 
-const repaintUnreadBadge = (page: Page): Promise<void> =>
+export const repaintUnreadBadge = (page: Page): Promise<void> =>
   repaintLocator(page, page.locator(UNREAD_BADGE_SELECTOR));
 
 export const domainChecklistRouting = (active: boolean): TenantRouting => {

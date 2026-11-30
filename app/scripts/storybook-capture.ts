@@ -10,6 +10,7 @@ import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { assertRasterPinActive, parseRasterizationFacts, rasterPinSwitch, type RasterizationFacts } from './storybook-raster-pin.js';
+import type { OverlapGroup } from './visual-badge-overlap.js';
 import { SCREENS, VIEWPORTS, includesViewport, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
 
@@ -58,6 +59,9 @@ const browser = await chromium.launch({
 const browserVersion = browser.version();
 const measurements: unknown[] = [];
 const startedAt = Date.now();
+const experimentEnabled = process.env['GITHUB_ACTIONS'] === 'true' && !updateMode && args[1] === undefined;
+const experimentGroups: OverlapGroup[] = [];
+let comparisonCompleted = false;
 let rasterizationFacts: RasterizationFacts | undefined;
 const writeMeasurements = () => writeFileSync(join(output, 'measurements.json'), JSON.stringify({
   browserVersion, ...rasterizationFacts, milliseconds: Date.now() - startedAt, measurements,
@@ -160,8 +164,10 @@ try {
         console.log(`${file}: ${result.comparison}; byte-identical=${byteIdentical}${failure ? `; ${failure}` : ''}${diagnosticFields.logSuffix}`);
       }
       await sharedCapture.context.close();
+      if (experimentEnabled && auth === 'member') experimentGroups.push({ viewport, specs });
     }
   }
+  comparisonCompleted = true;
   if (updateMode && process.exitCode !== 1) {
     for (const update of updates) copyFileSync(update.current, update.baseline);
     console.log(`visual:update: ${updates.length} changed baselines written`);
@@ -171,10 +177,23 @@ try {
   throw error;
 } finally {
   writeMeasurements();
+  const comparisonFailed = process.exitCode === 1;
   try {
-    await browser.close();
+    if (experimentEnabled && comparisonCompleted && rasterizationFacts) {
+      const { driverBugWorkarounds } = rasterizationFacts;
+      try {
+        const { runBadgeOverlapExperiment } = await import('./visual-badge-overlap.js');
+        await runBadgeOverlapExperiment({ output, port: address.port, browser, browserVersion, driverBugWorkarounds, groups: experimentGroups });
+      } catch (error) {
+        throw new Error(`Badge overlap experiment failed: ${String(error)}`, { cause: error });
+      }
+    }
   } finally {
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    try {
+      await browser.close();
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+    console.log(`storybook-capture: ${comparisonFailed ? 'FAIL' : 'PASS'} — ${measurements.length} captures compared with committed goldens`);
   }
-  console.log(`storybook-capture: ${process.exitCode === 1 ? 'FAIL' : 'PASS'} — ${measurements.length} captures compared with committed goldens`);
 }

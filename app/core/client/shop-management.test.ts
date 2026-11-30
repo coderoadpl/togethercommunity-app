@@ -618,16 +618,17 @@ describe('shop management client course structure calls', () => {
     expect((await client.getLesson('l')).ok).toBe(false);
   });
 
-  it('answers a course rename whose id cannot be a course id with a validation error and sends nothing', async () => {
+  it.each(['course-\ud800', 'course-\u0000', '', '.', '..'])('answers a course, lesson or module change with the path id %j with a validation error and sends nothing', async (id) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true, data: {} }), { headers: { 'content-type': 'application/json' } }));
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
 
-    for (const id of ['course-\ud800', 'course-\u0000', '']) {
-      expect(await client.proposeCourseRename(id, { name: 'Basics' })).toMatchObject({ ok: false, error: { code: 'validation' } });
-      expect(await client.proposeCourseUpdate(id, { publiclyVisible: true })).toMatchObject({ ok: false, error: { code: 'validation' } });
-      expect(await client.proposeCourseArchive(id)).toMatchObject({ ok: false, error: { code: 'validation' } });
-      expect(await client.proposeCourseRestore(id)).toMatchObject({ ok: false, error: { code: 'validation' } });
-    }
+    const refused = (message: string) => ({ ok: false, error: { code: 'validation', message } });
+    expect(await client.proposeCourseRename(id, { name: 'Basics' })).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeCourseUpdate(id, { publiclyVisible: true })).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeCourseArchive(id)).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeCourseRestore(id)).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeLessonRename(id, { name: 'Glazing' })).toMatchObject(refused('Invalid lesson id'));
+    expect(await client.proposeModuleRename(id, { title: 'Firing' })).toMatchObject(refused('Invalid module id'));
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

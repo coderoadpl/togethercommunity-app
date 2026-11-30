@@ -3460,13 +3460,14 @@ const shopCourseMethods = (options: ApiClientOptions) => {
   const routes = SHOP_COURSE_ROUTES;
   const contracts = shopCourseContracts;
   const idPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
+  const pathIdSchema = shopCourseCatalogIdSchema.refine((id) => id !== '.' && id !== '..', 'An id in a request path is not . or ..');
   const courseIdRequest = async (
     route: { method: 'POST'; path: string },
     id: string,
     signal?: AbortSignal,
     proposal?: ProposalRequestOptions,
   ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
-    const courseId = shopCourseCatalogIdSchema.safeParse(id);
+    const courseId = pathIdSchema.safeParse(id);
     if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
     return request(options, route.method, idPath(route.path, courseId.data), contracts.archiveCourse.output, {}, signal, proposalHeaders(proposal));
   };
@@ -3478,7 +3479,7 @@ const shopCourseMethods = (options: ApiClientOptions) => {
     signal?: AbortSignal,
     proposal?: ProposalRequestOptions,
   ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
-    const parsedId = shopCourseCatalogIdSchema.safeParse(id);
+    const parsedId = pathIdSchema.safeParse(id);
     if (!parsedId.success) return err(validation(`Invalid ${kind} id`, parsedId.error.flatten()));
     return request(options, route.method, idPath(route.path, parsedId.data), contracts.renameLesson.output, input, signal, proposalHeaders(proposal));
   };
@@ -3501,7 +3502,7 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       signal?: AbortSignal,
       proposal?: ProposalRequestOptions,
     ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
-      const courseId = shopCourseCatalogIdSchema.safeParse(id);
+      const courseId = pathIdSchema.safeParse(id);
       if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
       return request(options, routes.renameCourse.method, idPath(routes.renameCourse.path, courseId.data), contracts.renameCourse.output, input, signal, proposalHeaders(proposal));
     },
@@ -3511,7 +3512,7 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       signal?: AbortSignal,
       proposal?: ProposalRequestOptions,
     ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
-      const courseId = shopCourseCatalogIdSchema.safeParse(id);
+      const courseId = pathIdSchema.safeParse(id);
       if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
       return request(options, routes.updateCourse.method, idPath(routes.updateCourse.path, courseId.data), contracts.updateCourse.output, input, signal, proposalHeaders(proposal));
     },

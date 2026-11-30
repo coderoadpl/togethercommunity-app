@@ -37,6 +37,7 @@ describe('workspace payment source typed client', () => {
     { code: 'conflict', reason: 'organization_payments_unconfigured', status: 409 },
     { code: 'conflict', reason: 'workspace_payments_unconfigured', status: 409 },
     { code: 'conflict', reason: 'provider_objects_present', status: 409 },
+    { code: 'conflict', reason: 'checkout_in_progress', status: 409 },
     { code: 'conflict', reason: 'config_inherited', status: 409, unlisted: true },
     { code: 'integration_unavailable', reason: 'private-diagnostic', status: 503, unlisted: true },
   ])('keeps only the server code and an allow-listed reason for $reason', async ({ code, reason, status, unlisted }) => {

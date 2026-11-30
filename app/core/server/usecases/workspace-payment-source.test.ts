@@ -138,6 +138,23 @@ describe('organization-side payment source switch', () => {
     expect(h.events.some((event) => event.startsWith('proof:'))).toBe(false);
   });
 
+  it('passes the checkout in-flight bound from the fixed switch instant', async () => {
+    const h = harness();
+    const switchAt = '2026-11-25T00:15:13.429Z';
+    const deps = { ...h.deps, clock: { nowIso: () => switchAt } };
+    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), deps)).toEqual(ok({ changed: true }));
+    expect(h.changes[0]).toMatchObject({ checkoutInFlightSince: '2026-11-24T23:15:13.429Z', organizationAudit: { at: switchAt }, tenantAudit: { at: switchAt } });
+  });
+
+  it('maps a checkout in progress to a conflict with a retry message', async () => {
+    const h = harness();
+    const workspacePaymentSources = { ...h.deps.workspacePaymentSources, change: async () => ({ status: 'checkout_in_progress' } as const) };
+    expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), { ...h.deps, workspacePaymentSources })).toEqual({
+      ok: false, error: { code: 'conflict', details: { reason: 'checkout_in_progress' },
+        message: 'A checkout of this workspace was started in the last 60 minutes and may still be in progress; retry later' },
+    });
+  });
+
   it.each([
     ['an own signing secret', { workspaceWebhookSecret: sealed('whsec_workspace_private') }],
     ['an own endpoint id', { workspaceEndpointId: sealed('we_workspace_private') }],

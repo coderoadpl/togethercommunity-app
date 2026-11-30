@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, tenants, tenantSecrets,
+  coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -28,7 +28,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 beforeAll(async () => {
@@ -71,10 +71,11 @@ beforeAll(async () => {
   await db.insert(organizationSecrets).values({ id: 'org-key', organizationId: 'org-1', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(organizationKey), maskedPreview: '••••vate', updatedAt: at });
   await db.insert(organizationStripeEndpoints).values({ organizationId: 'org-1', mode: 'live', endpointId: 'we_organization_switch', ...deps.secretCrypto.encrypt(organizationSecret),
     apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
-  for (const tenantId of ['fresh', 'shared', 'simulated', 'restoring']) {
+  for (const tenantId of Object.keys(PRODUCT_NUMBER)) {
+    const amountCents = tenantId === 'free-checkout' ? 0 : 4900;
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at });
-    await db.insert(products).values({ id: productOf(tenantId), tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: 4900, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at });
-    await db.insert(productPrices).values({ id: `price-${tenantId}`, tenantId, productId: productOf(tenantId), kind: 'one_time', amountCents: 4900, currency: 'PLN', active: true, createdAt: at });
+    await db.insert(products).values({ id: productOf(tenantId), tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: amountCents, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at });
+    await db.insert(productPrices).values({ id: `price-${tenantId}`, tenantId, productId: productOf(tenantId), kind: 'one_time', amountCents, currency: 'PLN', active: true, createdAt: at });
   }
   await db.insert(productPrices).values({ id: 'price-simulated-monthly', tenantId: 'simulated', productId: productOf('simulated'), kind: 'recurring', interval: 'month',
     amountCents: 1900, currency: 'PLN', active: true, createdAt: at });
@@ -89,19 +90,20 @@ beforeAll(async () => {
 });
 afterAll(async () => { await database?.close(); });
 
-const switchSource = async (tenantId: string, source: 'organization' | 'workspace') => {
-  const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.organizationWorkspaceSourceSet.replace(':organizationId', 'org-1').replace(':tenantId', tenantId)}`, {
+const switchSource = async (tenantId: string, source: 'organization' | 'workspace', now = at) => {
+  const response = await buildApp({ ...deps, clock: { nowIso: () => now } }).request(`${baseUrl}${API_PATHS.organizationWorkspaceSourceSet.replace(':organizationId', 'org-1').replace(':tenantId', tenantId)}`, {
     method: 'POST', headers: { host: 'localhost:48730', origin: baseUrl, 'content-type': 'application/json', cookie: 'better-auth.session_token=test-session' },
     body: JSON.stringify({ group: 'payments_live', source }),
   });
   return { status: response.status, body: await response.json() };
 };
+const requestCheckout = (tenantId: string, email: string) => buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
+  method: 'POST', headers: { [TENANT_HEADER]: tenantId, 'content-type': 'application/json' },
+  body: JSON.stringify({ productId: productOf(tenantId), email, language: 'en' }),
+});
 const checkout = async (tenantId: string, email: string) => {
   const before = sessions.size;
-  const response = await buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
-    method: 'POST', headers: { [TENANT_HEADER]: tenantId, 'content-type': 'application/json' },
-    body: JSON.stringify({ productId: productOf(tenantId), email, language: 'en' }),
-  });
+  const response = await requestCheckout(tenantId, email);
   expect(response.status).toBe(200);
   expect(sessions.size).toBe(before + 1);
   const id = [...sessions.keys()].at(-1) ?? '';
@@ -128,6 +130,7 @@ const inProgress = (route: 'organization' | 'workspace') => ({ status: 409, body
   message: route === 'organization' ? 'Organization webhook refused: conflict' : 'Payment event is being processed' } } });
 const ordersOf = async (tenantId: string) => database.db.query.orders.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const sourcesOf = async (tenantId: string) => database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+const snapshotsOf = async (tenantId: string) => database.db.query.checkoutSnapshots.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 
 describe('switching the payment source end to end', () => {
   it('lets a fresh workspace take payments through the organization', async () => {
@@ -138,6 +141,34 @@ describe('switching the payment source end to end', () => {
     expect(await deliver('organization', 'fresh', event)).toEqual(processed(true));
     expect(await ordersOf('fresh')).toEqual([expect.objectContaining({ status: 'paid', amountCents: 4900 })]);
     expect(await deps.tenantSecrets.listByTenant('fresh')).toEqual([]);
+  });
+
+  it('lets a workspace without credentials switch after a refused checkout is no longer recent', async () => {
+    const tenantId = 'refused-checkout';
+    const callCount = calls.length;
+    const response = await requestCheckout(tenantId, 'buyer@example.test');
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Stripe is not configured for this tenant' } });
+    expect(calls).toHaveLength(callCount);
+    const snapshots = await snapshotsOf(tenantId);
+    expect(snapshots).toEqual([expect.objectContaining({ providerSessionId: null, mode: null, createdAt: at })]);
+
+    expect(await switchSource(tenantId, 'organization')).toEqual({ status: 409, body: { ok: false,
+      error: { code: 'conflict', message: expect.any(String), details: { reason: 'checkout_in_progress' } } } });
+    expect(await switchSource(tenantId, 'organization', '2026-11-25T13:00:00.001Z')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await snapshotsOf(tenantId)).toEqual(snapshots);
+  });
+
+  it('lets a workspace without credentials switch after completing a free order', async () => {
+    const tenantId = 'free-checkout';
+    const callCount = calls.length;
+    expect((await requestCheckout(tenantId, 'buyer@example.test')).status).toBe(200);
+    expect(calls).toHaveLength(callCount);
+    expect(await ordersOf(tenantId)).toEqual([expect.objectContaining({ provider: 'simulated', status: 'paid', amountCents: 0 })]);
+    const snapshots = await snapshotsOf(tenantId);
+    expect(snapshots).toEqual([expect.objectContaining({ providerSessionId: expect.stringMatching(/^free_/), mode: null, createdAt: at })]);
+    expect(await switchSource(tenantId, 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await snapshotsOf(tenantId)).toEqual(snapshots);
   });
 
   it('fulfills one order per event when a same-account workspace receives it on both routes, also concurrently', async () => {
@@ -220,9 +251,9 @@ describe('simulated payment history', () => {
     expect(await database.db.query.couponCheckoutSessions.findMany({ where: (row, { eq }) => eq(row.tenantId, 'simulated') }))
       .toEqual([expect.objectContaining({ providerSessionId: expect.stringMatching(/^simulated_/) })]);
 
-    expect(await switchSource('simulated', 'organization')).toEqual({ status: 409, body: { ok: false,
-      error: { code: 'conflict', message: expect.any(String), details: { reason: 'provider_objects_present' } } } });
-    await database.db.delete(checkoutSnapshots);
+    const snapshots = await snapshotsOf('simulated');
+    expect(snapshots).toEqual([expect.objectContaining({ providerSessionId: expect.stringMatching(/^simulated_/), mode: null })]);
     expect(await switchSource('simulated', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await snapshotsOf('simulated')).toEqual(snapshots);
   });
 });

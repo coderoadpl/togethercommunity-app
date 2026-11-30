@@ -75,13 +75,18 @@ describe('payment source CLI', () => {
     ].join('\n'));
   });
 
-  it.each([false, true])('shows the allow-listed reason without raw details (JSON=%s)', async (json) => {
-    const h = harness({ failure: { status: 409, error: { code: 'conflict', message: 'rk_live_private', details: { reason: 'provider_objects_present', other: 'rk_live_private' } } } });
+  it.each([
+    { reason: 'provider_objects_present', json: false },
+    { reason: 'provider_objects_present', json: true },
+    { reason: 'checkout_in_progress', json: false },
+    { reason: 'checkout_in_progress', json: true },
+  ])('shows the allow-listed reason $reason without raw details (JSON=$json)', async ({ reason, json }) => {
+    const h = harness({ failure: { status: 409, error: { code: 'conflict', message: 'rk_live_private', details: { reason, other: 'rk_live_private' } } } });
     await h.run(['org', 'workspace', 'source', 'set', 'acme', '--org', 'holding', '--group', 'payments_live', '--source', 'organization'], json);
     if (json) {
-      expect(h.output).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ok: false, error: { code: 'conflict', message: 'Request failed', details: { reason: 'provider_objects_present' } } }, null, 2));
+      expect(h.output).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ok: false, error: { code: 'conflict', message: 'Request failed', details: { reason } } }, null, 2));
     } else {
-      expect(h.errors).toHaveBeenCalledExactlyOnceWith('error(conflict): Request failed (provider_objects_present)');
+      expect(h.errors).toHaveBeenCalledExactlyOnceWith(`error(conflict): Request failed (${reason})`);
     }
   });
 

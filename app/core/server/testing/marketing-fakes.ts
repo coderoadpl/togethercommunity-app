@@ -800,15 +800,24 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
   constructor(private readonly events?: InMemoryEmailEventRepository) {}
 
   async record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean> {
-    if (!sameTenant(tenantId, suppression)) return false;
-    const activeIndex = this.rows.findIndex((row) => row.tenantId === tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
+    if (!sameTenant(tenantId, suppression) || !this.write(suppression)) return false;
+    if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
+    return true;
+  }
+
+  private write(suppression: Suppression): boolean {
+    if (suppression.liftedAt !== null) {
+      this.rows.push(structuredClone(suppression));
+      return true;
+    }
+    const activeIndex = this.rows.findIndex((row) => row.tenantId === suppression.tenantId && row.emailHmac === suppression.emailHmac && row.liftedAt === null);
     const active = this.rows[activeIndex];
     const deliveryBlock = suppression.reason === 'complaint' || suppression.reason === 'hard_bounce';
     if (active === undefined) {
       this.rows.push(structuredClone(suppression));
-    } else if (active.reason === 'erasure' && deliveryBlock && suppression.liftedAt === null) {
+    } else if (active.reason === 'erasure' && deliveryBlock) {
       this.rows[activeIndex] = { ...active, liftedAt: suppression.createdAt, liftedBy: 'system:erasure' };
-      this.rows.push(structuredClone(suppression));
+      this.rows.push({ ...suppression, email: null, meta: null });
     } else {
       const upgradeable = active.reason === 'manual' || active.reason === 'unsubscribe_global'
         || (active.reason === 'hard_bounce' && suppression.reason === 'complaint');
@@ -822,7 +831,6 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
         createdAt: suppression.createdAt,
       };
     }
-    if (event !== undefined && this.events !== undefined) await this.events.append(tenantId, event);
     return true;
   }
 

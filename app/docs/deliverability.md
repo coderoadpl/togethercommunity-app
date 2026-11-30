@@ -48,7 +48,9 @@ oracle.
 
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
 recipient address. This protects later marketing sends but does not silently block transactional
-messages such as password resets or invoices.
+messages such as password resets or invoices. When feedback does not name a bounced or complaining
+recipient and the destination list does not contain exactly one address, Together records it on the
+send without creating a suppression.
 
 ### Suppression lists
 

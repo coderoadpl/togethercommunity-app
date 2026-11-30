@@ -1840,7 +1840,7 @@ describe('ProposalsPanel course structure proposals', () => {
     const named = (item: ChangeProposalOwnerView, name: string): ChangeProposalOwnerView =>
       ({ ...item, input: { ...item.input, name }, effect: { ...item.effect, name: { before: null, after: name } } });
     const shown: ChangeProposalOwnerView[] = structureGroupProposals.map((item) =>
-      item.id === 'proposal-ceramics-course' ? named(item, 'Cera­mics') : item.id === 'proposal-ceramics-clay' ? named(item, 'Cl​ay') : item);
+      item.id === 'proposal-ceramics-course' ? named(item, 'Cera\u00ADmics') : item.id === 'proposal-ceramics-clay' ? named(item, 'Cl\u200Bay') : item);
     const [created] = shown;
     if (created === undefined) throw new Error('fixture');
     shown.push({
@@ -1849,8 +1849,8 @@ describe('ProposalsPanel course structure proposals', () => {
       groupPosition: 8,
       operation: 'course.update',
       target: { kind: 'course', id: course },
-      input: { id: course, name: 'Pottery⁠' },
-      effect: { name: { before: 'Cera­mics', after: 'Pottery⁠' } },
+      input: { id: course, name: 'Pottery\u2060' },
+      effect: { name: { before: 'Cera\u00ADmics', after: 'Pottery\u2060' } },
     });
     usePending(shown, { ...structureChangeProposalGroup, items: shown.map((item) => ({ ...item, events: [] })) });
 
@@ -1871,7 +1871,7 @@ describe('ProposalsPanel course structure proposals', () => {
     expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-clay')).toHaveTextContent(t.courseStructureLessonCreated({ name: 'Cl[U+200B]ay' }));
     expect(dialog).toHaveTextContent(t.accessCreatedCourse({ name: 'Pottery[U+2060]', position: 1 }));
     for (const scope of [group, dialog]) {
-      expect(scope.textContent).not.toMatch(/[­​⁠]/u);
+      expect(scope.textContent).not.toMatch(/[\u00AD\u200B\u2060]/u);
       expect(scope.textContent).not.toContain('[U+005B]');
     }
   });

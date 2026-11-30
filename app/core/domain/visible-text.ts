@@ -1,10 +1,10 @@
 // The bundler's transform fails on a regular expression literal holding these escapes.
 const HIDDEN_CHARACTER = new RegExp(
-  String.raw`^[\u0000-\u001f\u007f-\u009f­͏؜᠎​‌‎‏ -‮⁠-⁤⁦-⁩﻿\u{e0000}-\u{e007f}]$`,
+  String.raw`^[\u0000-\u001f\u007f-\u009f\u00AD\u034F\u061C\u180E\u200B\u200C\u200E\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{e0000}-\u{e007f}]$`,
   'u',
 );
 const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
-const PICTOGRAPH_MODIFIER = new RegExp(String.raw`^[\p{Emoji_Modifier}️]$`, 'u');
+const PICTOGRAPH_MODIFIER = new RegExp(String.raw`^[\p{Emoji_Modifier}\uFE0F]$`, 'u');
 const HEX_DIGIT = /^[0-9A-Fa-f]$/u;
 const JOINER = String.fromCodePoint(0x200d);
 

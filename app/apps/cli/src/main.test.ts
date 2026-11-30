@@ -3230,13 +3230,13 @@ describe('owner change proposal commands', () => {
     const created = '$proposal:proposal-1';
     const grants = [{ level: 'course', courseId: created }, { level: 'lessons', courseId: 'course-live', lessonIds: ['lesson-1'] }];
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
-      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Cera­mics' }, effect: { name: { before: null, after: 'Cera­mics' } } }),
-      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: created }, input: { id: created, name: 'Pottery⁠' },
-        effect: { name: { before: 'Cera­mics', after: 'Pottery⁠' } } }),
+      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Cera\u00ADmics' }, effect: { name: { before: null, after: 'Cera\u00ADmics' } } }),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: created }, input: { id: created, name: 'Pottery\u2060' },
+        effect: { name: { before: 'Cera\u00ADmics', after: 'Pottery\u2060' } } }),
       groupItem(3, { operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: 'Gl\u{E0041}aze' },
         effect: { exists: { before: false, after: true }, name: { before: null, after: 'Gl\u{E0041}aze' }, isPreview: { before: null, after: false }, contentBlocks: { before: null, after: 0 } } }),
       groupItem(4, { operation: 'product.set-access', input: { id: 'product-1', accessItems: grants }, effect: { accessItems: { before: [], after: grants } },
-        accessLabels: { courses: [{ id: created, title: null }, { id: 'course-live', title: 'Live' }], modules: [], lessons: [{ id: 'lesson-1', title: 'Cl​ay' }] } }),
+        accessLabels: { courses: [{ id: created, title: null }, { id: 'course-live', title: 'Live' }], modules: [], lessons: [{ id: 'lesson-1', title: 'Cl\u200Bay' }] } }),
     ]) }));
     await run('proposals', 'group', 'show', 'group-1');
     const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
@@ -3964,9 +3964,9 @@ describe('owner review of new lessons and modules', () => {
 
 describe('owner review of a grouped lesson rename', () => {
   const pointer = 'this item is one step of a group; read the whole group with: together proposals group show group-1';
-  const renameOf = (after: string) => groupItem(2, {
+  const renameOf = (after: string, fields: Record<string, unknown> = {}) => groupItem(2, {
     operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: 'Clay', input: { id: 'lesson-clay', name: 'Glaze' },
-    effect: { name: { before: 'Clay', after } },
+    effect: { name: { before: 'Clay', after } }, ...fields,
   });
 
   it.each([
@@ -3996,7 +3996,7 @@ describe('owner review of a grouped lesson rename', () => {
   };
 
   it('names the live label of a rename target, or that it no longer exists, and its id, in the single and the group view', async () => {
-    const moved = { ...renameOf('Glaze'), targetLabel: 'Kiln­' };
+    const moved = { ...renameOf('Glaze'), targetLabel: 'Kiln\u00AD' };
     const gone = groupItem(3, {
       operation: 'module.update', target: { kind: 'module', id: 'module-wheel' }, targetLabel: null, input: { id: 'module-wheel', title: 'Throwing' },
       effect: { title: { before: 'Wheel', after: 'Throwing' }, prefix: { before: null, after: null } },
@@ -4012,7 +4012,7 @@ describe('owner review of a grouped lesson rename', () => {
   });
 
   it('tells two same-named lessons apart by an id whose hidden character it labels', async () => {
-    const twin = { ...renameOf('Glaze'), id: 'proposal-3', groupPosition: 3, target: { kind: 'lesson', id: 'lesson-clay​' }, input: { id: 'lesson-clay​', name: 'Glaze' } };
+    const twin = renameOf('Glaze', { id: 'proposal-3', groupPosition: 3, target: { kind: 'lesson', id: 'lesson-clay\u200B' }, input: { id: 'lesson-clay\u200B', name: 'Glaze' } });
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [renameOf('Glaze'), twin]) }));
     expect((await printedLines('proposals', 'group', 'show', 'group-1')).filter((line) => line.startsWith('item '))).toEqual([
       'item 2: lesson.update [pending] lesson "Clay", id lesson-clay (proposal-2)',
@@ -4021,7 +4021,7 @@ describe('owner review of a grouped lesson rename', () => {
   });
 
   it('prints the stored effect of an unreadable rename with its hidden characters labelled in both views, and keeps them raw in JSON', async () => {
-    const effect = { 'name​': { before: 'Clay­', after: { 'tag\u{e0041}': ['Glaze​', 1] } } };
+    const effect = { 'name\u200B': { before: 'Clay\u00AD', after: { 'tag\u{e0041}': ['Glaze\u200B', 1] } } };
     const proposal = { ...renameOf('Other'), groupId: null, groupTitle: null, groupPosition: null, effect };
     const literal = '  name[U+200B]: "Clay[U+00AD]" -> {"tag[U+E0041]":["Glaze[U+200B]",1]}';
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal }));
@@ -4039,7 +4039,7 @@ describe('owner review of a grouped lesson rename', () => {
     logSpy.mockClear();
     await run('--json', 'proposals', 'show', 'proposal-2');
     expect(soleJson()).toEqual({ ok: true, data: { proposal } });
-    const group = ownerGroup('open', [{ ...renameOf('Other'), id: 'proposal-3', groupPosition: 3, effect }]);
+    const group = ownerGroup('open', [renameOf('Other', { id: 'proposal-3', groupPosition: 3, effect })]);
     const digest = changeProposalGroupItemsDigest(['proposal-3']);
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group }));
     expect(await printedLines('proposals', 'group', 'show', 'group-1')).toEqual([

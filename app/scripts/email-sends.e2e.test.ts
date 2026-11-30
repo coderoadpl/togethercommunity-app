@@ -521,13 +521,17 @@ it.each([
         workerId: 'feedback-worker', deadlineAt: new Date(Date.parse(DELIVERY_NOW) + 60_000).toISOString(), maxEvents: 2,
       }, fixture.deps))).toEqual({ processed: 2, retried: 0 });
       const oldEvents = await fixture.deps.events.listByRef(tenantId, 'transactional', oldSend.id);
-      expect(oldEvents).toMatchObject([{ type: 'complained', meta: { rawProviderPayload: { mail: { messageId: oldSend.id } } } }]);
+      expect(oldEvents).toMatchObject([
+        { type: 'complained', meta: { rawProviderPayload: { mail: { messageId: oldSend.id } } } },
+        { type: 'suppressed_written', meta: {} },
+      ]);
       expect(JSON.stringify(oldEvents.map((event) => event.meta))).not.toContain(address);
       const liveEvents = await fixture.deps.events.listByRef(tenantId, 'transactional', liveSend.id);
       expect(liveEvents.find((event) => event.type === 'complained')?.meta).toEqual({ rawProviderPayload: complaints[1] });
-      expect(await fixture.db.query.suppressions.findMany({
-        where: (row, { and, eq }) => and(eq(row.tenantId, tenantId), eq(row.emailHmac, emailHmac)),
-      })).toMatchObject([{ id: active.id, email: null, reason: 'unsubscribe_global' }]);
+      expect(await fixture.deps.suppressions.findById(tenantId, active.id))
+        .toMatchObject({ email: null, reason: 'unsubscribe_global', liftedBy: owner.userId });
+      expect(await fixture.deps.suppressions.findActive(tenantId, emailHmac))
+        .toMatchObject({ email: null, reason: 'complaint', meta: null, sourceRef: oldSend.id });
       expect(await fixture.deps.suppressions.findActive(tenantId, fixture.deps.hmac.compute(tenantId, liveSend.to)))
         .toMatchObject({ email: liveSend.to, reason: 'complaint', meta: complaints[1] });
     }

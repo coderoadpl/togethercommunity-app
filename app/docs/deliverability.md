@@ -62,9 +62,10 @@ Global unsubscribe links issued before erasure still work; any new suppression
 for the erased address is stored by HMAC, without an email address or metadata.
 If a suppression was stored without those details, later writes for the same
 workspace and HMAC do not restore them, even if the earlier block was lifted.
-Late SES complaints and bounces for erased recipients do not create new
-suppression rows. Earlier erasures are not backfilled; see
-[Member erasure](member-erasure.md).
+SES complaints and permanent bounces can still block an erased address, including
+when a later recipient uses it. They use the feedback recipient's HMAC and store
+neither the address nor raw metadata in the suppression. Earlier erasures are
+not backfilled; see [Member erasure](member-erasure.md).
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and

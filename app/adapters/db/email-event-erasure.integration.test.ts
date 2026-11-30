@@ -17,7 +17,7 @@ import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from
 import { createMemberErasureRepository } from './repositories.js';
 import { deliveryCtx, deliveryWebhookCtx } from './marketing-delivery-test-fixture.js';
 import * as dbSchema from './schema.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-01T12:00:00.000Z';
@@ -205,13 +205,14 @@ const inboxDeps = () => ({
   credentials: { resolve: async () => ok({ accessKeyId: 'test', secretAccessKey: 'test', region: 'eu-central-1' }) },
   sns: { verify: async () => { throw new Error('Already verified'); }, confirmSubscription: async () => ok(undefined) },
 });
-const receipt = (tenantId: string, mailKind: 'marketing' | 'transactional', kind: VerifiedSesEvent['kind']) => {
+const receipt = (tenantId: string, mailKind: 'marketing' | 'transactional', kind: VerifiedSesEvent['kind'], permanentBounce = false) => {
   const eventType = { delivery: 'Delivery', bounce: 'Bounce', complaint: 'Complaint', open: 'Open', click: 'Click' }[kind];
   const message = JSON.stringify({ eventType,
     mail: { messageId: `${tenantId}-${mailKind}`, destination: [address], commonHeaders: { to: ['Private Person'] },
       ...(mailKind === 'marketing' ? { tags: { 'together-send-id': [`${tenantId}-send`] } } : {}) },
     delivery: { timestamp: now, recipients: [address] },
-    bounce: { timestamp: now, bounceType: 'Transient', bounceSubType: 'General', bouncedRecipients: [{ emailAddress: address, status: '5.4.4', diagnosticCode: 'Private Person' }] },
+    bounce: { timestamp: now, bounceType: permanentBounce ? 'Permanent' : 'Transient', bounceSubType: 'General',
+      bouncedRecipients: [{ emailAddress: address, status: permanentBounce ? '5.1.1' : '5.4.4', diagnosticCode: 'Private Person' }] },
     complaint: { timestamp: now, complaintFeedbackType: 'abuse', complainedRecipients: [{ emailAddress: address }] },
     open: { timestamp: now, ipAddress: '192.0.2.1', userAgent: 'Private client' },
     click: { timestamp: now, ipAddress: '192.0.2.1', userAgent: 'Private client', link: meta.linkUrl },
@@ -228,6 +229,73 @@ const assertInboxScrubbed = async (tenantId: string) => {
   for (const value of ['private', 'PRIVATE', 'Private', '192.0.2.1', 'userAgent', 'commonHeaders', 'emailAddress', '?', '#']) expect(serialized).not.toContain(value);
 };
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
+
+const feedbackMatrix = (['member-import', 'erasure-lifted', 'erased-contact', 'anonymous-row', 'none'] as const).flatMap((evidence) =>
+  (['marketing', 'transactional'] as const).flatMap((mailKind) =>
+    (['complaint', 'hard_bounce'] as const).map((reason) => ({ evidence, mailKind, reason }))));
+
+it.each([
+  ...feedbackMatrix,
+  { evidence: 'lifted-unsubscribe', mailKind: 'marketing', reason: 'complaint' } as const,
+  { evidence: 'tombstoned-send', mailKind: 'marketing', reason: 'hard_bounce' } as const,
+])('records $reason for $mailKind feedback with $evidence', async ({ evidence, mailKind, reason }) => {
+  const tenantId = `feedback-${evidence}-${mailKind}-${reason.replace('_', '-')}`;
+  const db = database.db;
+  const emailHmac = hmac.compute(tenantId, address);
+  const earlier = '2026-10-01T12:00:00.000Z';
+  await seed(tenantId);
+  if (evidence === 'member-import' || evidence === 'lifted-unsubscribe') {
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: `${tenantId}-former-member`, emailHmac, erasedAt: earlier });
+  }
+  if (evidence === 'erasure-lifted' || evidence === 'anonymous-row' || evidence === 'lifted-unsubscribe') {
+    await db.insert(suppressions).values({ id: `${tenantId}-prior`, tenantId, emailHmac, email: null, meta: null,
+      reason: evidence === 'erasure-lifted' ? 'erasure' : evidence === 'anonymous-row' ? 'manual' : 'unsubscribe_global',
+      createdAt: earlier, liftedAt: earlier, liftedBy: 'staff' });
+  }
+  if (evidence === 'erased-contact') {
+    const contactId = `${tenantId}-former-contact`;
+    await db.insert(marketingContacts).values({ id: contactId, tenantId, email: `${contactId}@example.invalid`, emailHmac,
+      archivedAt: earlier, createdAt: earlier, updatedAt: earlier });
+    await db.insert(marketingDirectoryEvents).values({ id: `${contactId}-erased`, tenantId, subjectKind: 'contact', subjectId: contactId,
+      sequence: 1, type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: earlier, createdAt: earlier });
+  }
+  const deps = inboxDeps();
+  if (evidence === 'tombstoned-send') {
+    await erase(tenantId);
+    const send = await deps.sends.findById(tenantId, `${tenantId}-send`);
+    expect(send).toMatchObject({ email: memberTombstone(`${tenantId}-member`).email });
+    const erasure = await deps.suppressions.findActive(tenantId, emailHmac);
+    if (erasure === null) throw new Error('Expected an active erasure suppression');
+    expect(await deps.suppressions.lift(tenantId, { ...erasure, liftedAt: now, liftedBy: 'staff' })).not.toBeNull();
+  }
+  const existing = new Set((await rows(tenantId)).map((row) => row.id));
+  const ctx = deliveryWebhookCtx(tenantId);
+  const input = receipt(tenantId, mailKind, reason === 'complaint' ? 'complaint' : 'bounce', true);
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, input, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
+  if (evidence !== 'none') await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  const [storedReceipt] = await inboxRows(tenantId);
+  expect(storedReceipt).toMatchObject({ status: 'processed' });
+  const block = await deps.suppressions.findActive(tenantId, emailHmac);
+  expect(block).toMatchObject({ reason, emailHmac, sourceRef: `${tenantId}-${mailKind === 'marketing' ? 'send' : 'outbox'}`,
+    email: evidence === 'none' ? address : null,
+    meta: evidence === 'none' ? expect.objectContaining({ mail: expect.objectContaining({ destination: [address] }) }) : null });
+  const written = (await rows(tenantId)).filter((row) => !existing.has(row.id));
+  expect(written).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: reason === 'complaint' ? 'complained' : 'bounced' }),
+    expect.objectContaining({ type: 'suppressed_written', meta: evidence === 'none' ? { reason } : {} }),
+  ]));
+  if (evidence === 'none') {
+    expect(storedReceipt?.rawBody).toContain(address);
+    expect(JSON.stringify(written)).toContain(address);
+  } else {
+    await assertInboxScrubbed(tenantId);
+    assertScrubbed(written);
+  }
+  if (evidence === 'tombstoned-send') {
+    expect(await deps.suppressions.findActive(tenantId, hmac.compute(tenantId, memberTombstone(`${tenantId}-member`).email))).toBeNull();
+  }
+});
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {
   const tenantId = 'inbox-late';

@@ -116,11 +116,11 @@ it('keeps the existing queued payload scrub and preserves other fields and unsen
   const rows = await fixture.db.select().from(emailOutbox).where(inArray(emailOutbox.id, ['scrub-queued', 'scrub-sending', 'scrub-failed']));
   const byId = new Map(rows.map((row) => [row.id, row]));
   const scrubbedDelivery = { ...delivery, address: { ...address, name: DELETED_MEMBER_DISPLAY, line1: DELETED_MEMBER_DISPLAY, line2: null } };
-  expect(byId.get('scrub-queued')).toMatchObject({ status: 'queued', attempts: 0, to: email, redactedAt: expect.any(String) });
+  expect(byId.get('scrub-queued')).toMatchObject({ status: 'failed', attempts: 2147483647, to: email, redactedAt: expect.any(String) });
   expect(byId.get('scrub-queued')?.payload).toEqual({ ...queued, purchase: { ...purchase.purchase, delivery: scrubbedDelivery, personalizations: [{ ...purchase.purchase.personalizations[0], text: DELETED_MEMBER_DISPLAY }] } });
   expect(byId.get('scrub-sending')).toMatchObject({ status: 'sending', attempts: 1, to: email, redactedAt: expect.any(String) });
   expect(byId.get('scrub-sending')?.payload).toEqual({ ...sending, shipment: { ...shipment.shipment, delivery: scrubbedDelivery } });
-  expect(byId.get('scrub-failed')).toMatchObject({ status: 'failed', attempts: 2, to: email, redactedAt: expect.any(String), payload: receipt });
+  expect(byId.get('scrub-failed')).toMatchObject({ status: 'failed', attempts: 2147483647, to: email, redactedAt: expect.any(String), payload: receipt });
   expect(renderEmailOutboxPayload(byId.get('scrub-queued')?.payload)).toMatchObject({ success: true });
   await markSent('scrub-failed');
   const event = await fixture.db.query.memberEvents.findFirst({ where: and(eq(memberEvents.tenantId, tenantId), eq(memberEvents.memberId, owner)) });

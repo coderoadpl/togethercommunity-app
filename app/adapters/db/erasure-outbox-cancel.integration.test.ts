@@ -1,0 +1,166 @@
+import { and, eq, inArray } from 'drizzle-orm';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+
+import { DELETED_MEMBER_DISPLAY, memberTombstone } from '#core/domain/index.js';
+
+import { createEmailHmac } from '../crypto/email-hmac.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
+import { createEmailSendRepository } from './email-sends.js';
+import { createMemberErasureRepository } from './repositories.js';
+import { emailEvents, emailOutbox, marketingContacts, members, tenants, user } from './schema.js';
+import { createTestDatabase } from './test-database-name.js';
+
+const queuedAt = '2026-11-28T00:00:00.000Z';
+const deletedAt = '2026-11-28T01:00:00.000Z';
+const supportEmail = 'support@example.org';
+const hmac = createEmailHmac(Buffer.alloc(32, 7).toString('base64'));
+const payload = { kind: 'm2m-transactional', subject: 'Your receipt', text: 'Receipt details' } as const;
+const terminal = { status: 'failed', attempts: 2147483647, lastErrorCode: 'suppressed', lastError: 'Recipient erased' };
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+
+beforeAll(async () => {
+  const url = process.env['DATABASE_URL'];
+  if (url === undefined) throw new Error('DATABASE_URL is required');
+  database = await createTestDatabase('together_cancel_owned_outbox', url);
+});
+afterAll(async () => { await database?.close(); });
+
+const seedWorkspace = async (id: string) => {
+  await database.db.insert(tenants).values({ id, slug: id, name: 'Workspace', createdAt: queuedAt, supportEmail });
+  return id;
+};
+
+const seedMember = async (tenantId: string, memberId: string) => {
+  const userId = `${tenantId}-${memberId}`;
+  const email = `${userId}@example.org`;
+  await database.db.insert(user).values({ id: userId, name: 'Member', email });
+  await database.db.insert(members).values({ id: memberId, tenantId, userId, email, createdAt: queuedAt });
+  return { email, userId };
+};
+
+const ownedRow = (id: string, tenantId: string, memberId: string, to: string) => ({
+  id, tenantId, to, kind: payload.kind, payload, ownerMemberId: memberId, ownerRecordedAt: queuedAt,
+  createdAt: queuedAt, nextAttemptAt: queuedAt,
+});
+
+const setup = async (id: string) => {
+  const tenantId = await seedWorkspace(`workspace-${id}`);
+  const memberId = id;
+  const { email } = await seedMember(tenantId, memberId);
+  return { tenantId, memberId, email, row: ownedRow(id, tenantId, memberId, email) };
+};
+
+const erase = (tenantId: string, memberId: string, severedUserId = memberTombstone(memberId).userId) =>
+  createMemberErasureRepository(database.db, hmac).pseudonymize(tenantId, {
+    memberId, deletedAt, severedUserId, tombstoneEmail: memberTombstone(memberId).email, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+  });
+
+const send = (id: string) => database.db.query.emailOutbox.findFirst({ where: eq(emailOutbox.id, id) });
+const skippedEvents = (tenantId: string, id: string) => database.db.select().from(emailEvents).where(and(
+  eq(emailEvents.tenantId, tenantId), eq(emailEvents.refId, id), eq(emailEvents.type, 'skipped'),
+));
+const claim = async (attemptsCap: number) => {
+  const result = await createEmailOutboxRepository(database.db).claimBatch({ attemptsCap, now: deletedAt, limit: 100, runId: 'worker' });
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value.map(({ id }) => id);
+};
+
+it('cancels a queued owned send and records one address-free skipped event', async () => {
+  const { tenantId, memberId, row } = await setup('queued');
+  const { db } = database;
+  await db.insert(emailOutbox).values(row);
+  expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: false });
+  expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: true });
+
+  expect(await send(row.id)).toMatchObject({ ...terminal, redactedAt: expect.any(String) });
+  const events = await skippedEvents(tenantId, row.id);
+  expect(events).toEqual([expect.objectContaining({
+    id: `${row.id}:skipped:erasure`, mailKind: 'transactional', type: 'skipped', meta: { reason: 'erasure' },
+  })]);
+  expect(new Date(events[0]?.occurredAt ?? '').toISOString()).toBe(deletedAt);
+  expect(await createEmailSendRepository(db, hmac).findById(tenantId, 'transactional', row.id))
+    .toMatchObject({ status: 'failed', failureCode: 'suppressed', failureMessage: null });
+});
+
+it('removes the cancelled send from pending and dispatchable mail', async () => {
+  const { tenantId, memberId, row } = await setup('dispatch');
+  const { db } = database;
+  const { hasPendingForTenant } = createEmailOutboxRepository(db);
+  if (hasPendingForTenant === undefined) throw new Error('Missing pending mail lookup');
+  await db.insert(emailOutbox).values(row);
+  expect(await hasPendingForTenant(tenantId)).toBe(true);
+  await erase(tenantId, memberId);
+
+  expect.soft(await hasPendingForTenant(tenantId)).toBe(false);
+  expect(await claim(5)).not.toContain(row.id);
+});
+
+it('cancels retryable and exhausted failures even when the attempt cap is raised', async () => {
+  const { tenantId, memberId, row } = await setup('failures');
+  const { db } = database;
+  await db.insert(emailOutbox).values([
+    { ...row, status: 'failed', attempts: 2 },
+    { ...row, id: 'exhausted', status: 'failed', attempts: 5 },
+  ]);
+  await erase(tenantId, memberId);
+
+  expect.soft(await send(row.id)).toMatchObject(terminal);
+  expect.soft(await send('exhausted')).toMatchObject(terminal);
+  expect((await claim(6)).filter((id) => id === row.id || id === 'exhausted')).toEqual([]);
+});
+
+it('cancels a send recorded to an unlinked contact with the erased address HMAC', async () => {
+  const { tenantId, memberId, row, email } = await setup('contact');
+  const { db } = database;
+  const contactId = 'address-contact';
+  await db.insert(marketingContacts).values({
+    id: contactId, tenantId, email, emailHmac: hmac.compute(tenantId, email), createdAt: queuedAt, updatedAt: queuedAt,
+  });
+  await db.insert(emailOutbox).values({ ...row, ownerMemberId: null, ownerContactId: contactId });
+  await erase(tenantId, memberId);
+
+  expect(await send(row.id)).toMatchObject({ ...terminal, ownerContactId: contactId });
+});
+
+it('cancels the owned send but excludes support, sending, ownerless, legacy, auth and other owners', async () => {
+  const { tenantId, memberId, row, email } = await setup('exclusions');
+  const { db } = database;
+  const otherTenantId = await seedWorkspace('workspace-other');
+  await seedMember(otherTenantId, memberId);
+  await seedMember(tenantId, 'other-member');
+  const authPayload = { kind: 'auth-magic-link' } as const;
+  await db.insert(emailOutbox).values([
+    row,
+    { ...row, id: 'support', to: ` ${supportEmail.toUpperCase()} ` },
+    { ...row, id: 'sending', status: 'sending', attempts: 1 },
+    { ...row, id: 'ownerless', ownerMemberId: null },
+    { ...row, id: 'legacy', ownerRecordedAt: null },
+    { ...row, id: 'auth', kind: authPayload.kind, payload: authPayload },
+    { ...row, id: 'other-owner', ownerMemberId: 'other-member' },
+    ownedRow('other-workspace', otherTenantId, memberId, email),
+  ]);
+  await erase(tenantId, memberId);
+
+  expect.soft(await send(row.id)).toMatchObject(terminal);
+  expect(await send('sending')).toMatchObject({ status: 'sending', attempts: 1, lastErrorCode: null });
+  const excludedIds = ['support', 'ownerless', 'legacy', 'auth', 'other-owner', 'other-workspace'];
+  const excluded = await db.select().from(emailOutbox).where(inArray(emailOutbox.id, excludedIds));
+  expect(excluded).toHaveLength(excludedIds.length);
+  for (const item of excluded) expect(item).toMatchObject({ status: 'queued', attempts: 0, lastErrorCode: null });
+  expect(await db.select().from(emailEvents).where(inArray(emailEvents.refId, [...excludedIds, 'sending']))).toEqual([]);
+});
+
+it('rolls back the queued-send cancellation and skipped event when a later erasure update fails', async () => {
+  const { tenantId, memberId, row } = await setup('rollback');
+  const { db } = database;
+  const conflicting = await seedMember(tenantId, 'other-member');
+  await db.insert(emailOutbox).values(row);
+
+  await expect(erase(tenantId, memberId, conflicting.userId)).rejects.toMatchObject({ cause: { constraint: 'members_tenant_user_uidx' } });
+  expect(await send(row.id)).toMatchObject({ status: 'queued', attempts: 0, lastErrorCode: null, redactedAt: null });
+  expect(await skippedEvents(tenantId, row.id)).toEqual([]);
+
+  expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: false });
+  expect(await send(row.id)).toMatchObject(terminal);
+  expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
+});

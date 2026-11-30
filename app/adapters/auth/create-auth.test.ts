@@ -3269,7 +3269,7 @@ describe('auth email ownership', () => {
     const email = `owner-auth-${crypto.randomUUID()}@together.dev`;
     const userId = await signedUpUserId(fixture, email);
     const tenantId = await createTenant(fixture.db, 'owner-auth');
-    const memberId = await addMember(fixture.db, tenantId, userId, email);
+    const memberId = await addMember(fixture.db, tenantId, userId, `owner-auth-other-${crypto.randomUUID()}@together.dev`);
 
     await requestAll(fixture, tenantId, email);
 

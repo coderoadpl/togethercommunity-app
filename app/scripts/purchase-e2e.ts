@@ -889,16 +889,16 @@ const DEFAULT_PLATFORM_DOMAIN = 'togethercommunity.app';
 const fixtureOrigin = (baseUrl: string, environment: PurchaseE2eEnvironment): boolean => {
   if (!URL.canParse(baseUrl)) return false;
   const url = new URL(baseUrl);
-  const productionHost = `${SMOKE_TENANT_SLUG}.${DEFAULT_PLATFORM_DOMAIN}`;
-  if (url.protocol !== 'https:' || url.port !== '' || url.pathname !== '/') return false;
-  return environment === 'production'
-    ? url.hostname === productionHost && url.username === '' && url.password === '' && url.search === '' && url.hash === ''
-    : url.hostname.startsWith(`${SMOKE_TENANT_SLUG}.`) && url.hostname.endsWith(`.${DEFAULT_PLATFORM_DOMAIN}`) && url.hostname !== productionHost;
+  const host = environment === 'production'
+    ? `${SMOKE_TENANT_SLUG}.${DEFAULT_PLATFORM_DOMAIN}`
+    : `${SMOKE_TENANT_SLUG}.staging.${DEFAULT_PLATFORM_DOMAIN}`;
+  return url.protocol === 'https:' && url.port === '' && url.pathname === '/' && url.hostname === host
+    && url.username === '' && url.password === '' && url.search === '' && url.hash === '';
 };
 
 const hostProblem = (environment: string): string => environment === 'production'
   ? `the base URL must be the https origin of the production ${SMOKE_TENANT_SLUG} fixture workspace`
-  : `the base URL must be the https origin of the ${SMOKE_TENANT_SLUG} fixture workspace on a staging host of the platform domain`;
+  : `the base URL must be the https origin of the staging ${SMOKE_TENANT_SLUG} fixture workspace`;
 
 const SHOP_KEY_ENV = 'PURCHASE_E2E_PRODUCTION_SHOP_KEY';
 const RUNNER_KEY_ENV = 'PURCHASE_E2E_PRODUCTION_STRIPE_KEY';

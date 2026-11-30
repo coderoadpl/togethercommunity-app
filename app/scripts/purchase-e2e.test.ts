@@ -101,7 +101,7 @@ const options: PurchaseE2eOptions = {
   databaseFingerprint: { expected: STAGING_FINGERPRINT, production: PRODUCTION_FINGERPRINT },
 };
 
-const HOST_PROBLEM = 'PURCHASE_E2E_BASE_URL: the base URL must be the https origin of the acme fixture workspace on a staging host of the platform domain';
+const HOST_PROBLEM = 'PURCHASE_E2E_BASE_URL: the base URL must be the https origin of the staging acme fixture workspace';
 
 const lockerOrder: OrderView = {
   id: 'order-1',
@@ -232,6 +232,7 @@ describe('purchaseE2eOptionsFromEnv', () => {
   it.each([
     ['app', 'https://acme.togethercommunity.app'],
     ['example.net', 'https://acme.staging.example.net'],
+    ['togethercommunity.app', 'https://acme.preview.togethercommunity.app'],
   ])('keeps staging on the platform domain whatever the domain override %s says', (domain, baseUrl) => {
     expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PURCHASE_E2E_PLATFORM_DOMAIN: domain, PURCHASE_E2E_BASE_URL: baseUrl }))
       .toEqual({ problems: [HOST_PROBLEM] });
@@ -731,6 +732,7 @@ interface FakeProductionOverrides {
   noReceiptVersion?: PurchaseSmokeScenario;
   settledLater?: PurchaseSmokeScenario;
   receiptOnUnpaidCompletion?: boolean;
+  onlyUnpaidCompletion?: PurchaseSmokeScenario;
   publicStatusStaysPending?: PurchaseSmokeScenario;
   ownStatusStaysUnpaid?: PurchaseSmokeScenario;
   wrongResultIdentity?: Partial<Pick<PurchaseSmokeCheckout, 'runId' | 'scenario' | 'reference' | 'sessionId'>>;
@@ -811,7 +813,9 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
           } },
         });
         return jsonResponse({ data: productionScenarios.filter(({ sessionId }) => confirmed.has(sessionId)).flatMap(({ scenario, sessionId, paymentIntent, eventId }) =>
-          scenario === overrides.settledLater
+          scenario === overrides.onlyUnpaidCompletion
+            ? [event(`evt_unpaid_${sessionId}`, 'checkout.session.completed', scenario, sessionId, paymentIntent, 'unpaid')]
+            : scenario === overrides.settledLater
             ? [event(`evt_unpaid_${sessionId}`, 'checkout.session.completed', scenario, sessionId, paymentIntent, 'unpaid'),
               event(eventId, 'checkout.session.async_payment_succeeded', scenario, sessionId, paymentIntent)]
             : [event(eventId, 'checkout.session.completed', scenario, sessionId, paymentIntent)]), has_more: false });
@@ -976,6 +980,14 @@ describe('production purchase machine run', () => {
     const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
     expect(result.failing).toContain('paid parcel-courier');
     expect(checkByName(result, 'paid parcel-courier')?.detail).toContain('matching checkout receipt=false');
+  });
+
+  it('describes delivery from an unpaid checkout completion without taking it as paid proof', async () => {
+    const { request } = productionFetch({ onlyUnpaidCompletion: 'digital-course', pendingWebhooks: 0 });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual(['paid digital-course']);
+    expect(checkByName(result, 'delivery')?.detail).toContain('digital-course: evt_unpaid_cs_test_1 pending_webhooks=0');
+    expect(checkByName(result, 'refund full')?.status).toBe('skipped');
   });
 
   it('fails the API version check when the app did not record the received version', async () => {

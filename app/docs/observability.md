@@ -462,7 +462,7 @@ with `PURCHASE_E2E_ENVIRONMENT`:
 
 | | staging | production |
 | --- | --- | --- |
-| Host | `https://acme.<staging host>` on the platform domain, never the production fixture host | exactly `https://acme.<platform domain>` |
+| Host | exactly `https://acme.staging.togethercommunity.app` | exactly `https://acme.togethercommunity.app` |
 | Health | `staging`, a database other than `PRODUCTION_DATABASE_FINGERPRINT` | `production`, on `PRODUCTION_DATABASE_FINGERPRINT` |
 | Credential | fixture staff session (default: the seeded fixture owner) | exclusive purchase-smoke shop management key, sent in `X-API-Key` to the two purchase-smoke routes only |
 | Test slot and fixtures | the runner configures the slot and provisions fixtures | the [operator reseed](#purchase-smoke-fixtures-and-machine-key) configures the slot and provisions fixtures; the runner changes neither |
@@ -561,7 +561,7 @@ falls back to the other environment's secrets.
 
 | Variable | staging | production |
 | --- | --- | --- |
-| `PURCHASE_E2E_BASE_URL` | `https://acme.` staging origin | `https://acme.togethercommunity.app` |
+| `PURCHASE_E2E_BASE_URL` | `https://acme.staging.togethercommunity.app` | `https://acme.togethercommunity.app` |
 | `PURCHASE_E2E_ENVIRONMENT` | `staging` | `production` |
 | `PRODUCTION_DATABASE_FINGERPRINT` | database staging must not use | pinned production database |
 | `STRIPE_TEST_RESTRICTED_KEY_STAGING` | staging sandbox restricted test key | not read |
@@ -574,8 +574,8 @@ falls back to the other environment's secrets.
 
 `PURCHASE_E2E_RUN_ID` is optional in both modes and defaults to the current
 Unix time in milliseconds. Production always targets the fixture host
-`acme.togethercommunity.app`; staging targets an `acme.` host under
-`togethercommunity.app` other than that one. Also optional on staging only:
+`acme.togethercommunity.app` and staging always targets
+`acme.staging.togethercommunity.app`. Also optional on staging only:
 `PURCHASE_E2E_STAFF_EMAIL`, `PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT`,
 `PURCHASE_E2E_LOCKER_CODE` (default `WAW01M`) and `PURCHASE_E2E_TEST_ORDER_CAP`.
 

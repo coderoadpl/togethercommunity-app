@@ -63,6 +63,7 @@ import {
   coursePublicRenameProposal,
   courseRenameMovedProposal,
   courseRenameProposal,
+  lessonCreateProposal,
   LIVE_RENAME_GROUP_ID,
   liveRenameChangeProposalGroup,
   liveRenameGroupProposals,
@@ -1885,4 +1886,23 @@ describe('ProposalsPanel course structure proposals', () => {
       languagePreference.save('en');
     },
   );
+
+  const strayCover = `/api/public/assets/product-cover/${'c'.repeat(64)}.png`;
+  const withStrayCover = (proposal: ChangeProposalOwnerView): ChangeProposalOwnerView => ({ ...proposal, effect: { ...proposal.effect, coverUrl: { before: null, after: strayCover } } });
+  const strayGroup = structureGroupProposals.map((item) => (item.operation === 'lesson.create' || item.operation === 'module.create' ? withStrayCover(item) : item));
+
+  it.each([
+    ['a single lesson', [withStrayCover(lessonCreateProposal)], changeProposalGroup, `proposal-card-${lessonCreateProposal.id}`, 'proposal-approve'],
+    ['the lessons and modules of a group', strayGroup, { ...structureChangeProposalGroup, items: strayGroup.map((item) => ({ ...item, events: [] })) }, `proposal-group-card-${STRUCTURE_GROUP_ID}`, 'proposal-group-approve'],
+  ] as const)('shows an image path stored on %s literally and never says approving publishes an image', async (_name, proposals, group, card, approve) => {
+    usePending([...proposals], group);
+
+    renderPanel();
+
+    const shown = await screen.findByTestId(card);
+    expect((await within(shown).findAllByTestId('proposal-stored-field')).some((row) => row.textContent?.includes(`"${strayCover}"`))).toBe(true);
+    await userEvent.click(within(shown).getByTestId(approve));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).queryByTestId('proposal-approve-images')).toBeNull();
+  });
 });

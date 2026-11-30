@@ -337,6 +337,13 @@ describe('the approval confirmation of a proposed image', () => {
     expect(dialogText(<ApprovalImagesNote proposals={[samples['product.publish']]} group />)).toBe('');
   });
 
+  it('never counts an image path stored on a new lesson or module, and still counts a proposed cover beside it', () => {
+    const stray = (proposal: ApprovalFacts): ApprovalFacts => ({ ...proposal, effect: { ...proposal.effect, coverUrl: { before: null, after: coverPath('c') } } });
+    const structure = [stray(samples['lesson.create']), stray(samples['module.create'])];
+    for (const proposal of structure) expect(dialogText(<ApprovalSummary proposal={proposal} />)).not.toContain(t.approveImagesPublic({ count: 1 }));
+    expect(dialogText(<ApprovalImagesNote proposals={[...structure, coverChange('proposal-cover', coverPath('a'))]} group />)).toBe(t.approveGroupImagesPublic({ count: 1 }));
+  });
+
   it('words the publication sentence with the Polish plural forms', () => {
     const polish = pl.changeProposals;
     expect(polish.approveImagesPublic({ count: 1 })).not.toBe(t.approveImagesPublic({ count: 1 }));

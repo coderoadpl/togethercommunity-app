@@ -5,6 +5,7 @@ import { SHIPX_SENDER_EFFECT_FIELDS } from '#core/client/index.js';
 import {
   changeProposalAccessChange,
   changeProposalChangesCourseReach,
+  changeProposalChangesCourseStructure,
   changeProposalCreatedProductAccess,
   changeProposalReference,
   changeProposalStagedFileIds,
@@ -512,9 +513,9 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
   );
 };
 
-export const ApprovalImagesNote = ({ proposals, group }: { proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'effect' | 'input'>[]; group: boolean }) => {
+export const ApprovalImagesNote = ({ proposals, group }: { proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'effect' | 'input'>[]; group: boolean }) => {
   const t = useTranslations().changeProposals;
-  const count = proposedImagePaths(proposals).length;
+  const count = proposedImagePaths(proposals.filter((proposal) => !changeProposalChangesCourseStructure(proposal))).length;
   if (count === 0) return null;
   return (
     <Typography variant="body2" data-testid="proposal-approve-images">

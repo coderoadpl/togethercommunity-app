@@ -69,7 +69,7 @@ when a later recipient uses it. They use the feedback recipient's HMAC and store
 neither the address nor raw metadata in the suppression. If an erasure block
 is active, the feedback block replaces it and the old row remains as lifted
 erasure evidence. Staff can lift a permanent bounce block; complaint blocks
-remain permanent. Lifting a replacement bounce block unblocks the address for marketing mail and does
+remain permanent. Lifting a replacement bounce block unblocks the address and does
 not reactivate the lifted erasure block; transactional M2M mail to an address with a
 recorded member erasure follows
 [the relationship rule](member-erasure.md#transactional-m2m-after-erasure). The cleanup runs as part of a member erasure; see

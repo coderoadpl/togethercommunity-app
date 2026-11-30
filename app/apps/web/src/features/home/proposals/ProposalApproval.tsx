@@ -42,6 +42,8 @@ import {
   CourseReachApprovalLead,
   CourseReachSentenceList,
   courseReachSentencesOf,
+  COURSE_RENAME_REVIEWED_FIELDS,
+  courseRenameSentencesOf,
   COURSE_STRUCTURE_REVIEWED_FIELDS,
   courseStructureSentencesOf,
   courseSummaryOf,
@@ -245,7 +247,17 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         names: COURSE_STRUCTURE_REVIEWED_FIELDS,
       };
   }
-  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'lesson.update' || operation === 'module.update') return fallback;
+  if (operation === 'lesson.update' || operation === 'module.update') {
+    const sentences = courseRenameSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : {
+        text: t.approveCourseStructure,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_RENAME_REVIEWED_FIELDS,
+      };
+  }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

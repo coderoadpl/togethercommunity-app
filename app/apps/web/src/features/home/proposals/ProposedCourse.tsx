@@ -5,14 +5,16 @@ import {
   changeProposalApplicable,
   changeProposalChangesCourseReach,
   changeProposalCourseSummary,
+  changeProposalRenamesCourseStructure,
   courseReachSentences,
+  courseRenameSentences,
   courseStructureSentences,
   type ChangeProposalCourseSummary,
   type CourseGroupFollowUp,
   type ChangeProposalOwnerView,
   type CourseReachLabel,
   type CourseReachSentence,
-  type CourseReviewSentence,
+  type CourseRenameSentence,
   type CourseStructureChapterLesson,
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
@@ -21,7 +23,7 @@ import {
 import { useTranslations, type Messages } from '../../../i18n/index.js';
 import { Eyebrow, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
-import { chapterLessonMessage, COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage } from './course-reach-message.js';
+import { chapterLessonMessage, COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage, type CourseSentence } from './course-reach-message.js';
 import { Isolated, Sentence } from './proposal-text.js';
 
 type CourseFacts = Pick<ChangeProposalOwnerView, 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'targetCourse'>>;
@@ -160,6 +162,17 @@ export const courseStructureSentencesOf = (proposal: StructureFacts, group?: Cou
   );
 };
 
+export const COURSE_RENAME_REVIEWED_FIELDS: readonly string[] = ['name', 'title', 'prefix'];
+
+export const isCourseRename = (proposal: Partial<Pick<ChangeProposalOwnerView, 'operation'>>): boolean =>
+  proposal.operation !== undefined && changeProposalRenamesCourseStructure({ operation: proposal.operation });
+
+export const courseRenameSentencesOf = (proposal: StructureFacts): CourseRenameSentence[] | null => {
+  const { operation, target } = proposal;
+  if (operation === undefined || (target !== undefined && !changeProposalApplicable({ operation, target }))) return null;
+  return courseRenameSentences({ operation, input: proposal.input, effect: proposal.effect });
+};
+
 const ReachName = ({ label }: { label: CourseReachLabel }) => {
   const name = courseReachNameMessage(useTranslations().changeProposals, label);
   return <Isolated sentence={name.sentence} value={name.value} />;
@@ -193,7 +206,7 @@ const ChapterLessons = ({ lessons }: { lessons: readonly CourseStructureChapterL
   );
 };
 
-const CourseReachSentenceText = ({ sentence }: { sentence: CourseReviewSentence }) => {
+const CourseReachSentenceText = ({ sentence }: { sentence: CourseSentence }) => {
   const message = courseReachMessage(useTranslations().changeProposals, sentence);
   return (
     <Sentence
@@ -212,7 +225,7 @@ const CourseReachSentenceText = ({ sentence }: { sentence: CourseReviewSentence 
   );
 };
 
-export const CourseReachSentenceList = ({ sentences, testIdPrefix }: { sentences: readonly CourseReviewSentence[]; testIdPrefix: string }) => (
+export const CourseReachSentenceList = ({ sentences, testIdPrefix }: { sentences: readonly CourseSentence[]; testIdPrefix: string }) => (
   <FieldDiffList
     items={sentences.map((sentence, index) => ({
       key: `${sentence.kind}-${String(index)}`,
@@ -230,7 +243,7 @@ export const CourseReachRows = ({
   labelComponent,
   pending,
 }: {
-  sentences: readonly CourseReviewSentence[];
+  sentences: readonly CourseSentence[];
   labelComponent: 'h3' | 'h4';
   pending: boolean;
 }) => {
@@ -250,7 +263,7 @@ export const CourseReachApprovalLead = ({ course }: { course: string | null }) =
 
 export const COURSE_REACH_APPROVAL_LIST = 'proposal-approve-course-reach';
 
-export const CourseReachApprovalBlock = ({ sentences, lead, testId }: { sentences: readonly CourseReviewSentence[]; lead: ReactNode; testId: string }) => (
+export const CourseReachApprovalBlock = ({ sentences, lead, testId }: { sentences: readonly CourseSentence[]; lead: ReactNode; testId: string }) => (
   <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
     <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
     <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />

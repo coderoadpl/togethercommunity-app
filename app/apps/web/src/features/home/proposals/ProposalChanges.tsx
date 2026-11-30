@@ -44,9 +44,11 @@ import {
   CourseReachRows,
   courseReachSentencesOf,
   CourseRenameRows,
+  courseRenameSentencesOf,
   COURSE_STRUCTURE_REVIEWED_FIELDS,
   courseStructureSentencesOf,
   courseSummaryOf,
+  isCourseRename,
   type CourseStructureGroup,
 } from './ProposedCourse.js';
 import { FileChangeRows } from './ProposedFiles.js';
@@ -314,10 +316,12 @@ const PLAIN_KEY = /^\w+$/u;
 
 const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
-const StoredFields = ({ effect }: { effect: ChangeProposalOwnerView['effect'] }) => {
+const StoredFields = ({ effect, rename }: { effect: ChangeProposalOwnerView['effect']; rename: boolean }) => {
   const t = useTranslations().changeProposals;
   const stored = Object.entries(effect);
-  if (stored.length === 0) return <FinePrint component="p" data-testid="proposal-structure-unreadable">{t.courseStructureUnreadableEmpty}</FinePrint>;
+  if (stored.length === 0) {
+    return <FinePrint component="p" data-testid="proposal-structure-unreadable">{rename ? t.courseRenameUnreadableEmpty : t.courseStructureUnreadableEmpty}</FinePrint>;
+  }
   const entries = stored.map(([field, change]): NewRecordEntry => {
     const lines = 'delta' in change
       ? [{ sentence: t.courseStructureStoredDelta, value: change.delta }]
@@ -334,7 +338,7 @@ const StoredFields = ({ effect }: { effect: ChangeProposalOwnerView['effect'] })
   });
   return (
     <>
-      <FinePrint component="p" data-testid="proposal-structure-unreadable">{t.courseStructureUnreadable}</FinePrint>
+      <FinePrint component="p" data-testid="proposal-structure-unreadable">{rename ? t.courseRenameUnreadable : t.courseStructureUnreadable}</FinePrint>
       <RecordList entries={entries} testIdOf={() => 'proposal-stored-field'} />
     </>
   );
@@ -368,6 +372,7 @@ export const ProposalFieldRows = ({
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal);
   const structure = courseStructureSentencesOf(proposal, group);
+  const renamed = courseRenameSentencesOf(proposal);
   const unreadable = structure === null && proposal.operation !== undefined && changeProposalChangesCourseStructure({ operation: proposal.operation });
   const reach = courseReachSentencesOf(proposal);
   const creates = structure === null && (proposalCreatesRecord(proposal) || course?.operation === 'course.create');
@@ -386,8 +391,15 @@ export const ProposalFieldRows = ({
       </Stack>
     );
   }
-  if (unreadable) {
-    return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} /></Stack>;
+  if (renamed !== null) {
+    return (
+      <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+        <CourseReachRows sentences={renamed} labelComponent={labelComponent} pending={pendingProposalId !== null} />
+      </Stack>
+    );
+  }
+  if (unreadable || isCourseRename(proposal)) {
+    return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} rename={!unreadable} /></Stack>;
   }
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {
@@ -498,12 +510,29 @@ const GroupStructureStep = ({ item, index, items, references }: {
   );
 };
 
+const GroupRenameStep = ({ item, index, references }: { item: GroupCourseItem; index: number; references: GroupReferences | undefined }) => {
+  const t = useTranslations().changeProposals;
+  const testId = `proposal-approve-course-${item.id}`;
+  const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
+  const sentences = courseRenameSentencesOf(item);
+  if (sentences !== null) return <CourseReachApprovalBlock sentences={sentences} lead={lead} testId={testId} />;
+  return (
+    <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
+      <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
+      <ProposalFieldRows proposal={item} {...(references === undefined ? {} : { references })} labelComponent="h4" />
+    </Stack>
+  );
+};
+
 export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => {
   const t = useTranslations().changeProposals;
   const holdsStructure = items.some(changeProposalChangesCourseStructure);
   return (
     <>
       {items.flatMap((item, index) => {
+        if (isCourseRename(item)) {
+          return [<GroupRenameStep key={item.id} item={item} index={index} references={references} />];
+        }
         if (changeProposalChangesCourseStructure(item)) {
           return [<GroupStructureStep key={item.id} item={item} index={index} items={items} references={references} />];
         }

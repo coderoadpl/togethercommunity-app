@@ -30,7 +30,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { GroupCourseSentences, ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { type CourseStructureGroup } from './ProposedCourse.js';
+import { isCourseRename, type CourseStructureGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -136,6 +136,10 @@ const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 
 
 type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation' | 'targetPrice'>;
 
+// No label is read for a lesson or module, so a live rename target would read as gone; its sentences name it instead.
+const targetHidden = (proposal: TargetLineFacts, references: GroupReferences | undefined): boolean =>
+  titleNamesTarget(proposal) || (isCourseRename(proposal) && proposalTarget(proposal, references).kind === 'gone');
+
 const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -172,7 +176,7 @@ export const TargetLine = ({
   proposal: TargetLineFacts;
   references?: GroupReferences;
   inline?: boolean;
-}) => titleNamesTarget(proposal) ? null : (
+}) => targetHidden(proposal, references) ? null : (
   <WrapAnywhereText variant="body2" color="text.secondary" component={inline ? 'span' : 'p'} data-testid="proposal-target">
     <TargetText proposal={proposal} references={references} />
   </WrapAnywhereText>
@@ -480,7 +484,7 @@ export const SingleProposalCard = ({
   return (
     <SectionCard
       title={title}
-      description={titleNamesTarget(proposal) ? undefined : <TargetLine proposal={proposal} inline />}
+      description={targetHidden(proposal, undefined) ? undefined : <TargetLine proposal={proposal} inline />}
       data-testid={`proposal-card-${proposal.id}`}
       actions={(
         <DecisionActions

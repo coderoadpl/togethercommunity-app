@@ -902,6 +902,18 @@ export interface Messages {
     courseStructureStoredBefore: (params: { value: string }) => string;
     courseStructureStoredAfter: (params: { value: string }) => string;
     courseStructureStoredDelta: (params: { value: string }) => string;
+    courseRenameLessonRenamed: (params: { before: string; after: string }) => string;
+    courseRenameLessonShown: string;
+    courseRenameLessonKept: string;
+    courseRenameModuleTitle: (params: { before: string; after: string }) => string;
+    courseRenameModulePrefixSet: (params: { prefix: string }) => string;
+    courseRenameModulePrefixChanged: (params: { before: string; after: string }) => string;
+    courseRenameModulePrefixRemoved: (params: { prefix: string }) => string;
+    courseRenameModuleShownAs: (params: { before: string; after: string }) => string;
+    courseRenameModuleShown: string;
+    courseRenameNoGrants: string;
+    courseRenameUnreadable: string;
+    courseRenameUnreadableEmpty: string;
     approveCourseStructure: string;
     approveConfirm: string;
     rejectTitle: string;

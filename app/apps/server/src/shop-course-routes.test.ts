@@ -932,13 +932,13 @@ describe('course write routes for a shop management key', () => {
     });
   });
 
-  it('build a course with a lesson and a module in one group, answering the key its own input and recording no resource id', async () => {
+  it('build a course with a lesson and a module in one group, answering the key its stored input with names trimmed and recording no resource id', async () => {
     const created = await posted('course-writer', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: 'Ceramics launch' });
     const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
     const inGroup = { 'x-proposal-group': group.id };
     const courseItem = proposedSchema.parse(await (await posted('course-writer', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Ceramics' }, inGroup)).json()).data.proposal;
     const history = await keyEventIds();
-    const lessonResponse = await posted('course-writer', SHOP_COURSE_ROUTES.createLesson.path, { name: 'Clay' }, inGroup);
+    const lessonResponse = await posted('course-writer', SHOP_COURSE_ROUTES.createLesson.path, { name: '  Clay  ' }, inGroup);
     expect(lessonResponse.status).toBe(202);
     const lessonItem = proposedSchema.parse(await lessonResponse.json()).data.proposal;
     const moduleBody = { courseId: `$proposal:${courseItem.id}`, title: 'Basics', chapters: [{ name: 'Start', lessons: [`$proposal:${lessonItem.id}`] }] };

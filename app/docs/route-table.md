@@ -81,6 +81,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/webhooks/stripe/:tenantId` | public | mutating | Stripe payment webhook |
 | `POST /api/internal/tenants/provision` | self-authenticating | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | read | operator tenant readiness |
+| `POST /api/internal/erasure/backfill-addresses` | self-authenticating | mutating | operator erasure backfill |
 | `POST /api/internal/organizations` | self-authenticating | mutating | operator organization create |
 | `POST /api/internal/organizations/:organizationId/limits` | self-authenticating | mutating | operator organization limits |
 | `POST /api/internal/dispatch-email` | self-authenticating | mutating | email dispatch |
@@ -228,6 +229,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/m2m/shop/modules` | self-authenticating | read | api m2m shop modules |
 | `GET /api/m2m/shop/lessons` | self-authenticating | read | api m2m shop lessons |
 | `GET /api/m2m/shop/lessons/:id` | self-authenticating | read | api m2m shop lessons id |
+| `POST /api/m2m/shop/purchase-smoke/checkouts` | self-authenticating | mutating | api m2m shop purchase-smoke checkouts |
+| `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` | self-authenticating | read | api m2m shop purchase-smoke checkouts reference result |
 | `GET /api/marketing/consent-definitions` | authenticated | read | marketing consent definitions |
 | `GET /api/marketing/scheduler-runs` | authenticated | read | tenant scheduler runs |
 | `GET /api/marketing/scheduler-runs/:id` | authenticated | read | tenant scheduler run |

@@ -122,6 +122,7 @@ export * from './activity-report.js';
 export * from './stripe-subscription.js';
 
 export * from './operator-tenant.js';
+export * from './erasure-backfill.js';
 
 export * from './lesson-editions.js';
 export * from './survey.js';
@@ -136,3 +137,5 @@ export * from './checkout-analytics.js';
 export * from './storage-report.js';
 
 export * from './sales-link-variants.js';
+
+export * from './purchase-smoke.js';

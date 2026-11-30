@@ -1,3 +1,5 @@
+import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
+import type { PurchaseSmokeStart } from '#core/domain/index.js';
 import type { EmailSendPersonContext, Language, OrderChangeFeed } from '#core/domain/index.js';
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
@@ -7,6 +9,7 @@ import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
 import { operatorTenantReadinessSchema, provisionTenantOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
+import { erasureBackfillChunkSchema, type ErasureBackfillInput } from '#core/contract/index.js';
 import {
   operatorCreateOrganizationOutputSchema,
   operatorOrganizationLimitsOutputSchema,
@@ -522,10 +525,9 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
-  const refuseRedirects = options.refuseRedirects !== undefined && options.refuseRedirects !== false;
-  const redirectRefused = typeof options.refuseRedirects === 'object'
+  let redirectRefused = typeof options.refuseRedirects === 'object'
     ? `${options.refuseRedirects.label} request to ${path} refused a redirect`
-    : REDIRECT_REFUSED;
+    : options.refuseRedirects === true ? REDIRECT_REFUSED : null;
   let response: Response;
   try {
     const headers: Record<string, string> = {
@@ -534,24 +536,23 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       ...options.headers?.(),
       ...raw?.headers,
     };
+    if (Object.keys(headers).some((name) => name.toLowerCase() === SCHEDULER_OPERATOR_SECRET_HEADER)) {
+      redirectRefused = OPERATOR_REDIRECT_REFUSED;
+    }
     response = await fetchImpl(`${options.baseUrl}${path}`, {
       method,
       headers,
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
-      ...(!refuseRedirects && headers[SCHEDULER_OPERATOR_SECRET_HEADER] === undefined
-        ? {}
-        : { redirect: 'error' as const }),
+      ...(redirectRefused === null ? {} : { redirect: 'error' as const }),
       signal: signal ?? null,
     });
   } catch (cause) {
-    if (isRedirectFailure(cause) && (raw?.redactErrors === true || refuseRedirects)) {
-      return err(internal(raw?.redactErrors === true ? OPERATOR_REDIRECT_REFUSED : redirectRefused));
-    }
+    if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
     return err(failedAt('network', internal(raw?.redactErrors === true ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
-  if (refuseRedirects && (response.redirected || (response.status >= 300 && response.status < 400))) {
+  if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
     return err(internal(redirectRefused));
   }
 
@@ -663,6 +664,9 @@ export const createApiClient = (options: ApiClientOptions) => ({
     return err(internal(`Response from ${API_ROUTES.orderChanges.path} does not match the contract`));
   },
   issueOrderLine: (input: z.input<typeof orderVerificationContracts.issueOrderLine.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.issueOrderLine.path.replace(':orderId', encodeURIComponent(input.orderId)).replace(':productId', encodeURIComponent(input.productId)), orderVerificationContracts.issueOrderLine.output, input, signal),
+  operatorErasureBackfillChunk: (input: ErasureBackfillInput, secret: string) =>
+    request(options, API_ROUTES.operatorErasureBackfill.method, API_ROUTES.operatorErasureBackfill.path,
+      erasureBackfillChunkSchema, input, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
   provisionOperatorTenant: (input: ProvisionTenantInput, secret: string) =>
     request(options, API_ROUTES.operatorTenantProvision.method, API_ROUTES.operatorTenantProvision.path,
       provisionTenantOutputSchema, input, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
@@ -3279,6 +3283,10 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
       request(options, routes.adjustProductStock.method, routes.adjustProductStock.path, proposable.adjustProductStock, input, signal, proposalHeaders(proposal)),
     setProductStockThreshold: (input: ShopCatalogInput<'setProductStockThreshold'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       request(options, routes.setProductStockThreshold.method, routes.setProductStockThreshold.path, proposable.setProductStockThreshold, input, signal, proposalHeaders(proposal)),
+    startPurchaseSmokeCheckout: (input: PurchaseSmokeStart, signal?: AbortSignal) =>
+      request(options, PURCHASE_SMOKE_ROUTES.start.method, PURCHASE_SMOKE_ROUTES.start.path, purchaseSmokeContracts.start.output, input, signal),
+    getPurchaseSmokeResult: (reference: string, signal?: AbortSignal) =>
+      request(options, PURCHASE_SMOKE_ROUTES.result.method, PURCHASE_SMOKE_ROUTES.result.path.replace(':reference', encodeURIComponent(reference)), purchaseSmokeContracts.result.output, undefined, signal),
     ...shopOrderMethods(options),
     ...shopSettingsMethods(options),
     ...shopAssetsMethods(options),

@@ -24,7 +24,9 @@ The `organization-owner` and `organization-admin` principals come from an organi
 
 The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list's members come from direct grants only.
 
-`shop-management-key (scope intersect issuing owner)` is the principal of every `/api/m2m/shop` route. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (`core/domain/shop-management-key.ts`) intersected with that owner's capabilities, re-read on every request.
+`shop-management-key (scope intersect issuing owner)` is the principal of every `/api/m2m/shop` route except the two `/api/m2m/shop/purchase-smoke` routes. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (`core/domain/shop-management-key.ts`) intersected with that owner's capabilities, re-read on every request.
+
+`purchase-smoke-key` is the only principal of the two `/api/m2m/shop/purchase-smoke` routes and of `purchase-smoke.ts#startPurchaseSmokeCheckout` and `purchase-smoke.ts#getPurchaseSmokeResult`. It is a shop management key created with the `purchase-smoke` purpose in the fixed test workspace, in direct mode and with no scopes; `shopManagementKeyCapabilities` gives such a key exactly the capabilities of this principal, `purchase-smoke:run`, without intersecting them with its issuing owner, and gives every other key, purpose or not, no capability that this principal holds. No role, session or other key principal lists `purchase-smoke:run`, so these rows are derived like the others: BEFORE is the principal, AFTER is the matrix holders of the capability, and the generator fails when they differ. The registrar refuses this key on every other route and refuses every other key on these two routes; both use-cases authorize `purchase-smoke:run` in the fixed test workspace, re-read the key under the fixture lock before a checkout starts, and read a result only for the key that started the checkout.
 
 `shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner)` is a shop management key created in propose mode. Its read scopes grant the same read capabilities, so it is listed on the `GET /api/m2m/shop` routes; its `shop:catalog:write` and `shop:settings:write` scopes grant only `proposal:submit:catalog` and `proposal:submit:settings`, each with `proposal:asset:upload`, instead of the live write capabilities; its `shop:integrations:write` scope grants only `proposal:submit:integrations` and `integration:settings:read`, never `tenant:secret:read` or `tenant:secret:write`, and cannot be held together with `shop:integrations:read`; and `shop:fulfilment:write` cannot be granted to it. It is therefore never listed with a live write such as `product:write`, `tenant:settings:write` or `tenant:secret:write`. A propose-mode key that calls a catalogue, sales-link or settings write route reaches the route but never its live handler: the request becomes a stored change proposal (`docs/change-proposals.md`) that only the owner can approve, so these rows list only the direct-mode key, whose live handler runs. On the four `/api/m2m/shop/image-assets` routes and the five `/api/m2m/shop/downloads` routes it reaches the handler, and `POST /api/m2m/shop/products/access`, the three product file routes (`POST /api/m2m/shop/products/downloads` and its `replace` and `remove` routes) and `POST /api/m2m/shop/integrations/shipx/sender` it reaches only as a proposal; each of these routes, and `GET /api/m2m/shop/integrations/shipx/sender`, has one row per key mode, its subject ending in `(direct-mode key)` or `(propose-mode key)`, whose evidence names every capability that mode needs and what the request does. Only a propose-mode key succeeds on the `/api/m2m/shop/proposals` routes, which refuse a direct-mode key, and on `POST /api/m2m/shop/products/access` and `GET /api/m2m/shop/integrations/shipx/sender`, whose direct-mode rows list no principal.
 
@@ -38,7 +40,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.
 
-Closed capability count: 148. Route rows: 584. Exported `Ctx` use-case rows: 438.
+Closed capability count: 150. Route rows: 587. Exported `Ctx` use-case rows: 441.
 
 ## Human-readable diff
 
@@ -122,6 +124,7 @@ no changes
 | `POST /api/webhooks/stripe/:tenantId` | webhook:process | webhook | webhook | yes | public route manifest |
 | `POST /api/internal/tenants/provision` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `GET /api/internal/tenants/:slug/readiness` | tenant:readiness | operator-secret | operator-secret | yes | Operator secret |
+| `POST /api/internal/erasure/backfill-addresses` | erasure:backfill | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/organizations` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/organizations/:organizationId/limits` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/dispatch-email` | scheduler:dispatch | operator-secret | operator-secret | yes | E-mail dispatch secret |
@@ -284,6 +287,8 @@ no changes
 | `GET /api/m2m/shop/modules` | course:catalog:read | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | Shop management key |
 | `GET /api/m2m/shop/lessons` | course:catalog:read | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | Shop management key |
 | `GET /api/m2m/shop/lessons/:id` | course:catalog:read | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key (scope intersect issuing owner), shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | Shop management key |
+| `POST /api/m2m/shop/purchase-smoke/checkouts` | purchase-smoke:run | purchase-smoke-key | purchase-smoke-key | yes | Exact registrar allow-list + purchase-smoke key principal + fixed test fixture + own-key checkout binding |
+| `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` | purchase-smoke:run | purchase-smoke-key | purchase-smoke-key | yes | Exact registrar allow-list + purchase-smoke key principal + fixed test fixture + own-key checkout binding |
 | `GET /api/marketing/consent-definitions` | marketing:consent-definition:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/scheduler-runs` | scheduler:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/scheduler-runs/:id` | scheduler:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -738,6 +743,7 @@ no changes
 | `entitlements.ts#getCourseStructureWithAccess` | lesson:play | owner, admin, member | owner, admin, member | yes | core/server/usecases/entitlements.ts authorization call |
 | `entitlements.ts#listMyCourses` | lesson:play | owner, admin, member | owner, admin, member | yes | core/server/usecases/entitlements.ts authorization call |
 | `entitlements.ts#getNextLesson` | lesson:play | owner, admin, member | owner, admin, member | yes | core/server/usecases/entitlements.ts authorization call |
+| `erasure-backfill.ts#runErasureBackfillChunk` | erasure:backfill | operator-secret | operator-secret | yes | core/server/usecases/erasure-backfill.ts authorization call |
 | `events.ts#createEvent` | event:write | owner, admin | owner, admin | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#updateEvent` | event:write | owner, admin | owner, admin | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#deleteEvent` | event:write | owner, admin | owner, admin | yes | core/server/usecases/events.ts authorization call |
@@ -982,6 +988,8 @@ no changes
 | `progress.ts#getProgress` | member:progress:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/progress.ts authorization call |
 | `provider-diagnostics.ts#testIntegration` | integration:test | owner | owner | yes | core/server/usecases/provider-diagnostics.ts authorization call |
 | `provision-tenant.ts#provisionTenant` | tenant:provision | operator-secret | operator-secret | yes | core/server/usecases/provision-tenant.ts authorization call |
+| `purchase-smoke.ts#startPurchaseSmokeCheckout` | purchase-smoke:run | purchase-smoke-key | purchase-smoke-key | yes | core/server/usecases/purchase-smoke.ts authorization call |
+| `purchase-smoke.ts#getPurchaseSmokeResult` | purchase-smoke:run | purchase-smoke-key | purchase-smoke-key | yes | core/server/usecases/purchase-smoke.ts authorization call |
 | `sales-links.ts#listSalesLinks` | product:read | owner, admin | owner, admin | yes | core/server/usecases/sales-links.ts authorization call |
 | `sales-links.ts#getSalesLink` | product:read | owner, admin | owner, admin | yes | core/server/usecases/sales-links.ts authorization call |
 | `sales-links.ts#createSalesLink` | product:write | owner, admin | owner, admin | yes | core/server/usecases/sales-links.ts authorization call |
@@ -1082,14 +1090,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 
 | Kind | Location | Expression |
 |---|---|---|
-| api-key | `apps/server/src/internal-app.ts:36` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:221` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1330` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1332` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1354` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1368` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1902` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1902` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:37` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:222` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1333` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1335` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1357` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1371` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1905` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1905` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:45` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1099,7 +1107,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:125` | `identity: apiIdentity(resolved.value.tenant),` |
 | api-key | `apps/server/src/marketing-routes.ts:607` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
 | staff-role | `apps/server/src/public-app.ts:681` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
-| api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
+| api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:117` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |
 | member-scope | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |
@@ -1150,7 +1158,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | staff-role | `core/server/usecases/progress.ts:79` | `const allOpening = ctx.identity.staffRole !== null ? locations : locations.filter(opensForMember);` |
 | staff-role | `core/server/usecases/progress.ts:209` | `if (ctx.identity.staffRole === null && lessonId !== undefined) {` |
 | staff-role | `core/server/usecases/resolve-identity.ts:92` | `staffRole: staffGrant?.staffRole ?? null,` |
-| staff-role | `core/server/usecases/shop-machine-auth.ts:121` | `if (grant?.staffRole !== 'owner' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |
+| staff-role | `core/server/usecases/shop-machine-auth.ts:125` | `if (grant?.staffRole !== 'owner' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |
 | staff-role | `core/server/usecases/stripe-test-session.ts:13` | `if (ctx.identity.staffRole === null \|\| ctx.impersonation !== undefined) return err(forbidden());` |
 | staff-role | `core/server/usecases/stripe-test-session.ts:25` | `if (identity === null \|\| identity.staffRole === null \|\| cookie === undefined) return false;` |
 | staff-role | `core/server/usecases/tenant-settings.ts:45` | `if (ctx.identity.staffRole === null) return err(forbidden('Staff role is required'));` |

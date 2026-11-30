@@ -2051,6 +2051,7 @@ export const authSendLogLatestOutputSchema = z.object({
 export const API_ROUTES = {
   ...META_CAPI_ROUTES,
   operatorTenantProvision: { method: 'POST', path: '/api/internal/tenants/provision' },
+  operatorErasureBackfill: { method: 'POST', path: '/api/internal/erasure/backfill-addresses' },
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
   ...ORGANIZATION_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
@@ -2444,6 +2445,7 @@ export const API_PATHS = {
   resetListLayout: API_ROUTES.resetListLayout.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
+  operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
   operatorTenantReadiness: API_ROUTES.operatorTenantReadiness.path,
   activitySummary: API_ROUTES.activitySummary.path,
   memberActivity: API_ROUTES.memberActivity.path,

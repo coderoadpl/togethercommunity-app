@@ -31,6 +31,7 @@ import { uniqueTestDatabaseName } from './test-database-name.js';
 
 const LAST_MIGRATION_WITHOUT_SHOP_KEYS = 154;
 const LAST_MIGRATION_WITHOUT_COURSE_READS = 177;
+const COURSE_READS_MIGRATION = 178;
 const SCOPES_BEFORE_COURSE_READS = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:fulfilment:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:integrations:write'];
 const TEST_DB = uniqueTestDatabaseName('together_shop_management_keys_test');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -54,6 +55,7 @@ let partialMigrations: string;
 let migrationsBeforeCourseReads: string;
 let legacyShapeBefore: unknown;
 let otherKeyChecksBefore: unknown;
+let otherKeyChecksAfterCourseReads: unknown;
 
 const tenantApiKeysShape = async () => ({
   columns: (await pool.query<{ column_name: string; data_type: string; is_nullable: string; column_default: string | null }>(
@@ -154,6 +156,8 @@ beforeAll(async () => {
      values ('before-course-reads', $1, 'Before course reads', 'hash-before-course-reads', $2::jsonb, 'user-owner', $3, $4)`,
     [TENANT, JSON.stringify(SCOPES_BEFORE_COURSE_READS), NOW, EXPIRY],
   );
+  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsUpTo(COURSE_READS_MIGRATION) });
+  otherKeyChecksAfterCourseReads = await otherKeyChecks();
   await runMigrations({ connectionString: testUrl, migrationsFolder: 'drizzle' });
 }, 120_000);
 
@@ -254,7 +258,7 @@ describe('course structure read scope migration', () => {
   });
 
   it('leaves every other check of the table exactly as it was', async () => {
-    expect(await otherKeyChecks()).toEqual(otherKeyChecksBefore);
+    expect(otherKeyChecksAfterCourseReads).toEqual(otherKeyChecksBefore);
     await expect(insertScopes('propose-fulfilment', ['shop:courses:read', 'shop:fulfilment:write'], 'propose'))
       .rejects.toThrow(/shop_management_keys_propose_scopes_check/u);
     await expect(insertScopes('propose-write-alone', ['shop:courses:read', 'shop:catalog:write'], 'propose'))

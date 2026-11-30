@@ -467,6 +467,18 @@ describe('changeProposalCourseRenameLines', () => {
     expect(review?.lines.join('')).not.toMatch(/[\u202e\n]/u);
   });
 
+  it.each([
+    ['a line break', 'Glaze\nfired', '"Glaze[U+000A]fired"'],
+    ['a direction override', 'Glaze\u202EezalG', '"Glaze[U+202E]ezalG"'],
+  ])('prints %s in an old lesson name and an old module title as a visible label', (_character, before, shown) => {
+    const lessonLines = changeProposalCourseRenameLines({ ...lesson, effect: { name: { before, after: 'Kiln' } } })?.lines ?? [];
+    expect(lessonLines[2]).toBe(`  The lesson's name changes from ${shown} to "Kiln".`);
+    const titled = { ...module, input: { id: 'module-1', title: 'Kiln' }, effect: { title: { before, after: 'Kiln' }, prefix: { before: null, after: null } } };
+    const moduleLines = changeProposalCourseRenameLines(titled)?.lines ?? [];
+    expect(moduleLines[2]).toBe(`  The module's title changes from ${shown} to "Kiln".`);
+    expect([...lessonLines, ...moduleLines].join('')).not.toMatch(/[\u202E\n]/u);
+  });
+
   it('says in words that a stored effect it cannot read follows as stored, and has no rename review for another operation', () => {
     const unreadable = { ...lesson, effect: { name: { before: 'Glaze', after: 'Other' } } };
     expect(changeProposalCourseRenameLines(unreadable)).toEqual({

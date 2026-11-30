@@ -362,6 +362,73 @@ describe('i18n dictionaries', () => {
     }
   });
 
+  it('words every lesson and module rename sentence as one complete message, distinct in each language and neutral in Polish', () => {
+    const texts = (t: Messages['changeProposals']): string[] => [
+      t.courseRenameLessonRenamed({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameLessonShown, t.courseRenameLessonKept,
+      t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixSet({ prefix: 'PREFIX' }),
+      t.courseRenameModulePrefixChanged({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' }),
+      t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModuleShown, t.courseRenameNoGrants,
+      t.courseRenameUnreadable, t.courseRenameUnreadableEmpty,
+    ];
+    for (const messages of Object.values(dictionaries)) {
+      const t = messages.changeProposals;
+      for (const text of texts(t)) {
+        expect(text).not.toMatch(/\{\w+\}/u);
+        expect(text).not.toMatch(/nobody|no one|\bnikt/iu);
+      }
+      expect(new Set(texts(t)).size).toBe(texts(t).length);
+    }
+    const polish = texts(pl.changeProposals);
+    const english = texts(en.changeProposals);
+    expect(polish.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+    expect(polish.filter((text) => expectedCourseReviewPl.structureAudience.test(text))).toEqual([]);
+    expect(english.filter((text) => /page|visitor|public|internet/iu.test(text))).toEqual([]);
+    expect(polish.filter((text, index) => text === english[index])).toEqual([]);
+  });
+
+  it('states the claim of each lesson and module rename sentence in the words that carry it, in both languages', () => {
+    const polishClaims = expectedCourseReviewPl.renameClaims;
+    const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
+      ['a lesson name changes', (t) => t.courseRenameLessonRenamed({ before: 'BEFORE', after: 'AFTER' }),
+        /^The lesson's name changes from .BEFORE. to .AFTER.\.$/u, polishClaims.lessonRenamed],
+      ['the outline shows the new lesson name', (t) => t.courseRenameLessonShown, /^The course outline members see shows the new name\.$/u, polishClaims.lessonShown],
+      ['chapter entries keep the earlier name', (t) => t.courseRenameLessonKept,
+        /^Chapter entries that already place this lesson keep their stored earlier name, which the module editor shows\.$/u, polishClaims.lessonKept],
+      ['a module title changes', (t) => t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }),
+        /^The module's title changes from .BEFORE. to .AFTER.\.$/u, polishClaims.moduleTitle],
+      ['a module gets a prefix', (t) => t.courseRenameModulePrefixSet({ prefix: 'PREFIX' }), /^The module gets the prefix .PREFIX.\.$/u, polishClaims.modulePrefixSet],
+      ['a module prefix changes', (t) => t.courseRenameModulePrefixChanged({ before: 'BEFORE', after: 'AFTER' }),
+        /^The module's prefix changes from .BEFORE. to .AFTER.\.$/u, polishClaims.modulePrefixChanged],
+      ['a module prefix is removed', (t) => t.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' }), /^The module's prefix .PREFIX. is removed\.$/u, polishClaims.modulePrefixRemoved],
+      ['the shown module name changes', (t) => t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }),
+        /^It is shown as .AFTER. \(before: .BEFORE.\)\.$/u, polishClaims.moduleShownAs],
+      ['the outline shows the new module name', (t) => t.courseRenameModuleShown, /^The course outline members see shows the new module name\.$/u, polishClaims.moduleShown],
+      ['no grant changes', (t) => t.courseRenameNoGrants, /^No member's grants change\.$/u, polishClaims.noGrants],
+      ['an unreadable rename lists its stored fields', (t) => t.courseRenameUnreadable,
+        /^This change could not be read as a lesson or module rename, so its fields are listed below as they were stored\.$/u, polishClaims.unreadable],
+      ['an unreadable rename stored no field', (t) => t.courseRenameUnreadableEmpty,
+        /^This change could not be read as a lesson or module rename, and no field was stored for it\.$/u, polishClaims.unreadableEmpty],
+    ];
+    for (const [claim, text, english, polish] of claims) {
+      expect(text(en.changeProposals), claim).toMatch(english);
+      expect(text(pl.changeProposals), claim).toMatch(polish);
+    }
+    const swapped = { before: 'AFTER', after: 'BEFORE' };
+    const reversed: ReadonlyArray<readonly [(t: Messages['changeProposals']) => string, RegExp]> = [
+      [(t) => t.courseRenameLessonRenamed(swapped), polishClaims.lessonRenamed],
+      [(t) => t.courseRenameModuleTitle(swapped), polishClaims.moduleTitle],
+      [(t) => t.courseRenameModulePrefixChanged(swapped), polishClaims.modulePrefixChanged],
+      [(t) => t.courseRenameModuleShownAs(swapped), polishClaims.moduleShownAs],
+    ];
+    for (const [text, polish] of reversed) {
+      expect(text(en.changeProposals)).not.toMatch(/from .BEFORE. to .AFTER.|shown as .AFTER. \(before: .BEFORE./u);
+      expect(text(pl.changeProposals)).not.toMatch(polish);
+    }
+    expect(pl.changeProposals.courseRenameModulePrefixSet({ prefix: 'PREFIX' })).not.toMatch(polishClaims.modulePrefixRemoved);
+    expect(pl.changeProposals.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' })).not.toMatch(polishClaims.modulePrefixSet);
+    expect(pl.changeProposals.courseRenameModuleShown).not.toMatch(polishClaims.lessonShown);
+  });
+
   it('share an identical key structure across every language', () => {
     expect(keyShape(dictionaries.en)).toEqual(keyShape(dictionaries.pl));
   });

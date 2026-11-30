@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CourseReachLabel, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence } from '#core/domain/index.js';
 
-import { courseReachSentenceText, courseStructureSentenceText } from '../apps/cli/src/change-proposal-output.js';
+import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText } from '../apps/cli/src/change-proposal-output.js';
 import { courseReachMessageText } from '../apps/web/src/features/home/proposals/course-reach-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
 
@@ -16,7 +16,11 @@ const ADDRESSES: readonly CourseSalesAddress[] = [
   { address: 'https://', site: null, writtenHost: null },
 ];
 
-type SentenceFixtures = { [Kind in CourseReviewSentence['kind']]: ReadonlyArray<Extract<CourseReviewSentence, { kind: Kind }>> };
+type ReviewSentence = CourseReviewSentence | CourseRenameSentence;
+
+type SentenceFixtures = { [Kind in ReviewSentence['kind']]: ReadonlyArray<Extract<ReviewSentence, { kind: Kind }>> };
+
+const ESCAPED = 'Clay[U+000A][U+202E]';
 
 const FIXTURES: SentenceFixtures = {
   renamed: [
@@ -71,17 +75,37 @@ const FIXTURES: SentenceFixtures = {
     { kind: 'module-position', afterSteps: [5, null] },
   ],
   'staff-open-new-lessons': [{ kind: 'staff-open-new-lessons' }],
+  'lesson-renamed': [{ kind: 'lesson-renamed', before: 'Clay', after: 'Glaze' }, { kind: 'lesson-renamed', before: ESCAPED, after: 'Glaze' }],
+  'lesson-name-shown': [{ kind: 'lesson-name-shown' }],
+  'lesson-name-kept': [{ kind: 'lesson-name-kept' }],
+  'module-title-changed': [{ kind: 'module-title-changed', before: 'Basics', after: 'Start' }, { kind: 'module-title-changed', before: ESCAPED, after: 'Start' }],
+  'module-prefix-set': [{ kind: 'module-prefix-set', after: 'Part 1' }],
+  'module-prefix-changed': [{ kind: 'module-prefix-changed', before: 'Part 1', after: 'Part 2' }, { kind: 'module-prefix-changed', before: ESCAPED, after: 'Part 2' }],
+  'module-prefix-removed': [{ kind: 'module-prefix-removed', before: 'Part 1' }, { kind: 'module-prefix-removed', before: ESCAPED }],
+  'module-shown-as': [{ kind: 'module-shown-as', before: 'Part 1 - Basics', after: 'Basics' }, { kind: 'module-shown-as', before: ESCAPED, after: 'Basics' }],
+  'module-name-shown': [{ kind: 'module-name-shown' }],
+  'no-grants-change': [{ kind: 'no-grants-change' }],
 };
 
-const SENTENCES: readonly CourseReviewSentence[] = Object.values(FIXTURES).flat();
+const SENTENCES: readonly ReviewSentence[] = Object.values(FIXTURES).flat();
 
 const STRUCTURE_KINDS: ReadonlySet<string> = new Set([
   'lesson-created', 'lesson-unplaced', 'lesson-placed-later', 'module-created', 'module-chapter', 'module-no-chapters', 'module-position', 'staff-open-new-lessons',
 ] satisfies ReadonlyArray<CourseStructureSentence['kind']>);
 
-const isStructure = (sentence: CourseReviewSentence): sentence is CourseStructureSentence => STRUCTURE_KINDS.has(sentence.kind);
+const RENAME_KINDS: ReadonlySet<string> = new Set([
+  'lesson-renamed', 'lesson-name-shown', 'lesson-name-kept', 'module-title-changed', 'module-prefix-set', 'module-prefix-changed', 'module-prefix-removed',
+  'module-shown-as', 'module-name-shown', 'no-grants-change',
+] satisfies ReadonlyArray<CourseRenameSentence['kind']>);
 
-const cliText = (sentence: CourseReviewSentence): string => (isStructure(sentence) ? courseStructureSentenceText(sentence) : courseReachSentenceText(sentence));
+const isStructure = (sentence: ReviewSentence): sentence is CourseStructureSentence => STRUCTURE_KINDS.has(sentence.kind);
+
+const isRename = (sentence: ReviewSentence): sentence is CourseRenameSentence => RENAME_KINDS.has(sentence.kind);
+
+const cliText = (sentence: ReviewSentence): string => {
+  if (isRename(sentence)) return courseRenameSentenceText(sentence);
+  return isStructure(sentence) ? courseStructureSentenceText(sentence) : courseReachSentenceText(sentence);
+};
 
 describe('the owner CLI course review sentences', () => {
   it.each(SENTENCES)('say in English what the panel formatter says for %j', (sentence) => {

@@ -655,3 +655,55 @@ export const lessonCreateProposal = single('proposal-lesson-single', '2026-11-30
   input: { name: 'Wheel throwing' },
   effect: newLessonEffect('Wheel throwing'),
 });
+
+const lessonRename = (before: string, after: string) => ({
+  operation: 'lesson.update',
+  target: { kind: 'lesson' as const, id: 'lesson-studio-clay' },
+  targetLabel: null,
+  input: { id: 'lesson-studio-clay', name: after },
+  effect: { name: { before, after } },
+});
+
+const moduleRename = {
+  operation: 'module.update',
+  target: { kind: 'module' as const, id: 'module-studio-basics' },
+  targetLabel: null,
+  input: { id: 'module-studio-basics', title: 'Foundations', prefix: null },
+  effect: { title: { before: 'Basics', after: 'Foundations' }, prefix: { before: 'Part 1', after: null } },
+};
+
+export const lessonRenameProposal = single('proposal-lesson-rename', '2026-11-30T12:00:00.000Z', lessonRename('Clay', 'Clay and glaze'));
+
+export const moduleRenameProposal = single('proposal-module-rename', '2026-11-30T12:05:00.000Z', moduleRename);
+
+export const hiddenCharacterRenameProposal = single('proposal-lesson-rename-hidden', '2026-11-30T12:10:00.000Z', lessonRename('Clay\n\u202Eyalc', 'Clay'));
+
+export const appliedLessonRenameProposal = {
+  ...lessonRenameProposal,
+  status: 'applied' as const,
+  decidedByUserId: 'fixture-user-studio-owner',
+  decidedByEmail: 'creator@together.dev',
+  decidedAt: '2026-11-30T13:00:00.000Z',
+  appliedResourceId: 'lesson-studio-clay',
+};
+
+const RENAME_GROUP_ID = 'proposal-group-rename-drafts';
+
+const renameGroupItem = <F extends object>(position: number, id: string, fields: F) => ({
+  ...groupItem(position, id, `2026-11-30T14:00:0${String(position)}.000Z`, fields),
+  groupId: RENAME_GROUP_ID,
+  groupTitle: 'Rename the drafts course outline',
+});
+
+export const renameGroupProposals = [
+  renameGroupItem(1, 'proposal-rename-drafts-course', {
+    operation: 'course.update',
+    target: { kind: 'course' as const, id: 'course-studio-drafts' },
+    targetLabel: 'Ink drafts',
+    input: { id: 'course-studio-drafts', name: 'Ink drawing drafts' },
+    effect: renameEffect('Ink drafts', 'Ink drawing drafts', false),
+    targetCourse: { publiclyVisible: false, archived: false },
+  }),
+  renameGroupItem(2, 'proposal-rename-drafts-lesson', lessonRename('Clay', 'Clay and glaze')),
+  renameGroupItem(3, 'proposal-rename-drafts-module', moduleRename),
+];

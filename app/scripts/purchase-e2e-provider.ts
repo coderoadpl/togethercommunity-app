@@ -332,9 +332,8 @@ export const replayCheckoutSession = async (
   expectation: ReplayExpectation,
   now: () => number = Date.now,
 ): Promise<string[]> => {
-  const provider = createStripePaymentProvider({
-    resolver: { resolve: async () => err(internal('the replay never reads tenant credentials')) },
-  });
+  const noCredentials = { resolve: async () => err(internal('the replay never reads tenant credentials')) };
+  const provider = createStripePaymentProvider({ resolver: noCredentials, workspaceResolver: { scope: 'workspace', ...noCredentials } });
   const sessionId = z.object({ id: z.string() }).parse(session).id;
   const timestamp = Math.floor(now() / 1000);
   const payloadRaw = JSON.stringify({

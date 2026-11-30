@@ -136,6 +136,9 @@ const session = (overrides: Partial<ProviderCheckoutSession> = {}): ProviderChec
   ...overrides,
 });
 
+const unusedResolver = { resolve: async () => err(internal('unused')) };
+const unusedCredentials = { resolver: unusedResolver, workspaceResolver: { scope: 'workspace' as const, ...unusedResolver } };
+
 describe('purchaseE2eOptionsFromEnv', () => {
   it('reads the staging values and defaults the seeded staff account, the locker and the cap', () => {
     expect(purchaseE2eOptionsFromEnv({ ...stagingEnv, PURCHASE_E2E_RUN_ID: 'run-7' })).toMatchObject({
@@ -283,7 +286,7 @@ describe('forwarded webhook signature', () => {
   it('is accepted by the adapter the webhook route uses, with the secret the run stored', async () => {
     const secret = generateForwardingSecret();
     const payloadRaw = JSON.stringify({ ...oldApiLockerFree, livemode: false });
-    const verified = await createStripePaymentProvider({ resolver: { resolve: async () => err(internal('unused')) } }).verifyWebhookEvent({
+    const verified = await createStripePaymentProvider(unusedCredentials).verifyWebhookEvent({
       tenantId: 'tenant-a',
       mode: 'test',
       payloadRaw,
@@ -295,7 +298,7 @@ describe('forwarded webhook signature', () => {
 
   it('is refused with any other secret', async () => {
     const payloadRaw = JSON.stringify({ ...oldApiLockerFree, livemode: false });
-    const verified = await createStripePaymentProvider({ resolver: { resolve: async () => err(internal('unused')) } }).verifyWebhookEvent({
+    const verified = await createStripePaymentProvider(unusedCredentials).verifyWebhookEvent({
       tenantId: 'tenant-a',
       mode: 'test',
       payloadRaw,

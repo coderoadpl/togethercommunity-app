@@ -48,6 +48,7 @@ interface Hoisted {
   shipxSettings: ReturnType<typeof vi.fn>;
   shipxConfigure: ReturnType<typeof vi.fn>;
   provisionOperatorTenant: ReturnType<typeof vi.fn>;
+  operatorErasureBackfillChunk: ReturnType<typeof vi.fn>;
   getOperatorTenantReadiness: ReturnType<typeof vi.fn>;
   activitySummary: ReturnType<typeof vi.fn>;
   memberActivity: ReturnType<typeof vi.fn>;
@@ -162,6 +163,7 @@ const h = vi.hoisted(
     shipxSettings: vi.fn(),
     shipxConfigure: vi.fn(),
     provisionOperatorTenant: vi.fn(),
+    operatorErasureBackfillChunk: vi.fn(),
     getOperatorTenantReadiness: vi.fn(),
     activitySummary: vi.fn(),
     memberActivity: vi.fn(),
@@ -324,6 +326,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     shipxSettings: h.shipxSettings,
     shipxConfigure: h.shipxConfigure,
     provisionOperatorTenant: h.provisionOperatorTenant,
+    operatorErasureBackfillChunk: h.operatorErasureBackfillChunk,
     getOperatorTenantReadiness: h.getOperatorTenantReadiness,
     activitySummary: h.activitySummary,
     memberActivity: h.memberActivity,
@@ -3444,5 +3447,79 @@ describe('owner change proposal group commands', () => {
     h.rejectChangeProposalGroup.mockClear();
     await run('--json', 'proposals', 'group', 'reject', 'group-1');
     expect(h.rejectChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1' });
+  });
+});
+
+const backfillArgs = ['operator', 'erasure', 'backfill-erased-addresses'];
+const backfillSummary = { mode: 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
+  suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0 };
+const backfillSecret = 'hidden-operator-secret';
+
+describe('operator erased-address backfill', () => {
+  beforeEach(() => {
+    h.operatorErasureBackfillChunk.mockReset().mockResolvedValue(ok({ ...backfillSummary, cursor: null }));
+    vi.stubEnv('OPERATOR_SECRET', backfillSecret);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('defaults to dry run across all workspaces and prints exactly one summary line', async () => {
+    h.operatorErasureBackfillChunk
+      .mockResolvedValueOnce(ok({ ...backfillSummary, tenants: 2, unverifiedTenantIds: ['workspace-a'], cursor: 'page-1' }))
+      .mockResolvedValueOnce(ok({ ...backfillSummary, tenants: 1, unverifiedTenantIds: ['workspace-b'], cursor: 'page-2' }))
+      .mockResolvedValueOnce(ok({ ...backfillSummary, addressKeys: 5, suppressionsToScrub: 2, receiptsToScrub: 3, eventsToScrub: 4, cursor: null }));
+    await run('--api-url', 'https://example.test', ...backfillArgs);
+    expect(h.operatorErasureBackfillChunk.mock.calls).toEqual([
+      [{ apply: false }, backfillSecret], [{ apply: false, cursor: 'page-1' }, backfillSecret], [{ apply: false, cursor: 'page-2' }, backfillSecret],
+    ]);
+    expect(logSpy.mock.calls).toEqual([['{"mode":"dry-run","tenants":3,"unverifiedTenantIds":["workspace-a","workspace-b"],"addressKeys":5,"suppressionsToScrub":2,"receiptsToScrub":3,"eventsToScrub":4,"written":0}']]);
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each(['internal', 'unavailable'] as const)('retries the same cursor once on %s and emits one apply envelope', async (code) => {
+    const totals = { ...backfillSummary, mode: 'apply', tenants: 1, addressKeys: 2, receiptsToScrub: 1,
+      eventsToScrub: 2, suppressionsToScrub: 3, written: 6 };
+    h.operatorErasureBackfillChunk
+      .mockResolvedValueOnce(ok({ ...backfillSummary, mode: 'apply', tenants: 1, cursor: 'same-cursor' }))
+      .mockResolvedValueOnce(err(appError(code, 'Transient failure')))
+      .mockResolvedValueOnce(ok({ ...totals, tenants: 0, cursor: null }));
+    await run('--json', ...backfillArgs, '--tenant', 'workspace-id', '--apply');
+    const input = { apply: true, tenantId: 'workspace-id' };
+    expect(h.operatorErasureBackfillChunk.mock.calls).toEqual([
+      [input, backfillSecret], [{ ...input, cursor: 'same-cursor' }, backfillSecret], [{ ...input, cursor: 'same-cursor' }, backfillSecret],
+    ]);
+    expect(soleJson()).toEqual({ ok: true, data: totals });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    ['validation', 2, 1], ['unauthorized', 3, 1], ['conflict', 6, 1], ['tenant_not_found', 7, 1],
+    ['erasure_key_mismatch', 41, 1], ['internal', 10, 2], ['unavailable', 20, 2],
+  ] as const)('writes an error only to stderr for %s and returns the prescribed exit code', async (code, exitCode, attempts) => {
+    h.operatorErasureBackfillChunk.mockResolvedValue(err(appError(code, 'Request failed')));
+    await run(...backfillArgs);
+    expect(process.exitCode).toBe(exitCode);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(attempts);
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy.mock.calls).toEqual([[`error(${code}): Request failed`]]);
+  });
+
+  it('emits only code and message in the JSON error envelope', async () => {
+    h.operatorErasureBackfillChunk.mockResolvedValue(err(appError('conflict', 'Invalid timestamp', { tenantId: 'workspace-id' })));
+    await run('--json', ...backfillArgs);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'conflict', message: 'Invalid timestamp' } });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(6);
+  });
+
+  it.each([[], ['--secret', 'do-not-print'], ['--tenant'], ['--unexpected'], ['unexpected-argument']])('rejects missing credentials or invalid flags before transport (%j)', async (...args) => {
+    if (args.length === 0) vi.stubEnv('OPERATOR_SECRET', '');
+    await run(...backfillArgs, ...args);
+    expect(process.exitCode).toBe(2);
+    expect(h.operatorErasureBackfillChunk).not.toHaveBeenCalled();
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('do-not-print');
   });
 });

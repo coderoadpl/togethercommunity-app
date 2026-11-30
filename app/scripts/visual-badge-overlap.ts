@@ -204,24 +204,28 @@ const takeFrame = async (page: Page, errors: string[], spec: ScreenSpec, viewpor
   return png;
 };
 
-const readGeometry = (page: Page) => page.getByTestId(badgeWrapper).evaluate((wrapper) => {
-  const bell = wrapper.querySelector('svg');
-  const badge = wrapper.querySelector('.MuiBadge-badge:not(.MuiBadge-invisible)');
-  const header = wrapper.closest('header');
-  if (!bell || !badge?.textContent?.trim() || !header) throw new Error('Missing notification bell, unread digit or header');
-  const digits = document.createRange();
-  digits.selectNodeContents(badge);
-  const rect = ({ x, y, width, height, top, right, bottom, left }: DOMRect) => ({ x, y, width, height, top, right, bottom, left });
-  return {
-    bell: rect(bell.getBoundingClientRect()),
-    badge: rect(badge.getBoundingClientRect()),
-    digit: rect(digits.getBoundingClientRect()),
-    header: rect(header.getBoundingClientRect()),
-    scrollX: window.scrollX,
-    scrollY: window.scrollY,
-    devicePixelRatio: window.devicePixelRatio,
-  };
-});
+const readGeometry = async (page: Page) => {
+  const { rects, ...scroll } = await page.getByTestId(badgeWrapper).evaluate((wrapper) => {
+    const bell = wrapper.querySelector('svg');
+    const badge = wrapper.querySelector('.MuiBadge-badge:not(.MuiBadge-invisible)');
+    const header = wrapper.closest('header');
+    if (!bell || !badge?.textContent?.trim() || !header) throw new Error('Missing notification bell, unread digit or header');
+    const digits = document.createRange();
+    digits.selectNodeContents(badge);
+    return {
+      rects: [bell, badge, digits, header].map((node) => {
+        const { x, y, width, height, top, right, bottom, left } = node.getBoundingClientRect();
+        return { x, y, width, height, top, right, bottom, left };
+      }),
+      scrollX: window.scrollX,
+      scrollY: window.scrollY,
+      devicePixelRatio: window.devicePixelRatio,
+    };
+  });
+  const [bell, badge, digit, header] = rects;
+  if (!bell || !badge || !digit || !header) throw new Error('Badge experiment geometry is incomplete');
+  return { bell, badge, digit, header, ...scroll };
+};
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 

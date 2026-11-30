@@ -167,6 +167,11 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     ...product, operation: 'module.update', target: { kind: 'module', id: 'module-basics' }, targetLabel: null,
     input: { id: 'module-basics', prefix: null }, effect: { title: { before: 'Basics', after: 'Basics' }, prefix: { before: 'Part 1', after: null } },
   },
+  'coupon.create': {
+    ...product, operation: 'coupon.create', target: { kind: 'coupon', id: null }, targetLabel: null,
+    input: { code: 'SPRING10', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
+    effect: { exists: { before: false, after: true }, code: { before: null, after: 'SPRING10' }, codeFree: { before: true, after: true } },
+  },
 };
 
 const summaryOf = (proposal: ApprovalFacts): string => {
@@ -191,10 +196,17 @@ const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set([
 
 const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
+const FALLBACK_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['coupon.create']);
+
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(27);
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(28);
     for (const operation of registeredChangeProposalOperationSchema.options) {
+      if (FALLBACK_ONLY.has(operation)) {
+        expect(summaryOf(samples[operation]), operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
+        expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
+        continue;
+      }
       const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
       if (NO_CLOSING.has(operation)) expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
       else expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${ending}$`, 'u'));
@@ -261,7 +273,7 @@ describe('the approval confirmation', () => {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
-      } else if (FACTS_ONLY.has(operation)) {
+      } else if (FACTS_ONLY.has(operation) || FALLBACK_ONLY.has(operation)) {
         expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
         expect(summary, operation).not.toContain(t.approveNothingElse);
       } else {

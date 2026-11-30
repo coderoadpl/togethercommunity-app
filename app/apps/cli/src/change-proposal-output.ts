@@ -64,6 +64,7 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'module.create': 'module',
   'lesson.update': 'lesson',
   'module.update': 'module',
+  'coupon.create': 'coupon',
 };
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {

@@ -183,9 +183,11 @@ export const submitChangeProposal = async (
   const { input, target } = prepared.value;
   const ungrouped = checkUngroupedChangeProposalReferences(input);
   if (!ungrouped.ok) return ungrouped;
+  const tooLate = prepared.value.submissionRefusal(deps.clock.nowIso());
+  if (tooLate !== null) return err(tooLate);
   const proposingKeyRow = keyNamed(await deps.shopManagementKeys.listByTenant(tenantId), keyId);
   if (proposingKeyRow === null) return err(forbidden('This shop management key can no longer propose changes'));
-  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, deps.clock.nowIso());
+  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, deps.clock.nowIso(), parsedRequest.data.operation);
   if (reachedCap !== null) return err(changeProposalCapExceeded(reachedCap));
   const ownerEquivalent: Ctx = { identity: ctx.identity };
 

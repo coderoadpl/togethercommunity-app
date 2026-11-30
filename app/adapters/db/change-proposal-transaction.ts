@@ -24,6 +24,7 @@ import {
   createChangeProposalTargetLocks,
 } from './change-proposals.js';
 import type { Db } from './client.js';
+import { createCouponProposalRepository } from './coupon-proposals.js';
 import { createCourseReachRepository } from './course-reach.js';
 import { createCourseStructureRepository } from './course-structure.js';
 import { createChangeProposalProductFiles, createKeyDownloadAttachRepository } from './key-download-files.js';
@@ -100,6 +101,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
     keyDownloadAttach: createKeyDownloadAttachRepository(tx),
     productFiles: createChangeProposalProductFiles(tx),
     shipxSender: createShipxSenderStore(tx),
+    coupons: createCouponProposalRepository(tx),
   };
 };
 

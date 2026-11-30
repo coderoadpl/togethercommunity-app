@@ -10,6 +10,7 @@ import {
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalCapExceeded,
   changeProposalCourseGroupConflict,
+  changeProposalCouponGroupRefusal,
   changeProposalCourseGroupConflictError,
   changeProposalExpiresAt,
   changeProposalGroupCapExceeded,
@@ -26,6 +27,7 @@ import {
   createChangeProposalGroupInputSchema,
   err,
   forbidden,
+  isCouponProposalOperation,
   notFound,
   ok,
   rejectChangeProposalInputSchema,
@@ -262,6 +264,7 @@ export const submitGroupedChangeProposal = async (
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
   const { groupId } = parsedRequest.data;
+  if (isCouponProposalOperation(operationName)) return err(changeProposalCouponGroupRefusal());
 
   const prepared = operation.prepare(parsedRequest.data.input);
   if (!prepared.ok) return prepared;
@@ -283,7 +286,7 @@ export const submitGroupedChangeProposal = async (
   if (!storedReferencesChecked.ok) return storedReferencesChecked;
   const courseBefore = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target });
   if (courseBefore !== null) return err(changeProposalCourseGroupConflictError(courseBefore));
-  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, startedAt);
+  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, startedAt, operationName);
   if (reachedCap !== null) return err(changeProposalCapExceeded(reachedCap));
   const checkFiles = () => checkProposedFiles(tenantId, keyId, operationName, prepared.value.input, operation.invalidInputMessage, deps);
   const files = await checkFiles();
@@ -377,6 +380,8 @@ export const submitGroupedChangeProposal = async (
       return err(groupChanged());
     case 'repeated_item':
       return err(changeProposalGroupItemRepeated(operationName, added.existingId));
+    case 'coupon_in_group':
+      return err(changeProposalCouponGroupRefusal());
     case 'course_reach_repeated':
     case 'course_reach_shares_preview':
     case 'course_rename_after_reach':

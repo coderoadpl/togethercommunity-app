@@ -10,6 +10,7 @@ import {
   changeProposalSchema,
   changeProposalTargetPriceSchema,
   computeCourseModuleName,
+  isCouponProposalOperation,
   knownChangeProposalTargetKind,
   storedChangeProposalSchema,
   type ChangeProposal,
@@ -49,6 +50,7 @@ import { holdProposedFiles, linkProposedFiles, lockProductFiles } from './key-do
 import {
   changeProposalEvents,
   changeProposals,
+  coupons,
   courseLessons,
   courseModules,
   courses,
@@ -184,10 +186,22 @@ export const keyAcceptsProposals = async (executor: Db, tenantId: string, keyId:
 const creationWindowStart = (now: string): string =>
   new Date(Date.parse(now) - CHANGE_PROPOSAL_LIMITS.creationWindowMs).toISOString();
 
-export const countCapReached = async (executor: Db, tenantId: string, keyId: string, now: string): Promise<ChangeProposalCountCap | null> => {
+const COUPON_OPERATIONS = sql`${changeProposals.operation} like 'coupon.%'`;
+
+export const countCapReached = async (
+  executor: Db,
+  tenantId: string,
+  keyId: string,
+  now: string,
+  operation: string,
+): Promise<ChangeProposalCountCap | null> => {
   const workspace = eq(changeProposals.tenantId, tenantId);
   const byKey = and(workspace, eq(changeProposals.proposedByKeyId, keyId));
   if (await countProposals(executor, and(byKey, pendingAt(now))) >= CHANGE_PROPOSAL_LIMITS.pendingPerKey) return 'key_pending';
+  if (isCouponProposalOperation(operation)
+    && await countProposals(executor, and(byKey, pendingAt(now), COUPON_OPERATIONS)) >= CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey) {
+    return 'key_coupons';
+  }
   if (await countProposals(executor, and(workspace, pendingAt(now))) >= CHANGE_PROPOSAL_LIMITS.pendingPerWorkspace) return 'workspace_pending';
   if (await countProposals(executor, and(byKey, gt(changeProposals.createdAt, creationWindowStart(now)))) >= CHANGE_PROPOSAL_LIMITS.createdPerKeyPerWindow) {
     return 'key_daily';
@@ -347,14 +361,14 @@ const changeProposalRepositoryOver = (db: Db, bounds: ChangeProposalBounds): Cha
       if (!await keyAcceptsProposals(tx, tenantId, parsed.proposedByKeyId, now)) return { kind: 'key_inactive' };
       if (!await quarantinedImagesPresent(tx, tenantId, parsed.proposedByKeyId, images)) return { kind: 'image_missing' };
       if (!await holdProposedFiles(tx, tenantId, parsed.proposedByKeyId, files)) return { kind: 'file_unavailable' };
-      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now);
+      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now, parsed.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       const created = await insertProposal(tx, tenantId, parsed, event);
       await linkProposedFiles(tx, tenantId, parsed.proposedByKeyId, files, created.id);
       return { kind: 'created', proposal: created };
     }), { kind: 'busy' } as const);
   },
-  countCapReached: (tenantId, keyId, now) => countCapReached(db, tenantId, keyId, now),
+  countCapReached: (tenantId, keyId, now, operation) => countCapReached(db, tenantId, keyId, now, operation),
   findById: async (tenantId, id) => {
     const [row] = await db
       .select()
@@ -575,6 +589,10 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
         if (target.id === null) return true;
         return lockedRowExists(db.select({ id: courseModules.id }).from(courseModules)
           .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, target.id))).for('update'));
+      case 'coupon':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: coupons.id }).from(coupons)
+          .where(and(eq(coupons.tenantId, tenantId), eq(coupons.id, target.id))).for('update'));
       case 'sales-link':
         // Sales-link writes take this workspace lock before their row lock; taking it first here keeps that order.
         await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);

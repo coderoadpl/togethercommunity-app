@@ -13,6 +13,7 @@ import {
   describesTheRequest,
   err,
   isChangeProposalReference,
+  isCouponProposalOperation,
   mapChangeProposalReferencePaths,
   ok,
   registeredChangeProposalOperation,
@@ -160,6 +161,7 @@ const runnableOperation = (
   known: RegisteredChangeProposalOperation,
   group: GroupContext | null,
 ): PreparedChangeProposalOperation | null => {
+  if (group !== null && isCouponProposalOperation(known)) return null;
   if ((group !== null && proposal.proposedByKeyId !== group.keyId) || !referencesFit(proposal.input, known, group)) return null;
   const stored = CHANGE_PROPOSAL_OPERATIONS[known].prepare(proposal.input);
   if (!stored.ok || !sameTarget(stored.value.target, proposal.target) || !referencesFit(stored.value.input, known, group)) return null;

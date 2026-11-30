@@ -85,6 +85,7 @@ const shopKey = (overrides: Partial<ShopManagementKey> = {}): ShopManagementKey 
 const CATALOG_PROPOSER: ShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write'];
 const FULL_PROPOSER: ShopManagementScope[] = [
   ...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write',
+  'shop:coupons:read', 'shop:coupons:write',
 ];
 
 const keyCtx = (
@@ -305,6 +306,7 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'lesson.create': { name: 'Tea basics' },
   'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
   'module.update': { id: 'module-tea', prefix: 'Part 1' },
+  'coupon.create': { code: 'spring10', kind: 'percent', value: 10, scope: { kind: 'products', productIds: ['product-mug'] }, appliesTo: 'one_time' },
 };
 
 describe('submitChangeProposal dry run', () => {

@@ -11,6 +11,7 @@ import {
   changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
   computeCourseModuleName,
+  isCouponProposalOperation,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
   err,
@@ -30,6 +31,8 @@ import {
   type ChangeProposalGroup,
   type ChangeProposalStoredTarget,
   type ChangeProposalTargetPrice,
+  type Coupon,
+  type CouponEvent,
   type Course,
   type CourseLesson,
   type CourseModule,
@@ -93,6 +96,8 @@ export interface FakeCatalogState {
   modules: CourseModule[];
   lessons: CourseLesson[];
   shipxSenders: Array<{ tenantId: string; stored: unknown }>;
+  coupons: Coupon[];
+  couponEvents: CouponEvent[];
 }
 
 export const emptyCatalogState = (): FakeCatalogState => ({
@@ -111,6 +116,8 @@ export const emptyCatalogState = (): FakeCatalogState => ({
   modules: [],
   lessons: [],
   shipxSenders: [],
+  coupons: [],
+  couponEvents: [],
 });
 
 export const storedShipxSenderOf = (value: unknown): ShipxStoredSender =>
@@ -277,8 +284,13 @@ const fakeTargetFound = (state: FakeCatalogState, tenantId: string, target: Chan
       return id === null || state.lessons.some((lesson) => lesson.tenantId === tenantId && lesson.id === id);
     case 'module':
       return id === null || state.modules.some((module) => module.tenantId === tenantId && module.id === id);
+    case 'coupon':
+      return id === null || state.coupons.some((coupon) => coupon.tenantId === tenantId && coupon.id === id);
   }
 };
+
+const fakeCouponCodeFree = (state: FakeCatalogState, tenantId: string, code: string): boolean =>
+  !state.coupons.some((coupon) => coupon.tenantId === tenantId && coupon.code.toUpperCase() === code.toUpperCase());
 
 export interface FakeChangeProposalTransactionHooks {
   afterReachWrite?(tenantId: string, state: FakeCatalogState): void;
@@ -545,6 +557,20 @@ const catalogRepositoriesOver = (
         })),
       lockStaged: async () => null,
     },
+    coupons: {
+      lockProducts: async (tenantId, productIds) => state.products
+        .filter((candidate) => candidate.tenantId === tenantId && productIds.includes(candidate.id))
+        .map((candidate) => candidate.id)
+        .sort(),
+      codeFree: async (tenantId, code) => fakeCouponCodeFree(state, tenantId, code),
+      insert: async (tenantId, coupon, event) => {
+        if (!fakeCouponCodeFree(state, tenantId, coupon.code)) return { kind: 'code_taken' };
+        state.coupons.push(structuredClone({ ...coupon, tenantId }));
+        state.couponEvents.push({ ...event, tenantId });
+        return { kind: 'created', coupon: structuredClone(coupon) };
+      },
+      findById: async (tenantId, id) => structuredClone(state.coupons.find((coupon) => coupon.tenantId === tenantId && coupon.id === id) ?? null),
+    },
     shipxSender: {
       read: async (tenantId) => storedShipxSenderOf(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored),
       save: async (tenantId, sender) => {
@@ -648,10 +674,14 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       && proposal.status === 'pending'
       && (guard.keyId === undefined || proposal.proposedByKeyId === guard.keyId)
       && (guard.unexpiredAt === undefined || proposal.expiresAt > guard.unexpiredAt)) ?? null;
-  const countCapReached = (tenantId: string, keyId: string, now: string): ChangeProposalCountCap | null => {
+  const countCapReached = (tenantId: string, keyId: string, now: string, operation: string): ChangeProposalCountCap | null => {
     const workspace = proposals.filter((candidate) => candidate.tenantId === tenantId);
     const byKey = workspace.filter((candidate) => candidate.proposedByKeyId === keyId);
     if (byKey.filter((candidate) => pendingAt(candidate, now)).length >= CHANGE_PROPOSAL_LIMITS.pendingPerKey) return 'key_pending';
+    if (isCouponProposalOperation(operation)
+      && byKey.filter((candidate) => pendingAt(candidate, now) && isCouponProposalOperation(candidate.operation)).length >= CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey) {
+      return 'key_coupons';
+    }
     if (workspace.filter((candidate) => pendingAt(candidate, now)).length >= CHANGE_PROPOSAL_LIMITS.pendingPerWorkspace) return 'workspace_pending';
     const windowStart = new Date(Date.parse(now) - CHANGE_PROPOSAL_LIMITS.creationWindowMs).toISOString();
     if (byKey.filter((candidate) => candidate.createdAt > windowStart).length >= CHANGE_PROPOSAL_LIMITS.createdPerKeyPerWindow) return 'key_daily';
@@ -686,13 +716,13 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       if (!changeProposalEffectWithinLimit(proposal.effect)) return { kind: 'cap_exceeded', cap: 'effect_size' };
       if (!keyActive(tenantId, proposal.proposedByKeyId, now)) return { kind: 'key_inactive' };
       if (!imagesPresent(tenantId, proposal.proposedByKeyId, images)) return { kind: 'image_missing' };
-      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
+      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now, proposal.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
       appendEvent(tenantId, proposal.id, 'proposed', event);
       return { kind: 'created', proposal: { ...proposal } };
     },
-    countCapReached: async (tenantId, keyId, now) => countCapReached(tenantId, keyId, now),
+    countCapReached: async (tenantId, keyId, now, operation) => countCapReached(tenantId, keyId, now, operation),
     findById: async (tenantId, id) => {
       const found = proposals.find((proposal) => proposal.tenantId === tenantId && proposal.id === id);
       return found === undefined ? null : { ...found };
@@ -762,6 +792,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       if (!imagesPresent(tenantId, proposal.proposedByKeyId, images)) return { kind: 'image_missing' };
       const current = keyGroup(tenantId, proposal.groupId ?? '', proposal.proposedByKeyId);
       if (current === null) return { kind: 'not_found' };
+      if (isCouponProposalOperation(proposal.operation)) return { kind: 'coupon_in_group' };
       const now = clock.nowIso();
       if (!changeProposalGroupOpen(current.group, current.items, now)) return { kind: 'group_closed', current, at: now };
       if (current.items.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return { kind: 'group_full' };
@@ -773,7 +804,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
       const reach = changeProposalCourseGroupConflict(current.items, proposal);
       if (reach !== null) return reach;
-      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
+      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now, proposal.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
       appendEvent(tenantId, proposal.id, 'proposed', event);

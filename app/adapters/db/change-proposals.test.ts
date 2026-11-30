@@ -219,11 +219,11 @@ describe('change proposal creation', () => {
 
 describe('change proposal caps', () => {
   it('reports a reached count cap read-only, before any insert', async () => {
-    expect(await repo().countCapReached(TENANT, 'key-propose', NOW)).toBeNull();
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'product.update')).toBeNull();
     await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingPerKey);
-    expect(await repo().countCapReached(TENANT, 'key-propose', NOW)).toBe('key_pending');
-    expect(await repo().countCapReached(TENANT, 'key-other', NOW)).toBeNull();
-    expect(await repo().countCapReached(TENANT, 'key-propose', '2026-03-01T00:00:00.000Z')).toBeNull();
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'product.update')).toBe('key_pending');
+    expect(await repo().countCapReached(TENANT, 'key-other', NOW, 'product.update')).toBeNull();
+    expect(await repo().countCapReached(TENANT, 'key-propose', '2026-03-01T00:00:00.000Z', 'product.update')).toBeNull();
   });
 
   it('caps the pending proposals of one key and ignores expired ones', async () => {
@@ -258,6 +258,38 @@ describe('change proposal caps', () => {
     ]);
     expect(results.map((result) => result.kind).sort()).toEqual(['cap_exceeded', 'created']);
     expect((await database.db.select().from(changeProposals)).length).toBe(CHANGE_PROPOSAL_LIMITS.pendingPerKey);
+  });
+
+  const COUPON: Partial<ChangeProposal> = {
+    operation: 'coupon.create',
+    input: { code: 'SPRING10', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
+    effect: { exists: { before: false, after: true }, code: { before: null, after: 'SPRING10' } },
+    target: { kind: 'coupon', id: null },
+  };
+
+  it('caps the unexpired pending coupon proposals of one key and leaves its other proposals and other keys alone', async () => {
+    await storeKey({ id: 'key-other' });
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 1, COUPON);
+    await bulkInsert(5, { ...COUPON, createdAt: '2025-11-01T00:00:00.000Z' });
+    await bulkInsert(5, { ...COUPON, status: 'withdrawn', decidedAt: CREATED });
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'coupon.create')).toBeNull();
+
+    expect(await repo().create(TENANT, proposal(COUPON), keyEvent(), NOW)).toMatchObject({ kind: 'created' });
+
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'coupon.create')).toBe('key_coupons');
+    expect(await repo().create(TENANT, proposal(COUPON), keyEvent(), NOW)).toEqual({ kind: 'cap_exceeded', cap: 'key_coupons' });
+    expect(await repo().create(TENANT, proposal(), keyEvent(), NOW)).toMatchObject({ kind: 'created' });
+    expect(await repo().create(TENANT, proposal({ ...COUPON, proposedByKeyId: 'key-other' }), keyEvent(), NOW)).toMatchObject({ kind: 'created' });
+  });
+
+  it('admits exactly one of two concurrent coupon proposals at the last free coupon slot', async () => {
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 1, COUPON);
+    const results = await Promise.all([
+      repo().create(TENANT, proposal(COUPON), keyEvent(), NOW),
+      repo().create(TENANT, proposal(COUPON), keyEvent(), NOW),
+    ]);
+    expect(results.map((result) => result.kind === 'cap_exceeded' ? result.cap : result.kind).sort()).toEqual(['created', 'key_coupons']);
+    expect((await database.db.select().from(changeProposals)).length).toBe(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey);
   });
 });
 

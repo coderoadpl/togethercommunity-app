@@ -8,7 +8,11 @@ import {
   changeProposalCourseStructureTooLarge,
   changeProposalInputSchema,
   changeProposalSubmitCapability,
+  buildCouponCreation,
   codeUnitOrder,
+  COUPON_PROPOSAL_CODE_TAKEN,
+  couponCreateFieldsOf,
+  couponProposalWindowRefusal,
   comparableAccessList,
   computeCourseModuleName,
   err,
@@ -25,6 +29,8 @@ import {
   type ChangeProposalInput,
   type ChangeProposalReferencePath,
   type ChangeProposalTarget,
+  type Coupon,
+  type CouponCreateProposalInput,
   type CourseIdProposalInput,
   type CourseUpdateProposalInput,
   type LessonUpdateProposalInput,
@@ -38,6 +44,7 @@ import {
   type SalesLink,
 } from '#core/domain/index.js';
 
+import { authorizeTenant } from '../authorize.js';
 import { storageWithDeletesAfterCommit } from '../change-proposal-effects.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
@@ -116,6 +123,8 @@ export interface PreparedChangeProposalOperation {
   tooLarge: ChangeProposalTooLarge;
   missingTarget: AppError | null;
   invalidInputMessage: string;
+  /** A refusal that depends on the submission time, answered before the dry run. */
+  submissionRefusal(now: string): AppError | null;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -146,6 +155,7 @@ interface ChangeProposalOperationDefinition<I> {
   comparable?: ChangeProposalComparable;
   tooLarge?: ChangeProposalTooLarge;
   missingTarget?(): AppError;
+  submissionRefusal?(input: I, now: string): AppError | null;
   run(ctx: Ctx, input: I, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -529,6 +539,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     tooLarge: definition.tooLarge ?? REACH_TOO_LARGE,
     missingTarget: definition.missingTarget?.() ?? null,
     invalidInputMessage: definition.invalidInputMessage,
+    submissionRefusal: (now) => definition.submissionRefusal?.(input, now) ?? null,
     run: (ctx, scope, deps, proposer) => definition.run(ctx, input, scope, deps, proposer),
   });
 };
@@ -700,6 +711,68 @@ const fileAttachDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropo
   clock: deps.clock,
   stagedByKeyId: proposer.keyId,
 });
+
+const COUPON_ROW_FIELDS = [
+  'code',
+  'kind',
+  'value',
+  'currency',
+  'scope',
+  'appliesTo',
+  'recurringDuration',
+  'startsAt',
+  'endsAt',
+  'maxRedemptions',
+  'maxRedemptionsPerMember',
+  'status',
+] as const satisfies readonly (keyof Coupon)[];
+
+const couponScopeProductIds = (input: CouponCreateProposalInput): readonly string[] =>
+  input.scope.kind === 'products' ? input.scope.productIds : [];
+
+const couponCreateSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  input: CouponCreateProposalInput,
+  couponId: string | null,
+): Promise<ChangeProposalSnapshot> => {
+  if (couponId !== null) {
+    const coupon = await repositories.coupons.findById(tenantId, couponId);
+    return coupon === null ? { exists: false } : toSnapshot({ exists: true, ...Object.fromEntries(COUPON_ROW_FIELDS.map((field) => [field, coupon[field] ?? null])) });
+  }
+  const productIds = couponScopeProductIds(input);
+  const scopeProducts = productIds.length === 0 ? null : await repositories.coupons.lockProducts(tenantId, productIds);
+  const codeFree = await repositories.coupons.codeFree(tenantId, input.code);
+  return toSnapshot({ exists: false, codeFree, ...(scopeProducts === null ? {} : { scopeProducts }) });
+};
+
+// At approval the kept facts already answered a code or a product gone before the locks; a run that still inserts
+// nothing answers no coupon, so its effect differs from the stored one and the proposal is stale.
+const couponNotInserted = (proposer: ChangeProposalProposer, refusal: AppError): Result<string | null, AppError> =>
+  proposer.stage === 'submission' ? err(refusal) : ok(null);
+
+const createProposedCoupon = async (
+  ctx: Ctx,
+  input: CouponCreateProposalInput,
+  scope: ChangeProposalTransactionScope,
+  deps: ChangeProposalRunDeps,
+  proposer: ChangeProposalProposer,
+): Promise<Result<string | null, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'coupon:write');
+  if (!tenant.ok) return tenant;
+  const productIds = couponScopeProductIds(input);
+  if (productIds.length > 0 && (await scope.repositories.coupons.lockProducts(tenant.value, productIds)).length !== productIds.length) {
+    return couponNotInserted(proposer, notFound('Product not found'));
+  }
+  const { coupon, event } = buildCouponCreation(
+    tenant.value,
+    couponCreateFieldsOf(input),
+    { couponId: deps.ids.nextId(), eventId: deps.ids.nextId() },
+    deps.clock.nowIso(),
+  );
+  const inserted = await scope.repositories.coupons.insert(tenant.value, coupon, event);
+  return inserted.kind === 'code_taken' ? couponNotInserted(proposer, validation(COUPON_PROPOSAL_CODE_TAKEN)) : ok(inserted.coupon.id);
+};
 
 const entry = <I>(operation: RegisteredChangeProposalOperation, definition: ChangeProposalOperationDefinition<I>): ChangeProposalOperationEntry => ({
   capability: changeProposalSubmitCapability(operation),
@@ -956,5 +1029,15 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
         prefix: input.prefix ?? null,
         chapters: chapterIdsOf(proposer.proposalId, input),
       }, structureDeps(scope, deps)))),
+  }),
+  'coupon.create': entry('coupon.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['coupon.create'],
+    invalidInputMessage: 'Invalid coupon',
+    target: () => ({ kind: 'coupon', id: null }),
+    snapshot: couponCreateSnapshot,
+    orderedByCodeUnit: ['scopeProducts'],
+    effectOf: (input) => courseReachEffect(['exists', ...COUPON_ROW_FIELDS], couponScopeProductIds(input).length === 0 ? ['codeFree'] : ['codeFree', 'scopeProducts']),
+    submissionRefusal: (input, now) => couponProposalWindowRefusal(input, now),
+    run: createProposedCoupon,
   }),
 };

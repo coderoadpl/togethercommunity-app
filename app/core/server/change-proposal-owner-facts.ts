@@ -47,7 +47,7 @@ type FactsSubject = Pick<
 const labelRequest = (proposal: FactsSubject): ChangeProposalTargetLabelRequest | null => {
   const { id } = proposal.target;
   const kind = knownChangeProposalTargetKind(proposal.target.kind);
-  if (kind === null || kind === 'settings') return null;
+  if (kind === null || kind === 'settings' || kind === 'coupon') return null;
   if (kind === 'lesson' || kind === 'module') {
     return changeProposalRenamesCourseStructure(proposal) && id !== null && !isChangeProposalReference(id) ? { kind, id } : null;
   }

@@ -30,6 +30,8 @@ import { createNotificationRepository, createTenantSecretRepository } from './re
 import {
   changeProposalEvents,
   changeProposals,
+  couponEvents,
+  coupons,
   courseLessons,
   courseModules,
   courses,
@@ -67,7 +69,10 @@ const owner: Identity = {
 
 const key: ShopManagementKey = {
   id: 'key-propose', tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-propose',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write'],
+  scopes: [
+    'shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write',
+    'shop:coupons:read', 'shop:coupons:write',
+  ],
   mode: 'propose', issuedByUserId: OWNER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -124,6 +129,8 @@ const liveTables = async () => ({
   courses: await database.db.select().from(courses).where(eq(courses.tenantId, TENANT)).orderBy(asc(courses.id)),
   lessons: await database.db.select().from(courseLessons).where(eq(courseLessons.tenantId, TENANT)).orderBy(asc(courseLessons.id)),
   modules: await database.db.select().from(courseModules).where(eq(courseModules.tenantId, TENANT)).orderBy(asc(courseModules.id)),
+  coupons: await database.db.select().from(coupons).where(eq(coupons.tenantId, TENANT)),
+  couponEvents: await database.db.select().from(couponEvents).where(eq(couponEvents.tenantId, TENANT)),
 });
 
 const insertProduct = async (id: string, values: { type: 'physical' | 'digital_download'; published?: boolean }) => {
@@ -199,6 +206,7 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'lesson.create': { name: 'Tea basics' },
   'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
   'module.update': { id: 'module-tea', prefix: 'Part 1' },
+  'coupon.create': { code: 'spring10', kind: 'amount', value: 500, currency: 'PLN', scope: { kind: 'products', productIds: ['mug', 'live'] }, appliesTo: 'one_time' },
 };
 
 describe('submitChangeProposal over the database', () => {

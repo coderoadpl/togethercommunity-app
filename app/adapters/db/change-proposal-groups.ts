@@ -10,6 +10,7 @@ import {
   changeProposalGroupSchema,
   changeProposalLifetimeStart,
   changeProposalSchema,
+  isCouponProposalOperation,
   type ChangeProposal,
   type ChangeProposalGroup,
 } from '#core/domain/index.js';
@@ -164,6 +165,7 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       if (!await quarantinedImagesPresent(tx, tenantId, parsed.proposedByKeyId, images)) return { kind: 'image_missing' };
       const current = await lockGroup(tx, tenantId, groupId, parsed.proposedByKeyId);
       if (current === null) return { kind: 'not_found' };
+      if (isCouponProposalOperation(parsed.operation)) return { kind: 'coupon_in_group' };
       const now = clock.nowIso();
       if (!changeProposalGroupOpen(current.group, current.items, now)) return { kind: 'group_closed', current, at: now };
       if (current.items.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return { kind: 'group_full' };
@@ -176,7 +178,7 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       const course = changeProposalCourseGroupConflict(current.items, parsed);
       if (course !== null) return course;
       if (!await holdProposedFiles(tx, tenantId, parsed.proposedByKeyId, files)) return { kind: 'file_unavailable' };
-      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now);
+      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now, parsed.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       const created = await insertProposal(tx, tenantId, parsed, event);
       await linkProposedFiles(tx, tenantId, parsed.proposedByKeyId, files, created.id);

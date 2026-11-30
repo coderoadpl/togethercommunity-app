@@ -394,6 +394,7 @@ describe('the kept facts of a reach item', () => {
       tooLarge: { error: changeProposalCourseReachTooLarge(), note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE },
       missingTarget: null,
       invalidInputMessage: 'Invalid course update',
+      submissionRefusal: () => null,
       run: async () => ok('course-intro'),
     };
     const previewed = await h.transaction.dryRun(TENANT, (scope) =>

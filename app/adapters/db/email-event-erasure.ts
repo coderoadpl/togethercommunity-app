@@ -28,7 +28,7 @@ export const scrubStoredEmailEvent = async (db: Db, tenantId: string, row: typeo
 
 const INBOX_PAGE_SIZE = 500;
 
-const scrubInboxPage = async (
+export const scrubInboxPage = async (
   db: Db, tenantId: string, matches: (event: MarketingSesCorrelation) => boolean, apply: boolean, hmac: EmailHmac, cursor: string | undefined,
 ) => {
   const rows = await db.select({ id: marketingSnsInbox.id, rawBody: marketingSnsInbox.rawBody, bodySha256: marketingSnsInbox.bodySha256,

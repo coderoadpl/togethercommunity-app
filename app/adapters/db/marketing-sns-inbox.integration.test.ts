@@ -8,7 +8,7 @@ import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js'
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 import { listMarketingSnsInbox, processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 
-import { backfillErasedAddresses } from './backfill-erased-addresses.js';
+import { backfillAllChunks, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { repairErasedEmailEvents } from './email-event-erasure.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { campaignSends, emailEvents, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
@@ -176,7 +176,7 @@ describe('durable SNS inbox', () => {
       ...deps, snsInbox: { ...deps.snsInbox, claim: async (tenantId, lease) => {
         const claimed = await deps.snsInbox.claim(tenantId, lease);
         expect(claimed?.rawBody).toContain(address);
-        expect(await backfillErasedAddresses(db, tenantId, deps.hmac, true)).toMatchObject({ addressKeys: 1, receiptsToScrub: 1 });
+        expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ addressKeys: 1, receiptsToScrub: 1 });
         const [row] = await db.select().from(marketingSnsInbox);
         scrubbedBody = row?.rawBody;
         digest = row?.bodySha256;

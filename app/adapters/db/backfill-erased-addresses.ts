@@ -1,13 +1,13 @@
-import { and, eq, gt, inArray, not, notExists, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import { memberTombstone, normalizeEmail } from '#core/domain/index.js';
-import type { EmailHmac } from '#core/server/index.js';
+import type { EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { lockEmailEventErasure, scrubStoredEmailEvent, scrubStoredEmailInbox } from './email-event-erasure.js';
+import { lockEmailEventErasure, scrubInboxPage, scrubStoredEmailEvent, scrubStoredEmailInbox } from './email-event-erasure.js';
 import { buyerNoticeOrderId, buyerRefundNoticeMatch, erasurePlaceholder } from './email-send-ownership.js';
 import { contactErasureEventMatch, lockErasureAddresses, scrubAddressSuppressions } from './marketing-suppression-privacy.js';
-import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, suppressions } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, suppressions, tenants } from './schema.js';
 
 const KEY_PAGE_SIZE = 100;
 const KEY_CHECK_SAMPLE_SIZE = 10;
@@ -91,7 +91,7 @@ const historicalRecipients = (evidence: Awaited<ReturnType<typeof readEvidence>>
 
 const scopedMemberJoin = (tenantId: string, memberId: SQLWrapper) => and(eq(members.tenantId, tenantId), eq(members.id, memberId));
 
-const historicDeliveryRefs = async (db: Db, tenantId: string, recipients: ReturnType<typeof historicalRecipients>) => {
+const readDeliveryCandidates = async (db: Db, tenantId: string) => {
   const sends = await db.select({ id: campaignSends.id, sesMessageId: campaignSends.sesMessageId, email: campaignSends.email,
     contactId: campaignSends.contactId, createdAt: campaignSends.createdAt,
     ownerId: members.id, ownerDeletedAt: members.deletedAt,
@@ -103,6 +103,11 @@ const historicDeliveryRefs = async (db: Db, tenantId: string, recipients: Return
   }).from(emailOutbox).leftJoin(orderStaffRefunds, buyerRefundNoticeMatch(tenantId))
     .leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId)))
     .leftJoin(members, scopedMemberJoin(tenantId, orders.memberId)).where(eq(emailOutbox.tenantId, tenantId));
+  return { marketing: sends, transactional: outbox };
+};
+
+const historicDeliveryRefs = async (db: Db, tenantId: string, recipients: ReturnType<typeof historicalRecipients>) => {
+  const { marketing: sends, transactional: outbox } = await readDeliveryCandidates(db, tenantId);
   const attributedToErased = (row: (typeof outbox)[number]) => {
     if (row.ownerId !== null && row.ownerDeletedAt === null) return false;
     return recipients.placeholder(row.email)
@@ -166,3 +171,43 @@ export const backfillErasedAddresses = async (db: Db, tenantId: string, hmac: Em
   }
   return { addressKeys: recipients.keys.length, suppressionsToScrub, receiptsToScrub: inbox.changed, eventsToScrub };
 };
+
+export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBackfillRepository => ({
+  listTenantIds: async ({ tenantId, afterId, createdAtOrBefore, limit }) => {
+    const rows = await db.select({ id: tenants.id }).from(tenants).where(and(
+      tenantId === null ? undefined : eq(tenants.id, tenantId),
+      afterId === null ? undefined : gt(tenants.id, afterId),
+      lte(tenants.createdAt, createdAtOrBefore),
+    )).orderBy(tenants.id).limit(limit);
+    return rows.map(({ id }) => id);
+  },
+  checkAddressKey: (tenantId, hmac) => checkBackfillAddressKey(db, tenantId, hmac),
+  readSnapshot: (tenantId, read) => db.transaction((tx) => read({
+    readEvidence: () => readEvidence(tx, tenantId),
+    readDeliveryCandidates: () => readDeliveryCandidates(tx, tenantId),
+  }), { isolationLevel: 'repeatable read', accessMode: 'read only' }),
+  scrubInboxPage: (tenantId, matcher, apply, afterId) => db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
+    const { changed, next } = await scrubInboxPage(tx, tenantId, matcher.matches, apply, matcher.hmac, afterId ?? undefined);
+    return { changed, next: next ?? null };
+  }),
+  scrubEventPage: (tenantId, kind, refIds, after, apply) => db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
+    const ref = sql<string>`${emailEvents.refId} collate "C"`;
+    const seek = after === null ? undefined : or(
+      gt(ref, after.refId),
+      after.eventId === null ? undefined : and(eq(ref, after.refId), gt(emailEvents.id, after.eventId)),
+    );
+    const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
+      inArray(emailEvents.refId, refIds), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
+    let changed = 0;
+    for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, apply)) changed += 1;
+    const last = rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1) : undefined;
+    return { changed, next: last === undefined ? null : { refId: last.refId, eventId: last.id } };
+  }),
+  scrubSuppressionKeys: (tenantId, keys, apply) => db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
+    await lockErasureAddresses(tx, tenantId, keys);
+    return scrubAddressSuppressions(tx, tenantId, keys, apply);
+  }),
+});

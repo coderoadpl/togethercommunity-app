@@ -1,0 +1,195 @@
+import {
+  erasureBackfillCursorSchema, erasureKeyMismatch, err, ok, tenantNotFound, validation,
+  type AppError, type ErasureBackfillChunk, type ErasureBackfillCursor, type ErasureBackfillEventPosition,
+  type ErasureBackfillInput, type ErasureBackfillSummary, type Result,
+} from '#core/domain/index.js';
+
+import { authorize } from '../authorize.js';
+import type { Ctx } from '../context.js';
+import { historicalRecipients, historicDeliveryRefs } from '../erasure-backfill-rules.js';
+import type { BackfillCursorCodec, Clock, EmailHmac, ErasedAddressBackfillRepository, IdGenerator, PlatformAuditRepository } from '../ports.js';
+
+export interface ErasureBackfillDeps {
+  repository: ErasedAddressBackfillRepository;
+  cursorCodec: BackfillCursorCodec;
+  hmac: EmailHmac;
+  clock: Clock;
+  ids: IdGenerator;
+  platformAudit: PlatformAuditRepository;
+  environment: string;
+}
+
+type VerifyCursor = Extract<ErasureBackfillCursor, { phase: 'verify' }>;
+type ScrubCursor = Exclude<ErasureBackfillCursor, VerifyCursor>;
+type EventCursor = Extract<ScrubCursor, { phase: 'events-marketing' | 'events-transactional' }>;
+
+type PhaseHandler = (state: ScrubCursor) => Promise<ScrubCursor | null>;
+
+const VERIFY_LIMIT = 100;
+const REF_LIMIT = 500;
+const KEY_LIMIT = 100;
+const MAX_PAGES = 20;
+const BUDGET_MS = 20_000;
+const CURSOR_LIFETIME_MS = 6 * 60 * 60 * 1_000;
+
+const startCursor = (input: ErasureBackfillInput, startedAt: string): VerifyCursor => ({
+  v: 1, mode: input.apply ? 'apply' : 'dry-run', tenantFilter: input.tenantId ?? null,
+  runStartedAt: startedAt, checked: false, phase: 'verify', tenantId: null, position: null,
+});
+
+const readCursor = (input: ErasureBackfillInput, startedAt: string, codec: BackfillCursorCodec): ErasureBackfillCursor | null => {
+  const initial = startCursor(input, startedAt);
+  if (input.cursor === undefined) return initial;
+  const decoded = erasureBackfillCursorSchema.safeParse(codec.open(input.cursor));
+  if (!decoded.success) return null;
+  const state = decoded.data;
+  if (state.mode !== initial.mode || state.tenantFilter !== initial.tenantFilter || (state.phase !== 'verify') !== state.checked
+    || Date.parse(startedAt) - Date.parse(state.runStartedAt) > CURSOR_LIFETIME_MS) return null;
+  return state;
+};
+
+const listTenants = (state: ErasureBackfillCursor, afterId: string | null, limit: number, repository: ErasedAddressBackfillRepository) =>
+  repository.listTenantIds({ tenantId: state.tenantFilter, afterId, createdAtOrBefore: state.runStartedAt, limit });
+
+const startTenant = (state: ErasureBackfillCursor, tenantId: string): ScrubCursor =>
+  ({ ...state, checked: true, phase: 'inbox', tenantId, position: null });
+
+const verifyTenants = async (state: VerifyCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps) => {
+  const tenants = await listTenants(state, state.tenantId, VERIFY_LIMIT, deps.repository);
+  if (state.tenantFilter !== null && state.tenantId === null && tenants.length === 0) return err(tenantNotFound());
+  for (const tenantId of tenants) {
+    const result = await deps.repository.checkAddressKey(tenantId, deps.hmac);
+    if (result === 'mismatch') return err(erasureKeyMismatch());
+    if (result === 'unverified') summary.unverifiedTenantIds.push(tenantId);
+    summary.tenants += 1;
+  }
+  const last = tenants.at(-1);
+  if (tenants.length === VERIFY_LIMIT && last !== undefined) return ok({ ...state, tenantId: last });
+  const [first] = await listTenants(state, null, 1, deps.repository);
+  return ok(first === undefined ? null : startTenant(state, first));
+};
+
+const startIndex = (ids: string[], afterId: string | null, includeAfter = false): number => {
+  if (afterId === null) return 0;
+  let low = 0;
+  let high = ids.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const id = ids[mid];
+    if (id !== undefined && (id < afterId || (!includeAfter && id === afterId))) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+};
+
+const scrubEventPage = async (state: EventCursor, ids: string[], apply: boolean, summary: ErasureBackfillSummary, repository: ErasedAddressBackfillRepository) => {
+  const after = state.position;
+  const offset = startIndex(ids, after?.refId ?? null, after?.eventId != null);
+  const batch = ids.slice(offset, offset + REF_LIMIT);
+  const last = batch.at(-1);
+  if (last === undefined) return null;
+  const kind = state.phase === 'events-marketing' ? 'marketing' : 'transactional';
+  const result = await repository.scrubEventPage(state.tenantId, kind, batch, after, apply);
+  summary.eventsToScrub += result.changed;
+  const completedBatch: ErasureBackfillEventPosition | null = offset + batch.length < ids.length ? { refId: last, eventId: null } : null;
+  return result.next ?? completedBatch;
+};
+
+const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary, deps: ErasureBackfillDeps): Promise<Result<PhaseHandler, AppError>> => {
+  const { tenantId } = state;
+  const snapshot = await deps.repository.readSnapshot(tenantId, async (reader) => {
+    const recipients = historicalRecipients(tenantId, await reader.readEvidence(), (email) => deps.hmac.compute(tenantId, email));
+    if (!recipients.ok) return recipients;
+    const candidates = recipients.value.keys.length === 0 ? { marketing: [], transactional: [] } : await reader.readDeliveryCandidates();
+    return ok({ recipients: recipients.value, refs: historicDeliveryRefs(candidates, recipients.value) });
+  });
+  if (!snapshot.ok) return snapshot;
+  const { recipients, refs } = snapshot.value;
+  const apply = state.mode === 'apply';
+  const refIds = state.phase === 'events-marketing' ? [...refs.marketing].sort()
+    : state.phase === 'events-transactional' ? [...refs.transactional].sort() : [];
+  const keys = state.phase === 'suppressions' ? recipients.keys.sort() : [];
+  if (state.phase === 'inbox' && state.position === null) summary.addressKeys = recipients.keys.length;
+  return ok(async (page) => {
+    switch (page.phase) {
+      case 'inbox': {
+        const result = await deps.repository.scrubInboxPage(tenantId, { hmac: deps.hmac, matches: (event) => refs.messageIds.has(event.messageId)
+          || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId))
+          || event.recipients.some(recipients.address) }, apply, page.position);
+        summary.receiptsToScrub += result.changed;
+        return result.next === null ? { ...page, phase: 'events-marketing', position: null } : { ...page, position: result.next };
+      }
+      case 'events-marketing':
+      case 'events-transactional': {
+        const next = await scrubEventPage(page, refIds, apply, summary, deps.repository);
+        if (next !== null) return { ...page, position: next };
+        const phase = page.phase === 'events-marketing' ? 'events-transactional' : 'suppressions';
+        return { ...page, phase, position: null };
+      }
+      case 'suppressions': {
+        const offset = startIndex(keys, page.position);
+        const batch = keys.slice(offset, offset + KEY_LIMIT);
+        const last = batch.at(-1);
+        if (last !== undefined) {
+          summary.suppressionsToScrub += await deps.repository.scrubSuppressionKeys(tenantId, batch, apply);
+          if (offset + batch.length < keys.length) return { ...page, position: last };
+        }
+        const [next] = await listTenants(page, tenantId, 1, deps.repository);
+        return next === undefined ? null : startTenant(page, next);
+      }
+    }
+  });
+};
+
+const scrub = async (state: ScrubCursor, summary: ErasureBackfillSummary, elapsed: () => number, deps: ErasureBackfillDeps) => {
+  const handle = await scrubHandler(state, summary, deps);
+  if (!handle.ok) return handle;
+  let page: ScrubCursor | null = state;
+  for (let index = 0; index < MAX_PAGES && page !== null; index += 1) {
+    page = await handle.value(page);
+    if (page?.phase !== state.phase || elapsed() >= BUDGET_MS) break;
+  }
+  return ok(page);
+};
+
+export const runErasureBackfillChunk = async (
+  ctx: Ctx, input: ErasureBackfillInput, deps: ErasureBackfillDeps,
+): Promise<Result<ErasureBackfillChunk, AppError>> => {
+  const denial = authorize(ctx, 'erasure:backfill');
+  if (denial !== null) return err(denial);
+  const startedAt = deps.clock.nowIso();
+  const elapsed = () => Math.max(0, Date.parse(deps.clock.nowIso()) - Date.parse(startedAt));
+  const state = readCursor(input, startedAt, deps.cursorCodec);
+  const location = `tenant=${state?.tenantId ?? '-'} phase=${state?.phase ?? 'verify'}`;
+  const audit = async (status: 'succeeded' | 'failed', detail: string) => {
+    if (!input.apply) return;
+    await deps.platformAudit.record({
+      id: deps.ids.nextId(), action: 'erasure-backfill', actorUserId: 'operator-secret', actorEmail: 'operator@together.invalid',
+      environment: deps.environment, status, detail, durationMs: elapsed(), createdAt: deps.clock.nowIso(),
+    });
+  };
+  const summary: ErasureBackfillSummary = {
+    mode: input.apply ? 'apply' : 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
+    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0,
+  };
+  const execute = async (): Promise<Result<ErasureBackfillChunk, AppError>> => {
+    if (state === null) return err(validation('Invalid backfill cursor'));
+    const next = state.phase === 'verify' ? await verifyTenants(state, summary, deps) : await scrub(state, summary, elapsed, deps);
+    if (!next.ok) return next;
+    if (input.apply) summary.written = summary.suppressionsToScrub + summary.receiptsToScrub + summary.eventsToScrub;
+    return ok({ ...summary, cursor: next.value === null ? null : deps.cursorCodec.seal(next.value) });
+  };
+  let result: Awaited<ReturnType<typeof execute>>;
+  try {
+    result = await execute();
+  } catch (error) {
+    await audit('failed', `${location} error=internal`);
+    throw error;
+  }
+  if (!result.ok) {
+    await audit('failed', result.error.code === 'erasure_key_mismatch' ? 'error=erasure_key_mismatch' : `${location} error=${result.error.code}`);
+  } else {
+    await audit('succeeded', `${location} receipts=${String(summary.receiptsToScrub)} events=${String(summary.eventsToScrub)} suppressions=${String(summary.suppressionsToScrub)}`);
+  }
+  return result;
+};

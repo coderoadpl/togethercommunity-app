@@ -12,6 +12,7 @@ type SelfAuthenticatingRouteManifestEntry = {
 
 export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRouteManifestEntry[] = [
   { path: API_PATHS.operatorTenantProvision, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },
+  { path: API_PATHS.operatorErasureBackfill, methods: ['POST'], mechanism: 'Operator secret', capability: 'erasure:backfill' },
   { path: API_PATHS.operatorTenantReadiness, methods: ['GET'], mechanism: 'Operator secret', capability: 'tenant:readiness' },
   { path: API_PATHS.operatorOrganizationCreate, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },
   { path: API_PATHS.operatorOrganizationLimits, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },

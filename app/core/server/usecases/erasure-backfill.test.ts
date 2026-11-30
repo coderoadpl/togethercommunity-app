@@ -1,0 +1,145 @@
+import { expect, it, vi } from 'vitest';
+
+import { type ErasureBackfillChunk, type ErasureBackfillInput } from '#core/domain/index.js';
+
+import type { ErasedAddressBackfillRepository } from '../ports.js';
+import { BACKFILL_NOW, makeErasureBackfillFixture } from '../testing/erasure-backfill-fakes.js';
+import { operatorCtx } from '../testing/operator-tenant-fakes.js';
+import { runErasureBackfillChunk, type ErasureBackfillDeps } from './erasure-backfill.js';
+
+const call = (deps: ErasureBackfillDeps, input: ErasureBackfillInput) => runErasureBackfillChunk(operatorCtx, input, deps);
+const chunk = async (deps: ErasureBackfillDeps, input: ErasureBackfillInput) => {
+  const result = await call(deps, input);
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+};
+
+const collect = async (deps: ErasureBackfillDeps, apply: boolean) => {
+  const chunks: ErasureBackfillChunk[] = [];
+  let cursor: string | null = null;
+  do {
+    const data = await chunk(deps, { apply, ...(cursor === null ? {} : { cursor }) });
+    chunks.push(data);
+    cursor = data.cursor;
+    if (chunks.length > 20) throw new Error('Backfill did not finish');
+  } while (cursor !== null);
+  return chunks;
+};
+
+it('verifies every workspace before scrubbing and runs each phase in workspace order, with dry-run and apply parity', async () => {
+  const run = async (apply: boolean) => {
+    const phases: string[] = [];
+    const f = makeErasureBackfillFixture({
+      checkAddressKey: async (id) => { phases.push(`verify:${id}`); return id === 'workspace-b' ? 'unverified' : 'matches'; },
+      readSnapshot: async (tenantId, read) => read({
+        readEvidence: async () => [{ emailHmac: `${tenantId}:hidden-address@example.test`, erasedAt: BACKFILL_NOW, memberId: null, contactId: null, placeholder: null }],
+        readDeliveryCandidates: async () => {
+          const row = { id: 'send', email: 'hidden-address@example.test', sesMessageId: null, createdAt: BACKFILL_NOW, ownerId: null, ownerDeletedAt: null };
+          return { marketing: [{ ...row, contactId: null }], transactional: [row] };
+        },
+      }),
+      scrubInboxPage: async (id, matcher, write) => {
+        expect(write).toBe(apply);
+        expect(matcher.matches({ messageId: 'ses', recipients: ['hidden-address@example.test'] })).toBe(true);
+        phases.push(`inbox:${id}`);
+        return { changed: 2, next: null };
+      },
+      scrubEventPage: async (id, kind, refs, _after, write) => {
+        expect(write).toBe(apply);
+        expect(refs).toEqual(['send']);
+        phases.push(`${kind}:${id}`);
+        return { changed: 3, next: null };
+      },
+      scrubSuppressionKeys: async (id, _keys, write) => { expect(write).toBe(apply); phases.push(`suppressions:${id}`); return 4; },
+    });
+    const chunks = await collect(f.deps, apply);
+    expect(phases).toEqual([...f.workspaceIds.map((id) => `verify:${id}`), ...f.workspaceIds.flatMap((id) =>
+      ['inbox', 'marketing', 'transactional', 'suppressions'].map((phase) => `${phase}:${id}`))]);
+    expect(chunks[0]).toMatchObject({ tenants: 2, unverifiedTenantIds: ['workspace-b'] });
+    expect(chunks.at(-1)?.cursor).toBeNull();
+    for (const data of chunks) expect(data.written).toBe(apply ? data.eventsToScrub + data.receiptsToScrub + data.suppressionsToScrub : 0);
+    expect(f.audits).toHaveLength(apply ? chunks.length : 0);
+    return chunks.map(({ addressKeys, suppressionsToScrub, receiptsToScrub, eventsToScrub }) => ({ addressKeys, suppressionsToScrub, receiptsToScrub, eventsToScrub }));
+  };
+  expect(await run(false)).toEqual(await run(true));
+});
+
+it.each([false, true])('does not touch scrub ports even if a later verify chunk has a mismatched key (apply=%s)', async (apply) => {
+  const checkAddressKey = vi.fn<ErasedAddressBackfillRepository['checkAddressKey']>(async (id) => id === 'workspace-100' ? 'mismatch' : 'matches');
+  const f = makeErasureBackfillFixture({ checkAddressKey });
+  const readSnapshot = vi.spyOn(f.deps.repository, 'readSnapshot');
+  f.workspaceIds.splice(0, 2, ...Array.from({ length: 101 }, (_, index) => `workspace-${String(index).padStart(3, '0')}`));
+  const first = await chunk(f.deps, { apply });
+  expect(first.tenants).toBe(100);
+  expect(checkAddressKey).toHaveBeenCalledTimes(100);
+  if (first.cursor === null) throw new Error('Expected continuation');
+  expect(f.cursors.get(first.cursor)).toMatchObject({ checked: false, phase: 'verify' });
+  await expect(call(f.deps, { apply, cursor: first.cursor })).resolves.toMatchObject({ ok: false, error: { code: 'erasure_key_mismatch' } });
+  expect(readSnapshot).not.toHaveBeenCalled();
+  if (apply) expect(f.audits.at(-1)).toMatchObject({ status: 'failed', detail: 'error=erasure_key_mismatch' });
+  else expect(f.audits).toEqual([]);
+});
+
+it('returns a safe conflict on an invalid erasure timestamp before scrubbing a workspace', async () => {
+  const f = makeErasureBackfillFixture({ readSnapshot: async (_id, read) => read({
+    readEvidence: async () => [{ emailHmac: 'hidden-key', erasedAt: 'hidden-address@example.test', memberId: 'hidden-member', contactId: null, placeholder: null }],
+    readDeliveryCandidates: async () => { throw new Error('Unexpected candidates'); },
+  }) });
+  const scrubInbox = vi.spyOn(f.deps.repository, 'scrubInboxPage');
+  const input = { apply: true, tenantId: 'workspace-a' };
+  const first = await chunk(f.deps, input);
+  if (first.cursor === null) throw new Error('Expected continuation');
+  expect(await call(f.deps, { ...input, cursor: first.cursor })).toEqual({ ok: false, error: {
+    code: 'conflict', message: 'An erasure record in workspace workspace-a has an invalid timestamp', details: { tenantId: 'workspace-a' },
+  } });
+  expect(scrubInbox).not.toHaveBeenCalled();
+  expect(f.audits.at(-1)?.detail).toBe('tenant=workspace-a phase=inbox error=conflict');
+});
+
+it('stops at a page boundary after 20 seconds and resumes after the last id', async () => {
+  let now = Date.parse(BACKFILL_NOW);
+  const scrubInboxPage = vi.fn<ErasedAddressBackfillRepository['scrubInboxPage']>(async (_id, _matcher, _apply, after) => {
+    now += 10_000;
+    return { changed: 1, next: after === null ? 'page-1' : after === 'page-1' ? 'page-2' : null };
+  });
+  const f = makeErasureBackfillFixture({ scrubInboxPage });
+  f.deps.clock.nowIso = () => new Date(now).toISOString();
+  const input = { apply: false, tenantId: 'workspace-a' };
+  const first = await chunk(f.deps, input);
+  if (first.cursor === null) throw new Error('Expected inbox continuation');
+  const inbox = await chunk(f.deps, { ...input, cursor: first.cursor });
+  expect(inbox).toMatchObject({ receiptsToScrub: 2, addressKeys: 1 });
+  if (inbox.cursor === null) throw new Error('Expected page continuation');
+  expect(f.cursors.get(inbox.cursor)).toMatchObject({ phase: 'inbox', position: 'page-2' });
+  expect(await chunk(f.deps, { ...input, cursor: inbox.cursor })).toMatchObject({ receiptsToScrub: 1, addressKeys: 0 });
+  expect(scrubInboxPage.mock.calls.map((args) => args[3])).toEqual([null, 'page-1', 'page-2']);
+});
+
+it('rejects an unchecked scrub cursor and rejects callers without the operator capability', async () => {
+  const f = makeErasureBackfillFixture();
+  const state = { v: 1, mode: 'dry-run', tenantFilter: null, runStartedAt: BACKFILL_NOW, checked: false, phase: 'inbox', tenantId: 'workspace-a', position: null } as const;
+  await expect(call(f.deps, { apply: false, cursor: f.deps.cursorCodec.seal(state) })).resolves.toMatchObject({ ok: false, error: { code: 'validation' } });
+  await expect(runErasureBackfillChunk({ ...operatorCtx, capabilities: [] }, { apply: true }, f.deps)).resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } });
+  expect(f.audits).toEqual([]);
+});
+
+it('bounds suppression chunks to 2000 keys and seeks by key when earlier evidence changes', async () => {
+  const evidence = Array.from({ length: 2001 }, (_, index) => ({ emailHmac: String(index + 1).padStart(5, '0'),
+    erasedAt: BACKFILL_NOW, memberId: null, contactId: null, placeholder: null }));
+  const scrubSuppressionKeys = vi.fn<ErasedAddressBackfillRepository['scrubSuppressionKeys']>(async (_id, keys) => keys.length);
+  const f = makeErasureBackfillFixture({ scrubSuppressionKeys, readSnapshot: async (_id, read) => read({
+    readEvidence: async () => evidence,
+    readDeliveryCandidates: async () => ({ marketing: [], transactional: [] }),
+  }) });
+  const initial = { v: 1, mode: 'dry-run', tenantFilter: 'workspace-a', runStartedAt: BACKFILL_NOW,
+    checked: true, phase: 'suppressions', tenantId: 'workspace-a', position: null } as const;
+  const input = { apply: false, tenantId: 'workspace-a' };
+  const first = await chunk(f.deps, { ...input, cursor: f.deps.cursorCodec.seal(initial) });
+  expect(first.suppressionsToScrub).toBe(2000);
+  expect(scrubSuppressionKeys.mock.calls.map(([, keys]) => keys.length)).toEqual(Array(20).fill(100));
+  const firstEvidence = evidence[0];
+  if (firstEvidence === undefined || first.cursor === null) throw new Error('Expected continuation');
+  evidence.unshift({ ...firstEvidence, emailHmac: '00000' });
+  expect(await chunk(f.deps, { ...input, cursor: first.cursor })).toMatchObject({ suppressionsToScrub: 1, cursor: null });
+  expect(scrubSuppressionKeys.mock.calls.at(-1)?.[1]).toEqual(['02001']);
+});

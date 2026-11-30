@@ -32,7 +32,6 @@ import {
   type FakeChangeProposalTransactionHooks,
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
-import { previewChangeProposal } from './change-proposal-apply.js';
 import {
   approveChangeProposalGroup,
   createChangeProposalGroup,
@@ -270,9 +269,10 @@ describe('a group that builds a course with its lessons, modules and product', (
 
   it('accepts a single new lesson, which changes nothing until the owner, and no key or admin, approves it', async () => {
     const h = harness();
+    const before = liveRows(h);
     const receipt = unwrap(await submitChangeProposal(keyCtx(), { operation: 'lesson.create', input: { name: 'Clay' } }, h.deps));
     expect(receipt).toMatchObject({ operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: 'Clay' }, status: 'pending' });
-    const before = liveRows(h);
+    expect(liveRows(h)).toEqual(before);
     for (const ctx of [keyCtx(), { identity: identity({ staffRole: 'admin', userId: 'user-admin' }) }]) {
       expect(await approveChangeProposal(ctx, { id: receipt.id }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     }
@@ -516,9 +516,10 @@ describe('group rules of modules', () => {
       const groupId = await h.group();
       const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay']);
       vi.spyOn(h.store.groups, 'addItem').mockResolvedValueOnce({ kind, existingId: courseItem });
+      const runs = h.transaction.calls.length;
       const result = await h.join(groupId, 'module.create', { courseId: ref(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] });
       expect(result).toEqual({ ok: false, error: changeProposalCourseGroupConflictError({ kind, existingId: courseItem }) });
-      expect(h.transaction.calls.at(-1)).toBe('dryRun');
+      expect(h.transaction.calls.slice(runs)).toEqual(['dryRun']);
       expect(h.store.proposals).toHaveLength(2);
     },
   );
@@ -544,30 +545,39 @@ describe('group rules of modules', () => {
 });
 
 describe('bounds of a course built by proposals', () => {
-  const previewModule = async (h: Harness, courseId: string, lessonIds: readonly string[]) => {
-    const prepared = CHANGE_PROPOSAL_OPERATIONS['module.create'].prepare({ courseId, title: 'Next', chapters: [{ name: 'Start', lessons: lessonIds }] });
-    if (!prepared.ok) throw new Error(prepared.error.message);
-    return h.transaction.dryRun(TENANT, (scope) =>
-      previewChangeProposal(prepared.value, TENANT, ownerSession, scope, h.deps, null, { keyId: KEY_ID, stage: 'submission', proposalId: 'proposal-bound' }));
+  const TOO_LARGE = {
+    ok: false,
+    error: {
+      code: 'conflict',
+      message: 'With this module the course would place more than 200 modules or more than 2000 lessons in them, which is more than a proposal can review; nothing was stored',
+      details: { changeProposalCap: 'course_structure_size' },
+    },
+  };
+
+  const appendModule = async (modules: number, placements: number) => {
+    const h = harness({
+      beforePlacementLock: (tenantId, courseId, state) => {
+        for (let index = 0; index < modules; index += 1) {
+          const lessonIds = index === 0 ? Array.from({ length: placements }, (_, position) => `placed-${String(position)}`) : [];
+          state.modules.push({ ...placingModule(`module-crowd-${String(index)}`, courseId, lessonIds), tenantId });
+        }
+      },
+    });
+    const groupId = await h.group();
+    const { courseItem, lessons } = await courseWithLessons(h, groupId, ['Clay', 'Glaze']);
+    const stored = h.store.proposals.length;
+    const result = await h.join(groupId, 'module.create', { courseId: ref(courseItem), title: 'Next', chapters: [{ name: 'Start', lessons: lessons.map(ref) }] });
+    return { result, added: h.store.proposals.length - stored };
   };
 
   it('allows a module that brings the course to 200 modules and refuses one that brings it to 201', async () => {
-    const h = harness();
-    h.state.courses.push(course('course-big'));
-    for (let index = 0; index < 199; index += 1) h.state.modules.push(placingModule(`module-${String(index).padStart(3, '0')}`, 'course-big', []));
-    expect((await previewModule(h, 'course-big', [])).ok).toBe(true);
-    h.state.modules.push(placingModule('module-199', 'course-big', []));
-    expect(await previewModule(h, 'course-big', [])).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', details: { changeProposalCap: 'course_structure_size' } }) });
+    expect(await appendModule(199, 0)).toEqual({ result: expect.objectContaining({ ok: true }), added: 1 });
+    expect(await appendModule(200, 0)).toEqual({ result: TOO_LARGE, added: 0 });
   });
 
   it('allows a module that brings the course to 2,000 lesson placements and refuses one more', async () => {
-    const h = harness();
-    h.state.courses.push(course('course-big'));
-    h.state.lessons.push(lesson('lesson-a'), lesson('lesson-b'));
-    h.state.modules.push(placingModule('module-many', 'course-big', Array.from({ length: 1_998 }, (_, index) => `placed-${String(index)}`)));
-    expect((await previewModule(h, 'course-big', ['lesson-a', 'lesson-b'])).ok).toBe(true);
-    h.state.modules.push(placingModule('module-one-more', 'course-big', ['placed-extra']));
-    expect(await previewModule(h, 'course-big', ['lesson-a', 'lesson-b'])).toEqual({ ok: false, error: expect.objectContaining({ details: { changeProposalCap: 'course_structure_size' } }) });
+    expect(await appendModule(1, 1_998)).toEqual({ result: expect.objectContaining({ ok: true }), added: 1 });
+    expect(await appendModule(1, 1_999)).toEqual({ result: TOO_LARGE, added: 0 });
   });
 
   it.each([

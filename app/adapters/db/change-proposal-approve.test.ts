@@ -191,7 +191,11 @@ const productVersionAuthors = async (productId: string) =>
     .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, productId)))).map(({ createdBy }) => createdBy);
 
 const connectedClient = async (queryTimeoutMs?: number): Promise<pg.Client> => {
-  const client = new pg.Client({ connectionString: database.url, ...(queryTimeoutMs === undefined ? {} : { query_timeout: queryTimeoutMs }) });
+  const client = new pg.Client({
+    connectionString: database.url,
+    connectionTimeoutMillis: 10_000,
+    ...(queryTimeoutMs === undefined ? {} : { query_timeout: queryTimeoutMs }),
+  });
   await client.connect();
   return client;
 };

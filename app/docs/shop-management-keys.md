@@ -2256,7 +2256,7 @@ know](change-proposals.md#rolling-back). Since `6befddc8`, the release this one
 follows, every release reads them this way.
 
 A retreat from this release to `6befddc8` needs no data step. Migration
-`0176_shop_courses_read_scope` only replaces the check
+`0177_shop_courses_read_scope` only replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:read`; the type and non-empty conditions and every other check
 of the table stay as they were. The migration takes an `ACCESS EXCLUSIVE` lock

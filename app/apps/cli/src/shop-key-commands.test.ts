@@ -1678,6 +1678,22 @@ describe('shop course proposal CLI', () => {
     expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
   });
 
+  it('describes an archive and a restore with the member list rule and a public page only when the course has one', async () => {
+    const helpOf = async (action: string): Promise<string> => {
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await runPlain('shop', 'courses', action, '--help');
+      const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+      output.mockRestore();
+      return help;
+    };
+    const archive = await helpOf('archive');
+    expect(archive).toContain('Propose archiving a course: once approved, an archived course is not on the course list of any member, and if the course has a public page, it closes and the course leaves the public course list; refused while a product\'s access list names it');
+    expect(archive).not.toContain('and its public page closes');
+    const restore = await helpOf('restore');
+    expect(restore).toContain('it is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons (a grant of a whole course counts only for that course), and, when it is publicly visible, its public page opens again');
+    expect(calls).toEqual([]);
+  });
+
   it.each([
     ['both visibilities', ['shop', 'courses', 'update', 'course-1', '--public', '--private']],
     ['an address and its removal', ['shop', 'courses', 'update', 'course-1', '--sales-url', 'https://acme.example.test/', '--clear-sales-url']],

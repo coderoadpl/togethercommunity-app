@@ -405,7 +405,8 @@ checkout; see [Sales links: public offer](sales-links.md#public-offer).
 
 Each `salesLinks[]` entry carries `soldOut` and `available`, the number of full
 sets that can still be bought, or `null` when none of the link’s products track
-stock. Use these fields to mark sold-out or low-stock entries.
+stock. Use these fields to mark sold-out or low-stock entries; the offer ETag
+covers them too, including products sold only through sales links.
 
 To show several sales links as one catalogue entry, group `salesLinks[]` by a
 non-null `variantGroup`; links with a null group stay separate. Use each link's

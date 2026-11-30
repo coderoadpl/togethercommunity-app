@@ -34,6 +34,8 @@ describe('public offer stock counts', () => {
     expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [{ ...link, soldOut: true, available: 0 }] }).salesLinks).toMatchObject([{ soldOut: true, available: 0 }]);
     expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [{ ...link, available: null }] }).salesLinks).toMatchObject([{ available: null }]);
     for (const available of [-1, 1.5]) expect(publicOfferOutputSchema.safeParse({ ...catalogue, salesLinks: [{ ...link, available }] }).success).toBe(false);
+    const earlierEntry = { id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN' };
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [earlierEntry] }).salesLinks).toMatchObject([{ soldOut: false, available: null }]);
   });
 
   it('rejects negative and fractional counts', () => {

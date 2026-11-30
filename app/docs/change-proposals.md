@@ -2994,6 +2994,11 @@ and the modules and products whose exclusions close again, with the query in
   saying that the image cannot be proposed yet. Clearing them, leaving them
   unchanged and the other appearance fields stay proposable; an owner session
   and a direct-mode key set them as before.
+- **Sales link covers.** A `sales-link.create` or `sales-link.update` that sets
+  `coverUrl` to an address other than the live one is refused at submit with
+  `400` and a validation message on `coverUrl` saying that the image cannot be
+  proposed yet. Clearing it, leaving it unchanged and the variant fields stay
+  proposable; an owner session and a direct-mode key set it as before.
 - **Other integration data.** No other integration setting can be proposed:
   credentials, clearing credentials, the Stripe mode and probe, the storage
   connection and the invoicing secrets stay with the owner's session and with

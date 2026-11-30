@@ -708,7 +708,7 @@ describe('approveChangeProposal for sales links and settings', () => {
     expect(h.state.salesLinks).toEqual([expect.objectContaining({ heading: 'Spring sale, extended', revision: 2, deleted: false })]);
   });
 
-  it('includes variant and cover changes in the approval diff and keeps omitted values', async () => {
+  it('includes variant and cover changes in the approval diff, keeps omitted values and refuses a new cover', async () => {
     const h = harness();
     const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' };
     h.state.salesLinks = [salesLink(presentation)];
@@ -719,6 +719,12 @@ describe('approveChangeProposal for sales links and settings', () => {
     expect(h.proposal(unchanged)?.effect).not.toHaveProperty('coverUrl');
     expect(await h.approve(unchanged)).toMatchObject({ ok: true, value: { status: 'applied' } });
     expect(h.state.salesLinks).toMatchObject([presentation]);
+
+    const newCover = await submitChangeProposal(keyCtx(), {
+      operation: 'sales-link.update',
+      input: { ...linkUpdate, expectedRevision: 2, coverUrl: 'https://images.example.test/volume-1-new.png' },
+    }, { ...h.deps, changeProposals: h.store.repository });
+    expect(newCover).toMatchObject({ ok: false, error: { code: 'validation', details: { fieldErrors: { coverUrl: [expect.stringContaining('cannot be proposed yet')] } } } });
 
     const cleared = { variantGroup: null, variantLabel: null, coverUrl: null };
     const removal = await h.submit('sales-link.update', { ...linkUpdate, expectedRevision: 2, ...cleared });
@@ -746,12 +752,11 @@ describe('approveChangeProposal for sales links and settings', () => {
   it('applies a sales link deletion and a creation', async () => {
     const h = harness();
     const deletion = await h.submit('sales-link.delete', { id: 'link-spring' });
-    const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 2', coverUrl: 'https://images.example.test/volume-2.png' };
+    const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 2' };
     const creation = await h.submit('sales-link.create', { slug: 'summer', title: 'Summer', heading: 'Summer sale', productIds: ['product-mug'], ...presentation });
     expect(h.proposal(creation)?.effect).toMatchObject({
       variantGroup: { before: null, after: presentation.variantGroup },
       variantLabel: { before: null, after: presentation.variantLabel },
-      coverUrl: { before: null, after: presentation.coverUrl },
     });
 
     expect(await h.approve(deletion)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'link-spring' } });

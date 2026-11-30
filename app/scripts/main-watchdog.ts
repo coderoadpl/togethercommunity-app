@@ -148,31 +148,33 @@ export const decideWatchdog = (input: WatchdogInput): WatchdogVerdict => {
   return summarize(WATCHDOG_CHECK, [WATCHDOG_CHECK], outcomeOf(parts), input.head.sha, parts, reason);
 };
 
-export const unmeasuredVerdict = (problem: string, head: string | null = null): WatchdogVerdict =>
+export const unreachableVerdict = (problem: string, head: string | null = null): WatchdogVerdict =>
   summarize(WATCHDOG_UNREACHABLE, [], 'failing', head, [], `cannot measure: ${problem}`);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+class ResponseShapeError extends Error {}
+
 const stringField = (record: Record<string, unknown>, field: string): string => {
   const value = record[field];
-  if (typeof value !== 'string' || value === '') throw new Error(`the response has no ${field}`);
+  if (typeof value !== 'string' || value === '') throw new ResponseShapeError(`the response has no ${field}`);
   return value;
 };
 
 const optionalString = (value: unknown): string | null => typeof value === 'string' ? value : null;
 
 export const parseHeadCommit = (payload: unknown): HeadCommit => {
-  if (!isRecord(payload)) throw new Error('the commit response is not an object');
+  if (!isRecord(payload)) throw new ResponseShapeError('the commit response is not an object');
   const commit = payload['commit'];
   const committer = isRecord(commit) ? commit['committer'] : undefined;
-  if (!isRecord(committer)) throw new Error('the commit response has no committer');
+  if (!isRecord(committer)) throw new ResponseShapeError('the commit response has no committer');
   return { sha: stringField(payload, 'sha'), committedAt: stringField(committer, 'date') };
 };
 
 export const parseWorkflowRuns = (payload: unknown): WorkflowRun[] => {
   const runs = isRecord(payload) ? payload['workflow_runs'] : undefined;
-  if (!Array.isArray(runs)) throw new Error('the runs response has no workflow_runs list');
+  if (!Array.isArray(runs)) throw new ResponseShapeError('the runs response has no workflow_runs list');
   return runs.filter(isRecord).map((run) => ({
     path: optionalString(run['path']) ?? '',
     event: optionalString(run['event']) ?? '',
@@ -229,7 +231,7 @@ class DeadlineError extends Error {
 }
 
 const describeError = (cause: unknown): string => {
-  if (cause instanceof HttpError || cause instanceof DeadlineError) return cause.message;
+  if (cause instanceof HttpError || cause instanceof DeadlineError || cause instanceof ResponseShapeError) return cause.message;
   if (!(cause instanceof Error)) return String(cause);
   const inner: unknown = cause.cause;
   const code = isRecord(inner) && typeof inner['code'] === 'string' ? inner['code'] : null;
@@ -321,18 +323,18 @@ export const readAndDecide = async (env: Env, options: ReadOptions): Promise<Wat
     const records = await github(
       `/deployments?sha=${head.sha}&environment=${encodeURIComponent(settings.productionEnvironment)}&per_page=100`,
     );
-    if (!Array.isArray(records)) throw new Error('the deployments response is not a list');
+    if (!Array.isArray(records)) throw new ResponseShapeError('the deployments response is not a list');
     productionDeployments = records.length;
   } catch (cause) {
     const problem = cause instanceof DeadlineError ? cause.message : `GitHub API read failed: ${describeError(cause)}`;
-    return unmeasuredVerdict(problem, head?.sha ?? null);
+    return unreachableVerdict(problem, head?.sha ?? null);
   }
 
   let served: ServedCommit;
   try {
     served = parseServedCommit(await read(`https://${host}/api/health`, { accept: 'application/json' }));
   } catch (cause) {
-    if (cause instanceof DeadlineError) return unmeasuredVerdict(cause.message, head.sha);
+    if (cause instanceof DeadlineError) return unreachableVerdict(cause.message, head.sha);
     served = { ok: false, error: describeError(cause) };
   }
 

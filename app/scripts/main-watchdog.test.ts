@@ -15,7 +15,7 @@ import {
   WATCHDOG_UNREACHABLE,
   decideWatchdog,
   readAndDecide,
-  unmeasuredVerdict,
+  unreachableVerdict,
   watchdogOutputs,
   watchdogSummary,
   type ReadOptions,
@@ -193,7 +193,7 @@ describe('decideWatchdog', () => {
   });
 
   it('reports an API read failure as a failure outside the gate inventory', () => {
-    const verdict = unmeasuredVerdict('GitHub API read failed: HTTP 502', HEAD);
+    const verdict = unreachableVerdict('GitHub API read failed: HTTP 502', HEAD);
 
     expect(verdict.outcome).toBe('failing');
     expect(verdict.checks).toEqual([]);
@@ -218,7 +218,7 @@ describe('watchdog outputs', () => {
   });
 
   it('keeps the reason on one line and escapes table cells', () => {
-    const verdict = unmeasuredVerdict('bad\nline | pipe');
+    const verdict = unreachableVerdict('bad\nline | pipe');
 
     expect(watchdogOutputs(verdict)).toContain('reason=cannot measure: bad line | pipe\n');
     expect(watchdogSummary(decideWatchdog(input()))).toContain('| main-delivery part | state | reason |');
@@ -368,6 +368,7 @@ describe('readAndDecide', () => {
     const failed = await readWith(routesFor({ [RUNS_URL]: answer }));
 
     expect(failed.verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+    expect(failed.verdict.checks).toEqual([]);
     expect(failed.verdict.head).toBe(HEAD);
     expect(failed.verdict.reason).toMatch(/^cannot measure: GitHub API read failed: /);
     expect(failed.seen.filter((entry) => entry.startsWith(RUNS_URL))).toHaveLength(2);
@@ -380,16 +381,26 @@ describe('readAndDecide', () => {
     const { verdict, seen, sleeps } = await readWith(routesFor({ [COMMIT_URL]: answer }));
 
     expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+    expect(verdict.checks).toEqual([]);
     expect(verdict.reason).toBe(`cannot measure: GitHub API read failed: HTTP ${String(answer.status)}`);
     expect(verdict.head).toBeNull();
     expect(seen).toHaveLength(1);
     expect(sleeps).toEqual([]);
   });
 
+  it('names the malformed part of a GitHub answer', async () => {
+    const { verdict } = await readWith(routesFor({ [COMMIT_URL]: { status: 200, body: [] } }));
+
+    expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+    expect(verdict.checks).toEqual([]);
+    expect(verdict.reason).toBe('cannot measure: GitHub API read failed: the commit response is not an object');
+  });
+
   it('reports a failed deployment list read as unreachable', async () => {
     const { verdict } = await readWith(routesFor({ [DEPLOYMENTS_URL]: { status: 500 } }));
 
     expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+    expect(verdict.checks).toEqual([]);
   });
 
   describe('overall read deadline', () => {
@@ -410,6 +421,7 @@ describe('readAndDecide', () => {
       });
 
       expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+      expect(verdict.checks).toEqual([]);
       expect(verdict.reason).toBe('cannot measure: the 120-second read deadline passed');
       expect(seen.filter((entry) => entry.startsWith(RUNS_URL))).toHaveLength(1);
       expect(seen.filter((entry) => entry.startsWith(DEPLOYMENTS_URL))).toHaveLength(0);
@@ -425,6 +437,7 @@ describe('readAndDecide', () => {
       });
 
       expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+      expect(verdict.checks).toEqual([]);
       expect(verdict.reason).toBe('cannot measure: the 120-second read deadline passed');
       expect(sleeps).toEqual([]);
     });
@@ -439,6 +452,7 @@ describe('readAndDecide', () => {
       });
 
       expect(verdict.failing).toEqual([WATCHDOG_UNREACHABLE]);
+      expect(verdict.checks).toEqual([]);
       expect(verdict.head).toBe(HEAD);
     });
   });
@@ -643,17 +657,30 @@ describe('SMS sequences on an armed, previously green monitor', () => {
       expect(monitor.state?.cleared).toEqual([WATCHDOG_CHECK]);
     });
 
-    it.each([1, 5])('while failing: the changed failing set pages once for %i failed runs and once when it changes back', async (count) => {
+    it.each([1, 5])('while failing: the changed failing set pages once for %i failed runs, once when it changes back, and green recovers', async (count) => {
       const monitor = armedGreenMonitor();
       const failing = verdictAt(incidentWorld(), 40);
       const first = runMonitor(monitor, failing);
       const results = [];
       for (let index = 0; index < count; index += 1) results.push(runMonitor(monitor, await apiError()));
       results.push(runMonitor(monitor, failing));
+      const closing = runMonitor(monitor, verdictAt(healthyWorld(3), 60));
 
       expect(first.sms).toBe('FAILED');
       expect(results.map((result) => result.sms)).toEqual(['FAILED', ...quiet(count - 1), 'FAILED']);
       expect(results.slice(0, -1).map((result) => result.conclusion)).toEqual(Array.from({ length: count }, () => 'failure'));
+      expect(closing.sms).toBe('RECOVERED');
+    });
+
+    it('after pending runs: the first failed run pages', async () => {
+      const monitor = armedGreenMonitor();
+      const pending = verdictAt(healthyWorld(3), 5);
+      const results = [];
+      for (let index = 0; index < 3; index += 1) results.push(runMonitor(monitor, pending));
+      results.push(runMonitor(monitor, await apiError()));
+
+      expect(pending.outcome).toBe('pending');
+      expect(results.map((result) => result.sms)).toEqual([...quiet(3), 'FAILED']);
     });
 
     it('before the first green run: sends nothing and does not arm the monitor', async () => {

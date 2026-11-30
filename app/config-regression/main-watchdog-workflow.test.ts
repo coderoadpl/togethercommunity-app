@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { READ_DEADLINE_MS, unmeasuredVerdict, watchdogOutputs } from '../scripts/main-watchdog.js';
+import { READ_DEADLINE_MS, unreachableVerdict, watchdogOutputs } from '../scripts/main-watchdog.js';
 
 const stepSchema = z.object({
   name: z.string().optional(),
@@ -153,16 +153,18 @@ describe('main-watchdog workflow', () => {
   });
 
   it('hands a run that could not measure to the gate as a failure outside the check inventory', () => {
-    const outputs = Object.fromEntries(watchdogOutputs(unmeasuredVerdict('probe')).split('\n')
+    const outputs = Object.fromEntries(watchdogOutputs(unreachableVerdict('probe')).split('\n')
       .filter((line) => line !== '')
       .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 
     expect(outputs).toMatchObject({ outcome: 'failing', checks: '', failing: 'unreachable' });
-    expect(GATED).toContain("steps.watch.outputs.outcome == 'failing'");
+  });
+
+  it('has no step that runs after a failed one', () => {
     for (const entry of steps) expect(entry.if ?? '').not.toContain('always()');
   });
 
-  it('fails the run last when the delivery check fails', () => {
+  it('fails the run last on a failing outcome', () => {
     const last = steps.at(-1);
 
     expect(last?.if).toBe("steps.watch.outputs.outcome == 'failing'");
@@ -178,7 +180,7 @@ describe('main-watchdog workflow', () => {
   });
 
   it('reads only outputs the script writes', () => {
-    const written = watchdogOutputs(unmeasuredVerdict('probe')).split('\n')
+    const written = watchdogOutputs(unreachableVerdict('probe')).split('\n')
       .filter((line) => line !== '')
       .map((line) => line.split('=')[0]);
     const read = [...text.matchAll(/steps\.watch\.outputs\.([a-z_]+)/g)].map((match) => match[1]);

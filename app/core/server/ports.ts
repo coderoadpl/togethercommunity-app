@@ -156,7 +156,7 @@ import type {
   ChangeProposalListStatus,
   ChangeProposalEvent,
   ChangeProposalGroup,
-  ChangeProposalTarget,
+  ChangeProposalStoredTarget,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -197,6 +197,7 @@ import type {
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
+import type { ShipxSenderStore } from './shipx-sender-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -336,6 +337,51 @@ export interface CourseArchiveRepository {
     | { kind: 'not_found' }
     | { kind: 'referenced'; productTitles: string[] }
   >;
+}
+
+export interface CourseFieldChanges {
+  name?: string;
+  description?: string;
+  imageUrl?: string | null;
+  salesUrl?: string | null;
+  moduleOrder?: string[];
+  publiclyVisible?: boolean;
+}
+
+export interface CourseModuleFieldChanges {
+  courseIds?: string[];
+  title?: string;
+  prefix?: string | null;
+  chapters?: CourseModule['chapters'];
+}
+
+interface CourseWriteCourses {
+  updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
+  setArchived: CourseArchiveRepository['setArchived'];
+}
+
+interface CourseWriteModules {
+  list(tenantId: string): Promise<CourseModule[]>;
+  updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
+}
+
+export interface CourseWriteRepositories {
+  courses: CourseWriteCourses;
+  modules: CourseWriteModules;
+  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+}
+
+interface CourseWriteLocks {
+  course: Course | null;
+  module: CourseModule | null;
+}
+
+export interface CourseWriteTransaction {
+  run<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
 }
 
 export interface CourseModuleRepository {
@@ -3331,7 +3377,8 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'not_found' }
   | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
   | { kind: 'group_full' }
-  | { kind: 'group_changed' };
+  | { kind: 'group_changed' }
+  | { kind: 'repeated_item'; existingId: string };
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3458,11 +3505,11 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
-   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
-  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
 }
@@ -3630,6 +3677,7 @@ export interface ChangeProposalRepositories {
   quarantinedImages: QuarantinedImageLocks;
   keyDownloadAttach: KeyDownloadAttachRepository;
   productFiles: ChangeProposalProductFiles;
+  shipxSender: ShipxSenderStore;
 }
 
 export interface ChangeProposalPostCommitEffects {

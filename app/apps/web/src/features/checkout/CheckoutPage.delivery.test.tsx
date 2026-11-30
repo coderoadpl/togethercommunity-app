@@ -36,6 +36,7 @@ const serve = (input: {
   deliveryMethod?: 'pickup' | 'shipping';
   freeFromCents?: number;
   inpostOnly?: boolean;
+  onlyRate?: string;
   token?: string | null;
   withheld?: boolean;
   canTest?: boolean;
@@ -49,7 +50,7 @@ const serve = (input: {
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer(input.deliveryMethod ?? 'shipping') })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
       stripeConfigured: true, simulatedPaymentsEnabled: false, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
-      shippingRates: shippingRates.filter((rate) => !input.inpostOnly || rate.carrier === 'inpost')
+      shippingRates: shippingRates.filter((rate) => (!input.inpostOnly || rate.carrier === 'inpost') && (input.onlyRate === undefined || rate.id === input.onlyRate))
         .map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
       canTest: input.canTest ?? false, testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,
     } })),
@@ -301,6 +302,48 @@ describe('checkout delivery step', () => {
     expect(await screen.findByTestId('checkout-inpost-geowidget')).toBeInTheDocument();
     expect(document.getElementById('inpost-geowidget-script')).toHaveAttribute('src', 'https://geowidget.inpost.pl/inpost-geowidget.js');
     expect(screen.queryByTestId('checkout-locker-map-staff-hint')).not.toBeInTheDocument();
+  });
+
+  it('preselects the only delivery option without loading the parcel locker map or showing an error', async () => {
+    serve({ token: 'public-map-token', onlyRate: 'locker' });
+    renderCheckout();
+    const radio = await screen.findByRole('radio', { name: lockerOption });
+    expect(radio).toBeChecked();
+    expect(screen.queryByText(en.shipping.chooseDelivery)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText(en.shipping.lockerPhoneLabel)).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.payBlockedLocker);
+    expect(screen.queryByTestId('checkout-inpost-geowidget')).not.toBeInTheDocument();
+    expect(document.getElementById('inpost-geowidget-script')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerKnowCode }));
+    await userEvent.type(screen.getByLabelText(en.shipping.lockerCodeLabel), 'waw01m');
+    await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
+    expect(document.getElementById('inpost-geowidget-script')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerChoose }));
+    expect(await screen.findByTestId('checkout-inpost-geowidget')).toBeInTheDocument();
+    expect(document.getElementById('inpost-geowidget-script')).toHaveAttribute('src', 'https://geowidget.inpost.pl/inpost-geowidget.js');
+  });
+
+  it('prices and sends the only delivery option without a click', async () => {
+    const bodies: unknown[] = [];
+    serve({ onlyRate: 'courier', onSession: (body) => bodies.push(body) });
+    renderCheckout();
+    expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
+    expect(screen.getByTestId('checkout-breakdown-delivery')).toHaveTextContent(exact(`${en.checkout.breakdownDelivery}${pln(1999)}`));
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.org');
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ shipping: { rateId: 'courier' } });
+  });
+
+  it('leaves every option unselected when the checkout offers two or more', async () => {
+    serve({ token: 'public-map-token', inpostOnly: true });
+    renderCheckout();
+    const radios = await screen.findAllByRole('radio');
+    expect(radios).toHaveLength(2);
+    for (const radio of radios) expect(radio).not.toBeChecked();
+    expect(screen.queryByTestId('checkout-locker-picker')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-breakdown-delivery')).not.toBeInTheDocument();
   });
 
   it.each([

@@ -367,16 +367,22 @@ const signedSnsEnvelope = (privateKey: string, arn: string, message: unknown): s
   });
 };
 
-const sesMessage = (kind: 'hard' | 'soft' | 'complaint', messageId: string): unknown => {
+const sesMessage = (kind: 'hard' | 'soft' | 'complaint', messageId: string, emailAddress: string): unknown => {
   const timestamp = new Date().toISOString();
-  if (kind === 'complaint') return { notificationType: 'Complaint', mail: { messageId, timestamp }, complaint: { timestamp } };
+  const mail = { messageId, timestamp, destination: [emailAddress] };
+  const feedbackId = crypto.randomUUID();
+  if (kind === 'complaint') {
+    return { notificationType: 'Complaint', mail, complaint: { timestamp, feedbackId, complainedRecipients: [{ emailAddress }] } };
+  }
   return {
     notificationType: 'Bounce',
-    mail: { messageId, timestamp },
+    mail,
     bounce: {
       bounceType: kind === 'hard' ? 'Permanent' : 'Transient',
+      bounceSubType: kind === 'hard' ? 'General' : 'MailboxFull',
       timestamp,
-      bouncedRecipients: [{ status: kind === 'hard' ? '5.1.1' : '4.2.2' }],
+      feedbackId,
+      bouncedRecipients: [{ emailAddress, status: kind === 'hard' ? '5.1.1' : '4.2.2' }],
     },
   };
 };
@@ -628,10 +634,10 @@ const driveScenario = async (port: number, privateKey: string): Promise<number> 
         transactionalMessageId,
       ],
     );
-    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('hard', messageIdFor(hardSendId))));
-    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('complaint', messageIdFor(complaintSendId))));
-    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('soft', messageIdFor(softSendId))));
-    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('hard', transactionalMessageId)));
+    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('hard', messageIdFor(hardSendId), emails.confirmedA)));
+    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('complaint', messageIdFor(complaintSendId), emails.confirmedB)));
+    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('soft', messageIdFor(softSendId), emails.confirmedA)));
+    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, topicArn, sesMessage('hard', transactionalMessageId, transactionalRecipient)));
     assert(await queryCount(db, "select count(*) from marketing_sns_inbox where tenant_id = $1 and status = 'pending'", [tenant.id]) === 4, 'E3 SNS receipts must be committed before worker application');
     await dispatchWorker(baseUrl);
     const updatedDelivery = sendRowsSchema.parse((await db.query(
@@ -648,7 +654,7 @@ const driveScenario = async (port: number, privateKey: string): Promise<number> 
     assert(await queryCount(db, "select count(*) from suppressions where tenant_id = $1 and reason = 'hard_bounce' and source_ref = $2 and email = $3", [tenant.id, transactionalOutboxId, transactionalRecipient]) === 1, 'E3 transactional bounce suppression missing');
     assert(await queryCount(db, "select count(*) from email_events where tenant_id = $1 and mail_kind = 'transactional' and ref_id = $2 and type = 'suppressed_written'", [tenant.id, transactionalOutboxId]) === 1, 'E3 transactional suppression event missing');
     const beforeMismatch = await queryCount(db, 'select count(*) from suppressions where tenant_id = $1', [tenant.id]);
-    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, `${topicArn}-wrong`, sesMessage('hard', messageIdFor(softSendId))));
+    await postSns(baseUrl, settings.webhookToken, signedSnsEnvelope(privateKey, `${topicArn}-wrong`, sesMessage('hard', messageIdFor(softSendId), emails.confirmedA)));
     assert(await queryCount(db, 'select count(*) from suppressions where tenant_id = $1', [tenant.id]) === beforeMismatch, 'E3 TopicArn mismatch changed state');
     const followUpId = await createCampaign(baseUrl, staffToken, definitionId, 'E3 follow-up');
     await scheduleAndTick(baseUrl, staffToken, tenant.id, followUpId, db);

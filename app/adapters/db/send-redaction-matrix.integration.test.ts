@@ -377,7 +377,7 @@ it.each(recipientProofCases)('uses send-time recipient proof in $fixture', async
     if (consent === undefined) throw new Error('Missing consent fixture');
     await reset();
     await db.update(marketingConsents).set({ retentionStartedAt: erasedAt }).where(eq(marketingConsents.id, consent.id));
-    expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, afterErasure, { batchSize: 20, deadlineMs: Date.now() + 10000 })).toBeGreaterThan(0);
+    expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, afterErasure, { batchSize: 20, deadlineMs: Date.now() + 10000, now: new Date().toISOString() })).toBeGreaterThan(0);
     expect(await db.query.campaignSends.findFirst({ where: eq(campaignSends.id, id) })).toMatchObject({ consentRowId: null });
     await marker(expected.afterRetention, 'retention marker');
     await read(expected.afterRetention, 'read after retention');
@@ -441,7 +441,7 @@ it.each(['claim', 'backfill', 'address'] as const)('uses erasure proof for a con
     if (consent === undefined) throw new Error('Missing consent fixture');
     await resetMarker();
     await db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
-    expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, erasedAt, { batchSize: 20, deadlineMs: Date.now() + 10000 })).toBeGreaterThan(0);
+    expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, erasedAt, { batchSize: 20, deadlineMs: Date.now() + 10000, now: new Date().toISOString() })).toBeGreaterThan(0);
     expect(await persisted()).toMatchObject({ consentRowId: null });
     await expectMarker('consent retention');
     await expectMasked('read after retention');

@@ -53,7 +53,7 @@ export const createConsentEvidenceRetentionRepository = (
       )).limit(options.batchSize).for('update', { skipLocked: true });
       const ids = batch.map(({ id }) => id);
       if (ids.length === 0) return 0;
-      await persistErasedConsentSendRedactions(tx, tenantId, ids, new Date().toISOString());
+      await persistErasedConsentSendRedactions(tx, tenantId, ids, options.now);
       const deleted = await tx.delete(marketingConsents).where(and(
         eq(marketingConsents.tenantId, tenantId), inArray(marketingConsents.id, ids),
       )).returning({ id: marketingConsents.id });
@@ -73,7 +73,7 @@ export const createConsentEvidenceRetentionRepository = (
       `);
       return rowCount(result);
     });
-    if (Date.now() < options.deadlineMs) await createMarketingContactImportRepository(db).purgeStaging(tenantId, new Date().toISOString());
+    if (Date.now() < options.deadlineMs) await createMarketingContactImportRepository(db).purgeStaging(tenantId, options.now);
     return marketing + terms;
   },
 });

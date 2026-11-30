@@ -707,17 +707,21 @@ const createAuthEmailSender = (settings: AuthSettings) => {
         return;
       }
       track((async () => {
-        const authUserId = typeof input.authUserId === 'function' ? await input.authUserId() : input.authUserId;
-        const queued = await settings.authSendLog.queue({
-          id,
-          tenantId,
-          to: input.to,
-          kind: input.kind,
-          authUserId,
-          now: settings.clock.nowIso(),
-        });
-        if (!queued.ok) {
-          process.stderr.write(`[auth] ${safeLogMessage(`Could not queue the auth send log: ${queued.error.message}`)}\n`);
+        try {
+          const authUserId = typeof input.authUserId === 'function' ? await input.authUserId() : input.authUserId;
+          const queued = await settings.authSendLog.queue({
+            id,
+            tenantId,
+            to: input.to,
+            kind: input.kind,
+            authUserId,
+            now: settings.clock.nowIso(),
+          });
+          if (!queued.ok) {
+            process.stderr.write(`[auth] ${safeLogMessage(`Could not queue the auth send log: ${queued.error.message}`)}\n`);
+          }
+        } catch (cause: unknown) {
+          process.stderr.write(`[auth] Could not queue the auth send log: ${safeErrorMessage(cause)}\n`);
         }
         await deliverAuthEmail(settings, { id, tenantId, to: input.to, message: input.message });
       })());

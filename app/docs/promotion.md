@@ -15,8 +15,8 @@ Production is promoted through a pull request from `staging` to `main`.
    gh variable set STAGING_FREEZE --body true
    ```
 
-2. Wait for in-flight merges to finish. Confirm `staging ci` and
-   `staging-smoke` are green on the current `staging` head.
+2. Wait for in-flight merges to finish. Confirm the newest `ci.yml` and
+   `staging-smoke.yml` push runs are green for the current `staging` head.
 
 3. Open the promotion pull request from `staging` to `main`. Use a title in the
    form `promote: ...`, and include the merged pull requests since `main`, any
@@ -56,24 +56,46 @@ Production is promoted through a pull request from `staging` to `main`.
 
 The `promotion-guard` workflow rejects production promotion pull requests unless
 the head branch is `staging`, the head SHA still matches `origin/staging`, and
-`STAGING_FREEZE=true`. It also requires successful `ci.yml` and
-`staging-smoke.yml` runs of the `staging` branch for that exact SHA. Runs
-started by a `pull_request` or `pull_request_target` event never count, so the
-promotion pull request's own CI run is neither waited on nor taken as evidence;
-runs of every other event on the `staging` branch at that SHA count, in practice
-`push` and `workflow_dispatch` runs.
+`STAGING_FREEZE=true`. For `ci.yml` and `staging-smoke.yml`, only runs started
+by a `push` to `staging` count for that exact SHA, and the newest such run of
+each workflow must complete successfully. If runs tie at the newest creation
+time, all of them must complete successfully. Runs started by hand, by a
+schedule, or by a pull request never count.
 
-When the source, tip and freeze checks pass but a required workflow has no
-successful run for the SHA yet, the guard waits and re-reads the runs every 30
-seconds instead of failing at once: up to 40 minutes while a run is still
-queued or in progress, and up to 3 minutes for a run that has not been created
-yet. A completed failing run is never waited on. After the wait it re-reads the
-staging tip and evaluates as before; the comment and the failure message say
-how long it waited and what was still unfinished. A failed read of the runs
-during the wait is logged and the next poll goes ahead while the bound has not
-passed; when the last read before the bound fails, the guard fails with a
-reason naming the API error and still updates its comment. A failed first read,
-before any wait, fails the guard as before. The job's 50-minute timeout covers
+A daily scheduled or manual `staging-smoke` run shares the workflow's
+concurrency group and cancels a push run or re-run that is still in progress.
+Probe by hand only when no push run or re-run is in progress. A push run is
+re-run only when it was cancelled (for example by that concurrency group) or
+after the identified cause of its failure has been fixed (for example the owner
+redeployed `staging`). An unexplained failure is a P1 defect to fix, not to
+re-run. Re-run the newest push run for that commit with
+`gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
+re-running an older push run for the same commit never changes the verdict. If
+several push runs tie at the newest creation time, the same rule applies to each
+one that is not green, one at a time, before re-running the guard. Once the
+newest push runs are green, re-run a failed
+`promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
+ready instead. A smoke re-run does not start the guard.
+
+The guard runs when a promotion pull request is opened, reopened or receives a
+new head, and again when it leaves draft. A promotion kept as a draft while
+`staging` still moves is therefore judged once more at the moment it is marked
+ready: freeze `staging` first, then mark the pull request ready, and the guard
+re-evaluates without a manual re-run.
+
+When the source, tip and freeze checks pass, the guard re-reads the runs every
+30 seconds while waiting: up to 40 minutes if any of the newest push runs of a
+required workflow is not completed, and up to 3 minutes if no push run exists
+yet. The guard does not wait when every required workflow has a push run and
+all of the newest push runs have completed, even if one failed. After the wait
+it re-reads the staging tip and evaluates as before; the comment and the failure
+message say how long it waited and what was still unfinished. A failed read of
+the runs during the wait is logged and the next poll goes ahead while the bound
+has not passed; when the last read before the bound fails, the guard fails with
+a reason naming the API error and still updates its comment. A failed first
+read, before any wait, fails the guard as before. The guard fails without judging
+promotion evidence from an incomplete list when the API reports more push runs
+for the commit than the one page it reads. The job's 50-minute timeout covers
 the bound.
 
 The guard comment inventories the merged pull requests between `main` and the

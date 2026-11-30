@@ -325,8 +325,11 @@ const webhookEndpointListSchema = z.object({
 export const listWebhookEndpoints = async (
   request: Fetch,
   key: string,
-): Promise<z.output<typeof webhookEndpointListSchema>['data']> =>
-  webhookEndpointListSchema.parse(await providerCall(request, { key, method: 'GET', path: '/v1/webhook_endpoints', params: { limit: '100' } })).data;
+): Promise<z.output<typeof webhookEndpointListSchema>['data']> => {
+  const list = webhookEndpointListSchema.parse(await providerCall(request, { key, method: 'GET', path: '/v1/webhook_endpoints', params: { limit: '100' } }));
+  if (list.has_more) throw new Error('the provider lists more than 100 webhook endpoints, so the fixture endpoint cannot be shown to be unique');
+  return list.data;
+};
 
 export const eventPaymentIntent = (event: ProviderEvent): string | null => idOf(event.data.object.payment_intent);
 

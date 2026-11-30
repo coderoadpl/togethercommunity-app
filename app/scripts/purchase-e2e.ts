@@ -478,7 +478,7 @@ const runStagingPurchaseE2e = async (
   ): Promise<Purchase> => {
     const response = await startCheckout(body);
     const checkout = envelopeSchema(checkoutSessionOutputSchema).parse(await response.json());
-    if (!checkout.ok) throw new Error(`checkout failed with ${checkout.error.code}: ${checkout.error.message}`);
+    if (!checkout.ok) throw new Error(`checkout failed with ${checkout.error.code}`);
     const sessionId = checkoutSessionIdFromUrl(checkout.data.url);
     const session = await completeTestCheckout(request, options.keys, sessionId, { ...TEST_BUYER_ADDRESS, email: options.staff.email }, expected.amountCents);
     onPaid(sessionId);
@@ -732,12 +732,13 @@ const runProductionPurchaseE2e = async (
         listRecentEvents(request, key, eventsSinceSeconds),
       ]);
       const status = valueOf(publicResult, 'public checkout status').status;
-      const checkoutEvents = events.map(({ event }) => event).filter((event) =>
-        PAID_CHECKOUT_EVENT_TYPES.includes(event.type) && event.data.object.id === checkout.sessionId && event.data.object.payment_status === 'paid');
+      const sessionEvents = events.map(({ event }) => event).filter((event) =>
+        PAID_CHECKOUT_EVENT_TYPES.includes(event.type) && event.data.object.id === checkout.sessionId);
+      const checkoutEvents = sessionEvents.filter((event) => event.data.object.payment_status === 'paid');
       const receipt = result.receipts.find((candidate) => PAID_CHECKOUT_EVENT_TYPES.includes(candidate.type)
         && checkoutEvents.some((event) => event.id === candidate.eventId && event.type === candidate.type));
       const event = checkoutEvents.find((candidate) => candidate.id === receipt?.eventId);
-      const observed = event ?? checkoutEvents[0];
+      const observed = event ?? sessionEvents.at(-1);
       if (observed !== undefined) observedEvents.set(scenario, observed);
       latest = `public status=${status}, own result paid=${String(result.paid)}, matching checkout receipt=${String(receipt !== undefined)}`;
       return status === 'paid' && result.paid && receipt !== undefined && event !== undefined ? { checkout, receipt, event } : null;

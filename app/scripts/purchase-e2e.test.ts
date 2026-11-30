@@ -670,7 +670,7 @@ describe('runPurchaseE2e', () => {
       }
       if (method === 'POST' && url.pathname === API_PATHS.checkoutSession) {
         checkoutBodies.push(JSON.parse(String(init?.body)));
-        const message = checkoutBodies.length === 1 ? refusal : 'Stop before payment';
+        const message = checkoutBodies.length === 1 ? refusal : 'Stop before payment rk_test_marker_in_checkout_message';
         return jsonResponse({ ok: false, error: { code: 'validation', message } }, { status: 400 });
       }
       const data = responses.get(`${method} ${url.pathname}`);
@@ -689,6 +689,8 @@ describe('runPurchaseE2e', () => {
       { productId: parcelId, salesLinkId, shipping: lockerShipping },
     ]);
     expect(checkoutBodies[1]).not.toHaveProperty('shipping');
+    expect(result.checks.find(({ name }) => name === 'digital-purchase')).toMatchObject({ status: 'failed', detail: 'checkout failed with validation' });
+    expect(JSON.stringify(result)).not.toContain('rk_test_marker_in_checkout_message');
   });
 });
 
@@ -734,6 +736,7 @@ interface FakeProductionOverrides {
   wrongResultIdentity?: Partial<Pick<PurchaseSmokeCheckout, 'runId' | 'scenario' | 'reference' | 'sessionId'>>;
   startSessionOverride?: Pick<PurchaseSmokeCheckout, 'scenario' | 'sessionId'>;
   fixtureEndpointCount?: number;
+  moreEndpoints?: boolean;
   noRefundReceipt?: boolean;
   noEventPaymentIntent?: PurchaseSmokeScenario;
   wrongRefundPaymentIntent?: boolean;
@@ -819,7 +822,7 @@ const productionFetch = (overrides: FakeProductionOverrides = {}) => {
           id: `we_production_${String(index)}`, url: `${productionEnv.PURCHASE_E2E_BASE_URL}${webhookPath}?mode=test`,
           api_version: '2025-09-30.clover', livemode: false,
         }));
-        return jsonResponse({ data, has_more: false });
+        return jsonResponse({ data, has_more: overrides.moreEndpoints === true });
       }
       if (method === 'POST' && url.pathname === '/v1/refunds') {
         const params = new URLSearchParams(String(init?.body));
@@ -951,6 +954,13 @@ describe('production purchase machine run', () => {
     const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
     expect(result.failing).toEqual(['api version']);
     expect(checkByName(result, 'api version')?.detail).toBe('the provider must list exactly one test-mode endpoint of the fixture workspace');
+  });
+
+  it('fails the API version check when the provider has more endpoints than one page lists', async () => {
+    const { request } = productionFetch({ moreEndpoints: true });
+    const result = await runPurchaseE2e(productionOptions(), request, scriptedTiming());
+    expect(result.failing).toEqual(['api version']);
+    expect(checkByName(result, 'api version')?.detail).toContain('cannot be shown to be unique');
   });
 
   it('accepts the receipt of a payment that settled after an unpaid checkout completion', async () => {

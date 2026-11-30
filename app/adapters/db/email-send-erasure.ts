@@ -71,6 +71,7 @@ export const cancelOwnedQueuedSends = async (tx: Tx, tenantId: string, input: Er
   const supportAddress = tx.select({ email: sql`lower(btrim(${tenants.supportEmail}))` }).from(tenants).where(eq(tenants.id, tenantId));
   const cancelled = await tx.update(emailOutbox).set({
     status: 'failed', attempts: CANCELLED_OUTBOX_ATTEMPTS, lastErrorCode: 'suppressed', lastError: 'Recipient erased',
+    payload: redactedOutboxPayload(sql`true`),
   }).where(and(
     eq(emailOutbox.tenantId, tenantId),
     or(eq(emailOutbox.ownerMemberId, input.memberId), input.contactIds.length === 0 ? undefined : and(

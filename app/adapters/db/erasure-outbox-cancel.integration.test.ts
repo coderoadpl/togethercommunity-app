@@ -68,11 +68,17 @@ const claim = async (attemptsCap: number) => {
 it('cancels a queued owned send and records one address-free skipped event', async () => {
   const { tenantId, memberId, row } = await setup('queued');
   const { db } = database;
-  await db.insert(emailOutbox).values(row);
+  const supportPayload = {
+    kind: 'support-message', language: 'en', tenantName: 'Workspace', memberEmail: row.to,
+    memberDisplay: 'Member', subject: 'Private message subject', body: 'Message details',
+  } as const;
+  await db.insert(emailOutbox).values([row, { ...row, id: 'member-support-message', kind: supportPayload.kind, payload: supportPayload }]);
   expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: false });
   expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: true });
 
-  expect(await send(row.id)).toMatchObject({ ...terminal, redactedAt: expect.any(String) });
+  const cancelled = { ...terminal, redactedAt: expect.any(String) };
+  expect.soft(await send(row.id)).toMatchObject({ ...cancelled, payload: { ...payload, subject: payload.kind } });
+  expect.soft(await send('member-support-message')).toMatchObject({ ...cancelled, payload: { ...supportPayload, subject: supportPayload.kind } });
   const events = await skippedEvents(tenantId, row.id);
   expect(events).toEqual([expect.objectContaining({
     id: `${row.id}:skipped:erasure`, mailKind: 'transactional', type: 'skipped', meta: { reason: 'erasure' },

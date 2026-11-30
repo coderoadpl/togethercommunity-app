@@ -92,7 +92,7 @@ it('redacts list, detail, CSV and a contact-only send without marking a differen
   expect(csv.content).not.toContain(receipt.subject);
 });
 
-it('keeps the existing queued payload scrub and preserves other fields and unsent subjects', async () => {
+it('scrubs delivery payloads and neutralizes the stored subject of cancelled mail', async () => {
   const email = 'erase-queued@example.test';
   const owner = 'erase-queued';
   await addMember(owner, email);
@@ -120,7 +120,7 @@ it('keeps the existing queued payload scrub and preserves other fields and unsen
   expect(byId.get('scrub-queued')?.payload).toEqual({ ...queued, purchase: { ...purchase.purchase, delivery: scrubbedDelivery, personalizations: [{ ...purchase.purchase.personalizations[0], text: DELETED_MEMBER_DISPLAY }] } });
   expect(byId.get('scrub-sending')).toMatchObject({ status: 'sending', attempts: 1, to: email, redactedAt: expect.any(String) });
   expect(byId.get('scrub-sending')?.payload).toEqual({ ...sending, shipment: { ...shipment.shipment, delivery: scrubbedDelivery } });
-  expect(byId.get('scrub-failed')).toMatchObject({ status: 'failed', attempts: 2147483647, to: email, redactedAt: expect.any(String), payload: receipt });
+  expect(byId.get('scrub-failed')).toMatchObject({ status: 'failed', attempts: 2147483647, to: email, redactedAt: expect.any(String), payload: { ...receipt, subject: receipt.kind } });
   expect(renderEmailOutboxPayload(byId.get('scrub-queued')?.payload)).toMatchObject({ success: true });
   await markSent('scrub-failed');
   const event = await fixture.db.query.memberEvents.findFirst({ where: and(eq(memberEvents.tenantId, tenantId), eq(memberEvents.memberId, owner)) });

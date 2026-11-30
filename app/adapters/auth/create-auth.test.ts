@@ -5,7 +5,7 @@ import { asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { err, MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS, normalizeEmail, ok, PASSWORD_MIN_LENGTH, unavailable, validation } from '#core/domain/index.js';
-import { emailEvents, members, passkey, session, tenants, twoFactor, user, verification } from '#adapters/db/schema.js';
+import { emailEvents, emailOutbox as emailOutboxTable, members, passkey, session, tenants, twoFactor, user, verification } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createDevEmailPort } from '#adapters/email/dev.js';
 import { createDevEmailReader, createDevMagicLinkReader, createTenantTeamRepository } from '#adapters/db/repositories.js';
@@ -3201,5 +3201,124 @@ describe('operator owner lookup', () => {
     expect(await authPort.findUserByEmail(` ${email.toUpperCase()} `)).toEqual({ userId: owner.id, emailVerified: false });
     await internalAdapter.updateUser(owner.id, { emailVerified: true });
     expect(await authPort.findUserByEmail(email)).toEqual({ userId: owner.id, emailVerified: true });
+  });
+});
+
+describe('auth email ownership', () => {
+  const createTenant = async (db: ReturnType<typeof buildAuth>['db'], label: string) => {
+    const tenantId = `tenant-${label}-${crypto.randomUUID()}`;
+    await db.insert(tenants).values({
+      id: tenantId,
+      slug: `${label}-${crypto.randomUUID()}`,
+      name: 'Owner',
+      createdAt: new Date().toISOString(),
+    });
+    return tenantId;
+  };
+
+  const addMember = async (db: ReturnType<typeof buildAuth>['db'], tenantId: string, userId: string, email: string) => {
+    const memberId = `member-owner-${crypto.randomUUID()}`;
+    await db.insert(members).values({ id: memberId, tenantId, userId, email, createdAt: new Date().toISOString() });
+    return memberId;
+  };
+
+  const authRows = async (db: ReturnType<typeof buildAuth>['db'], tenantId: string, to: string) =>
+    db.select({
+      kind: emailOutboxTable.kind,
+      ownerMemberId: emailOutboxTable.ownerMemberId,
+      ownerContactId: emailOutboxTable.ownerContactId,
+      ownerRecordedAt: emailOutboxTable.ownerRecordedAt,
+    }).from(emailOutboxTable)
+      .where(sql`${emailOutboxTable.tenantId} = ${tenantId} and ${emailOutboxTable.to} = ${to}`)
+      .orderBy(asc(emailOutboxTable.kind));
+
+  const requestAll = async (fixture: ReturnType<typeof buildAuth>, tenantId: string, email: string) => {
+    const { auth, authPort } = fixture;
+    await authPort.requestMagicLink({
+      email,
+      callbackURL: 'http://studio.localhost:48730/my',
+      tenantId,
+      tenantName: 'Studio',
+      language: 'en',
+      baseUrl: 'http://studio.localhost:48730',
+    });
+    auth.setResetPasswordDeliveryContext(email, { tenantId, language: 'en', baseUrl: 'http://studio.localhost:48730' });
+    await auth.api.requestPasswordReset({
+      body: { email, redirectTo: 'http://studio.localhost:48730/reset-password' },
+      headers: new Headers({ origin: 'http://studio.localhost:48730', 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` }),
+    });
+    auth.setEmailVerificationDeliveryContext(email, { tenantId, language: 'en', baseUrl: 'http://studio.localhost:48730' });
+    await auth.api.sendVerificationEmail({
+      body: { email, callbackURL: 'http://studio.localhost:48730/login?verification=verified' },
+      headers: new Headers({ 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` }),
+    });
+    await auth.flushAuthEmails();
+  };
+
+  const signedUpUserId = async (fixture: ReturnType<typeof buildAuth>, email: string) => {
+    expect((await signUp(fixture.auth, email)).status).toBe(200);
+    await fixture.flushEmails();
+    const { internalAdapter } = await fixture.auth.$context;
+    const found = await internalAdapter.findUserByEmail(email);
+    if (found === null) throw new Error('signed-up user not found');
+    return found.user.id;
+  };
+
+  it('records the workspace member as owner of its magic-link, password-reset and verification emails', async () => {
+    const fixture = buildAuth();
+    const email = `owner-auth-${crypto.randomUUID()}@together.dev`;
+    const userId = await signedUpUserId(fixture, email);
+    const tenantId = await createTenant(fixture.db, 'owner-auth');
+    const memberId = await addMember(fixture.db, tenantId, userId, `owner-auth-other-${crypto.randomUUID()}@together.dev`);
+
+    await requestAll(fixture, tenantId, email);
+
+    const rows = await authRows(fixture.db, tenantId, normalizeEmail(email));
+    expect(rows.map((row) => row.kind)).toEqual(['auth-email-verification', 'auth-magic-link', 'auth-password-reset']);
+    for (const row of rows) {
+      expect(row).toMatchObject({ ownerMemberId: memberId, ownerContactId: null });
+      expect(row.ownerRecordedAt).not.toBeNull();
+    }
+  });
+
+  it('leaves a magic-link email to an address without an account without an owner', async () => {
+    const fixture = buildAuth();
+    const email = `owner-none-${crypto.randomUUID()}@together.dev`;
+    const tenantId = await createTenant(fixture.db, 'owner-none');
+
+    await fixture.authPort.requestMagicLink({
+      email,
+      callbackURL: 'http://studio.localhost:48730/my',
+      tenantId,
+      tenantName: 'Studio',
+      language: 'en',
+      baseUrl: 'http://studio.localhost:48730',
+    });
+    await fixture.auth.flushAuthEmails();
+
+    const rows = await authRows(fixture.db, tenantId, normalizeEmail(email));
+    expect(rows).toEqual([
+      expect.objectContaining({ kind: 'auth-magic-link', ownerMemberId: null, ownerContactId: null }),
+    ]);
+    expect(rows[0]?.ownerRecordedAt).not.toBeNull();
+  });
+
+  it('records no owner for a user who is a member only of another workspace', async () => {
+    const fixture = buildAuth();
+    const email = `owner-other-${crypto.randomUUID()}@together.dev`;
+    const userId = await signedUpUserId(fixture, email);
+    const otherTenantId = await createTenant(fixture.db, 'owner-other');
+    await addMember(fixture.db, otherTenantId, userId, email);
+    const tenantId = await createTenant(fixture.db, 'owner-requesting');
+
+    await requestAll(fixture, tenantId, email);
+
+    const rows = await authRows(fixture.db, tenantId, normalizeEmail(email));
+    expect(rows.map((row) => row.kind)).toEqual(['auth-email-verification', 'auth-magic-link', 'auth-password-reset']);
+    for (const row of rows) {
+      expect(row).toMatchObject({ ownerMemberId: null, ownerContactId: null });
+      expect(row.ownerRecordedAt).not.toBeNull();
+    }
+    expect(await authRows(fixture.db, otherTenantId, normalizeEmail(email))).toEqual([]);
   });
 });

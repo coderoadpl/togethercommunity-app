@@ -13,6 +13,7 @@ export const shopManagementScopeSchema = z.enum([
   'shop:settings:write',
   'shop:integrations:read',
   'shop:integrations:write',
+  'shop:courses:read',
 ]);
 
 export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
@@ -131,6 +132,7 @@ const capabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Ca
   'shop:settings:write': ['tenant:settings:write'],
   'shop:integrations:read': ['tenant:secret:read'],
   'shop:integrations:write': ['tenant:secret:write'],
+  'shop:courses:read': ['course:catalog:read'],
 };
 
 const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Capability[]> = {
@@ -142,7 +144,10 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:settings:write': ['proposal:submit:settings', 'proposal:asset:upload'],
   'shop:integrations:read': ['tenant:secret:read'],
   'shop:integrations:write': ['proposal:submit:integrations', 'integration:settings:read'],
+  'shop:courses:read': ['course:catalog:read'],
 };
+
+export const SHOP_COURSES_READ_DISCLOSURE = 'shop:courses:read shows the names and structure of every course, module and lesson of this workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers.';
 
 const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {
   direct: capabilitiesByShopManagementScope,

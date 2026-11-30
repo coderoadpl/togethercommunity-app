@@ -307,6 +307,45 @@ it('counts and preserves a dead-letter complaint naming an erased address withou
   }
 }, 60000);
 
+it('redacts an ambiguous complaint as a whole just like the live worker', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const email = 'erased@example.test';
+  const other = 'other@example.test';
+  const placeholder = 'deleted-former@anonymized.invalid';
+  const messageId = 'former-ses';
+  const memberId = 'former';
+  await db.insert(members).values({ id: memberId, tenantId, userId: 'deleted:former', email: placeholder, deletedAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  await db.insert(erasedMemberImports).values({ tenantId, memberId, emailHmac: deps.hmac.compute(tenantId, email), erasedAt: DELIVERY_NOW });
+  await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: other, emailHmac: deps.hmac.compute(tenantId, other),
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+  await db.insert(campaignSends).values({ id: 'former-send', tenantId, memberId, email: placeholder, sesMessageId: messageId,
+    source: 'api', subject: 'News', status: 'sent', sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+  const Message = JSON.stringify({ eventType: 'Complaint', mail: { messageId, destination: [email, other] },
+    complaint: { timestamp: DELIVERY_NOW } });
+  const rawBody = JSON.stringify({ Message });
+  const receipt = { tenantId, topicArn: 'topic-a', messageType: 'Notification' as const, rawBody, bodySha256: deps.hash.sha256(rawBody),
+    verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, nextAttemptAt: DELIVERY_NOW };
+  await db.insert(marketingSnsInbox).values({ ...receipt, id: 'historical', snsMessageId: 'historical', status: 'ignored' });
+
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  expect(await backfillAllChunks(backfill, false, tenantId)).toMatchObject({ receiptsToScrub: 1, receiptsDeferred: 0, written: 0 });
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ receiptsToScrub: 1, receiptsDeferred: 0, written: 1 });
+  const readBody = async (id: string) =>
+    (await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, id) }))?.rawBody ?? null;
+  const redacted = await readBody('historical');
+  expect(redacted).not.toContain(email);
+  expect(redacted).not.toContain(other);
+  expect(readStoredMarketingSesEvents(redacted, receipt.topicArn)).toMatchObject([{ kind: 'complaint', messageId, recipientHmac: undefined }]);
+
+  await db.insert(marketingSnsInbox).values({ ...receipt, id: 'live', snsMessageId: 'live', status: 'pending' });
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(), {
+    workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxEvents: 1,
+  }, deps)).toEqual({ ok: true, value: { processed: 1, retried: 0 } });
+  expect(await readBody('live')).toBe(redacted);
+  expect(await db.select().from(schema.suppressions)).toEqual([]);
+}, 60000);
+
 const wrongKey = createEmailHmac(Buffer.alloc(32, 8).toString('base64'));
 
 it('leaves an imported placeholder and its send untouched when the server key cannot be confirmed', async () => {

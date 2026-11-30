@@ -204,7 +204,9 @@ when the command stopped on a key mismatch.
 Review the dry run before adding `--apply`. The backfill clears addresses and
 metadata from matching suppressions, clears manual suppression references, and
 scrubs matching SNS receipts and delivery-event metadata. It also canonicalizes
-legacy SNS envelopes without changing unrelated signed messages. A confirmed
+legacy SNS envelopes without changing unrelated signed messages. The backfill
+redacts the whole receipt when delivery feedback matches an erased send by SES
+message ID, lists multiple destinations, and names no recipient. A confirmed
 address substitution can identify sends linked to the erased recipient or
 addressed to the exact placeholder; matching an otherwise unlinked send by the
 original address requires a recorded erasure time.

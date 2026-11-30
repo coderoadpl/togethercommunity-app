@@ -140,7 +140,8 @@ changes before the correction is saved, it exits with code 38
 `order shipx create <orderId>` creates and pays for the label, stores the
 tracking number and leaves the order **to pack** without e-mailing the buyer.
 `order shipx create <orderId> --mark-shipped` buys the label and marks the
-order as shipped in one step.
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 
@@ -158,7 +159,7 @@ has never set these methods uses `parcel_locker` (locker drop-off) for lockers
 and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
 has to be selected. Neither flag needs `--slot`. Use them with
 `tenant shipx-set` or `shop integrations shipx configure` (scope
-`shop:integrations:write`).
+`shop:integrations:write` on a direct-mode key).
 For a single new shipment, pass `--sending-method` to either create
 command. The allowed values depend on the order's service, as above. A retry
 that finishes or reconciles an existing attempt rejects `--sending-method`
@@ -278,9 +279,11 @@ scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 creates a [shop management key](shop-management-keys.md); it requires `shop:*`
 scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
-each write scope of such a key needs its read scope (`shop:catalog:write` with
-`shop:catalog:read`, `shop:settings:write` with `shop:settings:read`); `direct`
-is the default. `api-keys shop-management list` (the mode is its last column) and
+each catalogue or settings write scope of such a key needs its read scope
+(`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
+`shop:settings:read`), `shop:integrations:write` needs none and cannot be
+combined with `shop:integrations:read`, and `shop:fulfilment:write` is refused;
+`direct` is the default. `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
 `api-keys shop-management purge --yes` deletes every shop management key of the
@@ -329,6 +332,26 @@ mixes these forms is refused before any request. With a propose-mode key it
 prints the proposal receipt and accepts `--group <id>`, and the product may be
 a `'$proposal:<id>'`; a direct-mode key gets `forbidden` from the server and
 changes nothing ([What a product grants](shop-management-keys.md#what-a-product-grants)).
+`shop integrations shipx sender show` prints the narrow read a propose-mode key
+with `shop:integrations:write` holds: one line per carrier connection
+(`sandbox: configured` or `sandbox: not configured`, then the same for
+`production`) and the line
+`sender: <name>, <street> <building number>, <post code> <city>`, or
+`sender: (no sender to show)`; the company, e-mail and phone are not printed. `tenant shipx` and `shop integrations shipx show` print the same
+sender line after the sending methods, or `sender: (not set; InPost uses the
+organization data)`. In each of these lines a control character, a
+bidirectional formatting character, either Unicode line separator and a
+backslash in a sender value are printed as visible escapes (`\u{1b}`, `\\`);
+`--json` prints the values unchanged. `shop integrations shipx sender set
+--json-file <path>` (or `-` for stdin) replaces the whole sender and `--clear`
+removes it. A direct-mode key saves the sender alone, live; a propose-mode key
+prints the proposal receipt and accepts `--group <id>`
+([Integration data](change-proposals.md#integration-data)). `proposals show`
+and `proposals group show` print a sender proposal as its review: all eight
+sender fields, each with the value now and after approval and its state
+(unchanged, set, changed, removed, or replaced when the stored sender could not
+be read), in place of the sender fields of its raw effect
+([InPost sender review](change-proposals.md#inpost-sender-review)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

@@ -73,7 +73,7 @@ const ISSUER = 'user-issuer';
 const KEY_ID = 'key-propose';
 const OTHER_KEY_ID = 'key-other';
 const NEIGHBOUR_KEY_ID = 'key-neighbour';
-const SCOPES: ShopManagementKey['scopes'] = ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write'];
+const SCOPES: ShopManagementKey['scopes'] = ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
@@ -448,18 +448,28 @@ describe('a change proposal group over the database', () => {
     for (const id of itemIds) expect((await eventsOf(id)).map((event) => event.kind)).toEqual(['proposed', 'applied']);
   }, 30_000);
 
-  it('admits one of two concurrent joins at the same position and answers the other 409', async () => {
+  it('admits one of two joins that both read the group empty and answers the other 409', async () => {
     const groupId = await newGroup();
     const first = createDb('node-postgres', database.url, { max: 1 });
     const second = createDb('node-postgres', database.url, { max: 1 });
+    const blocker = await connectedClient();
+    const observer = await connectedClient();
     try {
-      const results = await Promise.all([
+      await blocker.query('begin');
+      await blocker.query('select id from change_proposal_groups where tenant_id = $1 and id = $2 for update', [TENANT, groupId]);
+      const joins = Promise.all([
         join(groupId, 'product.update', { id: 'mug', title: 'Big mug' }, keyCtx(), first),
         join(groupId, 'stock.adjust', { productId: 'live', delta: 1, reason: 'Count' }, keyCtx(), second),
       ]);
+      await untilLockWaiters(observer, 2);
+      await blocker.query('commit');
+
+      const results = await joins;
       expect(results.filter((result) => result.ok)).toHaveLength(1);
       expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, error: expect.objectContaining({ code: 'conflict' }) }]);
     } finally {
+      await blocker.end();
+      await observer.end();
       await closeDb(first);
       await closeDb(second);
     }
@@ -550,6 +560,31 @@ describe('group storage rules', () => {
 
     expect(added).toEqual({ kind: 'not_found' });
     expect(await itemsOf(groupId)).toEqual([]);
+  });
+
+  it('holds at most one sender item per group, also when two joins race and when the repository is called directly', async () => {
+    const sender = { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' };
+    const groupId = await newGroup();
+    const raced = await Promise.all([
+      join(groupId, 'shipx.set-sender', { sender }),
+      join(groupId, 'shipx.set-sender', { sender: { ...sender, city: 'Gdansk' } }),
+    ]);
+    expect(raced.filter((result) => result.ok)).toHaveLength(1);
+    expect(raced.find((result) => !result.ok)).toMatchObject({ ok: false, error: { code: expect.stringMatching(/^(conflict|unavailable)$/u) } });
+    const [stored] = await itemsOf(groupId);
+    if (stored === undefined) throw new Error('No sender item was stored');
+    expect(await join(groupId, 'shipx.set-sender', { sender: { ...sender, city: 'Poznan' } })).toMatchObject({
+      ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: stored.id } },
+    });
+    const createdAt = NOW;
+    const repeated = await createChangeProposalGroupRepository(database.db).addItem(TENANT, {
+      id: 'second-sender', tenantId: TENANT, groupId, groupPosition: 2, operation: 'shipx.set-sender', input: { sender: { ...sender, company: null } },
+      effect: { senderCity: { before: null, after: 'Warsaw' } }, target: { kind: 'settings', id: null }, status: 'pending',
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt, expiresAt: stored.expiresAt,
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    }, { id: 'second-sender-event', actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
+    expect(repeated).toEqual({ kind: 'repeated_item', existingId: stored.id });
+    expect(await itemIdsOf(groupId)).toEqual([stored.id]);
   });
 
   it('caps the open groups of a key and stops counting expired, settled and stale empty ones', async () => {

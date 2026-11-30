@@ -13,7 +13,9 @@ import {
   changeProposalGroupCapExceeded,
   changeProposalGroupConflict,
   changeProposalGroupItemNote,
+  changeProposalGroupItemRepeated,
   changeProposalGroupOpen,
+  changeProposalGroupRepeatedItem,
   changeProposalGroupStatus,
   changeProposalIdInputSchema,
   changeProposalKeyState,
@@ -48,7 +50,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import {
-  bothAuthorized,
+  authorizeProposalFamily,
   invalid,
   keyNamed,
   outcomeFields,
@@ -254,9 +256,7 @@ export const submitGroupedChangeProposal = async (
   if (!parsedRequest.success) return invalid('Invalid change proposal', parsedRequest.error);
   const operationName = parsedRequest.data.operation;
   const operation = CHANGE_PROPOSAL_OPERATIONS[operationName];
-  const key = proposingKey(ctx, operation.capability === 'proposal:submit:catalog'
-    ? bothAuthorized(authorizeTenant(ctx, 'proposal:submit:catalog'), authorizeTenant(ctx, 'product:read'))
-    : bothAuthorized(authorizeTenant(ctx, 'proposal:submit:settings'), authorizeTenant(ctx, 'tenant:settings:read')));
+  const key = authorizeProposalFamily(ctx, operationName);
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
   const { groupId } = parsedRequest.data;
@@ -273,6 +273,8 @@ export const submitGroupedChangeProposal = async (
   const inapplicable = firstInapplicable(earlier);
   if (inapplicable !== undefined) return err(earlierItemCannotBeApplied(inapplicable));
   if (earlier.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return err(changeProposalGroupCapExceeded('group_items'));
+  const repeatedBefore = changeProposalGroupRepeatedItem(earlier, operationName);
+  if (repeatedBefore !== null) return err(changeProposalGroupItemRepeated(operationName, repeatedBefore));
   const referencesChecked = checkChangeProposalReferences(operationName, parsedRequest.data.input, earlier);
   if (!referencesChecked.ok) return referencesChecked;
   const storedReferencesChecked = checkChangeProposalReferences(operationName, prepared.value.input, earlier);
@@ -363,6 +365,8 @@ export const submitGroupedChangeProposal = async (
       return err(changeProposalGroupCapExceeded('group_items'));
     case 'group_changed':
       return err(groupChanged());
+    case 'repeated_item':
+      return err(changeProposalGroupItemRepeated(operationName, added.existingId));
   }
 };
 

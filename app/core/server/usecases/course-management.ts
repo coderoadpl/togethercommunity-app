@@ -467,8 +467,6 @@ export const createLessonShell = async (
   return ok(lesson);
 };
 
-// The proposal transaction already holds the row lock, so these write through its own repositories, the way the live
-// lesson and module editors version the row, and a preview lesson moves the content version as its live save does.
 export const renameLessonInScope = async (
   ctx: Ctx,
   input: { id: string; name: string },

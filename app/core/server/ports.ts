@@ -390,7 +390,7 @@ export interface CourseStructureRepository {
   storedModuleOrder(tenantId: string, courseId: string): Promise<string[] | null>;
   /** The course row is written first so that a missing course leaves no module row behind and answers false. */
   insertModuleInCourse(tenantId: string, courseId: string, module: CourseModule): Promise<boolean>;
-  /** Writes the version and the one column on the caller's transaction and opens none of its own; false when no row was written. */
+  /** A transaction of its own would break the caller's rollback guarantee. */
   renameLesson(tenantId: string, lessonId: string, name: string, version: EntityVersionRecord): Promise<boolean>;
   renameModule(tenantId: string, moduleId: string, changes: Pick<CourseModuleFieldChanges, 'title' | 'prefix'>, version: EntityVersionRecord): Promise<boolean>;
 }

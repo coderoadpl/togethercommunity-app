@@ -1822,6 +1822,30 @@ describe('shop lesson and module proposal CLI', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each([
+    ['lessons', [
+      'Propose a new lesson by its name; once the owner approves, it is created without content, not a preview and placed in no module',
+      'a later item of its group can place it in a new module',
+    ]],
+    ['modules', [
+      'Propose, as an item of a group, a new module in the course an earlier item of the group creates',
+      'chapters that place lessons earlier items of the group create',
+      'the course an earlier item of the group creates, as $proposal:<proposal id>',
+      'or - for stdin; at most 1 MiB',
+    ]],
+  ] as const)('states in the %s create help, without a request, the scope, the owner approval and what the item may name', async (noun, statements) => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runPlain('shop', noun, 'create', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    for (const statement of [
+      ...statements,
+      'the owner reviews what is created and approves or rejects it; nothing changes before that',
+      'requires a propose-mode key with shop:courses:read and shop:courses:write; a direct-mode key is refused',
+    ]) expect(help).toContain(statement);
+    expect(calls).toEqual([]);
+  });
+
   const secretLike = 'chapter-secret-token';
   const oversized = `[{"name":"${secretLike}","lessons":[]}${' '.repeat(1024 * 1024)}]`;
 

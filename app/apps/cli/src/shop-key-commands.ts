@@ -1091,7 +1091,7 @@ export const registerShopKeyCommands = (
     .requiredOption('--course <reference>', 'the course an earlier item of the group creates, as $proposal:<proposal id>')
     .requiredOption('--title <title>', 'the module title, one line')
     .option('--prefix <prefix>', 'shown before the title as "<prefix> - <title>", one line')
-    .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin'))
+    .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin; at most 1 MiB'))
     .action(run(z.tuple([keyOnlySchema.extend({ course: z.string(), title: z.string(), prefix: z.string().optional(), chaptersFile: z.string().min(1) })]), async (client, [options], proposal) => {
       const { groupId } = proposal;
       if (groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));

@@ -4,6 +4,7 @@ import type { ChangeProposal, CourseReachSentence, CourseStructureSentence } fro
 
 import {
   changeProposalAppliedLine,
+  changeProposalCouponLines,
   changeProposalCourseReachLines,
   changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
@@ -497,5 +498,63 @@ describe('changeProposalCourseRenameLines', () => {
       rest: unreadable.effect,
     });
     expect(changeProposalCourseRenameLines({ ...lesson, operation: 'course.update' })).toBeNull();
+  });
+});
+
+describe('changeProposalCouponLines', () => {
+  const created = <T,>(after: T) => ({ before: null, after });
+  const coupon = {
+    operation: 'coupon.create',
+    status: 'pending' as const,
+    effect: {
+      exists: { before: false, after: true },
+      codeFree: { before: true, after: true },
+      code: created('STUDIO-50'),
+      kind: created('amount'),
+      value: created(5000),
+      currency: created('PLN'),
+      scope: created({ kind: 'products', productIds: ['product-studio-mug', 'product-studio-bowl'] }),
+      scopeProducts: { before: ['product-studio-bowl', 'product-studio-mug'], after: ['product-studio-bowl', 'product-studio-mug'] },
+      appliesTo: created('one_time'),
+      recurringDuration: created('first_invoice'),
+      status: created('active'),
+      endsAt: created('2030-01-31T22:00:00.000Z'),
+      maxRedemptionsPerMember: created(1),
+    },
+    scopeProducts: [{ id: 'product-studio-bowl', title: 'Glazed bowl' }, { id: 'product-studio-mug', title: null }],
+  };
+
+  it('says what approving a coupon does, marks the free-order warnings and shows instants in UTC', () => {
+    expect(changeProposalCouponLines(coupon)).toEqual({
+      lines: [
+        'once you approve:',
+        '  Approving creates the coupon code "STUDIO-50". Buyers can type it in any letter case.',
+        "  The discount is 50.00 PLN, or the products' total when that is lower; it applies only to prices in PLN.",
+        "  The products' total is each product's price times its quantity, before shipping.",
+        "  warning: An order whose products' total is 50.00 PLN or less is fully discounted: an otherwise eligible one-time order without shipping can then be completed without payment.",
+        '  warning: An order with shipping is never completed this way: it still pays for shipping, or it is refused.',
+        '  It applies to one-time purchases only.',
+        '  It works only on orders whose products are all among these 2 products (names as they are now): "Glazed bowl" (id product-studio-bowl), a product that no longer exists (id product-studio-mug).',
+        '  It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.',
+        '  New checkouts accept the code from approval until 2030-01-31 22:00 UTC.',
+        '  A payment page opened before 2030-01-31 22:00 UTC can still be paid with the discount.',
+        '  If this is approved at or after 2030-01-31 22:00 UTC, the code never works.',
+        '  No total limit.',
+        '  Each buyer email address can use it once; the buyer gives the email before the code is accepted.',
+        '  A refund does not give a use back.',
+      ],
+      rest: {},
+    });
+    expect(changeProposalCouponLines({ ...coupon, status: 'applied' })?.lines[0]).toBe('what the review stated:');
+  });
+
+  it('lists a stored effect it cannot read as stored, with no sentence, and has no coupon review for another operation', () => {
+    const unreadable = { ...coupon, effect: { ...coupon.effect, giftWrap: { before: false, after: true } } };
+    expect(changeProposalCouponLines(unreadable)).toEqual({
+      lines: ['this item could not be read as a new coupon; its stored changes follow as they are'],
+      rest: unreadable.effect,
+    });
+    expect(changeProposalCouponLines({ ...coupon, scopeProducts: undefined })?.lines).toEqual(['this item could not be read as a new coupon; its stored changes follow as they are']);
+    expect(changeProposalCouponLines({ ...coupon, operation: 'product.create' })).toBeNull();
   });
 });

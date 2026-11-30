@@ -90,6 +90,7 @@ import {
   changeProposalAppliedLine,
   changeProposalCourseReachLines,
   changeProposalCourseReviewLines,
+  changeProposalCouponLines,
   changeProposalCourseRenameLines,
   changeProposalCourseStructureLines,
   changeProposalCreatedProductCourseLines,
@@ -4370,7 +4371,7 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${terminalSafeText(field)}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${terminalSafeText(field)}: ${terminalSafeText(JSON.stringify(change.before))} -> ${terminalSafeText(JSON.stringify(change.after))}`);
 
-type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
+type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels' | 'scopeProducts'>>;
 
 const changeProposalReview = (
   proposal: ReviewedProposal,
@@ -4379,7 +4380,7 @@ const changeProposalReview = (
 ): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
+  return changeProposalCouponLines(proposal) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {

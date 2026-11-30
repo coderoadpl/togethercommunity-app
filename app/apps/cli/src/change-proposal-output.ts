@@ -4,8 +4,11 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
   changeProposalRenamesCourseStructure,
+  couponReviewSentences,
   courseRenameSentences,
   courseStructureSentences,
+  formatMinorUnits,
+  isCouponWarning,
   courseReachKeptFields,
   courseReachSentences,
   changeProposalCreatedProductAccess,
@@ -19,6 +22,8 @@ import {
   type ChangeProposalEffect,
   type ChangeProposalInput,
   type ChangeProposalOwnerView,
+  type CouponReviewSentence,
+  type CouponScopeProduct,
   type CourseReachLabel,
   type CourseReachLabels,
   type CourseGroupFollowUp,
@@ -455,7 +460,97 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
   }
 };
 
-const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or module rename; its stored changes follow as they are';
+const couponInstantText = (value: string): string => `${value.slice(0, 10)} ${value.slice(11, 16)} UTC`;
+
+export const couponCliFormat = {
+  instant: couponInstantText,
+  amount: formatMinorUnits,
+  example: (amountMinor: number): string => (amountMinor / 100).toFixed(2),
+} as const;
+
+const FREE_ORDER = 'an otherwise eligible one-time order without shipping can then be completed without payment.';
+
+const couponProductText = (product: CouponScopeProduct): string =>
+  product.title === null ? `a product that no longer exists (id ${terminalSafeText(product.id)})` : `${quoted(product.title)} (id ${terminalSafeText(product.id)})`;
+
+const couponWindowText = (startsAt: string | null, endsAt: string | null): string => {
+  const until = endsAt === null ? ', with no end date' : ` until ${couponInstantText(endsAt)}`;
+  if (startsAt === null) return endsAt === null ? 'New checkouts accept the code from approval on, with no end date.' : `New checkouts accept the code from approval${until}.`;
+  return `New checkouts accept the code from ${couponInstantText(startsAt)}, or from approval if that is later,${endsAt === null ? ' with no end date' : until}.`;
+};
+
+export const couponSentenceText = (sentence: CouponReviewSentence): string => {
+  switch (sentence.kind) {
+    case 'coupon-created':
+      return `Approving creates the coupon code ${quoted(sentence.code)}. Buyers can type it in any letter case.`;
+    case 'coupon-where':
+      return 'It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.';
+    case 'percent-off':
+      return `The discount is ${String(sentence.percent)}% of the products' total, rounded to the smallest currency unit; the code is not applied when the discount rounds to zero.`;
+    case 'amount-off':
+      return `The discount is ${formatMinorUnits(sentence.amountMinor, sentence.currency)}, or the products' total when that is lower; it applies only to prices in ${sentence.currency}.`;
+    case 'products-total':
+      return "The products' total is each product's price times its quantity, before shipping.";
+    case 'purchase-kinds':
+      return { one_time: 'It applies to one-time purchases only.', recurring: 'It applies to subscriptions only.', both: 'It applies to one-time purchases and to subscriptions.' }[sentence.appliesTo];
+    case 'subscription-invoices':
+      return sentence.duration === 'forever'
+        ? 'On a subscription it discounts every invoice for as long as the subscription runs.'
+        : 'On a subscription it discounts the first invoice only.';
+    case 'subscription-created':
+      return 'On a subscription, when the discount covers the whole invoice, the subscription is still created at the payment provider.';
+    case 'scope-all':
+      return 'It works on every product of the workspace, including products added later.';
+    case 'scope-products': {
+      const products = sentence.products.map(couponProductText).join(', ');
+      return sentence.products.length === 1
+        ? `It works only on orders of this one product (name as it is now): ${products}.`
+        : `It works only on orders whose products are all among these ${String(sentence.products.length)} products (names as they are now): ${products}.`;
+    }
+    case 'total-limit':
+      return sentence.count === null ? 'No total limit.' : `New checkouts are refused the code once ${String(sentence.count)} ${plural(sentence.count, 'use is', 'uses are')} recorded.`;
+    case 'buyer-limit':
+      return sentence.count === null
+        ? 'No limit per buyer.'
+        : `Each buyer email address can use it ${sentence.count === 1 ? 'once' : `${String(sentence.count)} times`}; the buyer gives the email before the code is accepted.`;
+    case 'uses-kept':
+      return 'A refund does not give a use back.';
+    case 'window':
+      return couponWindowText(sentence.startsAt, sentence.endsAt);
+    case 'page-opened':
+      return `A payment page opened before ${couponInstantText(sentence.endsAt)} can still be paid with the discount.`;
+    case 'never-works':
+      return `If this is approved at or after ${couponInstantText(sentence.endsAt)}, the code never works.`;
+    case 'free-full':
+      return 'At 100% off, an otherwise eligible one-time order without shipping can be completed without payment.';
+    case 'free-amount':
+      return `An order whose products' total is ${formatMinorUnits(sentence.amountMinor, sentence.currency)} or less is fully discounted: ${FREE_ORDER}`;
+    case 'free-rounding':
+      return `A products' total of ${String(sentence.threshold)} ${plural(sentence.threshold, 'smallest currency unit', 'smallest currency units')} or less rounds to a full discount `
+        + `(for example, ${couponCliFormat.example(sentence.threshold)} in a currency with two decimal places): ${FREE_ORDER}`;
+    case 'free-shipped':
+      return 'An order with shipping is never completed this way: it still pays for shipping, or it is refused.';
+  }
+};
+
+const COUPON_UNREADABLE_LINE = 'this item could not be read as a new coupon; its stored changes follow as they are';
+
+export const changeProposalCouponLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'scopeProducts'>>,
+): ChangeProposalReview | null => {
+  if (proposal.operation !== 'coupon.create') return null;
+  const sentences = couponReviewSentences({ operation: proposal.operation, effect: proposal.effect }, proposal.scopeProducts);
+  if (sentences === null) return { lines: [COUPON_UNREADABLE_LINE], rest: proposal.effect };
+  return {
+    lines: [
+      proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
+      ...sentences.map((sentence) => `  ${isCouponWarning(sentence) ? 'warning: ' : ''}${couponSentenceText(sentence)}`),
+    ],
+    rest: {},
+  };
+};
+
+const RENAME_UNREADABLE_LINE ='this item could not be read as a lesson or module rename; its stored changes follow as they are';
 
 export const changeProposalCourseRenameLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,

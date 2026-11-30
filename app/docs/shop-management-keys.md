@@ -734,7 +734,7 @@ its one JSON envelope.
   key authentication, the workspace's key list and revocation fail on that
   row;
 - `6befddc8` and the later releases that predate `a4a2e295`, the release
-  before this one, do not know `shop:courses:read`; they read a scope they do
+  before the course shells, do not know `shop:courses:read`; they read a scope they do
   not know, keep it as stored and grant nothing for it;
 - `a4a2e295` and the later releases, this one included, grant
   `course:catalog:read` for `shop:courses:read`.
@@ -2429,19 +2429,20 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
-A retreat from this release to `ed68e6e77`, the course shells build the
-[proposals of who can see a course](change-proposals.md#course-reach) were
-made on, needs no data step and no migration step: those proposals add none.
-`ed68e6e77` grants `shop:courses:write` exactly what this release grants: the
-scope capability tables of the two builds are the same. `ed68e6e77` refuses the input of a `course.update` that names `publiclyVisible` or
+A retreat from this release to `4c7512f0`, the release before it, which holds
+the course shells, needs no data step and no migration step: the
+[proposals of who can see a course](change-proposals.md#course-reach) add none.
+`4c7512f0` grants `shop:courses:write` exactly what this release grants: the
+scope capability tables of the two builds are the same. `4c7512f0` refuses the input of a `course.update` that names `publiclyVisible` or
 `salesUrl` by its strict schema and does not know `course.archive` and
 `course.restore`, so its approval step ends such a proposal `stale` before any
 course or target lock, and a group that holds one applies none of its items;
 it reviews a name with a sales address as a rename, leaving the address to its
 generic rows, and shows every entry of a reach proposal without a name change,
 kept ones included, as generic rows.
-`scripts/change-proposal-courses-c2b-rollback-ed68e6e7.test.ts` asserts the
-statements about inputs, operations, reviews and groups on literal copies of that build's code and models of its approval
+`scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts` asserts the
+statements about inputs, operations, reviews and groups on literal copies of that build's code, taken from the course
+shells build `ed68e6e77`, whose files they come from are unchanged in `4c7512f0`, and models of its approval
 step and group approval, over proposals this release stored
 ([Rolling back](change-proposals.md#rolling-back) lists what it copies and
 the query that counts the pending reach proposals).

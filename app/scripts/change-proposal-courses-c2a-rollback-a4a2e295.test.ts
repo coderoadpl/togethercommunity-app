@@ -1,4 +1,4 @@
-// Build a4a2e295, the release before this one and the rollback target this test checks. The literal copies were taken
+// Build a4a2e295, the release before the course shells and the rollback target this test checks. The literal copies were taken
 // from build d5857f06, leaving out only `export` and comments. The files they come from, core/domain/shop-management-key.ts,
 // core/domain/change-proposal.ts, core/domain/change-proposal-group.ts, core/domain/commerce.ts,
 // core/contract/change-proposals.ts and core/server/usecases/change-proposal-groups.ts, are unchanged from d5857f06 in

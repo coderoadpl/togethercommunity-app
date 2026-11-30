@@ -94,6 +94,8 @@ const processReceipt = async (ctx: Ctx, row: MarketingSnsInbox, deps: InboxDeps,
   return ok(result);
 };
 
+const replacedLease = () => appError('conflict', 'SNS inbox lease was replaced');
+
 export const processMarketingSnsInbox = async (
   ctx: Ctx,
   input: { workerId: string; deadlineAt: string; maxEvents: number },
@@ -103,11 +105,13 @@ export const processMarketingSnsInbox = async (
   if (!tenantId.ok) return tenantId;
   const totals = { processed: 0, retried: 0 };
   for (let i = 0; i < input.maxEvents && deps.clock.nowIso() < input.deadlineAt; i += 1) {
-    const row = await deps.snsInbox.claim(tenantId.value, { workerId: input.workerId, now: deps.clock.nowIso(), lockedUntil: new Date(Date.parse(input.deadlineAt) + 5000).toISOString() });
-    if (row === null) break;
+    const claim = await deps.snsInbox.claim(tenantId.value, { workerId: input.workerId, now: deps.clock.nowIso(), lockedUntil: new Date(Date.parse(input.deadlineAt) + 5000).toISOString() });
+    if (claim === null) break;
     let failure: AppError | null = null;
     try {
       const result = await deps.delivery.run(tenantId.value, async (repos) => {
+        const row = await repos.snsInbox.readClaim(tenantId.value, claim);
+        if (row === null) return err(replacedLease());
         const applied = await processReceipt(ctx, row, deps, repos);
         if (!applied.ok) return applied;
         const scrubbed = await scrubErasedReceipt(row, repos, deps.hmac);
@@ -115,7 +119,7 @@ export const processMarketingSnsInbox = async (
           status: applied.value.kind === 'ignored' ? 'ignored' : 'processed', processedAt: deps.clock.nowIso(),
           lockedBy: null, lockedUntil: null, lastError: null, ignoreReason: applied.value.kind === 'ignored' ? applied.value.reason : null,
         });
-        return saved ? ok(undefined) : err(appError('conflict', 'SNS inbox lease was replaced'));
+        return saved ? ok(undefined) : err(replacedLease());
       });
       if (!result.ok) failure = result.error;
     } catch {
@@ -126,6 +130,8 @@ export const processMarketingSnsInbox = async (
       const now = deps.clock.nowIso();
       const lastError = failure.message;
       const saved = await deps.delivery.run(tenantId.value, async (repos) => {
+        const row = await repos.snsInbox.readClaim(tenantId.value, claim);
+        if (row === null) return err(replacedLease());
         const scrubbed = await scrubErasedReceipt(row, repos, deps.hmac);
         return ok(await repos.snsInbox.save(tenantId.value, { ...scrubbed, status: Date.parse(now) - Date.parse(row.receivedAt) >= 86_400_000 ? 'dead_letter' : 'retry',
           lockedBy: null, lockedUntil: null, lastError,
@@ -133,7 +139,7 @@ export const processMarketingSnsInbox = async (
         }));
       });
       if (!saved.ok) return saved;
-      if (!saved.value) return err(appError('conflict', 'SNS inbox lease was replaced'));
+      if (!saved.value) return err(replacedLease());
       if (failure.code === 'internal') return err(failure);
       totals.retried += 1;
     }

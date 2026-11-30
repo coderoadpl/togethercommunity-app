@@ -190,6 +190,81 @@ This suppression cleanup runs as part of a member erasure and applies to writes
 made after it. Retrying an already completed member erasure does not revisit its
 suppression rows.
 
+### Operator: erased-address backfill
+
+The erased-address backfill brings rows written before this cleanup rule to the
+state the rule produces. The command uses the instance operator secret; the
+work runs on the server with the server's own key.
+
+```bash
+OPERATOR_SECRET=... together operator erasure backfill-erased-addresses --tenant-id <id>
+```
+
+Before scanning, the server samples contacts that have not been erased, including
+archived contacts, in each selected workspace. If a sample is available but none
+of its address keys match, the command stops with `erasure_key_mismatch` (exit
+41) before any scrub writes. Workspaces without a usable sample appear in
+`unverifiedTenantIds`. The backfill leaves their SNS receipts untouched until a
+later run confirms the key. It uses only independent evidence for other rows:
+`contact_erased` events, erased-member import records, and erasure suppressions.
+An address key mismatch on its own does not prove that
+a placeholder-shaped address was substituted. To skip an unverified workspace,
+run with `--tenant-id` for each workspace you want to include.
+
+The command defaults to a dry run and prints one JSON summary. Omit `--tenant-id`
+to check all workspaces. The global `--tenant` and configured workspace defaults
+do not narrow the run. A run must finish within six hours, the lifetime of its
+sealed cursor. On large instances run the command with `--tenant-id` for each
+workspace: a single run can check at most 250 workspaces and must fit their IDs
+in the cursor before any scrubbing starts. Errors identify the workspace when
+applicable, without printing addresses or database error details.
+
+Reading the dry-run line: `mode` is `dry-run`; `tenants` is the number of
+workspaces checked; `addressKeys` is the number of address keys with erasure
+evidence; `suppressionsToScrub`, `receiptsToScrub` and `eventsToScrub` are the
+rows `--apply` would change; `written` is always `0` in a dry run. With
+`--apply`, `mode` is `apply` and `written` is the sum of the three counts.
+`receiptsDeferred` counts stored feedback the backfill does not redact because
+it cannot match the send. Deferred receipts count toward neither
+`receiptsToScrub` nor `written`. Process the stored feedback or replay receipts
+in `retry` or `dead_letter`. Otherwise, run the command again after the send is
+assigned or retention clears the receipt body.
+Do not add `--apply` while every selected workspace appears in
+`unverifiedTenantIds` and the key has not been confirmed independently, or
+when the command stopped on a key mismatch.
+
+Review the dry run before adding `--apply`. The backfill clears addresses and
+metadata from matching suppressions, clears manual suppression references, and
+scrubs matching SNS receipts and delivery-event metadata. It also canonicalizes
+legacy SNS envelopes without changing unrelated signed messages. The backfill
+redacts the whole receipt when delivery feedback matches an erased send by SES
+message ID, lists multiple destinations, and names no recipient. A confirmed
+address substitution can identify sends linked to the erased recipient or
+addressed to the exact placeholder; matching an otherwise unlinked send by the
+original address requires a recorded erasure time.
+It does not lift blocks or redact delivery events or SNS feedback attributed to
+a live owner.
+Each request handles one bounded chunk and the command repeats requests until
+it finishes. Chunk phases handle receipts, marketing delivery events,
+transactional delivery events, or suppression keys. Each page within a chunk
+briefly blocks feedback processing for that workspace. Receipt and delivery
+event pages also briefly lock the send, contact, and outbox rows they check,
+even in a dry run. If one of those rows is busy, the page rolls back and the
+command retries from the same page. If the retry finds a busy row again, the command
+stops with `unavailable` (exit 20). Each apply page that changes rows records its
+changed-row count, not recipient data, in the same transaction as its writes.
+The platform audit log keeps those counts even if a later page fails.
+
+A rerun is safe and can include new sends or erasure evidence. If an apply
+response is lost, its retry counts only rows it changes, so `written` can be
+lower than the number changed by the original request. After an interrupted
+apply, rerun the dry run first to see what remains. A repeat run still counts
+the address keys it checked but reports zero changes if nothing is left to
+scrub. A workspace with a snapshot too large to finish in the request time
+limit can still time out (exit 10).
+
+### Other retained records
+
 Staff notifications queued in `email_outbox` keep the member's e-mail address
 in their payload after erasure. The scrub above matches rows addressed to the
 member, and these rows are addressed to staff: the support message

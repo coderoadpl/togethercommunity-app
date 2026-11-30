@@ -1,11 +1,11 @@
-import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import { normalizeEmail, type Suppression } from '#core/domain/index.js';
 import type { SuppressionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
-import { campaignSends, erasedMemberImports, marketingContacts, members, suppressions, tenants } from './schema.js';
+import { campaignSends, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, suppressions, tenants } from './schema.js';
 
 export const scrubErasedSuppression = (suppression: Suppression): Suppression => ({
   ...suppression,
@@ -14,13 +14,30 @@ export const scrubErasedSuppression = (suppression: Suppression): Suppression =>
   sourceRef: suppression.reason === 'manual' ? null : suppression.sourceRef,
 });
 
-export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHashes: string[]): Promise<void> => {
-  await db.update(suppressions).set({
+export const lockErasureAddresses = async (db: Db, tenantId: string, emailHashes: string[]): Promise<void> => {
+  for (const emailHmac of [...new Set(emailHashes)].sort()) {
+    await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${tenantId + ':' + emailHmac}, 815))`);
+  }
+};
+
+export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHashes: string[], apply = true): Promise<number> => {
+  const manual = eq(suppressions.reason, 'manual');
+  const dirty = and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, emailHashes), or(
+    isNotNull(suppressions.email), isNotNull(suppressions.meta), and(manual, isNotNull(suppressions.sourceRef)),
+  ));
+  if (!apply) return db.$count(suppressions, dirty);
+  const rows = await db.update(suppressions).set({
     email: null,
     meta: null,
-    sourceRef: sql`case when ${suppressions.reason} = 'manual' then null else ${suppressions.sourceRef} end`,
-  }).where(and(eq(suppressions.tenantId, tenantId), inArray(suppressions.emailHmac, emailHashes)));
+    sourceRef: sql`case when ${manual} then null else ${suppressions.sourceRef} end`,
+  }).where(dirty).returning({ id: suppressions.id });
+  return rows.length;
 };
+
+export const contactErasureEventMatch = (tenantId: string, contactId: SQLWrapper) => and(
+  eq(marketingDirectoryEvents.tenantId, tenantId), eq(marketingDirectoryEvents.subjectKind, 'contact'),
+  eq(marketingDirectoryEvents.subjectId, contactId), eq(marketingDirectoryEvents.type, 'contact_erased'),
+);
 
 export const isSuppressionSubjectErased = async (
   db: Db,

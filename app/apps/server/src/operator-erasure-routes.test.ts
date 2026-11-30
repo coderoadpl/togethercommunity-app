@@ -97,6 +97,8 @@ it('caps receipt work at 20 pages, repeats the same chunk idempotently and recor
   const chunks = h.audits.filter(({ detail }) => detail?.includes('chunk=true'));
   expect(pages).toHaveLength(21);
   expect(chunks).toHaveLength(4);
+  expect(chunks[0]?.detail).toMatch(/^run=\S+ tenant=- phase=verify chunk=true$/);
+  for (const entry of chunks.slice(1)) expect(entry.detail).toMatch(/^run=\S+ tenant=workspace-a phase=inbox chunk=true$/);
   for (const entry of pages) {
     expect(entry).toMatchObject({ action: 'erasure-backfill', actorUserId: 'operator-secret', environment: 'test', status: 'succeeded' });
     expect(entry.detail).toMatch(/^run=\S+ tenant=workspace-a phase=inbox page=true receipts=500$/);

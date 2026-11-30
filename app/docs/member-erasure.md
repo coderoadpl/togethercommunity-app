@@ -174,9 +174,10 @@ Before scanning, the server samples contacts that have not been erased, includin
 archived contacts, in each selected workspace. If a sample is available but none
 of its address keys match, the command stops with `erasure_key_mismatch` (exit
 41) before any scrub writes. Workspaces without a usable sample appear in
-`unverifiedTenantIds` and are still processed, but only independent evidence
-is used there: `contact_erased` events, erased-member import records, and
-erasure suppressions. An address key mismatch on its own does not prove that
+`unverifiedTenantIds`. The backfill leaves their SNS receipts untouched until a
+later run confirms the key. It uses only independent evidence for other rows:
+`contact_erased` events, erased-member import records, and erasure suppressions.
+An address key mismatch on its own does not prove that
 a placeholder-shaped address was substituted. To skip an unverified workspace,
 run with `--tenant-id` for each workspace you want to include.
 
@@ -204,13 +205,15 @@ legacy SNS envelopes without changing unrelated signed messages. A confirmed
 address substitution can identify sends linked to the erased recipient or
 addressed to the exact placeholder; matching an otherwise unlinked send by the
 original address requires a recorded erasure time.
-It does not lift blocks or change a live holder's own visible delivery events.
+It does not lift blocks or redact delivery events or SNS feedback attributed to
+a live owner.
 Each request handles one bounded chunk and the command repeats requests until
 it finishes. Chunk phases handle receipts, marketing delivery events,
 transactional delivery events, or suppression keys. Each page within a chunk
-briefly blocks feedback processing for that workspace. Each apply page records
-its changed-row count, not recipient data, in the same transaction as its
-writes. The platform audit log keeps those counts even if a later page fails.
+briefly blocks feedback processing for that workspace. Each apply page that
+changes rows records its changed-row count, not recipient data, in the same
+transaction as its writes. The platform audit log keeps those counts even if a
+later page fails.
 
 A rerun is safe and can include new sends or erasure evidence. If an apply
 response is lost, its retry counts only rows it changes, so `written` can be

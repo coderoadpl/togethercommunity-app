@@ -210,7 +210,7 @@ export const runErasureBackfillChunk = async (
   if (!result.ok) {
     await auditFailure(result.error.code);
   } else {
-    await audit('succeeded', `${location} run=${state?.runId ?? '-'} chunk=true`);
+    await audit('succeeded', `run=${state?.runId ?? '-'} ${location} chunk=true`);
   }
   return result;
 };

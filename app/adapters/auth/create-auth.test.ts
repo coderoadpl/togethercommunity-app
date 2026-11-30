@@ -3300,6 +3300,7 @@ describe('auth email ownership', () => {
     expect(rows).toEqual([
       expect.objectContaining({ kind: 'auth-magic-link', ownerMemberId: null, ownerContactId: null }),
     ]);
+    expect(rows[0]?.ownerRecordedAt).not.toBeNull();
   });
 
   it('records no owner for a user who is a member only of another workspace', async () => {
@@ -3316,6 +3317,7 @@ describe('auth email ownership', () => {
     expect(rows.map((row) => row.kind)).toEqual(['auth-email-verification', 'auth-magic-link', 'auth-password-reset']);
     for (const row of rows) {
       expect(row).toMatchObject({ ownerMemberId: null, ownerContactId: null });
+      expect(row.ownerRecordedAt).not.toBeNull();
     }
     expect(await authRows(fixture.db, otherTenantId, normalizeEmail(email))).toEqual([]);
   });

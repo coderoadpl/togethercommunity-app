@@ -636,8 +636,8 @@ the panel reads one page and makes no further call per item:
 | `proposedBy` | `keyId`, `keyName`, `keyState`, `issuerUserId`, `issuerEmail`, `issuerIsVerifiedOwner` (whether that account is still a verified owner of the workspace, the check a key request makes) and `issuerIsFormerTeamMember` |
 | `createdAt`, `expiresAt`, `status` | the times and the derived status |
 | `decidedAt`, `decidedByUserId`, `decidedByEmail`, `decidedByIsFormerTeamMember`, `decisionNote`, `failureCode`, `failureMessage`, `appliedResourceId` | the decision of a settled proposal |
-| `accessLabels` | only on a `product.set-access` and on a [reach proposal](#course-reach) whose effect records the preview lessons of its course, absent on every other proposal, an address-only `course.update` included: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }`, read from live state at read time: for a `product.set-access`, for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after; for a reach proposal, no course, the modules placed in the course as the effect records them (none for a `course.archive`, which records no modules) and its preview lessons as the effect records them; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either access list ([Product access](#product-access)) |
-| `targetCourse` | only on a proposal whose target is a course that exists when the view is read (for an applied `course.create`, or an applied rename of a course its group created, the created course), absent on every other proposal, a pending creation included: `{ publiclyVisible, archived }` of that course, read at read time for display only ([Courses](#courses)) |
+| `accessLabels` | only on a `product.set-access` and on a [reach proposal](#course-reach) whose effect records the preview lessons of its course, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }`, read from live state at read time: for a `product.set-access`, for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after; for a reach proposal, no course, the modules placed in the course as the effect records them (none for a `course.archive` or a `course.update` that names `salesUrl` but not `publiclyVisible`, which record no modules) and its preview lessons as the effect records them; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either access list ([Product access](#product-access)) |
+| `targetCourse` | only on a proposal whose target is a course that exists when the view is read (for an applied `course.create`, or an applied `course.update` of a course its group created, a rename or a reach item, the created course), absent on every other proposal, a pending creation included: `{ publiclyVisible, archived }` of that course, read at read time for display only ([Courses](#courses)) |
 | `proposedFiles` | only on a `download.add` or `download.replace`, absent on every other proposal: `[{ id, available, copiedFrom }]` for the staged file it attaches, read at read time: `available` says whether the proposal still holds that staged file, and `copiedFrom` is `{ productId, productTitle, versionNumber }` for a server-side copy (`productTitle` `null` when that product is gone), `null` for an upload or once the staged file is gone ([Download files](#download-files)) |
 
 `proposedFiles` is a key that a panel page or a CLI built from a release
@@ -1037,6 +1037,10 @@ lessons and is not on the public course list. Staff see it in the panel at
 once, and a signed-in member of this workspace who has its id can read its
 name.". Otherwise every field of the effect other than the name is a row of the
 record, and that sentence is not shown. A field outside those is always a row.
+In a group, while the proposal is pending and a later item opens or closes
+the public page of the course the step creates, the record shows "A later step
+of this group changes who can see this course." instead, whatever the effect
+records.
 
 A `course.update` proposal of a name alone is titled "New course name". Its target line names
 the course by its live name or, in a group, a course an earlier item creates
@@ -1086,10 +1090,20 @@ course (another rename, or a reach item with a name), the earlier rename keeps
 only its own "will be renamed" sentence and the later item carries what its
 own review says about the name; a later item that names no name, such as one
 that changes only the sales address, leaves the earlier rename its sentences.
-The cards follow the same rule: each step's card keeps its own name now and
-after approval, and only a rename that no later item of its group follows
-with a new name for the same course shows the line about who sees the new name
-and the public page notice. The warning about a
+When a later item of the group opens or closes the public page of the renamed
+course (a reach item that makes it public or private, archives or restores it
+and so changes whether it has a public page), the earlier rename keeps its
+"will be renamed" sentence and adds only "A later step of this group changes
+who can see this course.", in place of the sentence about who sees the new
+name and the public page sentence; a later item whose recorded effect the
+review cannot read counts as such an item when it is an archive, a restore or
+a `course.update` that names `publiclyVisible`. The confirmation of a new
+course that a later item opens adds the same line, and not the private
+sentence. The cards follow the same rules: each step's card keeps its own name
+now and after approval, a rename that a later item follows with a new name for
+the same course shows neither the line about who sees the new name nor the
+public page notice, and a rename or a new course whose page a later item opens
+or closes shows the later-step line instead of them. The warning about a
 changed public flag or archive state is shown for every rename it concerns.
 
 `proposals show` and `proposals group show` in the owner CLI print a new course
@@ -1102,7 +1116,10 @@ and, while the proposal is pending, the line `the course is public, so its
 public page shows the new name` or `if the course is public and not archived
 when this is approved, its public page shows the new name` under the same rule
 as the card; in `proposals group show`, a rename that a later item of the
-group follows with a new name for the same course prints neither line. For a course whose public flag or archive
+group follows with a new name for the same course prints neither line, and a
+pending rename or new course whose public page a later item opens or closes
+prints `a later item of this group changes who can see this course` in their
+place. For a course whose public flag or archive
 state differs from the recorded one, a pending rename prints `the course was
 made public or private, or archived or restored, after this was proposed, so
 approving it changes nothing` instead, also as an earlier rename of a group.
@@ -1138,8 +1155,9 @@ transaction:
 3. lock the target row (for a draft deletion: the product, its prices,
    downloads and stock, exclusively; for a product access change: first the
    courses its new list names, then the product, see
-   [Product access](#product-access)), read the clock again with the same
-   expiry rule, and read the target again;
+   [Product access](#product-access)), read the target again (for a
+   [reach item](#course-reach), a read that also locks the module rows placed
+   in the course), and then read the clock again with the same expiry rule;
 4. if a field the stored effect changes no longer holds the value the owner saw
    as "before", stop: the proposal is `stale`;
 5. otherwise run the stored command through the live use-case as the approving
@@ -1175,7 +1193,8 @@ classification is `describesTheRequest` in `core/domain/errors.ts`; a new error
 code cannot be added without classifying it.
 
 The decision time recorded on the proposal and its event is the time read
-after the target lock, not the time the request arrived. An approval that ends
+after the target lock and the read of the target, so after any wait for those
+locks, not the time the request arrived. An approval that ends
 `stale` because an attached image or file is no longer available is decided
 before any target lock: its decision time is the time read when that was found.
 One that ends `stale` at step 2 is decided at the time read after the proposal
@@ -1572,8 +1591,10 @@ recorded the same way, at that time, before any image or file is prepared and
 before any item runs. Otherwise it applies each item in order
 as the approving owner, with every step of a single approval: strict
 re-validation, references resolved from the ids created earlier in the
-transaction, target lock, stale pre-check, the live use-case, the effect
-comparison.
+transaction, target lock, the clock read again, stale pre-check, the live
+use-case, the effect comparison. A group that expired while an item waited for
+its target locks has its expiry recorded the same way, at the time that item
+read, and nothing in the group is applied.
 
 | Outcome | Group status | Items | Live state |
 |---|---|---|---|
@@ -1590,9 +1611,11 @@ approval answers `409` with `changeProposalGroupStatus` and every item's status
 in `changeProposalStatuses`.
 
 Before any item runs, the approval locks, in course-id order, every live
-course the group's items name: the courses of their access items and the
-courses `course.update` items rename (a course the group creates is not
-locked, since no other writer can see it). The other target rows are then
+course the group's items name: the courses that the `product.set-access` items
+name, the `product.create` items grant, the `course.update` items rename or
+change who can see, and the `course.archive` and `course.restore` items name.
+A course the group creates is not locked in advance, since no other writer can
+see it; it is locked when its item runs. The other target rows are then
 locked in item order, one item after the other. Two groups
 that touch the same rows in opposite orders can wait on each other; the
 bounded lock wait and the database's deadlock detection end such a wait, and
@@ -3049,7 +3072,7 @@ first lock, in one statement and in id order, the courses that the
 and `course.restore` items name, before any item locks a product row; each of
 those items requests its courses again when it runs, which takes nothing new.
 A course that an earlier item of the group creates exists only inside the
-transaction, so it is not locked first. The dry run and the approval of a group
+transaction, so it is not locked in advance; it is locked when its item runs. The dry run and the approval of a group
 that holds an item this release cannot apply lock no course, and neither does
 the approval of a group found expired under its lock
 ([Approval as one unit](#approval-as-one-unit)). The owner's editor and the content import also lock the courses
@@ -3333,9 +3356,10 @@ owner view of a course proposal carries the course's live name as
 `targetLabel` and `targetCourse` with whether it is publicly visible and
 whether it is archived: the course of a rename or of a
 [reach item](#course-reach), and the created course of an
-applied `course.create` or of an applied rename of a course its group
-created. A pending `course.create` and a pending rename of a course its group
-creates carry neither (`targetLabel` is `null`). `changeProposalCourseReview`
+applied `course.create` or of an applied `course.update`, a rename or a reach
+item, of a course its group created. A pending `course.create` and a pending
+`course.update` of a course its group creates carry neither (`targetLabel` is
+`null`). `changeProposalCourseReview`
 in `core/domain` reads the proposed name of a `course.create`, and the names
 before and after of a `course.update` with the live visibility of
 `targetCourse`, `null` when no live course is read, and has no review for a
@@ -3383,49 +3407,72 @@ new `salesUrl`, or `null`, in the same item, and a `course.restore` with a
 message asking to have a sales address change approved first, which an
 archived course allows, and then to propose the restore.
 
-**Kept facts.** The effect of a reach item records the fields it changes and,
-as entries whose `before` equals `after`, every fact about the course its
-review states, also when the input repeats a current value:
+**Kept facts.** The effect of a reach item records each field it changes with
+its value before and after (its changed entries) and, as entries whose
+`before` equals `after` (its kept entries), the facts of the table below that
+it does not change, also when the input repeats a current value: the facts
+about the course that its review states and, on every reach item, the course's
+preview lessons:
 
 | Item | Kept entries |
 |---|---|
 | `course.update` naming `publiclyVisible` | `publiclyVisible`, `archived`, `salesUrl`, `placedModuleIds`, `previewLessonIds`, `previewsOpenElsewhere`, each unless the item changes it |
-| `course.update` naming `salesUrl` but not `publiclyVisible` | `publiclyVisible`, `archived`, `salesUrl` unless the item changes it |
+| `course.update` naming `salesUrl` but not `publiclyVisible` | `publiclyVisible`, `archived`, `previewLessonIds`, and `salesUrl` unless the item changes it |
 | `course.archive` | `publiclyVisible`, `previewLessonIds`, `previewsOpenElsewhere` |
 | `course.restore` | `publiclyVisible`, `salesUrl`, `placedModuleIds`, `previewLessonIds`, `previewsOpenElsewhere` |
 
-`placedModuleIds` lists the modules of the workspace whose course list names
-the course, `previewLessonIds` the preview lessons their chapters place, and
-`previewsOpenElsewhere` those of these preview lessons that another course of
-the workspace places which is public and not archived, read with one statement
-that tests each preview lesson of the course. The lists are deduplicated and
-ordered by the code units of each id. They are read as ids and flags from the
-rows of the course's own workspace; no lesson content is read. Each kept entry
-is the one value read before the item writes, on both sides; the read after the
-write covers only the fields the item can change. The
-name, the visibility, the archive state and the sales address are read as
-stored. Only the changed entries count as a change: an item whose changed
-entries are empty is refused with `400` as a change of nothing, whatever it
-keeps. The approval compares every entry, kept ones included, and ends `stale`
-when one moved. The kept entries are part of the stored effect, which only the
-owner reads: the key's receipt, status and errors carry none of them, and a
-stale reach item answers the key the same `stale` as any other. The titles
-the review shows for modules and lessons are read when the owner views it and
-are not compared; neither is lesson content, nor the access and list rules the
-member sentences describe.
+A `name` the item changes and `archived` for an archive or a restore are
+changed entries. `placedModuleIds` lists the modules of the workspace whose
+course list names the course, `previewLessonIds` the preview lessons their
+chapters place, and `previewsOpenElsewhere` those of these preview lessons that
+another course of the workspace places which is public and not archived, a
+test of each preview lesson of the course. Every reach item records
+`previewLessonIds`; the sentences of a `course.update` that names `salesUrl`
+but not `publiclyVisible` do not use it, and the group rule below does. The
+lists are deduplicated and ordered by the code units of each id. They are ids
+and flags read from the rows of the course's own workspace; no lesson content
+is read.
+
+The facts are read in three steps, at submission and at approval alike:
+
+1. the course's name, visibility, archive state and sales address, as stored,
+   after the course row is locked;
+2. the ids of the modules placed in the course and the number of lesson
+   placements of each, with the statement that locks those module rows;
+3. within the bounds below, and when the course places a module, the preview
+   lessons and the test of each, with one more statement: it reads the
+   chapters of exactly those locked module rows, the preview flags of the
+   lessons they place and, for the test, the other public, not archived
+   courses of the workspace and the modules that place them, which it does not
+   lock.
+
+Each kept entry is the one value these steps read, on both sides. After the
+item writes, the dry run and the approval read the course's name, visibility,
+archive state and sales address, and whether it exists, again, and build the
+changed entries from the fields the input names (`archived` for an archive or a
+restore) only. Only the changed entries count as a change: an item whose
+changed entries are empty is refused with `400` as a change of nothing,
+whatever it keeps. The approval compares every entry, kept ones included, and
+ends `stale` when one moved. The kept entries are part of the stored effect,
+which only the owner reads: the key's receipt, status and errors carry none of
+them, and a stale reach item answers the key the same `stale` as any other.
+The titles the review shows for modules and lessons are read when the owner
+views it and are not compared; neither is lesson content, nor the access and
+list rules the member sentences describe.
 
 **Locks and bound.** A reach item locks the course row `FOR UPDATE` and then
 the rows of the modules that place the course `FOR SHARE`, in id order, at
-submission and at approval; the statement that shares those rows returns their
-ids and the lesson ids their chapters place, and every placement fact is
-derived from those rows, the preview flags read for exactly those lesson ids.
-It locks no lesson and no product row. For every reach item, an address-only
+submission and at approval. It locks no lesson and no product row. A course
+row that is missing at its lock answers `404 Course not found` at submission
+and ends the approval `stale`. For every reach item, an address-only
 `course.update` included, a course that places more than 200 modules, or whose
 modules hold more than 2,000 lesson placements, is refused at submission with
-`409`,
-`details.changeProposalCap` `course_reach_size`; at approval the same counts
-end the proposal `stale` with a note that the course grew too large to review
-in one step.
+`409`, `details.changeProposalCap` `course_reach_size`, from the counts the
+locking statement returns and before any lesson id is read; at approval the
+same counts end the proposal `stale` with a note that the course grew too
+large to review in one step. An approval reads its decision time after these
+locks, so a proposal that expires while the approval waits for a module row
+is recorded as `expired`, with nothing applied.
 
 **What an approval guarantees.**
 
@@ -3433,10 +3480,10 @@ in one step.
 2. Every fact about the course that a review sentence states (its visibility,
    archive state and sales address, the modules placed in it, their preview
    lessons and which of those another public, not archived course places) is
-   stored as a
-   kept entry and compared at approval after the approval locked the course
-   row and the module rows placed in it; a moved fact ends the approval
-   `stale`, with nothing applied.
+   part of the stored effect, as a changed entry with the value before the
+   item or as a kept entry, and is compared at approval after the approval
+   locked the course row and the module rows placed in it; a moved fact ends
+   the approval `stale`, with nothing applied.
 3. Writers of the course row and of those module rows cannot commit between
    that comparison and the commit: they wait for the row locks. Among them are
    the course editor and the history restore of a course, a live archive or
@@ -3486,10 +3533,13 @@ lists are empty. A reach item whose course shares a preview lesson with the
 course of another reach item of the group is refused with `409 conflict`,
 "This course shares a preview lesson with a course another item of this group
 changes who can see; propose them in separate groups; nothing was stored",
-judged from the preview lessons the items recorded; reach items of courses that
-share none stay allowed, and each states its own sentences. A reach item whose
-recorded effect the review cannot read is refused with `409 conflict`, in a
-group and outside one. The one-item rule and the rename rule are checked
+judged from the `previewLessonIds` that every reach item records, an
+address-only `course.update` included; reach items of courses that share none
+stay allowed, and each states its own sentences. A reach item whose recorded
+effect the review cannot read, one that records no `previewLessonIds`
+included, is refused with `409 conflict`, in a group and outside one, and in a
+group, while an earlier reach item is such an item, every later reach item is
+refused the same way. The one-item rule and the rename rule are checked
 before the dry run, the shared preview and the readable effect after it, and
 all of them again under the group lock.
 
@@ -3519,25 +3569,26 @@ same English sentences with straight double quotes:
   page;
 - a sales address the item sets, changes or removes is described by that change
   alone, whatever happens to the page: "The sales address is set to “…”",
-  "changes from “…” to “…”", or, for an address the item keeps on a page shown
-  after it, "stays “…”", each address shown as stored, followed by its site,
-  the host the URL parser resolves for it, and the host as written when the two
-  differ ("(site …, written as …)"), or by "whose destination cannot be
-  determined" for a stored address the parser cannot read; each of these ends
-  "Where the course page links to an external offer, visitors are sent to this
-  address.". A removed address reads "The sales address “…” is removed, so the
-  course page no longer links to it." No sentence names a product;
-- for members: an archive takes the course off their course lists; a restore
-  returns it to the course list of every member whose grants open at least one
-  of its lessons within this course, the rule of the member course list, so a
-  lesson a member opens only through another course does not count; a
-  visibility or address change says "Member access does not change."; and a
-  course left without a public page is not on the public course list (archived,
-  on no member's list either; not archived, still on the list of members whose
-  grants open one of its lessons within this course), its preview lessons open
-  to every signed-in member of this workspace, its other lessons only to staff
-  and to members whose grants cover them, and a signed-in member of this
-  workspace who has its address can see its name and outline;
+  "changes from “…” to “…”", "The sales address “…” is removed.", or, for an
+  address the item keeps on a page shown after it, "stays “…”". Every address
+  in these sentences, the one a change replaces and the one an item removes
+  included, is shown as stored, followed by its site, the host the URL parser
+  resolves for it with its port when that is not the default, and the host as
+  written when the two differ ("(site …, written as …)"), or by "whose
+  destination cannot be determined" for a stored address the parser cannot
+  read. The sentences that set, change or keep an address end "Where the course
+  page links to an external offer, visitors are sent to this address."; the
+  removal sentence ends with the removal. No sentence names a product;
+- for members: an item that makes the course public, or changes neither its
+  visibility nor its archive state, says only "Member access does not
+  change."; one that makes it private adds "A signed-in member of this
+  workspace who has its address can still see its name and outline."; an
+  archive says "An archived course is not on the course list of any member."
+  and the same sentence about its name and outline; a restore says "A course
+  that is not archived is on the course list of every member whose grants
+  cover one of its modules, even one without lessons, or one of its lessons.",
+  the rule of the member course list. No member sentence says which lessons
+  open to whom;
 - a name the item changes, and that its public page shows the new name when
   the page is shown after the item.
 
@@ -3545,17 +3596,18 @@ In the owner panel, the card of a reach item shows each changed entry as a row
 ("Publicly visible", "Archived", "Sales address", "Course name"), never a kept
 entry, followed by the sentences as a list under "Once you approve" while the
 proposal is pending, or under "What the review stated" otherwise. The approval
-confirmation reads "When you approve, the course “Intro course” changes as
-follows:" with the same sentences, then "Nothing else changes." under the rule
-above; a group's confirmation adds the same paragraph per reach item, and the
-group card shows each reach item's sentences in its step. A reach item whose stored effect this release cannot read keeps the
+confirmation leads with "When you approve, the course “Intro course” changes as
+follows:", lists the same sentences with the list of the card, and ends with
+"Nothing else changes." under the rule above; a group's confirmation shows the
+same lead line and list for each reach item, and the group card shows each
+reach item's sentences in its step. A reach item whose stored effect this release cannot read keeps the
 generic change list and the general sentence. The owner CLI's
 `proposals show` and `proposals group show` print `course (now -> after
 approval):` with each changed entry, then `once you approve:` (`what the review
 stated:` once decided) with one line per sentence, for each reach item of a
 group as well. `scripts/course-reach-sentence-parity.test.ts` renders every
-kind of sentence in the CLI and from the panel's English messages and compares
-the two texts.
+kind of sentence with the CLI and with the formatter the panel's sentences use,
+in English, and compares the two texts.
 
 In the panel's sentences every name, title and address is literal text in its
 own `<bdi>` element and is shown whole; the CLI prints control, bidirectional

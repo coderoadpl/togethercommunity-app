@@ -1,4 +1,4 @@
-import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalReference, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -4366,10 +4366,10 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
 
 type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels'>>;
 
-const changeProposalReview = (proposal: ReviewedProposal, audience = true): ChangeProposalReview | null => {
+const changeProposalReview = (proposal: ReviewedProposal, followUp: CourseGroupFollowUp = null): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, audience);
+  return changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, followUp);
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal): string[] => {
@@ -4379,8 +4379,8 @@ const changeProposalChangeLines = (proposal: ReviewedProposal): string[] => {
   return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
 };
 
-const changeProposalItemChangeLines = (item: ReviewedProposal, audience: boolean): string[] => {
-  const review = changeProposalReview(item, audience);
+const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp): string[] => {
+  const review = changeProposalReview(item, followUp);
   return review === null
     ? changeProposalEffectLines(item.effect)
     : [...review.lines.map((line) => `  ${line}`), ...changeProposalEffectLines(review.rest)];
@@ -4555,17 +4555,11 @@ const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[
 const coursesCreatedBefore = (items: ChangeProposalGroupOwnerView['items'], index: number): ReadonlySet<string> =>
   new Set(items.slice(0, index).filter((item) => item.operation === 'course.create').map((item) => changeProposalReference(item.id)));
 
-const renamedLaterInGroup = (items: ChangeProposalGroupOwnerView['items'], index: number): boolean => {
-  const item = items[index];
-  return item !== undefined && item.operation === 'course.update'
-    && items.slice(index + 1).some((later) => later.operation === 'course.update' && later.target.id === item.target.id && typeof later.input['name'] === 'string');
-};
-
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] => {
   const finalCourseNames = changeProposalGroupCourseNames(group.items);
   return group.items.flatMap((item, index) => [
     `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalItemChangeLines(item, !renamedLaterInGroup(group.items, index)),
+    ...changeProposalItemChangeLines(item, courseGroupFollowUp(group.items, index)),
     ...changeProposalAccessLabelLines(item, coursesCreatedBefore(group.items, index), finalCourseNames).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),

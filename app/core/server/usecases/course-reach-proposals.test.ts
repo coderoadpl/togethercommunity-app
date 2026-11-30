@@ -525,7 +525,10 @@ describe('proposing a sales address', () => {
   it('clears the address with null and names the address it removes', async () => {
     const h = harness();
     const receipt = unwrap(await h.propose('course.update', { id: 'course-public', salesUrl: null }));
-    expect(courseReachSentences(h.stored(receipt.id))).toEqual([{ kind: 'sales-address-removed', before: STORED_URL }, { kind: 'member-access-unchanged' }]);
+    expect(courseReachSentences(h.stored(receipt.id))).toEqual([
+      { kind: 'sales-address-removed', before: { address: STORED_URL, site: 'acme.example.test', writtenHost: null } },
+      { kind: 'member-access-unchanged' },
+    ]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
     expect(h.live('course-public').salesUrl).toBeNull();
   });
@@ -546,7 +549,7 @@ describe('proposing to archive or restore a course', () => {
       { kind: 'page-closes', previewLessons: [] },
       { kind: 'previews-stay-open', lessons: [{ id: 'lesson-shared', title: null }] },
       { kind: 'members-list-leaves' },
-      { kind: 'members-without-page', archived: true },
+      { kind: 'members-see-outline' },
     ]);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied', appliedResourceId: 'course-public' });
     expect(h.live('course-public')).toMatchObject({ archivedAt: NOW, publiclyVisible: true, salesUrl: STORED_URL });
@@ -846,7 +849,7 @@ describe('reach items in a group', () => {
       { kind: 'page-closes', previewLessons: [] },
       { kind: 'previews-stay-open', lessons: [{ id: 'lesson-shared', title: null }] },
       { kind: 'member-access-unchanged' },
-      { kind: 'members-without-page', archived: false },
+      { kind: 'members-see-outline' },
     ]);
     const own = unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps));
     expect(JSON.stringify(own)).not.toMatch(/lesson-shared|module-public|previewLessonIds/u);

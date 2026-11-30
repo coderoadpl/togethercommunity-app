@@ -1046,7 +1046,7 @@ export const registerShopKeyCommands = (
   proposableKeyed(courses.command('archive <id>').description(`Propose archiving a course: once approved, it leaves the public course list and the course lists of members, and its public page closes; refused while a product's access list names it (${courseReachNote}; ${courseWriteNote})`))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
       client.proposeCourseArchive(id, undefined, proposal), proposedLines));
-  proposableKeyed(courses.command('restore <id>').description(`Propose restoring an archived course: once approved, it returns to the course list of every member whose grants open at least one of its lessons within this course and, when it is publicly visible, its public page opens again (${courseReachNote}; ${courseWriteNote})`))
+  proposableKeyed(courses.command('restore <id>').description(`Propose restoring an archived course: once approved, it is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons, and, when it is publicly visible, its public page opens again (${courseReachNote}; ${courseWriteNote})`))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
       client.proposeCourseRestore(id, undefined, proposal), proposedLines));
   const modules =shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);

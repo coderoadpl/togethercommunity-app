@@ -1,6 +1,7 @@
 import type { CourseReachLabel, CourseReachSentence, CourseSalesAddress } from '#core/domain/index.js';
 
 import type { Messages } from '../../../i18n/index.js';
+import type { CourseReachAddressParams } from '../../../i18n/messages.js';
 
 type Translations = Messages['changeProposals'];
 
@@ -31,16 +32,26 @@ const namesMessage = (
   labels: readonly CourseReachLabel[],
 ): CourseReachMessage => ({ text: (slot = '') => sentence({ names: slot, count: labels.length }), parts: [names(labels)] });
 
-type AddressText = (params: { address: string; site: string | null; written: string | null; before: string }) => string;
+const addressParts = (address: CourseSalesAddress): CourseReachPart[] =>
+  [text(address.address), text(address.site ?? ''), text(address.writtenHost ?? '')];
 
-const addressMessage = (sentence: AddressText, address: CourseSalesAddress, before = ''): CourseReachMessage => ({
-  text: (stored = '', site = '', written = '', earlier = '') => sentence({
-    address: stored,
-    site: address.site === null ? null : site,
-    written: address.writtenHost === null ? null : written,
-    before: earlier,
+const addressParams = (address: CourseSalesAddress, stored: string, site: string, written: string): CourseReachAddressParams => ({
+  address: stored,
+  site: address.site === null ? null : site,
+  written: address.writtenHost === null ? null : written,
+});
+
+const addressMessage = (sentence: (params: CourseReachAddressParams) => string, address: CourseSalesAddress): CourseReachMessage => ({
+  text: (stored = '', site = '', written = '') => sentence(addressParams(address, stored, site, written)),
+  parts: addressParts(address),
+});
+
+const addressChangeMessage = (t: Translations, before: CourseSalesAddress, after: CourseSalesAddress): CourseReachMessage => ({
+  text: (stored = '', site = '', written = '', earlier = '', earlierSite = '', earlierWritten = '') => t.courseReachSalesAddressChanged({
+    before: addressParams(before, earlier, earlierSite, earlierWritten),
+    after: addressParams(after, stored, site, written),
   }),
-  parts: [text(address.address), text(address.site ?? ''), text(address.writtenHost ?? ''), text(before)],
+  parts: [...addressParts(after), ...addressParts(before)],
 });
 
 export const courseReachMessage = (t: Translations, sentence: CourseReachSentence): CourseReachMessage => {
@@ -71,15 +82,15 @@ export const courseReachMessage = (t: Translations, sentence: CourseReachSentenc
     case 'sales-address-set':
       return addressMessage(t.courseReachSalesAddressSet, sentence.address);
     case 'sales-address-changed':
-      return addressMessage(t.courseReachSalesAddressChanged, sentence.address, sentence.before);
+      return addressChangeMessage(t, sentence.before, sentence.address);
     case 'sales-address-kept':
       return addressMessage(t.courseReachSalesAddressKept, sentence.address);
     case 'sales-address-removed':
-      return { text: (before = '') => t.courseReachSalesAddressRemoved({ before }), parts: [text(sentence.before)] };
+      return addressMessage(t.courseReachSalesAddressRemoved, sentence.before);
     case 'member-access-unchanged':
       return plain(t.courseReachMemberAccessUnchanged);
-    case 'members-without-page':
-      return plain(sentence.archived ? t.courseReachMembersArchived : t.courseReachMembersPrivate);
+    case 'members-see-outline':
+      return plain(t.courseReachMembersSeeOutline);
     case 'members-list-leaves':
       return plain(t.courseReachMembersListLeaves);
     case 'members-list-returns':

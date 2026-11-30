@@ -3172,8 +3172,8 @@ describe('owner change proposal commands', () => {
       '  archived: no -> yes',
       'once you approve:',
       String.raw`  The course page closes: it leaves the public course list, visitors can no longer open it, and the preview lesson "Taste \u202e" stops being open to anyone on the internet.`,
-      '  Members no longer see it in their course lists.',
-      '  It is on no course list, neither the public one nor those of members. Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address can still see its name and outline.',
+      '  An archived course is not on the course list of any member.',
+      '  A signed-in member of this workspace who has its address can still see its name and outline.',
     ]);
     expect(printed).not.toContain('effect:');
     expect(printed.join('\n')).not.toContain('previewsOpenElsewhere');
@@ -3306,6 +3306,26 @@ describe('owner change proposal commands', () => {
     const dropped = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(dropped).toContain('  course name (now -> after approval): "Intro" -> "Middle"');
     expect(dropped).not.toContain('    the course is public, so its public page shows the new name');
+  });
+  it.each([
+    ['closes', { operation: 'course.update', input: { id: 'course-1', publiclyVisible: false }, effect: {
+      publiclyVisible: { before: true, after: false }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
+      placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+    } }],
+    ['archives', { operation: 'course.archive', input: { courseId: 'course-1' }, effect: {
+      archived: { before: false, after: true }, publiclyVisible: { before: true, after: true }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+    } }],
+  ])('says only that a later item changes who can see the course for a rename whose public page a later item %s', async (_label, later) => {
+    const reach = { publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'course.update', target: { kind: 'course', id: 'course-1' }, input: { id: 'course-1', name: 'Middle' }, effect: { name: { before: 'Intro', after: 'Middle' }, ...reach } }),
+      groupItem(2, { target: { kind: 'course', id: 'course-1' }, ...later }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const rename = group.indexOf('  course name (now -> after approval): "Intro" -> "Middle"');
+    expect(group[rename + 1]).toBe('    a later item of this group changes who can see this course');
+    expect(group).not.toContain('    the course is public, so its public page shows the new name');
   });
   it('prints the course steps of a group indented, a visible new course without the private line, and a rename of the new course without a public page line', async () => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [

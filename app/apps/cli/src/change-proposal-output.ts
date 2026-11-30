@@ -16,6 +16,7 @@ import {
   type ChangeProposalOwnerView,
   type CourseReachLabel,
   type CourseReachLabels,
+  type CourseGroupFollowUp,
   type CourseReachSentence,
   type CourseSalesAddress,
   type RegisteredChangeProposalOperation,
@@ -117,6 +118,8 @@ const PUBLIC_PAGE_LINE = {
   changed: '  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing',
 } as const;
 
+const LATER_STEP_LINE = '  a later item of this group changes who can see this course';
+
 export interface ChangeProposalReview {
   lines: string[];
   rest: ChangeProposalEffect;
@@ -124,7 +127,7 @@ export interface ChangeProposalReview {
 
 export const changeProposalCourseReviewLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>,
-  audience = true,
+  followUp: CourseGroupFollowUp = null,
 ): ChangeProposalReview | null => {
   const summary = changeProposalCourseSummary({
     operation: proposal.operation,
@@ -136,12 +139,14 @@ export const changeProposalCourseReviewLines = (
   const pending = proposal.status === 'pending';
   const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
   if (summary.operation === 'course.create') {
-    const note = summary.privateAndEmpty && pending
+    const note = !pending ? [] : followUp === 'page-changes' ? [LATER_STEP_LINE] : summary.privateAndEmpty
       ? ['  private, not archived, without modules or lessons and not on the public course list; staff see it at once, and a signed-in member of the workspace who has its id can read its name']
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
   }
-  const publicPage = pending && (audience || summary.publicPage === 'changed') ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
+  const publicPage = !pending ? null : summary.publicPage === 'changed' || followUp === null
+    ? PUBLIC_PAGE_LINE[summary.publicPage]
+    : followUp === 'page-changes' ? LATER_STEP_LINE : null;
   return {
     lines: [
       `course name (now -> after approval): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,
@@ -212,11 +217,11 @@ const addressText = ({ address, site, writtenHost }: CourseSalesAddress): string
   return `${quoted(address)} (site ${terminalSafeText(site)}${writtenHost === null ? '' : `, written as ${terminalSafeText(writtenHost)}`})`;
 };
 
+const addressInSentence = (address: CourseSalesAddress): string => `${addressText(address)}${address.site === null ? ',' : ''}`;
+
 const ADDRESS_TARGET = 'Where the course page links to an external offer, visitors are sent to this address.';
 
 const PAGE_CHECK = 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.';
-
-const LESSON_RULE = 'Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address';
 
 const pageOpensText = (modules: readonly CourseReachLabel[], lessons: readonly CourseReachLabel[]): string => {
   const outline = modules.length === 0
@@ -260,21 +265,19 @@ export const courseReachSentenceText = (sentence: CourseReachSentence): string =
     case 'sales-address-set':
       return `The sales address is set to ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
     case 'sales-address-changed':
-      return `The sales address changes from ${quoted(sentence.before)} to ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
+      return `The sales address changes from ${addressInSentence(sentence.before)} to ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
     case 'sales-address-kept':
       return `The sales address stays ${addressText(sentence.address)}. ${ADDRESS_TARGET}`;
     case 'sales-address-removed':
-      return `The sales address ${quoted(sentence.before)} is removed, so the course page no longer links to it.`;
+      return `The sales address ${addressInSentence(sentence.before)} is removed.`;
     case 'member-access-unchanged':
       return 'Member access does not change.';
-    case 'members-without-page':
-      return sentence.archived
-        ? `It is on no course list, neither the public one nor those of members. ${LESSON_RULE} can still see its name and outline.`
-        : `It is not on the public course list; members whose grants open one of its lessons within this course still see it in their course list. ${LESSON_RULE} can see its name and outline.`;
+    case 'members-see-outline':
+      return 'A signed-in member of this workspace who has its address can still see its name and outline.';
     case 'members-list-leaves':
-      return 'Members no longer see it in their course lists.';
+      return 'An archived course is not on the course list of any member.';
     case 'members-list-returns':
-      return 'It returns to the course list of every member whose grants open at least one of its lessons within this course.';
+      return 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons.';
   }
 };
 

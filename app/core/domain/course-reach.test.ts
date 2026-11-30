@@ -5,6 +5,7 @@ import { courseSchema } from './course.js';
 import {
   changeProposalCourseReachConflict,
   codeUnitOrder,
+  courseGroupFollowUp,
   courseReachKeptFields,
   courseReachSentences,
   courseSalesAddress,
@@ -48,7 +49,6 @@ describe('courseReachSentences', () => {
       { kind: 'no-page', archived: true },
       { kind: 'page-when-restored', opens: true },
       { kind: 'member-access-unchanged' },
-      { kind: 'members-without-page', archived: true },
     ]);
   });
 
@@ -58,7 +58,7 @@ describe('courseReachSentences', () => {
       { kind: 'page-closes', previewLessons: [{ id: 'lesson-a', title: null }] },
       { kind: 'previews-stay-open', lessons: [{ id: 'lesson-b', title: null }] },
       { kind: 'member-access-unchanged' },
-      { kind: 'members-without-page', archived: false },
+      { kind: 'members-see-outline' },
     ]);
     const alone = update({ publiclyVisible: false }, { ...flags([true, false], [false, false]), ...NO_ADDRESS, ...placement(['lesson-a', 'lesson-b']) });
     expect(courseReachSentences(alone)?.[0]).toEqual({ kind: 'page-closes', previewLessons: [{ id: 'lesson-a', title: null }, { id: 'lesson-b', title: null }] });
@@ -78,11 +78,14 @@ describe('courseReachSentences', () => {
       { kind: 'no-page', archived: false },
       { kind: 'sales-address-set', address: { address: 'https://acme.example.test/buy', site: 'acme.example.test', writtenHost: null } },
       { kind: 'member-access-unchanged' },
-      { kind: 'members-without-page', archived: false },
     ]);
     const changed = update({ salesUrl: 'https://acme.example.test/new' }, { ...flags([true, true], [false, false]), salesUrl: { before: 'https://acme.example.test/old', after: 'https://acme.example.test/new' } });
     expect(courseReachSentences(changed)).toEqual([
-      { kind: 'sales-address-changed', before: 'https://acme.example.test/old', address: { address: 'https://acme.example.test/new', site: 'acme.example.test', writtenHost: null } },
+      {
+        kind: 'sales-address-changed',
+        before: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null },
+        address: { address: 'https://acme.example.test/new', site: 'acme.example.test', writtenHost: null },
+      },
       { kind: 'member-access-unchanged' },
     ]);
   });
@@ -91,9 +94,9 @@ describe('courseReachSentences', () => {
     const closing = update({ publiclyVisible: false, salesUrl: null }, { ...flags([true, false], [false, false]), salesUrl: { before: 'https://acme.example.test/buy', after: null }, ...placement() });
     expect(courseReachSentences(closing)).toEqual([
       { kind: 'page-closes', previewLessons: [] },
-      { kind: 'sales-address-removed', before: 'https://acme.example.test/buy' },
+      { kind: 'sales-address-removed', before: { address: 'https://acme.example.test/buy', site: 'acme.example.test', writtenHost: null } },
       { kind: 'member-access-unchanged' },
-      { kind: 'members-without-page', archived: false },
+      { kind: 'members-see-outline' },
     ]);
     expect(kinds(courseReachSentences(closing))).not.toContain('no-page');
   });
@@ -102,7 +105,7 @@ describe('courseReachSentences', () => {
     const opening = update({ publiclyVisible: true, salesUrl: null }, { ...flags([false, true], [false, false]), salesUrl: { before: 'https://acme.example.test/old', after: null }, ...placement() });
     expect(courseReachSentences(opening)).toEqual([
       { kind: 'page-opens', modules: [{ id: 'module-1', title: null }], previewLessons: [] },
-      { kind: 'sales-address-removed', before: 'https://acme.example.test/old' },
+      { kind: 'sales-address-removed', before: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null } },
       { kind: 'member-access-unchanged' },
     ]);
   });
@@ -121,10 +124,10 @@ describe('courseReachSentences', () => {
     expect(courseReachSentences(publicCourse)).toEqual([
       { kind: 'page-closes', previewLessons: [{ id: 'lesson-a', title: null }] },
       { kind: 'members-list-leaves' },
-      { kind: 'members-without-page', archived: true },
+      { kind: 'members-see-outline' },
     ]);
     const privateCourse = archive({ ...flags([false, false], [false, true]), ...placement(['lesson-a']) });
-    expect(kinds(courseReachSentences(privateCourse))).toEqual(['no-page', 'members-list-leaves', 'members-without-page']);
+    expect(kinds(courseReachSentences(privateCourse))).toEqual(['no-page', 'members-list-leaves', 'members-see-outline']);
   });
 
   it('restores with the members list sentence, opening a page only for a public course', () => {
@@ -134,7 +137,6 @@ describe('courseReachSentences', () => {
     expect(courseReachSentences(privateCourse)).toEqual([
       { kind: 'no-page', archived: false },
       { kind: 'members-list-returns' },
-      { kind: 'members-without-page', archived: false },
     ]);
   });
 
@@ -143,6 +145,40 @@ describe('courseReachSentences', () => {
     expect(courseReachSentences(shown)?.[0]).toEqual({ kind: 'renamed', before: 'A', after: 'B', publicPage: true });
     const hidden = update({ name: 'B', publiclyVisible: false }, { name: { before: 'A', after: 'B' }, ...flags([true, false], [false, false]), ...NO_ADDRESS, ...placement() });
     expect(courseReachSentences(hidden)?.[0]).toEqual({ kind: 'renamed', before: 'A', after: 'B', publicPage: false });
+  });
+
+  it('says only that member access does not change unless the item makes the course private, archives it or restores it', () => {
+    const members = (sentences: CourseReachSentence[] | null) => kinds(sentences)?.filter((kind) => kind.startsWith('member')) ?? null;
+    const hiddenAddress = update({ salesUrl: 'https://acme.example.test/buy' }, { ...flags([false, false], [false, false]), salesUrl: { before: null, after: 'https://acme.example.test/buy' }, previewLessonIds: kept([]) });
+    expect(members(courseReachSentences(hiddenAddress))).toEqual(['member-access-unchanged']);
+    const archivedAddress = update({ name: 'B', salesUrl: null }, { name: { before: 'A', after: 'B' }, ...flags([false, false], [true, true]), salesUrl: { before: 'https://acme.example.test/buy', after: null } });
+    expect(members(courseReachSentences(archivedAddress))).toEqual(['member-access-unchanged']);
+    const opening = update({ publiclyVisible: true }, { ...flags([false, true], [false, false]), ...NO_ADDRESS, ...placement() });
+    expect(members(courseReachSentences(opening))).toEqual(['member-access-unchanged']);
+    const closing = update({ publiclyVisible: false }, { ...flags([true, false], [false, false]), ...NO_ADDRESS, ...placement() });
+    expect(members(courseReachSentences(closing))).toEqual(['member-access-unchanged', 'members-see-outline']);
+    const archivedClosing = update({ publiclyVisible: false }, { ...flags([true, false], [true, true]), ...NO_ADDRESS, ...placement() });
+    expect(members(courseReachSentences(archivedClosing))).toEqual(['member-access-unchanged', 'members-see-outline']);
+    expect(members(courseReachSentences(archive({ ...flags([false, false], [false, true]), ...placement() })))).toEqual(['members-list-leaves', 'members-see-outline']);
+    expect(members(courseReachSentences(restore({ ...flags([true, true], [true, false]), ...NO_ADDRESS, ...placement() })))).toEqual(['members-list-returns']);
+  });
+
+  it('describes an address before a change or removal the way it describes the address after it', () => {
+    const changed = (before: string) => update({ salesUrl: 'https://acme.example.test/new' }, {
+      ...flags([true, true], [false, false]), salesUrl: { before, after: 'https://acme.example.test/new' }, previewLessonIds: kept([]),
+    });
+    expect(courseReachSentences(changed('https://b\u00FCcher.example/kurs'))?.[0]).toEqual({
+      kind: 'sales-address-changed',
+      before: { address: 'https://b\u00FCcher.example/kurs', site: 'xn--bcher-kva.example', writtenHost: 'b\u00FCcher.example' },
+      address: { address: 'https://acme.example.test/new', site: 'acme.example.test', writtenHost: null },
+    });
+    expect(courseReachSentences(changed('https://[legacy'))?.[0]).toMatchObject({ before: { address: 'https://[legacy', site: null, writtenHost: null } });
+    const removed = (before: string) => update({ salesUrl: null }, { ...flags([true, true], [false, false]), salesUrl: { before, after: null }, previewLessonIds: kept([]) });
+    expect(courseReachSentences(removed('https://b\u00FCcher.example/kurs'))?.[0]).toEqual({
+      kind: 'sales-address-removed',
+      before: { address: 'https://b\u00FCcher.example/kurs', site: 'xn--bcher-kva.example', writtenHost: 'b\u00FCcher.example' },
+    });
+    expect(courseReachSentences(removed('https://[legacy'))?.[0]).toEqual({ kind: 'sales-address-removed', before: { address: 'https://[legacy', site: null, writtenHost: null } });
   });
 
   it('has no review for a name-only update, another operation or an effect without the facts a sentence needs', () => {
@@ -301,6 +337,40 @@ describe('reach items of a group', () => {
     const earlier = { ...closing('p1', 'course-1', []), effect: { publiclyVisible: { before: true, after: false } } };
     expect(changeProposalCourseReachConflict([earlier], archiving('course-2', []))).toEqual({ kind: 'course_reach_unreadable' });
     expect(changeProposalCourseReachConflict([earlier], { operation: 'course.archive', input: { courseId: 'course-2' }, target: { kind: 'course', id: 'course-2' } })).toBeNull();
+  });
+});
+
+describe('courseGroupFollowUp', () => {
+  const entry = (id: string, operation: string, target: string | null, input: ChangeProposalInput, effect: ChangeProposalEffect = {}) =>
+    ({ id, operation, input, effect, target: { kind: 'course', id: target } });
+  const rename = entry('p1', 'course.update', 'course-1', { id: 'course-1', name: 'B' }, { name: { before: 'A', after: 'B' }, ...flags([true, true], [false, false]) });
+  const closing = entry('p2', 'course.update', 'course-1', { id: 'course-1', publiclyVisible: false }, { ...flags([true, false], [false, false]), ...NO_ADDRESS, ...placement() });
+  const archiving = entry('p2', 'course.archive', 'course-1', { courseId: 'course-1' }, { ...flags([true, true], [false, true]), ...placement() });
+  const addressing = entry('p2', 'course.update', 'course-1', { id: 'course-1', salesUrl: null }, {
+    ...flags([true, true], [false, false]), salesUrl: { before: 'https://acme.example.test/buy', after: null }, previewLessonIds: kept([]),
+  });
+
+  it('says a later item changes the public page of a renamed course when it closes or archives it', () => {
+    expect(courseGroupFollowUp([rename, closing], 0)).toBe('page-changes');
+    expect(courseGroupFollowUp([rename, archiving], 0)).toBe('page-changes');
+    expect(courseGroupFollowUp([rename, { ...closing, target: { kind: 'course', id: 'course-2' } }], 0)).toBeNull();
+  });
+
+  it('keeps the audience of a rename when the later item only changes the address, and marks a later rename', () => {
+    expect(courseGroupFollowUp([rename, addressing], 0)).toBeNull();
+    expect(courseGroupFollowUp([rename, { ...addressing, input: { id: 'course-1', name: 'C', salesUrl: null } }], 0)).toBe('renamed');
+    expect(courseGroupFollowUp([rename, closing], 1)).toBeNull();
+  });
+
+  it('says a later item opens the page of a course the group creates', () => {
+    const created = entry('p0', 'course.create', null, { name: 'A' });
+    const opening = entry('p3', 'course.update', '$proposal:p0', { id: '$proposal:p0', publiclyVisible: true }, { ...flags([false, true], [false, false]), ...NO_ADDRESS, ...placement() });
+    expect(courseGroupFollowUp([created, opening], 0)).toBe('page-changes');
+    expect(courseGroupFollowUp([created], 0)).toBeNull();
+  });
+
+  it('counts a later visibility item whose effect the review cannot read as one that changes the page', () => {
+    expect(courseGroupFollowUp([rename, { ...closing, effect: { publiclyVisible: { before: true, after: false } } }], 0)).toBe('page-changes');
   });
 });
 

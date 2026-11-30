@@ -412,7 +412,9 @@ proposal is pending, a line that the course is private, not archived, without
 modules or lessons and off the public course list and who can see it, or a line
 about the public page of a course that is public and not archived, or, when the
 course's public flag or archive state differs from the one the rename recorded,
-a line that approving changes nothing, as
+a line that approving changes nothing, or, in `proposals group show`, when a
+later item of the group opens or closes the course's public page, a line that
+a later item of the group changes who can see the course, as
 [Course review](change-proposals.md#course-review) describes; a stored name is
 printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`, in place of the fields of its raw

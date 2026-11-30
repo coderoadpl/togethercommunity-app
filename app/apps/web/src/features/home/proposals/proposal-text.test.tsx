@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { expectedCourseReviewPl } from '../../../i18n/course-review-copy.expected.pl.js';
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
@@ -103,11 +104,11 @@ describe('proposal text', () => {
     const reach = { operation: 'course.update', input: { id: 'course-1', salesUrl: null }, target: course };
     const reachWithName = { operation: 'course.update', input: { id: 'course-1', name: 'B', publiclyVisible: true }, target: course };
     expect(proposalTitle(en.changeProposals, rename)).toBe('New course name');
-    expect(proposalTitle(pl.changeProposals, rename)).toBe('Nowa nazwa kursu');
+    expect(proposalTitle(pl.changeProposals, rename)).toBe(expectedCourseReviewPl.renameTitle);
     expect(proposalTitle(en.changeProposals, reach)).toBe('Course change');
-    expect(proposalTitle(pl.changeProposals, reach)).toBe('Zmiana kursu');
+    expect(proposalTitle(pl.changeProposals, reach)).toBe(expectedCourseReviewPl.reachUpdateTitle);
     expect(proposalTitle(en.changeProposals, reachWithName)).toBe('Course change');
-    expect(itemOperationTitle(pl.changeProposals, reachWithName)).toBe('Zmiana kursu');
+    expect(itemOperationTitle(pl.changeProposals, reachWithName)).toBe(expectedCourseReviewPl.reachUpdateTitle);
     expect(proposalTitle(en.changeProposals, { operation: 'course.archive', input: { courseId: 'course-1' }, target: course })).toBe('Archive course');
   });
 

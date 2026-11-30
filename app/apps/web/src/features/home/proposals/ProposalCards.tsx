@@ -11,12 +11,14 @@ import {
   changeProposalNotApplicableNote,
   changeProposalRefusalOf,
   changeProposalStagedFileId,
+  courseGroupFollowUp,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
   knownChangeProposalTargetKind,
   type ChangeProposalEventView,
   type ChangeProposalGroupOwnerView,
   type ChangeProposalOwnerView,
+  type CourseGroupFollowUp,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -28,7 +30,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { GroupCourseSentences, renamedLaterInGroup } from './ProposedCourse.js';
+import { GroupCourseSentences } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -245,13 +247,13 @@ export const ProposalBody = ({
   references,
   live,
   labelComponent,
-  audience = true,
+  followUp = null,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
-  audience?: boolean;
+  followUp?: CourseGroupFollowUp;
 }) => {
   const t = useTranslations().changeProposals;
   const stockNow = useStockNow(proposal, live);
@@ -274,7 +276,7 @@ export const ProposalBody = ({
         stockNow={stockNow}
         labelComponent={labelComponent}
         pendingProposalId={live ? proposal.id : null}
-        audience={audience}
+        followUp={followUp}
       />
     </Stack>
   );
@@ -514,13 +516,13 @@ const GroupItem = ({
   position,
   references,
   live,
-  audience,
+  followUp,
 }: {
   item: ChangeProposalOwnerView;
   position: number;
   references: GroupReferences;
   live: boolean;
-  audience: boolean;
+  followUp: CourseGroupFollowUp;
 }) => {
   const t = useTranslations().changeProposals;
   return (
@@ -529,7 +531,7 @@ const GroupItem = ({
         {t.groupStep({ position, operation: proposalTitle(t, item) })}
       </Typography>
       <TargetLine proposal={item} references={references} />
-      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" audience={audience} />
+      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" followUp={followUp} />
     </Stack>
   );
 };
@@ -661,7 +663,7 @@ export const GroupProposalCard = ({
                 position={item.groupPosition ?? index + 1}
                 references={references}
                 live={open}
-                audience={!renamedLaterInGroup(items, index)}
+                followUp={courseGroupFollowUp(items, index)}
               />
             ))}
           </Stack>

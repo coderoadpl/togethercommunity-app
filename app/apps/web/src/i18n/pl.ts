@@ -1,4 +1,4 @@
-import { format, type Messages } from './messages.js';
+import { format, type CourseReachAddressParams, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, few: string, many: string): string => {
   const mod10 = count % 10;
@@ -8,13 +8,25 @@ const plural = (count: number, one: string, few: string, many: string): string =
   return many;
 };
 
-const courseAddressText = (
-  variants: { unknownSite: string; site: string; writtenSite: string },
-  { address, site, written, before = '' }: { address: string; site: string | null; written: string | null; before?: string },
-): string => {
-  const variant = site === null ? variants.unknownSite : written === null ? variants.site : variants.writtenSite;
-  return format(variant, { address, before, site: site ?? '', written: written ?? '' });
-};
+type CourseAddressForm = 'unknownSite' | 'site' | 'writtenSite';
+
+const courseAddressForm = ({ site, written }: CourseReachAddressParams): CourseAddressForm =>
+  site === null ? 'unknownSite' : written === null ? 'site' : 'writtenSite';
+
+const courseAddressText = (variants: Record<CourseAddressForm, string>, params: CourseReachAddressParams): string =>
+  format(variants[courseAddressForm(params)], { address: params.address, site: params.site ?? '', written: params.written ?? '' });
+
+const courseAddressChangeText = (
+  variants: Record<CourseAddressForm, Record<CourseAddressForm, string>>,
+  { before, after }: { before: CourseReachAddressParams; after: CourseReachAddressParams },
+): string => format(variants[courseAddressForm(before)][courseAddressForm(after)], {
+  before: before.address,
+  beforeSite: before.site ?? '',
+  beforeWritten: before.written ?? '',
+  address: after.address,
+  site: after.site ?? '',
+  written: after.written ?? '',
+});
 
 const checkStaffRefundInDashboard = (amount: string): string => format(
   'Sprawdź ten zwrot {amount} w panelu Stripe. Jeśli ma status Succeeded, nic więcej nie trzeba robić. Jeśli ma status Pending, nie zlecaj go ponownie: nie jest już sprawdzany automatycznie, więc śledź go tam, aż będzie miał status Succeeded lub Failed. Jeśli ma status Requires action, dokończ go tam. Jeśli ma status Failed lub Canceled albo go tam nie ma, zwróć tam tylko niewypłaconą część kwoty {amount} zleconej tutaj i nigdy więcej, niż Stripe pokazuje jako pozostałe do zwrotu z tej płatności; zamówienie zaktualizuje się, gdy Stripe zgłosi zwrot.',
@@ -1018,6 +1030,7 @@ export const pl: Messages = {
     courseRenamePublic: 'Ten kurs jest publiczny, więc jego strona publiczna pokaże nową nazwę.',
     courseRenameMaybePublic: 'Jeśli w chwili zatwierdzenia ten kurs będzie publiczny i nie będzie w archiwum, jego strona publiczna pokaże nową nazwę.',
     courseRenameReachChanged: 'Ten kurs ma teraz inną widoczność albo inny stan archiwum niż w chwili zgłoszenia tej zmiany, więc zatwierdzenie niczego nie zmieni.',
+    courseLaterStepChangesPage: 'Późniejszy krok tej grupy zmienia, kto może zobaczyć ten kurs.',
     approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),
     courseReachOnceApproved: 'Po zatwierdzeniu',
@@ -1060,22 +1073,37 @@ export const pl: Messages = {
       site: 'Adres strony oferty zostanie ustawiony na „{address}” (witryna {site}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
       writtenSite: 'Adres strony oferty zostanie ustawiony na „{address}” (witryna {site}, w zapisie {written}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
     }, params),
-    courseReachSalesAddressChanged: (params) => courseAddressText({
-      unknownSite: 'Adres strony oferty zmieni się z „{before}” na „{address}”, ale nie da się ustalić, dokąd prowadzi. Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
-      site: 'Adres strony oferty zmieni się z „{before}” na „{address}” (witryna {site}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
-      writtenSite: 'Adres strony oferty zmieni się z „{before}” na „{address}” (witryna {site}, w zapisie {written}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+    courseReachSalesAddressChanged: (params) => courseAddressChangeText({
+      unknownSite: {
+        unknownSite: 'Adres strony oferty zmieni się z „{before}”, o którym nie da się ustalić, dokąd prowadzi, na „{address}”, ale nie da się ustalić, dokąd prowadzi. Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+        site: 'Adres strony oferty zmieni się z „{before}”, o którym nie da się ustalić, dokąd prowadzi, na „{address}” (witryna {site}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+        writtenSite: 'Adres strony oferty zmieni się z „{before}”, o którym nie da się ustalić, dokąd prowadzi, na „{address}” (witryna {site}, w zapisie {written}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+      },
+      site: {
+        unknownSite: 'Adres strony oferty zmieni się z „{before}” (witryna {beforeSite}) na „{address}”, ale nie da się ustalić, dokąd prowadzi. Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+        site: 'Adres strony oferty zmieni się z „{before}” (witryna {beforeSite}) na „{address}” (witryna {site}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+        writtenSite: 'Adres strony oferty zmieni się z „{before}” (witryna {beforeSite}) na „{address}” (witryna {site}, w zapisie {written}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+      },
+      writtenSite: {
+        unknownSite: 'Adres strony oferty zmieni się z „{before}” (witryna {beforeSite}, w zapisie {beforeWritten}) na „{address}”, ale nie da się ustalić, dokąd prowadzi. Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+        site: 'Adres strony oferty zmieni się z „{before}” (witryna {beforeSite}, w zapisie {beforeWritten}) na „{address}” (witryna {site}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+        writtenSite: 'Adres strony oferty zmieni się z „{before}” (witryna {beforeSite}, w zapisie {beforeWritten}) na „{address}” (witryna {site}, w zapisie {written}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
+      },
     }, params),
     courseReachSalesAddressKept: (params) => courseAddressText({
       unknownSite: 'Adres strony oferty pozostanie „{address}”, ale nie da się ustalić, dokąd prowadzi. Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
       site: 'Adres strony oferty pozostanie „{address}” (witryna {site}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
       writtenSite: 'Adres strony oferty pozostanie „{address}” (witryna {site}, w zapisie {written}). Tam, gdzie strona kursu prowadzi do zewnętrznej oferty, osoby odwiedzające trafią pod ten adres.',
     }, params),
-    courseReachSalesAddressRemoved: ({ before }) => format('Adres strony oferty „{before}” zostanie usunięty, więc strona kursu przestanie do niego prowadzić.', { before }),
+    courseReachSalesAddressRemoved: (params) => courseAddressText({
+      unknownSite: 'Adres strony oferty „{address}”, o którym nie da się ustalić, dokąd prowadzi, zostanie usunięty.',
+      site: 'Adres strony oferty „{address}” (witryna {site}) zostanie usunięty.',
+      writtenSite: 'Adres strony oferty „{address}” (witryna {site}, w zapisie {written}) zostanie usunięty.',
+    }, params),
     courseReachMemberAccessUnchanged: 'Dostęp uczestników się nie zmieni.',
-    courseReachMembersArchived: 'Kurs nie jest na żadnej liście kursów: ani na publicznej, ani na listach uczestników. Jego lekcje próbne otwierają się każdej zalogowanej osobie, która jest uczestnikiem tej przestrzeni, pozostałe lekcje tylko zespołowi i uczestnikom, których dostęp je obejmuje, a osoba zalogowana jako uczestnik tej przestrzeni, która zna adres kursu, nadal może zobaczyć jego nazwę i program.',
-    courseReachMembersPrivate: 'Kurs nie jest na publicznej liście kursów; uczestnicy, których dostęp otwiera którąś z jego lekcji w ramach tego kursu, nadal widzą go na swojej liście kursów. Jego lekcje próbne otwierają się każdej zalogowanej osobie, która jest uczestnikiem tej przestrzeni, pozostałe lekcje tylko zespołowi i uczestnikom, których dostęp je obejmuje, a osoba zalogowana jako uczestnik tej przestrzeni, która zna adres kursu, może zobaczyć jego nazwę i program.',
-    courseReachMembersListLeaves: 'Uczestnicy przestaną widzieć ten kurs na swoich listach kursów.',
-    courseReachMembersListReturns: 'Kurs wróci na listy kursów uczestników, których dostęp otwiera co najmniej jedną z jego lekcji w ramach tego kursu.',
+    courseReachMembersSeeOutline: 'Osoba zalogowana w tej przestrzeni, która zna adres kursu, nadal może zobaczyć jego nazwę i program.',
+    courseReachMembersListLeaves: 'Kurs w archiwum nie jest na liście kursów żadnego uczestnika.',
+    courseReachMembersListReturns: 'Kurs, który nie jest w archiwum, jest na liście kursów każdego uczestnika, którego dostęp obejmuje któryś z jego modułów (także moduł bez lekcji) albo którąś z jego lekcji.',
     approveCourseReach: ({ course }) => format('Po zatwierdzeniu kurs „{course}” zmieni się tak:', { course }),
     approveCourseReachUnnamed: 'Po zatwierdzeniu kurs zmieni się tak:',
     approveConfirm: 'Zatwierdź',

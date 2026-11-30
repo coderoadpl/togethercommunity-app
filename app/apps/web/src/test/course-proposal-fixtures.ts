@@ -291,17 +291,36 @@ const keep = <T>(value: T) => ({ before: value, after: value });
 
 const flag = (before: boolean, after: boolean) => ({ before, after });
 
-const reachLabels = {
-  courses: [],
-  modules: [
-    { id: 'module-studio-lines', title: 'First lines' },
-    { id: 'module-studio-wash', title: 'Washes' },
-  ],
-  lessons: [
-    { id: 'lesson-studio-first-lines', title: 'Holding the pen' },
-    { id: 'lesson-studio-wash-taster', title: 'A first wash' },
-    { id: 'lesson-studio-warm-up', title: 'Warm-up drills' },
-  ],
+const MODULE_TITLES: Readonly<Partial<Record<string, string>>> = {
+  'module-studio-lines': 'First lines',
+  'module-studio-wash': 'Washes',
+};
+
+const LESSON_TITLES: Readonly<Partial<Record<string, string>>> = {
+  'lesson-studio-first-lines': 'Holding the pen',
+  'lesson-studio-wash-taster': 'A first wash',
+  'lesson-studio-warm-up': 'Warm-up drills',
+};
+
+interface ReachItem {
+  effect: object;
+}
+
+const recordedIds = (effect: object, field: string): string[] | null => {
+  const entry: unknown = Object.entries(effect).find(([key]) => key === field)?.[1];
+  if (typeof entry !== 'object' || entry === null || !('before' in entry) || !Array.isArray(entry.before)) return null;
+  return entry.before.filter((id): id is string => typeof id === 'string');
+};
+
+const recordedLabels = ({ effect }: ReachItem) => {
+  const previews = recordedIds(effect, 'previewLessonIds');
+  return previews === null ? {} : {
+    accessLabels: {
+      courses: [],
+      modules: (recordedIds(effect, 'placedModuleIds') ?? []).map((id) => ({ id, title: MODULE_TITLES[id] ?? null })),
+      lessons: previews.map((id) => ({ id, title: LESSON_TITLES[id] ?? null })),
+    },
+  };
 };
 
 const placementOf = (modules: string[], previews: string[], elsewhere: string[] = []) => ({
@@ -310,8 +329,8 @@ const placementOf = (modules: string[], previews: string[], elsewhere: string[] 
   previewsOpenElsewhere: keep(elsewhere),
 });
 
-const reachSingle = <F extends object>(id: string, minute: number, fields: F) =>
-  single(id, `2026-11-29T09:${String(minute).padStart(2, '0')}:00.000Z`, { accessLabels: reachLabels, ...fields });
+const reachSingle = <F extends ReachItem>(id: string, minute: number, fields: F) =>
+  single(id, `2026-11-29T09:${String(minute).padStart(2, '0')}:00.000Z`, { ...recordedLabels(fields), ...fields });
 
 const drafts = { target: { kind: 'course' as const, id: 'course-studio-drafts' }, targetLabel: 'Ink drafts' };
 
@@ -362,21 +381,21 @@ export const reachSalesSetProposal = reachSingle('proposal-reach-sales-set', 3, 
   ...sketching,
   operation: 'course.update',
   input: { id: 'course-studio-sketching', salesUrl: SALES_ADDRESS },
-  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: null, after: SALES_ADDRESS } },
+  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: null, after: SALES_ADDRESS }, previewLessonIds: keep(['lesson-studio-warm-up']) },
 });
 
 export const reachSalesChangedProposal = reachSingle('proposal-reach-sales-changed', 4, {
   ...sketching,
   operation: 'course.update',
   input: { id: 'course-studio-sketching', salesUrl: `${SALES_ADDRESS}-2027` },
-  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: `${SALES_ADDRESS}-2027` } },
+  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: `${SALES_ADDRESS}-2027` }, previewLessonIds: keep(['lesson-studio-warm-up']) },
 });
 
 export const reachSalesClearedProposal = reachSingle('proposal-reach-sales-cleared', 5, {
   ...sketching,
   operation: 'course.update',
   input: { id: 'course-studio-sketching', salesUrl: null },
-  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: null } },
+  effect: { publiclyVisible: keep(true), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: null }, previewLessonIds: keep(['lesson-studio-warm-up']) },
 });
 
 export const NON_ASCII_ADDRESS = 'https://bücher.example/kurs/skizzen';
@@ -385,7 +404,7 @@ export const reachSalesNonAsciiProposal = reachSingle('proposal-reach-sales-idn'
   ...drafts,
   operation: 'course.update',
   input: { id: 'course-studio-drafts', salesUrl: NON_ASCII_ADDRESS },
-  effect: { publiclyVisible: keep(false), archived: keep(false), salesUrl: { before: null, after: NON_ASCII_ADDRESS } },
+  effect: { publiclyVisible: keep(false), archived: keep(false), salesUrl: { before: null, after: NON_ASCII_ADDRESS }, previewLessonIds: keep([]) },
 });
 
 export const reachArchiveProposal = reachSingle('proposal-reach-archive', 7, {
@@ -425,11 +444,10 @@ export const reachUnknownShapeProposal = reachSingle('proposal-reach-unknown', 1
 
 export const REACH_GROUP_ID = 'proposal-group-close-sketching';
 
-const reachGroupItem = <F extends object>(position: number, id: string, fields: F) => ({
-  ...groupItem(position, id, `2026-11-29T10:00:0${String(position)}.000Z`, fields),
+const reachGroupItem = <F extends ReachItem>(position: number, id: string, fields: F) => ({
+  ...groupItem(position, id, `2026-11-29T10:00:0${String(position)}.000Z`, { ...recordedLabels(fields), ...fields }),
   groupId: REACH_GROUP_ID,
   groupTitle: 'Close the sketching courses',
-  accessLabels: reachLabels,
 });
 
 export const reachGroupProposals = [

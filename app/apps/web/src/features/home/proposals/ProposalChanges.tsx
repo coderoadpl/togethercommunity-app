@@ -7,6 +7,7 @@ import {
   stockAdjustmentEventType,
   type ChangeProposalOwnerView,
   type ChangeProposalTargetKind,
+  type CourseGroupFollowUp,
 } from '#core/domain/index.js';
 
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
@@ -28,7 +29,7 @@ import {
 } from './proposal-display.js';
 import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-text.js';
 import { AccessChangeRow, AccessList } from './ProposedAccess.js';
-import { CourseName, CourseReachRows, courseReachSentencesOf, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
+import { courseCreateNote, CourseName, CourseReachRows, courseReachSentencesOf, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
 import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
@@ -283,7 +284,7 @@ export const ProposalFieldRows = ({
   stockNow,
   labelComponent = 'h3',
   pendingProposalId = null,
-  audience = true,
+  followUp = null,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
@@ -291,7 +292,7 @@ export const ProposalFieldRows = ({
   stockNow?: StockNow | undefined;
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
-  audience?: boolean;
+  followUp?: CourseGroupFollowUp;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -326,14 +327,14 @@ export const ProposalFieldRows = ({
     return (
       <NewRecord
         entries={[{ field: 'name', label: t.fields.courseName, value: <CourseName name={course.name} /> }, ...entries]}
-        note={course.privateAndEmpty && pendingProposalId !== null ? t.courseCreatePrivate : null}
+        note={pendingProposalId === null ? null : courseCreateNote(t, course, followUp)}
       />
     );
   }
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
       {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
-      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} audience={audience} /> : null}
+      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} followUp={followUp} /> : null}
       {access === null ? null : (
         <AccessChangeRow
           change={access}

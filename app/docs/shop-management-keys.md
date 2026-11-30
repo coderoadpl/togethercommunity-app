@@ -814,16 +814,19 @@ or closes, where the sales address leads and what members keep; the key's
 receipt is the usual one, with the group receipt on a grouped submission, and
 never carries a before value or the effect. An archive is refused with `400` while a
 product's access list names the course, with a message that names no product.
-The stored effect records, besides the proposed change and only for the
-owner, every fact about the course that the review states: the visibility,
-the archive state, the sales address and, where the review names them, the
-modules placed in the course, its preview lessons and the preview lessons
-another public course keeps open. The titles the review shows for those
-modules and lessons are read when the owner views it, and no lesson content is
-compared. The submission and the approval lock the course row
-`FOR UPDATE` and then the rows of its placed modules `FOR SHARE`, in id order,
-and read those facts from the rows that statement locked; no lesson and no
-product row is locked. A course
+The stored effect, which only the owner reads, records each field the item
+changes with its value before and after and, as kept entries, the facts about
+the course that the review states and the item does not change: the
+visibility, the archive state, the sales address and, where the review names
+them, the modules placed in the course and the preview lessons another public
+course keeps open, and the course's preview lessons on every such item. The
+titles the review shows for those modules and lessons are read when the owner
+views it, and no lesson content is compared. The submission and the approval
+lock the course row `FOR UPDATE` and then the rows of its placed modules
+`FOR SHARE`, in id order; they read the course's visibility, archive state and
+sales address under the course lock, the placed modules from the statement
+that locks them, and the preview lessons from the chapters of those locked
+module rows; no lesson and no product row is locked. A course
 that places more than 200 modules or more than 2,000 lesson placements is
 refused with `409`, `details.changeProposalCap` `course_reach_size`, and an
 approval after the course grew past those counts ends `stale`. A group holds
@@ -832,8 +835,9 @@ preview lesson, and no rename of a course after its item (`409` otherwise). An a
 proposal guarantees three things:
 
 1. It applies exactly the stored effect or nothing.
-2. Every fact about the course that the review states is stored and compared
-   after the approval locked the course row and the module rows placed in it;
+2. Every fact about the course that the review states is stored, as a
+   changed or a kept entry, and compared after the approval locked the course
+   row and the module rows placed in it;
    a moved fact ends the approval `stale`, with nothing applied.
 3. Writers of the course row and of those module rows, such as the course
    editor, attaching or detaching a module and editing a placed module, wait

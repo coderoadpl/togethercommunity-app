@@ -4,8 +4,10 @@ import { Alert, Stack } from '@mui/material';
 import {
   changeProposalChangesCourseReach,
   changeProposalCourseSummary,
+  courseGroupFollowUp,
   courseReachSentences,
   type ChangeProposalCourseSummary,
+  type CourseGroupFollowUp,
   type ChangeProposalOwnerView,
   type CourseReachLabel,
   type CourseReachSentence,
@@ -49,10 +51,11 @@ const PublicPageNote = ({ rename }: { rename: CourseRename }) => {
   return sentence === null ? null : <Alert severity="info" data-testid="proposal-course-public">{sentence}</Alert>;
 };
 
-const RenameNotes = ({ rename, audience }: { rename: CourseRename; audience: boolean }) => {
+const RenameNotes = ({ rename, followUp }: { rename: CourseRename; followUp: CourseGroupFollowUp }) => {
   const t = useTranslations().changeProposals;
   if (rename.publicPage === 'changed') return <Alert severity="warning" data-testid="proposal-course-changed">{t.courseRenameReachChanged}</Alert>;
-  return audience ? (
+  if (followUp === 'page-changes') return <FinePrint component="p" data-testid="proposal-course-later-step">{t.courseLaterStepChangesPage}</FinePrint>;
+  return followUp === null ? (
     <>
       <FinePrint component="p" data-testid="proposal-course-seen">{t.courseRenameSeen}</FinePrint>
       <PublicPageNote rename={rename} />
@@ -64,12 +67,12 @@ export const CourseRenameRows = ({
   rename,
   labelComponent,
   pending,
-  audience = true,
+  followUp = null,
 }: {
   rename: CourseRename;
   labelComponent: 'h3' | 'h4';
   pending: boolean;
-  audience?: boolean;
+  followUp?: CourseGroupFollowUp;
 }) => {
   const t = useTranslations().changeProposals;
   return (
@@ -84,32 +87,42 @@ export const CourseRenameRows = ({
           { label: t.columnAfter, value: <CourseName name={rename.nameAfter} /> },
         ]}
       />
-      {pending ? <RenameNotes rename={rename} audience={audience} /> : null}
+      {pending ? <RenameNotes rename={rename} followUp={followUp} /> : null}
     </Stack>
   );
 };
 
-export const CourseApprovalText = ({ summary, audience = true }: { summary: ChangeProposalCourseSummary; audience?: boolean }) => {
+export const courseCreateNote = (t: Messages['changeProposals'], summary: Extract<ChangeProposalCourseSummary, { operation: 'course.create' }>, followUp: CourseGroupFollowUp): string | null => {
+  if (followUp === 'page-changes') return t.courseLaterStepChangesPage;
+  return summary.privateAndEmpty ? t.courseCreatePrivate : null;
+};
+
+const renameNotes = (t: Messages['changeProposals'], summary: CourseRename, followUp: CourseGroupFollowUp): string[] => {
+  if (summary.publicPage === 'changed') return [t.courseRenameReachChanged];
+  if (followUp === 'page-changes') return [t.courseLaterStepChangesPage];
+  if (followUp === 'renamed') return [];
+  const publicPage = publicPageSentence(t, summary);
+  return publicPage === null ? [t.courseRenameSeen] : [t.courseRenameSeen, publicPage];
+};
+
+export const CourseApprovalText = ({ summary, followUp = null }: { summary: ChangeProposalCourseSummary; followUp?: CourseGroupFollowUp }) => {
   const t = useTranslations().changeProposals;
   if (summary.operation === 'course.create') {
+    const note = courseCreateNote(t, summary, followUp);
     return (
       <>
         <Isolated sentence={(name) => t.approveCourseCreate({ name })} value={summary.name} />
-        {summary.privateAndEmpty ? ` ${t.courseCreatePrivate}` : null}
+        {note === null ? null : ` ${note}`}
       </>
     );
   }
-  const changed = summary.publicPage === 'changed';
-  const publicPage = audience ? publicPageSentence(t, summary) : null;
   return (
     <>
       <Sentence
         text={(before, after) => t.approveCourseRename({ before, after })}
         parts={[<bdi key="before">{summary.nameBefore}</bdi>, <bdi key="after">{summary.nameAfter}</bdi>]}
       />
-      {changed ? ` ${t.courseRenameReachChanged}` : null}
-      {audience && !changed ? ` ${t.courseRenameSeen}` : null}
-      {publicPage === null ? null : ` ${publicPage}`}
+      {renameNotes(t, summary, followUp).map((note) => ` ${note}`).join('')}
     </>
   );
 };
@@ -153,6 +166,19 @@ const CourseReachSentenceText = ({ sentence }: { sentence: CourseReachSentence }
   );
 };
 
+export const CourseReachSentenceList = ({ sentences, testIdPrefix }: { sentences: readonly CourseReachSentence[]; testIdPrefix: string }) => (
+  <FieldDiffList
+    items={sentences.map((sentence) => ({
+      key: sentence.kind,
+      content: (
+        <WrapAnywhereText component="span" variant="body2" data-testid={`${testIdPrefix}-${sentence.kind}`}>
+          <CourseReachSentenceText sentence={sentence} />
+        </WrapAnywhereText>
+      ),
+    }))}
+  />
+);
+
 export const CourseReachRows = ({
   sentences,
   labelComponent,
@@ -166,43 +192,26 @@ export const CourseReachRows = ({
   return (
     <Stack useFlexGap spacing="0.35rem" data-testid="proposal-course-reach">
       <Eyebrow variant="overline" component={labelComponent}>{pending ? t.courseReachOnceApproved : t.courseReachStated}</Eyebrow>
-      <FieldDiffList
-        items={sentences.map((sentence) => ({
-          key: sentence.kind,
-          content: (
-            <WrapAnywhereText component="span" variant="body2" data-testid={`proposal-course-reach-${sentence.kind}`}>
-              <CourseReachSentenceText sentence={sentence} />
-            </WrapAnywhereText>
-          ),
-        }))}
-      />
+      <CourseReachSentenceList sentences={sentences} testIdPrefix="proposal-course-reach" />
     </Stack>
   );
 };
 
-export const CourseReachApprovalText = ({ sentences, course }: { sentences: readonly CourseReachSentence[]; course: string | null }) => {
+export const CourseReachApprovalLead = ({ course }: { course: string | null }) => {
   const t = useTranslations().changeProposals;
-  return (
-    <>
-      {course === null ? t.approveCourseReachUnnamed : <Isolated sentence={(name) => t.approveCourseReach({ course: name })} value={course} />}
-      {sentences.map((sentence) => (
-        <Fragment key={sentence.kind}>
-          {' '}
-          <CourseReachSentenceText sentence={sentence} />
-        </Fragment>
-      ))}
-    </>
-  );
+  return course === null ? t.approveCourseReachUnnamed : <Isolated sentence={(name) => t.approveCourseReach({ course: name })} value={course} />;
 };
 
-type GroupCourseItem = CourseFacts & ReachFacts & TargetFacts;
+export const COURSE_REACH_APPROVAL_LIST = 'proposal-approve-course-reach';
 
-export const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: number): boolean => {
-  const item = items[index];
-  return item !== undefined && item.operation === 'course.update' && items.slice(index + 1).some(
-    (later) => later.operation === 'course.update' && later.target.id === item.target.id && typeof later.input['name'] === 'string',
-  );
-};
+const CourseReachApprovalBlock = ({ sentences, course, testId }: { sentences: readonly CourseReachSentence[]; course: string | null; testId: string }) => (
+  <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
+    <WrapAnywhereText variant="body2"><CourseReachApprovalLead course={course} /></WrapAnywhereText>
+    <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />
+  </Stack>
+);
+
+type GroupCourseItem = CourseFacts & ReachFacts & TargetFacts & Pick<ChangeProposalOwnerView, 'operation'>;
 
 export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => (
     <>
@@ -210,15 +219,18 @@ export const GroupCourseSentences = ({ items, references }: { items: readonly Gr
         const sentences = courseReachSentencesOf(item);
         if (sentences !== null) {
           return [
-            <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-course-${item.id}`}>
-              <CourseReachApprovalText sentences={sentences} course={targetName(proposalTarget(item, references))} />
-            </WrapAnywhereText>,
+            <CourseReachApprovalBlock
+              key={item.id}
+              sentences={sentences}
+              course={targetName(proposalTarget(item, references))}
+              testId={`proposal-approve-course-${item.id}`}
+            />,
           ];
         }
         const summary = courseSummaryOf(item);
         return summary === null ? [] : [
           <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-course-${item.id}`}>
-            <CourseApprovalText summary={summary} audience={!renamedLaterInGroup(items, index)} />
+            <CourseApprovalText summary={summary} followUp={courseGroupFollowUp(items, index)} />
           </WrapAnywhereText>,
         ];
       })}

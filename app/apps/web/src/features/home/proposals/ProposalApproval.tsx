@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Typography } from '@mui/material';
+import { Stack, Typography } from '@mui/material';
 
 import { SHIPX_SENDER_EFFECT_FIELDS } from '#core/client/index.js';
 import {
@@ -34,7 +34,15 @@ import {
   type ProposalFile,
 } from './proposal-display.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
-import { COURSE_REACH_REVIEWED_FIELDS, CourseApprovalText, CourseReachApprovalText, courseReachSentencesOf, courseSummaryOf } from './ProposedCourse.js';
+import {
+  COURSE_REACH_APPROVAL_LIST,
+  COURSE_REACH_REVIEWED_FIELDS,
+  CourseApprovalText,
+  CourseReachApprovalLead,
+  CourseReachSentenceList,
+  courseReachSentencesOf,
+  courseSummaryOf,
+} from './ProposedCourse.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
 import { fileTypeLabel, Isolated, itemOperationTitle, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
@@ -54,6 +62,7 @@ interface ApprovalSentence {
   text: ReactNode;
   names: Coverage;
   closing?: false;
+  list?: ReactNode;
 }
 
 const numberAfter = (rows: readonly DisplayRow[], field: string): number | null => {
@@ -213,7 +222,11 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
     const sentences = courseReachSentencesOf(proposal);
     return sentences === null
       ? fallback
-      : { text: <CourseReachApprovalText sentences={sentences} course={targetName(proposalTarget(proposal))} />, names: COURSE_REACH_REVIEWED_FIELDS };
+      : {
+        text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_REACH_REVIEWED_FIELDS,
+      };
   }
   if (operation === 'course.create' || operation === 'course.update') {
     const course = courseSummaryOf(proposal);
@@ -502,12 +515,21 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const t = useTranslations().changeProposals;
   const rows = proposalRows(proposal);
   const sentence = useApprovalSentence(proposal, rows);
+  const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
   return (
     <>
-      <WrapAnywhereText variant="body2" data-testid="proposal-approve-summary">
-        {sentence.text}
-        {sentence.closing === false ? null : ` ${closingSentence(t, rows, sentence.names)}`}
-      </WrapAnywhereText>
+      {sentence.list === undefined ? (
+        <WrapAnywhereText variant="body2" data-testid="proposal-approve-summary">
+          {sentence.text}
+          {closing === null ? null : ` ${closing}`}
+        </WrapAnywhereText>
+      ) : (
+        <Stack useFlexGap spacing="0.35rem" data-testid="proposal-approve-summary">
+          <WrapAnywhereText variant="body2">{sentence.text}</WrapAnywhereText>
+          {sentence.list}
+          {closing === null ? null : <WrapAnywhereText variant="body2">{closing}</WrapAnywhereText>}
+        </Stack>
+      )}
       <ApprovalSenderNote proposals={[proposal]} />
       <ApprovalImagesNote proposals={[proposal]} group={false} />
       <ApprovalFilesNote proposals={[proposal]} group={false} />

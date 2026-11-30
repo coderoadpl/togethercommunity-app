@@ -1768,11 +1768,12 @@ describe('ProposalsPanel course reach proposals', () => {
     const opens = within(card).getByTestId('proposal-course-reach-page-opens');
     await userEvent.click(within(card).getByTestId('proposal-approve'));
     const dialog = await screen.findByTestId('proposal-approve-dialog');
-    const summary = normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? '');
-    expect(summary.startsWith(t.approveCourseReach({ course: 'Ink drafts' }))).toBe(true);
-    expect(summary).toContain(normalized(opens.textContent ?? ''));
-    expect(summary).toContain(t.courseReachMemberAccessUnchanged);
-    expect(summary.endsWith(t.approveNothingElse)).toBe(true);
+    const summary = within(dialog).getByTestId('proposal-approve-summary');
+    expect(normalized(summary.textContent ?? '').startsWith(t.approveCourseReach({ course: 'Ink drafts' }))).toBe(true);
+    const listed = within(summary).getAllByRole('listitem').map((item) => normalized(item.textContent ?? ''));
+    expect(listed).toContain(normalized(opens.textContent ?? ''));
+    expect(listed.at(-1)).toBe(t.courseReachMemberAccessUnchanged);
+    expect(normalized(summary.lastElementChild?.textContent ?? '')).toBe(t.approveNothingElse);
   });
 
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(

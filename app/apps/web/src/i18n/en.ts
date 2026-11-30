@@ -1,14 +1,26 @@
-import { format, type Messages } from './messages.js';
+import { format, type CourseReachAddressParams, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
 
-const courseAddressText = (
-  variants: { unknownSite: string; site: string; writtenSite: string },
-  { address, site, written, before = '' }: { address: string; site: string | null; written: string | null; before?: string },
-): string => {
-  const variant = site === null ? variants.unknownSite : written === null ? variants.site : variants.writtenSite;
-  return format(variant, { address, before, site: site ?? '', written: written ?? '' });
-};
+type CourseAddressForm = 'unknownSite' | 'site' | 'writtenSite';
+
+const courseAddressForm = ({ site, written }: CourseReachAddressParams): CourseAddressForm =>
+  site === null ? 'unknownSite' : written === null ? 'site' : 'writtenSite';
+
+const courseAddressText = (variants: Record<CourseAddressForm, string>, params: CourseReachAddressParams): string =>
+  format(variants[courseAddressForm(params)], { address: params.address, site: params.site ?? '', written: params.written ?? '' });
+
+const courseAddressChangeText = (
+  variants: Record<CourseAddressForm, Record<CourseAddressForm, string>>,
+  { before, after }: { before: CourseReachAddressParams; after: CourseReachAddressParams },
+): string => format(variants[courseAddressForm(before)][courseAddressForm(after)], {
+  before: before.address,
+  beforeSite: before.site ?? '',
+  beforeWritten: before.written ?? '',
+  address: after.address,
+  site: after.site ?? '',
+  written: after.written ?? '',
+});
 
 const checkStaffRefundInDashboard = (amount: string): string => format(
   'Check this refund of {amount} in the Stripe Dashboard. If it is Succeeded, nothing more is needed. If it is Pending, do not refund it again: it is no longer checked automatically, so follow it there until it is Succeeded or Failed. If it is Requires action, complete it there. If it is Failed or Canceled, or not listed, refund there only the unpaid part of the {amount} requested here, and never more than Stripe shows as left to refund on the payment; the order is updated once Stripe reports the refund.',
@@ -972,6 +984,7 @@ export const en: Messages = {
     courseRenamePublic: 'This course is public, so its public page shows the new name.',
     courseRenameMaybePublic: 'If this course is public and not archived when you approve, its public page shows the new name.',
     courseRenameReachChanged: 'This course was made public or private, or archived or restored, after this change was proposed, so approving it changes nothing.',
+    courseLaterStepChangesPage: 'A later step of this group changes who can see this course.',
     approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),
     courseReachOnceApproved: 'Once you approve',
@@ -1020,22 +1033,37 @@ export const en: Messages = {
       site: 'The sales address is set to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
       writtenSite: 'The sales address is set to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
     }, params),
-    courseReachSalesAddressChanged: (params) => courseAddressText({
-      unknownSite: 'The sales address changes from “{before}” to “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
-      site: 'The sales address changes from “{before}” to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
-      writtenSite: 'The sales address changes from “{before}” to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+    courseReachSalesAddressChanged: (params) => courseAddressChangeText({
+      unknownSite: {
+        unknownSite: 'The sales address changes from “{before}”, whose destination cannot be determined, to “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
+        site: 'The sales address changes from “{before}”, whose destination cannot be determined, to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
+        writtenSite: 'The sales address changes from “{before}”, whose destination cannot be determined, to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+      },
+      site: {
+        unknownSite: 'The sales address changes from “{before}” (site {beforeSite}) to “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
+        site: 'The sales address changes from “{before}” (site {beforeSite}) to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
+        writtenSite: 'The sales address changes from “{before}” (site {beforeSite}) to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+      },
+      writtenSite: {
+        unknownSite: 'The sales address changes from “{before}” (site {beforeSite}, written as {beforeWritten}) to “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
+        site: 'The sales address changes from “{before}” (site {beforeSite}, written as {beforeWritten}) to “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
+        writtenSite: 'The sales address changes from “{before}” (site {beforeSite}, written as {beforeWritten}) to “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
+      },
     }, params),
     courseReachSalesAddressKept: (params) => courseAddressText({
       unknownSite: 'The sales address stays “{address}”, whose destination cannot be determined. Where the course page links to an external offer, visitors are sent to this address.',
       site: 'The sales address stays “{address}” (site {site}). Where the course page links to an external offer, visitors are sent to this address.',
       writtenSite: 'The sales address stays “{address}” (site {site}, written as {written}). Where the course page links to an external offer, visitors are sent to this address.',
     }, params),
-    courseReachSalesAddressRemoved: ({ before }) => format('The sales address “{before}” is removed, so the course page no longer links to it.', { before }),
+    courseReachSalesAddressRemoved: (params) => courseAddressText({
+      unknownSite: 'The sales address “{address}”, whose destination cannot be determined, is removed.',
+      site: 'The sales address “{address}” (site {site}) is removed.',
+      writtenSite: 'The sales address “{address}” (site {site}, written as {written}) is removed.',
+    }, params),
     courseReachMemberAccessUnchanged: 'Member access does not change.',
-    courseReachMembersArchived: 'It is on no course list, neither the public one nor those of members. Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address can still see its name and outline.',
-    courseReachMembersPrivate: 'It is not on the public course list; members whose grants open one of its lessons within this course still see it in their course list. Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address can see its name and outline.',
-    courseReachMembersListLeaves: 'Members no longer see it in their course lists.',
-    courseReachMembersListReturns: 'It returns to the course list of every member whose grants open at least one of its lessons within this course.',
+    courseReachMembersSeeOutline: 'A signed-in member of this workspace who has its address can still see its name and outline.',
+    courseReachMembersListLeaves: 'An archived course is not on the course list of any member.',
+    courseReachMembersListReturns: 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons.',
     approveCourseReach: ({ course }) => format('When you approve, the course “{course}” changes as follows:', { course }),
     approveCourseReachUnnamed: 'When you approve, the course changes as follows:',
     approveConfirm: 'Approve',

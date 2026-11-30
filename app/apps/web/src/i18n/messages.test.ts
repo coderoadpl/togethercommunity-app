@@ -5,6 +5,7 @@ import { EMAIL_SEND_SOURCE_KINDS, SHIPX_SENDER_FIELDS } from '#core/domain/index
 import { en } from './en.js';
 import { format, type Messages } from './messages.js';
 import { pl } from './pl.js';
+import { expectedCourseReviewPl } from './course-review-copy.expected.pl.js';
 import { GENDERED_PAST_TENSE, SIGN_IN_LINK_TERM } from './sign-in-copy-rules.pl.js';
 
 /**
@@ -194,6 +195,8 @@ describe('i18n dictionaries', () => {
 
   it('words every course reach sentence in every language with its names in place, never says nobody, and keeps Polish neutral', () => {
     const address = (site: string | null, written: string | null) => ({ address: 'ADDRESS', site, written });
+    const earlier = (site: string | null, written: string | null) => ({ address: 'EARLIER', site, written });
+    const forms = [[null, null], ['SITE', null], ['SITE', 'WRITTEN']] as const;
     const texts = (t: Messages['changeProposals']): string[] => [
       t.courseReachOnceApproved, t.courseReachStated, t.courseReachUpdateTitle,
       t.courseReachRenamed({ before: 'BEFORE', after: 'AFTER' }), t.courseReachRenamedPublic({ before: 'BEFORE', after: 'AFTER' }),
@@ -204,12 +207,13 @@ describe('i18n dictionaries', () => {
       ]),
       ...[0, 1, 2].map((count) => t.courseReachPageCloses({ names: 'NAMES', count })),
       t.courseReachNoPageArchived, t.courseReachNoPagePrivate, t.courseReachOpensWhenRestored, t.courseReachClosedWhenRestored,
-      ...[address(null, null), address('SITE', null), address('SITE', 'WRITTEN')].flatMap((params) => [
-        t.courseReachSalesAddressSet(params), t.courseReachSalesAddressChanged({ ...params, before: 'EARLIER' }), t.courseReachSalesAddressKept(params),
+      ...forms.flatMap(([site, written]) => [
+        t.courseReachSalesAddressSet(address(site, written)), t.courseReachSalesAddressKept(address(site, written)),
+        t.courseReachSalesAddressRemoved(earlier(site, written)),
+        ...forms.map(([beforeSite, beforeWritten]) => t.courseReachSalesAddressChanged({ before: earlier(beforeSite, beforeWritten), after: address(site, written) })),
       ]),
-      t.courseReachSalesAddressRemoved({ before: 'EARLIER' }), t.courseReachMemberAccessUnchanged,
-      t.courseReachMembersArchived, t.courseReachMembersPrivate, t.courseReachMembersListLeaves, t.courseReachMembersListReturns,
-      t.approveCourseReach({ course: 'COURSE' }), t.approveCourseReachUnnamed,
+      t.courseReachMemberAccessUnchanged, t.courseReachMembersSeeOutline, t.courseReachMembersListLeaves, t.courseReachMembersListReturns,
+      t.courseLaterStepChangesPage, t.approveCourseReach({ course: 'COURSE' }), t.approveCourseReachUnnamed,
     ];
     for (const messages of Object.values(dictionaries)) {
       const t = messages.changeProposals;
@@ -226,58 +230,65 @@ describe('i18n dictionaries', () => {
       expect(t.courseReachPageCloses({ names: 'NAMES', count: 0 })).not.toContain('NAMES');
       expect(t.courseReachPageCloses({ names: 'NAMES', count: 1 })).toContain('NAMES');
       expect(t.courseReachSalesAddressSet(address('SITE', 'WRITTEN'))).toMatch(/ADDRESS.*SITE.*WRITTEN/u);
-      expect(t.courseReachSalesAddressChanged({ ...address('SITE', null), before: 'EARLIER' })).toMatch(/EARLIER.*ADDRESS.*SITE/u);
+      expect(t.courseReachSalesAddressChanged({ before: earlier('EARLIER-SITE', null), after: address('SITE', null) })).toMatch(/EARLIER.*EARLIER-SITE.*ADDRESS.*SITE/u);
       expect(t.courseReachSalesAddressKept(address(null, null))).not.toMatch(/SITE|WRITTEN|\(\)/u);
       expect(t.courseReachSalesAddressSet(address('SITE', null))).not.toContain('WRITTEN');
-      expect(t.courseReachSalesAddressRemoved({ before: 'EARLIER' })).toContain('EARLIER');
+      expect(t.courseReachSalesAddressRemoved(earlier('SITE', 'WRITTEN'))).toMatch(/EARLIER.*SITE.*WRITTEN/u);
       expect(t.approveCourseReach({ course: 'COURSE' })).toContain('COURSE');
       expect(new Set(texts(t)).size).toBe(texts(t).length);
     }
     const polish = texts(pl.changeProposals);
     expect(polish.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+    expect(polish.filter((text) => expectedCourseReviewPl.repeatedMemberPhrase.test(text))).toEqual([]);
     const english = texts(en.changeProposals);
     expect(polish.filter((text, index) => text === english[index])).toEqual([]);
     expect(en.changeProposals.courseReachMemberAccessUnchanged).toBe('Member access does not change.');
   });
 
   it('states the claim of each course reach sentence in the words that carry it, in both languages', () => {
+    const polishClaims = expectedCourseReviewPl.claims;
     const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
-      ['the page opens to anyone', (t) => t.courseReachPageOpens({ names: 'NAMES', count: 1 }), /becomes open to anyone on the internet/u, /stanie si\u0119 dost\u0119pna dla ka\u017Cdego w internecie/u],
-      ['previews open with it, editions included', (t) => t.courseReachPagePreviews({ names: 'NAMES', count: 1 }), /opens with it to anyone on the internet.*any edition of it marked for readers/u, /dla ka\u017Cdego w internecie otworzy si\u0119.*ka\u017Cdym jej wydaniem oznaczonym dla czytelnik\u00F3w/u],
-      ['previews already open elsewhere', (t) => t.courseReachPreviewsAlreadyOpen({ names: 'NAMES', count: 1 }), /already open to anyone through another public course/u, /ju\u017C dost\u0119pna dla ka\u017Cdego przez inny kurs publiczny/u],
-      ['the page closes', (t) => t.courseReachPageCloses({ names: 'NAMES', count: 1 }), /page closes.*stops being open to anyone/u, /zostanie zamkni\u0119ta.*przestanie by\u0107 dost\u0119pna dla ka\u017Cdego/u],
-      ['previews stay open elsewhere', (t) => t.courseReachPreviewsStayOpen({ names: 'NAMES', count: 1 }), /stays open to anyone through another public course/u, /pozostanie dost\u0119pna dla ka\u017Cdego przez inny kurs publiczny/u],
-      ['no page, archived', (t) => t.courseReachNoPageArchived, /archived, so it has no public page/u, /w archiwum, wi\u0119c nie ma strony publicznej/u],
-      ['no page, private', (t) => t.courseReachNoPagePrivate, /not public, so it has no public page/u, /nie jest publiczny, wi\u0119c nie ma strony publicznej/u],
-      ['the page opens on restore', (t) => t.courseReachOpensWhenRestored, /restored later, its public page opens/u, /przywr\u00F3cony z archiwum, jego strona publiczna si\u0119 otworzy/u],
-      ['no page on restore', (t) => t.courseReachClosedWhenRestored, /restored later, it stays without a public page/u, /przywr\u00F3cony z archiwum, nadal nie b\u0119dzie mia\u0142 strony publicznej/u],
+      ['the page opens to anyone', (t) => t.courseReachPageOpens({ names: 'NAMES', count: 1 }), /becomes open to anyone on the internet/u, polishClaims.pageOpens],
+      ['previews open with it, editions included', (t) => t.courseReachPagePreviews({ names: 'NAMES', count: 1 }), /opens with it to anyone on the internet.*any edition of it marked for readers/u, polishClaims.previewsOpen],
+      ['their text is not compared', (t) => t.courseReachPageCheck, /differ when you approve, nothing is applied; their text is not part of that check/u, polishClaims.pageCheck],
+      ['previews already open elsewhere', (t) => t.courseReachPreviewsAlreadyOpen({ names: 'NAMES', count: 1 }), /already open to anyone through another public course/u, polishClaims.previewsAlreadyOpen],
+      ['the page closes', (t) => t.courseReachPageCloses({ names: 'NAMES', count: 1 }), /page closes.*stops being open to anyone/u, polishClaims.pageCloses],
+      ['previews stay open elsewhere', (t) => t.courseReachPreviewsStayOpen({ names: 'NAMES', count: 1 }), /stays open to anyone through another public course/u, polishClaims.previewsStayOpen],
+      ['no page, archived', (t) => t.courseReachNoPageArchived, /archived, so it has no public page/u, polishClaims.noPageArchived],
+      ['no page, private', (t) => t.courseReachNoPagePrivate, /not public, so it has no public page/u, polishClaims.noPagePrivate],
+      ['the page opens on restore', (t) => t.courseReachOpensWhenRestored, /restored later, its public page opens/u, polishClaims.opensWhenRestored],
+      ['no page on restore', (t) => t.courseReachClosedWhenRestored, /restored later, it stays without a public page/u, polishClaims.closedWhenRestored],
       ['an address is set where the page links to an offer', (t) => t.courseReachSalesAddressSet({ address: 'ADDRESS', site: 'SITE', written: null }),
-        /set to .ADDRESS. \(site SITE\)\. Where the course page links to an external offer, visitors are sent to this address\./u,
-        /ustawiony na .ADDRESS. \(witryna SITE\)\. Tam, gdzie strona kursu prowadzi do zewn\u0119trznej oferty, osoby odwiedzaj\u0105ce trafi\u0105 pod ten adres\./u],
-      ['an address changes', (t) => t.courseReachSalesAddressChanged({ before: 'EARLIER', address: 'ADDRESS', site: 'SITE', written: 'WRITTEN' }),
-        /changes from .EARLIER. to .ADDRESS. \(site SITE, written as WRITTEN\)/u, /zmieni si\u0119 z .EARLIER. na .ADDRESS. \(witryna SITE, w zapisie WRITTEN\)/u],
+        /set to .ADDRESS. \(site SITE\)\. Where the course page links to an external offer, visitors are sent to this address\./u, polishClaims.addressSet],
+      ['an address changes, both shown with their sites',
+        (t) => t.courseReachSalesAddressChanged({ before: { address: 'EARLIER', site: 'EARLIER-SITE', written: 'EARLIER-WRITTEN' }, after: { address: 'ADDRESS', site: 'SITE', written: 'WRITTEN' } }),
+        /changes from .EARLIER. \(site EARLIER-SITE, written as EARLIER-WRITTEN\) to .ADDRESS. \(site SITE, written as WRITTEN\)/u, polishClaims.addressChanged],
+      ['an address that does not parse changes',
+        (t) => t.courseReachSalesAddressChanged({ before: { address: 'EARLIER', site: null, written: null }, after: { address: 'ADDRESS', site: 'SITE', written: null } }),
+        /changes from .EARLIER., whose destination cannot be determined, to .ADDRESS. \(site SITE\)/u, polishClaims.addressChangedFromUnknown],
       ['an address that does not parse', (t) => t.courseReachSalesAddressKept({ address: 'ADDRESS', site: null, written: null }),
-        /stays .ADDRESS., whose destination cannot be determined/u, /pozostanie .ADDRESS., ale nie da si\u0119 ustali\u0107, dok\u0105d prowadzi/u],
-      ['an address is removed', (t) => t.courseReachSalesAddressRemoved({ before: 'EARLIER' }), /.EARLIER. is removed, so the course page no longer links to it/u, /.EARLIER. zostanie usuni\u0119ty, wi\u0119c strona kursu przestanie do niego prowadzi\u0107/u],
-      ['members of an archived course', (t) => t.courseReachMembersArchived,
-        /on no course list.*preview lessons open to every signed-in member of this workspace.*other lessons only to staff and to members whose grants cover them.*signed-in member of this workspace who has its address can still see its name and outline/u,
-        /na \u017Cadnej li\u015Bcie kurs\u00F3w.*lekcje pr\u00F3bne otwieraj\u0105 si\u0119 ka\u017Cdej zalogowanej osobie, kt\u00F3ra jest uczestnikiem tej przestrzeni.*pozosta\u0142e lekcje tylko zespo\u0142owi i uczestnikom, kt\u00F3rych dost\u0119p je obejmuje.*uczestnik tej przestrzeni, kt\u00F3ra zna adres kursu, nadal mo\u017Ce zobaczy\u0107 jego nazw\u0119 i program/u],
-      ['members of a private course', (t) => t.courseReachMembersPrivate,
-        /not on the public course list; members whose grants open one of its lessons within this course still see it in their course list.*every signed-in member of this workspace/u,
-        /nie jest na publicznej li\u015Bcie kurs\u00F3w; uczestnicy, kt\u00F3rych dost\u0119p otwiera kt\u00F3r\u0105\u015B z jego lekcji w ramach tego kursu, nadal widz\u0105 go na swojej li\u015Bcie kurs\u00F3w.*uczestnikiem tej przestrzeni/u],
-      ['members lose it from their lists', (t) => t.courseReachMembersListLeaves, /no longer see it in their course lists/u, /przestan\u0105 widzie\u0107 ten kurs na swoich listach kurs\u00F3w/u],
-      ['members get it back by the list rule', (t) => t.courseReachMembersListReturns,
-        /returns to the course list of every member whose grants open at least one of its lessons within this course/u,
-        /wr\u00F3ci na listy kurs\u00F3w uczestnik\u00F3w, kt\u00F3rych dost\u0119p otwiera co najmniej jedn\u0105 z jego lekcji w ramach tego kursu/u],
+        /stays .ADDRESS., whose destination cannot be determined/u, polishClaims.addressUnknown],
+      ['an address is removed, and nothing more', (t) => t.courseReachSalesAddressRemoved({ address: 'EARLIER', site: 'SITE', written: null }),
+        /^The sales address .EARLIER. \(site SITE\) is removed\.$/u, polishClaims.addressRemoved],
+      ['an address that does not parse is removed', (t) => t.courseReachSalesAddressRemoved({ address: 'EARLIER', site: null, written: null }),
+        /^The sales address .EARLIER., whose destination cannot be determined, is removed\.$/u, polishClaims.addressRemovedUnknown],
+      ['members who have the address still see the outline', (t) => t.courseReachMembersSeeOutline,
+        /^A signed-in member of this workspace who has its address can still see its name and outline\.$/u, polishClaims.membersSeeOutline],
+      ['an archived course is on no member list', (t) => t.courseReachMembersListLeaves, /^An archived course is not on the course list of any member\.$/u, polishClaims.membersListLeaves],
+      ['the member list rule, an empty granted module included', (t) => t.courseReachMembersListReturns,
+        /not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons/u,
+        polishClaims.membersListReturns],
+      ['a later step changes who can see the course', (t) => t.courseLaterStepChangesPage, /^A later step of this group changes who can see this course\.$/u, polishClaims.laterStep],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);
       expect(text(pl.changeProposals), claim).toMatch(polish);
     }
-    for (const t of [en.changeProposals, pl.changeProposals]) {
-      for (const text of [t.courseReachMembersArchived, t.courseReachMembersPrivate]) expect(text).not.toMatch(/every signed-in person|each signed-in person|ka\u017Cdej zalogowanej osobie\)/u);
+    for (const removed of [{ address: 'EARLIER', site: 'SITE', written: null }, { address: 'EARLIER', site: null, written: null }]) {
+      expect(en.changeProposals.courseReachSalesAddressRemoved(removed)).not.toMatch(/link/u);
+      expect(pl.changeProposals.courseReachSalesAddressRemoved(removed)).not.toMatch(expectedCourseReviewPl.removedLink);
     }
-    expect(pl.changeProposals.courseReachStated).toBe('Skutki opisane w przegl\u0105dzie');
+    expect(pl.changeProposals.courseReachStated).toBe(expectedCourseReviewPl.reachStated);
   });
 
   it('share an identical key structure across every language', () => {

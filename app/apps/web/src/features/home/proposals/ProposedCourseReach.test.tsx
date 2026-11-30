@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ChangeProposalOwnerView } from '#core/domain/index.js';
 
+import { expectedCourseReviewPl } from '../../../i18n/course-review-copy.expected.pl.js';
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import type { Messages } from '../../../i18n/messages.js';
@@ -29,7 +30,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { ProposalFieldRows } from './ProposalChanges.js';
 import { ApprovalSummary } from './ProposalApproval.js';
-import { GroupCourseSentences, renamedLaterInGroup } from './ProposedCourse.js';
+import { GroupCourseSentences } from './ProposedCourse.js';
 
 type Words = Messages['changeProposals'];
 
@@ -61,7 +62,7 @@ const archivedMadePrivate: Proposal = {
 const hiddenAddressCleared: Proposal = {
   ...reachSalesClearedProposal,
   id: 'proposal-reach-sales-cleared-hidden',
-  effect: { publiclyVisible: keep(false), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: null } },
+  effect: { publiclyVisible: keep(false), archived: keep(false), salesUrl: { before: SALES_ADDRESS, after: null }, previewLessonIds: keep(['lesson-studio-warm-up']) },
 };
 
 const renamedAndCleared: Proposal = {
@@ -78,30 +79,48 @@ const renamedHidden: Proposal = {
   effect: { name: { before: 'Sketching from life', after: 'Sketching' }, ...hiddenAddressCleared.effect },
 };
 
+const studioSite = (address: string) => ({ address, site: 'studio.example.test', written: null });
+
+const UNPARSEABLE_ADDRESS = 'https://[legacy';
+
+const NON_ASCII_SITE = { address: NON_ASCII_ADDRESS, site: 'xn--bcher-kva.example', written: 'b\u00FCcher.example' };
+
+const UNKNOWN_SITE = { address: UNPARSEABLE_ADDRESS, site: null, written: null };
+
+const replacing = (before: string): Proposal => ({
+  ...reachSalesChangedProposal,
+  id: 'proposal-reach-sales-replacing',
+  input: { id: 'course-studio-sketching', salesUrl: SALES_ADDRESS },
+  effect: { ...reachSalesChangedProposal.effect, salesUrl: { before, after: SALES_ADDRESS } },
+});
+
+const removing = (before: string): Proposal => ({
+  ...reachSalesClearedProposal,
+  effect: { ...reachSalesClearedProposal.effect, salesUrl: { before, after: null } },
+});
+
 const expectations = (t: Words): ReadonlyArray<readonly [Proposal, Expected]> => [
   [archivedMadePrivate, [
     ['no-page', t.courseReachNoPageArchived],
     ['page-when-restored', t.courseReachClosedWhenRestored],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
-    ['members-without-page', t.courseReachMembersArchived],
+    ['members-see-outline', t.courseReachMembersSeeOutline],
   ]],
   [hiddenAddressCleared, [
     ['no-page', t.courseReachNoPagePrivate],
-    ['sales-address-removed', t.courseReachSalesAddressRemoved({ before: SALES_ADDRESS })],
+    ['sales-address-removed', t.courseReachSalesAddressRemoved(studioSite(SALES_ADDRESS))],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
-    ['members-without-page', t.courseReachMembersPrivate],
   ]],
   [renamedAndCleared, [
     ['renamed', t.courseReachRenamedPublic({ before: 'Sketching from life', after: 'Sketching' })],
-    ['sales-address-removed', t.courseReachSalesAddressRemoved({ before: SALES_ADDRESS })],
+    ['sales-address-removed', t.courseReachSalesAddressRemoved(studioSite(SALES_ADDRESS))],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
   ]],
   [renamedHidden, [
     ['renamed', t.courseReachRenamed({ before: 'Sketching from life', after: 'Sketching' })],
     ['no-page', t.courseReachNoPagePrivate],
-    ['sales-address-removed', t.courseReachSalesAddressRemoved({ before: SALES_ADDRESS })],
+    ['sales-address-removed', t.courseReachSalesAddressRemoved(studioSite(SALES_ADDRESS))],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
-    ['members-without-page', t.courseReachMembersPrivate],
   ]],
   [reachMakePublicProposal, [
     ['page-opens', opening(t, ['First lines', 'Washes'], ['Holding the pen'])],
@@ -116,30 +135,29 @@ const expectations = (t: Words): ReadonlyArray<readonly [Proposal, Expected]> =>
     ['page-closes', t.courseReachPageCloses({ names: names(t, ['Warm-up drills']), count: 1 })],
     ['previews-stay-open', t.courseReachPreviewsStayOpen({ names: names(t, ['A first wash']), count: 1 })],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
-    ['members-without-page', t.courseReachMembersPrivate],
+    ['members-see-outline', t.courseReachMembersSeeOutline],
   ]],
   [reachSalesSetProposal, [
     ['sales-address-set', t.courseReachSalesAddressSet({ address: SALES_ADDRESS, site: 'studio.example.test', written: null })],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
   ]],
   [reachSalesChangedProposal, [
-    ['sales-address-changed', t.courseReachSalesAddressChanged({ before: SALES_ADDRESS, address: `${SALES_ADDRESS}-2027`, site: 'studio.example.test', written: null })],
+    ['sales-address-changed', t.courseReachSalesAddressChanged({ before: studioSite(SALES_ADDRESS), after: studioSite(`${SALES_ADDRESS}-2027`) })],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
   ]],
   [reachSalesClearedProposal, [
-    ['sales-address-removed', t.courseReachSalesAddressRemoved({ before: SALES_ADDRESS })],
+    ['sales-address-removed', t.courseReachSalesAddressRemoved(studioSite(SALES_ADDRESS))],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
   ]],
   [reachSalesNonAsciiProposal, [
     ['no-page', t.courseReachNoPagePrivate],
     ['sales-address-set', t.courseReachSalesAddressSet({ address: NON_ASCII_ADDRESS, site: 'xn--bcher-kva.example', written: 'b\u00FCcher.example' })],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
-    ['members-without-page', t.courseReachMembersPrivate],
   ]],
   [reachArchiveProposal, [
     ['page-closes', t.courseReachPageCloses({ names: names(t, ['Warm-up drills']), count: 1 })],
     ['members-list-leaves', t.courseReachMembersListLeaves],
-    ['members-without-page', t.courseReachMembersArchived],
+    ['members-see-outline', t.courseReachMembersSeeOutline],
   ]],
   [reachRestorePublicProposal, [
     ['page-opens', opening(t, ['First lines'], ['Warm-up drills'])],
@@ -149,13 +167,11 @@ const expectations = (t: Words): ReadonlyArray<readonly [Proposal, Expected]> =>
   [reachRestorePrivateProposal, [
     ['no-page', t.courseReachNoPagePrivate],
     ['members-list-returns', t.courseReachMembersListReturns],
-    ['members-without-page', t.courseReachMembersPrivate],
   ]],
   [reachArchivedVisibilityProposal, [
     ['no-page', t.courseReachNoPageArchived],
     ['page-when-restored', t.courseReachOpensWhenRestored],
     ['member-access-unchanged', t.courseReachMemberAccessUnchanged],
-    ['members-without-page', t.courseReachMembersArchived],
   ]],
 ];
 
@@ -206,13 +222,61 @@ describe('the course reach review on the card', () => {
     expect(plain).not.toHaveTextContent('written as');
   });
 
-  it.each(LANGUAGES)('says the destination of a stored address that does not parse cannot be determined, and names no site (%s)', (language, t) => {
+  it.each(LANGUAGES)('says the destination of a stored address that does not parse cannot be determined, and names no site, in a view no submission records (%s)', (language, t) => {
     languagePreference.save(language);
-    renderRows({ ...reachRestorePublicProposal, effect: { ...reachRestorePublicProposal.effect, salesUrl: keep('https://') } });
+    const fallbackOnly = { ...reachRestorePublicProposal, effect: { ...reachRestorePublicProposal.effect, salesUrl: keep(UNPARSEABLE_ADDRESS) } };
+    renderRows(fallbackOnly);
     const kept = screen.getByTestId('proposal-course-reach-sales-address-kept');
-    expect(normalized(kept.textContent)).toBe(normalized(t.courseReachSalesAddressKept({ address: 'https://', site: null, written: null })));
-    expect(kept.textContent).toMatch(language === 'en' ? /destination cannot be determined/u : /nie da si\u0119 ustali\u0107, dok\u0105d prowadzi/u);
-    expect(kept.textContent).not.toMatch(/\(site|\(witryna/u);
+    expect(normalized(kept.textContent)).toBe(normalized(t.courseReachSalesAddressKept(UNKNOWN_SITE)));
+    expect(kept.textContent).toMatch(language === 'en' ? /destination cannot be determined/u : expectedCourseReviewPl.unknownDestination);
+    expect(kept.textContent).not.toMatch(language === 'en' ? /\(site/u : expectedCourseReviewPl.site);
+  });
+
+  it.each(LANGUAGES)('describes the address a change replaces with its site, its written host or an unknown destination, like the new one (%s)', (language, t) => {
+    languagePreference.save(language);
+    for (const [before, expected] of [
+      [NON_ASCII_ADDRESS, t.courseReachSalesAddressChanged({ before: NON_ASCII_SITE, after: studioSite(SALES_ADDRESS) })],
+      [UNPARSEABLE_ADDRESS, t.courseReachSalesAddressChanged({ before: UNKNOWN_SITE, after: studioSite(SALES_ADDRESS) })],
+    ] as const) {
+      const { unmount } = renderRows(replacing(before));
+      const changed = screen.getByTestId('proposal-course-reach-sales-address-changed');
+      expect(normalized(changed.textContent), before).toBe(normalized(expected));
+      expect(changed.textContent).toContain(before);
+      unmount();
+    }
+    const { unmount } = renderRows(replacing(UNPARSEABLE_ADDRESS));
+    expect(screen.getByTestId('proposal-course-reach-sales-address-changed').textContent)
+      .toMatch(language === 'en' ? /destination cannot be determined/u : expectedCourseReviewPl.unknownDestination);
+    unmount();
+  });
+
+  it.each(LANGUAGES)('describes a removed address with its site, its written host or an unknown destination, and says nothing about a link (%s)', (language, t) => {
+    languagePreference.save(language);
+    for (const [before, expected] of [
+      [NON_ASCII_ADDRESS, t.courseReachSalesAddressRemoved(NON_ASCII_SITE)],
+      [UNPARSEABLE_ADDRESS, t.courseReachSalesAddressRemoved(UNKNOWN_SITE)],
+    ] as const) {
+      const { unmount } = renderRows(removing(before));
+      const removed = screen.getByTestId('proposal-course-reach-sales-address-removed');
+      expect(normalized(removed.textContent), before).toBe(normalized(expected));
+      expect(removed.textContent).toContain(before);
+      expect(removed.textContent).not.toMatch(language === 'en' ? /link/u : expectedCourseReviewPl.removedLink);
+      unmount();
+    }
+  });
+
+  it('shows the site and the written host of a replaced address in English', () => {
+    renderRows(replacing(NON_ASCII_ADDRESS));
+    expect(screen.getByTestId('proposal-course-reach-sales-address-changed')).toHaveTextContent('(site xn--bcher-kva.example, written as b\u00FCcher.example) to');
+  });
+
+  it.each(LANGUAGES)('gives an item that changes neither visibility nor archive the single member sentence (%s)', (language, t) => {
+    languagePreference.save(language);
+    for (const proposal of [reachSalesSetProposal, reachSalesNonAsciiProposal, renamedAndCleared, renamedHidden, hiddenAddressCleared]) {
+      const { unmount } = renderRows(proposal);
+      expect(shownSentences().filter(([kind]) => kind.startsWith('member')), proposal.id).toEqual([['member-access-unchanged', normalized(t.courseReachMemberAccessUnchanged)]]);
+      unmount();
+    }
   });
 
   it('never says nobody, and says not public or archived instead of a page for a course without one', () => {
@@ -239,55 +303,115 @@ describe('the course reach review on the card', () => {
   });
 });
 
-const summaryOf = (proposal: Proposal): string => {
+interface Confirmation {
+  lead: string;
+  list: string[];
+  closing: string | null;
+}
+
+const confirmationIn = (block: HTMLElement): Confirmation => {
+  const [lead, list, closing] = Array.from(block.children);
+  return {
+    lead: normalized(lead?.textContent ?? null),
+    list: Array.from(list?.querySelectorAll('li') ?? []).map((item) => normalized(item.textContent)),
+    closing: closing === undefined ? null : normalized(closing.textContent),
+  };
+};
+
+const confirmationOf = (proposal: Proposal): Confirmation => {
   const { unmount } = render(<ApprovalSummary proposal={proposal} />);
-  const text = normalized(screen.getByTestId('proposal-approve-summary').textContent);
+  const confirmation = confirmationIn(screen.getByTestId('proposal-approve-summary'));
   unmount();
-  return text;
+  return confirmation;
 };
 
 describe('the course reach confirmation', () => {
-  it('repeats the sentences of the card after the course name, then says nothing else changes', () => {
+  it('leads with the course name, lists the sentences of the card as the card does, then says nothing else changes', () => {
     const t = en.changeProposals;
     for (const [proposal, expected] of expectations(t)) {
-      const lead = t.approveCourseReach({ course: proposal.targetLabel ?? '' });
-      expect(summaryOf(proposal), proposal.id).toBe(normalized([lead, ...expected.map(([, text]) => text), t.approveNothingElse].join(' ')));
+      expect(confirmationOf(proposal), proposal.id).toEqual({
+        lead: normalized(t.approveCourseReach({ course: proposal.targetLabel ?? '' })),
+        list: expected.map(([, text]) => normalized(text)),
+        closing: t.approveNothingElse,
+      });
     }
+  });
+
+  it('renders the sentences with the list the card uses, one item per sentence', () => {
+    render(<ApprovalSummary proposal={reachMakePrivateProposal} />);
+    const summary = screen.getByTestId('proposal-approve-summary');
+    const list = within(summary).getByRole('list');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(list).getByTestId('proposal-approve-course-reach-page-closes')).toBeInTheDocument();
+    expect(summary.querySelector('p ul')).toBeNull();
   });
 
   it('confirms an unreadable reach item with the general sentence and its count of changed fields', () => {
     const t = en.changeProposals;
-    expect(summaryOf(reachUnknownShapeProposal)).toBe(`${t.approveFallback({ operation: t.operation['course.archive'] })} ${t.approveFieldCount({ count: 1 })}`);
+    render(<ApprovalSummary proposal={reachUnknownShapeProposal} />);
+    expect(normalized(screen.getByTestId('proposal-approve-summary').textContent))
+      .toBe(`${t.approveFallback({ operation: t.operation['course.archive'] })} ${t.approveFieldCount({ count: 1 })}`);
+    expect(screen.queryByRole('list')).toBeNull();
   });
 
-  it.each(LANGUAGES)('in a group, states the sentences of each item on its own (%s)', (language, t) => {
+  it.each(LANGUAGES)('in a group, gives each item its own lead and list (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(<LanguageProvider><GroupCourseSentences items={reachGroupProposals} /></LanguageProvider>);
     const [closing, archiving] = reachGroupProposals;
     if (closing === undefined || archiving === undefined) throw new Error('fixture');
-    expect(normalized(screen.getByTestId(`proposal-approve-course-${closing.id}`).textContent)).toBe(normalized([
-      t.approveCourseReach({ course: 'Sketching from life' }),
-      t.courseReachPageCloses({ names: names(t, ['Warm-up drills']), count: 1 }),
-      t.courseReachPreviewsStayOpen({ names: names(t, ['A first wash']), count: 1 }),
-      t.courseReachMemberAccessUnchanged,
-      t.courseReachMembersPrivate,
-    ].join(' ')));
-    expect(normalized(screen.getByTestId(`proposal-approve-course-${archiving.id}`).textContent)).toBe(normalized([
-      t.approveCourseReach({ course: 'Colour basics' }),
-      t.courseReachPageCloses({ names: '', count: 0 }),
-      t.courseReachMembersListLeaves,
-      t.courseReachMembersArchived,
-    ].join(' ')));
+    expect(confirmationIn(screen.getByTestId(`proposal-approve-course-${closing.id}`))).toEqual({
+      lead: normalized(t.approveCourseReach({ course: 'Sketching from life' })),
+      list: [
+        t.courseReachPageCloses({ names: names(t, ['Warm-up drills']), count: 1 }),
+        t.courseReachPreviewsStayOpen({ names: names(t, ['A first wash']), count: 1 }),
+        t.courseReachMemberAccessUnchanged,
+        t.courseReachMembersSeeOutline,
+      ].map(normalized),
+      closing: null,
+    });
+    expect(confirmationIn(screen.getByTestId(`proposal-approve-course-${archiving.id}`))).toEqual({
+      lead: normalized(t.approveCourseReach({ course: 'Colour basics' })),
+      list: [t.courseReachPageCloses({ names: '', count: 0 }), t.courseReachMembersListLeaves, t.courseReachMembersSeeOutline].map(normalized),
+      closing: null,
+    });
   });
 });
 
 describe('a rename followed in its group by a reach item of the same course', () => {
   const rename = { ...coursePublicRenameProposal, id: 'proposal-rename-first', groupId: 'proposal-group-sketching', groupPosition: 1 };
-  const later = (input: Record<string, unknown>): Proposal => ({ ...reachSalesClearedProposal, id: 'proposal-reach-later', groupId: 'proposal-group-sketching', groupPosition: 2, input: { id: 'course-studio-sketching', ...input } });
+  const later = (fields: Pick<Proposal, 'operation' | 'input' | 'effect'>): Proposal =>
+    ({ ...reachSalesClearedProposal, id: 'proposal-reach-later', groupId: 'proposal-group-sketching', groupPosition: 2, ...fields });
+  const closing = later({ operation: 'course.update', input: { id: 'course-studio-sketching', publiclyVisible: false }, effect: reachMakePrivateProposal.effect });
+  const archiving = later({ operation: 'course.archive', input: { courseId: 'course-studio-sketching' }, effect: reachArchiveProposal.effect });
+  const addressOnly = later({ operation: 'course.update', input: { id: 'course-studio-sketching', salesUrl: null }, effect: reachSalesClearedProposal.effect });
+  const renameLine = (t: Words) => t.approveCourseRename({ before: 'Sketching from life', after: 'Sketching from life, second edition' });
 
-  it('keeps the audience notes of the rename when the later item names no name, and drops them when it does', () => {
-    expect(renamedLaterInGroup([rename, later({ salesUrl: null })], 0)).toBe(false);
-    expect(renamedLaterInGroup([rename, later({ name: 'Sketching', salesUrl: null })], 0)).toBe(true);
-    expect(renamedLaterInGroup([rename, later({ salesUrl: null })], 1)).toBe(false);
+  it.each(LANGUAGES.flatMap(([language, t]) => [[language, t, 'closes', closing], [language, t, 'archives', archiving]] as const))(
+    'confirms the rename with the later-step line and without its audience notes (%s) when a later item %s its page',
+    (language, t, _label, step) => {
+      languagePreference.save(language);
+      renderWithProviders(<LanguageProvider><GroupCourseSentences items={[rename, step]} /></LanguageProvider>);
+      expect(normalized(screen.getByTestId(`proposal-approve-course-${rename.id}`).textContent))
+        .toBe(normalized([renameLine(t), t.courseLaterStepChangesPage].join(' ')));
+    },
+  );
+
+  it.each(LANGUAGES)('keeps the audience notes of the rename when the later item only changes the address (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><GroupCourseSentences items={[rename, addressOnly]} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId(`proposal-approve-course-${rename.id}`).textContent))
+      .toBe(normalized([renameLine(t), t.courseRenameSeen, t.courseRenamePublic].join(' ')));
+  });
+
+  it.each(LANGUAGES)('shows the later-step line on the rename card in place of its audience notes (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderWithProviders(
+      <LanguageProvider>
+        <ProposalFieldRows proposal={rename} targetKind="course" pendingProposalId={rename.id} followUp="page-changes" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByTestId('proposal-course-later-step')).toHaveTextContent(t.courseLaterStepChangesPage);
+    expect(screen.queryByTestId('proposal-course-seen')).toBeNull();
+    expect(screen.queryByTestId('proposal-course-public')).toBeNull();
   });
 });

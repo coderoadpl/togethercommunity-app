@@ -178,7 +178,7 @@ describe('changeProposalCourseReviewLines', () => {
     expect(changeProposalCourseReviewLines({ ...recorded(true, false), targetCourse: { publiclyVisible: true, archived: false } })?.lines).toEqual([
       'course name (now -> after approval): "A" -> "B"', '  the course is public, so its public page shows the new name',
     ]);
-    expect(changeProposalCourseReviewLines(recorded(true, false), false)?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines(recorded(true, false), 'renamed')?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
     expect(changeProposalCourseReviewLines({ ...recorded(false, false), effect: { name: { before: 'A', after: 'B' } } })?.lines[1])
       .toBe('  if the course is public and not archived when this is approved, its public page shows the new name');
   });
@@ -194,8 +194,21 @@ describe('changeProposalCourseReviewLines', () => {
       '  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing',
     ];
     expect(changeProposalCourseReviewLines(changed)).toEqual({ lines, rest: {} });
-    expect(changeProposalCourseReviewLines(changed, false)?.lines).toEqual(lines);
+    expect(changeProposalCourseReviewLines(changed, 'renamed')?.lines).toEqual(lines);
+    expect(changeProposalCourseReviewLines(changed, 'page-changes')?.lines).toEqual(lines);
     expect(changeProposalCourseReviewLines({ ...changed, status: 'stale' })?.lines).toEqual([lines[0]]);
+  });
+
+  it('says only that a later item changes who can see the course when a later item of the group opens or closes its page', () => {
+    const rename = {
+      operation: 'course.update', status: 'pending' as const, input: { id: 'course-1', name: 'B' },
+      effect: { name: { before: 'A', after: 'B' }, publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } },
+    };
+    const later = '  a later item of this group changes who can see this course';
+    expect(changeProposalCourseReviewLines(rename, 'page-changes')?.lines).toEqual(['course name (now -> after approval): "A" -> "B"', later]);
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' }, 'page-changes')?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ operation: 'course.create', status: 'pending', input: { name: 'Field course' }, effect: created }, 'page-changes')?.lines)
+      .toEqual(['new course: "Field course"', later]);
   });
 });
 
@@ -206,7 +219,6 @@ const address = { address: 'https://b\u00FCcher.example/kurs', site: 'xn--bcher-
 describe('courseReachSentenceText', () => {
   const check = 'If the modules or preview lessons differ when you approve, nothing is applied; their text is not part of that check.';
   const target = 'Where the course page links to an external offer, visitors are sent to this address.';
-  const lessonRule = 'Its preview lessons open to every signed-in member of this workspace, its other lessons only to staff and to members whose grants cover them, and a signed-in member of this workspace who has its address';
   it.each([
     [{ kind: 'renamed', before: 'A', after: 'B', publicPage: true }, 'The course name changes from "A" to "B", and its public page shows the new name.'],
     [{ kind: 'renamed', before: 'A', after: 'B', publicPage: false }, 'The course name changes from "A" to "B".'],
@@ -227,17 +239,25 @@ describe('courseReachSentenceText', () => {
     [{ kind: 'page-when-restored', opens: false }, 'If the course is restored later, it stays without a public page.'],
     [{ kind: 'sales-address-set', address },
       `The sales address is set to "https://b\u00FCcher.example/kurs" (site xn--bcher-kva.example, written as b\u00FCcher.example). ${target}`],
-    [{ kind: 'sales-address-changed', before: 'https://acme.example.test/old', address: { address: 'https://acme.example.test/', site: 'acme.example.test', writtenHost: null } },
-      `The sales address changes from "https://acme.example.test/old" to "https://acme.example.test/" (site acme.example.test). ${target}`],
+    [{ kind: 'sales-address-changed', before: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null }, address: { address: 'https://acme.example.test/', site: 'acme.example.test', writtenHost: null } },
+      `The sales address changes from "https://acme.example.test/old" (site acme.example.test) to "https://acme.example.test/" (site acme.example.test). ${target}`],
+    [{ kind: 'sales-address-changed', before: address, address: { address: 'https://acme.example.test/', site: 'acme.example.test', writtenHost: null } },
+      `The sales address changes from "https://b\u00FCcher.example/kurs" (site xn--bcher-kva.example, written as b\u00FCcher.example) to "https://acme.example.test/" (site acme.example.test). ${target}`],
+    [{ kind: 'sales-address-changed', before: { address: 'https://[legacy', site: null, writtenHost: null }, address: { address: 'https://acme.example.test/', site: 'acme.example.test', writtenHost: null } },
+      `The sales address changes from "https://[legacy", whose destination cannot be determined, to "https://acme.example.test/" (site acme.example.test). ${target}`],
     [{ kind: 'sales-address-kept', address: { address: 'https://', site: null, writtenHost: null } },
       `The sales address stays "https://", whose destination cannot be determined. ${target}`],
-    [{ kind: 'sales-address-removed', before: 'https://acme.example.test/old' }, 'The sales address "https://acme.example.test/old" is removed, so the course page no longer links to it.'],
+    [{ kind: 'sales-address-removed', before: { address: 'https://acme.example.test/old', site: 'acme.example.test', writtenHost: null } },
+      'The sales address "https://acme.example.test/old" (site acme.example.test) is removed.'],
+    [{ kind: 'sales-address-removed', before: address },
+      'The sales address "https://b\u00FCcher.example/kurs" (site xn--bcher-kva.example, written as b\u00FCcher.example) is removed.'],
+    [{ kind: 'sales-address-removed', before: { address: 'https://[legacy', site: null, writtenHost: null } },
+      'The sales address "https://[legacy", whose destination cannot be determined, is removed.'],
     [{ kind: 'member-access-unchanged' }, 'Member access does not change.'],
-    [{ kind: 'members-without-page', archived: true }, `It is on no course list, neither the public one nor those of members. ${lessonRule} can still see its name and outline.`],
-    [{ kind: 'members-without-page', archived: false },
-      `It is not on the public course list; members whose grants open one of its lessons within this course still see it in their course list. ${lessonRule} can see its name and outline.`],
-    [{ kind: 'members-list-leaves' }, 'Members no longer see it in their course lists.'],
-    [{ kind: 'members-list-returns' }, 'It returns to the course list of every member whose grants open at least one of its lessons within this course.'],
+    [{ kind: 'members-see-outline' }, 'A signed-in member of this workspace who has its address can still see its name and outline.'],
+    [{ kind: 'members-list-leaves' }, 'An archived course is not on the course list of any member.'],
+    [{ kind: 'members-list-returns' },
+      'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons.'],
   ] satisfies Array<[CourseReachSentence, string]>)('renders %j', (sentence, text) => {
     expect(courseReachSentenceText(sentence)).toBe(text);
     expect(text).not.toMatch(/nobody|no one|product/iu);
@@ -247,7 +267,8 @@ describe('courseReachSentenceText', () => {
     expect(courseReachSentenceText({ kind: 'previews-stay-open', lessons: [lesson('lesson-1', 'Taste\u001b[2J\u202e')] })).toContain(String.raw`"Taste\u001b[2J\u202e"`);
     expect(courseReachSentenceText({ kind: 'sales-address-kept', address: { address: 'https://acme.example.test/\u202e', site: 'acme.example.test', writtenHost: null } }))
       .toContain(String.raw`"https://acme.example.test/\u202e"`);
-    expect(courseReachSentenceText({ kind: 'sales-address-removed', before: 'https://acme.example.test/\u001b[2J' })).toContain(String.raw`"https://acme.example.test/\u001b[2J"`);
+    expect(courseReachSentenceText({ kind: 'sales-address-removed', before: { address: 'https://acme.example.test/\u001b[2J', site: null, writtenHost: null } }))
+      .toContain(String.raw`"https://acme.example.test/\u001b[2J"`);
   });
 });
 

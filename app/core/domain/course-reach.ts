@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
+import { changeProposalReference } from './change-proposal-group.js';
 import { changeProposalChangesCourseReach, parsedCourseSalesUrl } from './course-proposal.js';
 import { appError, type AppError } from './errors.js';
 
@@ -143,11 +144,11 @@ export type CourseReachSentence =
   | { kind: 'no-page'; archived: boolean }
   | { kind: 'page-when-restored'; opens: boolean }
   | { kind: 'sales-address-set'; address: CourseSalesAddress }
-  | { kind: 'sales-address-changed'; before: string; address: CourseSalesAddress }
+  | { kind: 'sales-address-changed'; before: CourseSalesAddress; address: CourseSalesAddress }
   | { kind: 'sales-address-kept'; address: CourseSalesAddress }
-  | { kind: 'sales-address-removed'; before: string }
+  | { kind: 'sales-address-removed'; before: CourseSalesAddress }
   | { kind: 'member-access-unchanged' }
-  | { kind: 'members-without-page'; archived: boolean }
+  | { kind: 'members-see-outline' }
   | { kind: 'members-list-leaves' }
   | { kind: 'members-list-returns' };
 
@@ -219,19 +220,17 @@ const addressSentences = (facts: CourseReachFacts): CourseReachSentence[] => {
   const { salesUrl } = facts;
   if (salesUrl === null) return [];
   const { before, after } = salesUrl;
-  if (after === null) return before === null ? [] : [{ kind: 'sales-address-removed', before }];
+  if (after === null) return before === null ? [] : [{ kind: 'sales-address-removed', before: courseSalesAddress(before) }];
   if (before === null) return [{ kind: 'sales-address-set', address: courseSalesAddress(after) }];
-  if (before !== after) return [{ kind: 'sales-address-changed', before, address: courseSalesAddress(after) }];
+  if (before !== after) return [{ kind: 'sales-address-changed', before: courseSalesAddress(before), address: courseSalesAddress(after) }];
   return pageAfter(facts) ? [{ kind: 'sales-address-kept', address: courseSalesAddress(after) }] : [];
 };
 
 const memberSentences = (facts: CourseReachFacts): CourseReachSentence[] => {
-  const shown = pageAfter(facts);
-  if (facts.operation === 'course.archive') return [{ kind: 'members-list-leaves' }, { kind: 'members-without-page', archived: true }];
-  if (facts.operation === 'course.restore') {
-    return shown ? [{ kind: 'members-list-returns' }] : [{ kind: 'members-list-returns' }, { kind: 'members-without-page', archived: false }];
-  }
-  return shown ? [{ kind: 'member-access-unchanged' }] : [{ kind: 'member-access-unchanged' }, { kind: 'members-without-page', archived: facts.archived.after }];
+  if (facts.operation === 'course.archive') return [{ kind: 'members-list-leaves' }, { kind: 'members-see-outline' }];
+  if (facts.operation === 'course.restore') return [{ kind: 'members-list-returns' }];
+  const madePrivate = facts.publiclyVisible.before && !facts.publiclyVisible.after;
+  return madePrivate ? [{ kind: 'member-access-unchanged' }, { kind: 'members-see-outline' }] : [{ kind: 'member-access-unchanged' }];
 };
 
 export const courseReachSentences = (
@@ -255,6 +254,27 @@ export const courseReachKeptFields = (item: Pick<ChangeProposal, 'operation' | '
 };
 
 type GroupItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
+
+export type CourseGroupFollowUp = 'page-changes' | 'renamed' | null;
+
+const changesPublicPage = (item: GroupItem): boolean => {
+  if (!changeProposalChangesCourseReach(item)) return false;
+  const facts = courseReachFacts(item);
+  if (facts === null) return item.operation !== 'course.update' || Object.hasOwn(item.input, 'publiclyVisible');
+  return pageBefore(facts) !== pageAfter(facts);
+};
+
+export const courseGroupFollowUp = (items: readonly GroupItem[], index: number): CourseGroupFollowUp => {
+  const item = items[index];
+  if (item === undefined || changeProposalChangesCourseReach(item)) return null;
+  const courseId = item.operation === 'course.create' ? changeProposalReference(item.id) : item.operation === 'course.update' ? item.target.id : null;
+  if (courseId === null) return null;
+  const later = items.slice(index + 1).filter((entry) => entry.target.id === courseId);
+  if (later.some(changesPublicPage)) return 'page-changes';
+  return item.operation === 'course.update' && later.some((entry) => entry.operation === 'course.update' && typeof entry.input['name'] === 'string')
+    ? 'renamed'
+    : null;
+};
 
 type GroupCandidate = Pick<ChangeProposal, 'operation' | 'input' | 'target'> & { effect?: ChangeProposal['effect'] };
 

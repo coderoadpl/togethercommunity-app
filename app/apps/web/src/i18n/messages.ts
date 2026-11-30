@@ -29,7 +29,7 @@ interface CourseReachNamesParams {
   count: number;
 }
 
-interface CourseReachAddressParams {
+export interface CourseReachAddressParams {
   address: string;
   site: string | null;
   written: string | null;
@@ -852,6 +852,7 @@ export interface Messages {
     courseRenamePublic: string;
     courseRenameMaybePublic: string;
     courseRenameReachChanged: string;
+    courseLaterStepChangesPage: string;
     approveCourseCreate: (params: { name: string }) => string;
     approveCourseRename: (params: { before: string; after: string }) => string;
     courseReachOnceApproved: string;
@@ -869,12 +870,11 @@ export interface Messages {
     courseReachOpensWhenRestored: string;
     courseReachClosedWhenRestored: string;
     courseReachSalesAddressSet: (params: CourseReachAddressParams) => string;
-    courseReachSalesAddressChanged: (params: CourseReachAddressParams & { before: string }) => string;
+    courseReachSalesAddressChanged: (params: { before: CourseReachAddressParams; after: CourseReachAddressParams }) => string;
     courseReachSalesAddressKept: (params: CourseReachAddressParams) => string;
-    courseReachSalesAddressRemoved: (params: { before: string }) => string;
+    courseReachSalesAddressRemoved: (params: CourseReachAddressParams) => string;
     courseReachMemberAccessUnchanged: string;
-    courseReachMembersArchived: string;
-    courseReachMembersPrivate: string;
+    courseReachMembersSeeOutline: string;
     courseReachMembersListLeaves: string;
     courseReachMembersListReturns: string;
     approveCourseReach: (params: { course: string }) => string;

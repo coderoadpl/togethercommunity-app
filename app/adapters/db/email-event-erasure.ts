@@ -8,6 +8,7 @@ import type { EmailHmac } from '#core/server/index.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
 import type { Db } from './client.js';
+import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingSnsInbox, members, suppressions } from './schema.js';
 
 export const lockEmailEventErasure = async (db: Db, tenantId: string): Promise<void> => {
@@ -89,7 +90,7 @@ export const repairErasedEmailEvents = async (
   const tombstones = await tx.select({ emailHmac: suppressions.emailHmac }).from(suppressions)
     .where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure')));
   const contacts = await tx.select({ id: marketingContacts.id, emailHmac: marketingContacts.emailHmac }).from(marketingContacts)
-    .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.source, 'erasure')));
+    .where(and(eq(marketingContacts.tenantId, tenantId), marketingContactErasureProof(tx, true)));
   const addresses = new Set(erased.map((member) => normalizeEmail(member.email)));
   const memberIds = new Set(erased.map((member) => member.id));
   const contactIds = new Set(contacts.map((contact) => contact.id));

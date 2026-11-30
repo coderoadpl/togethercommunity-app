@@ -7,6 +7,7 @@ import { DELETED_MEMBER_DISPLAY, capabilitiesForApiKey, emailEventSchema, member
 import { marketingSnsJsonValue, parseMarketingSesEvents, storedSnsEnvelopeSchema, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
+import { updateMarketingContact } from '#core/server/usecases/marketing-contacts.js';
 import { applyVerifiedSesEvent } from '#core/server/usecases/marketing-email.js';
 import { sendM2mTransactionalMessage } from '#core/server/usecases/m2m-transactional-email.js';
 import { createMarketingSignupForm, submitMarketingSignupForm } from '#core/server/usecases/marketing-signup-forms.js';
@@ -21,6 +22,7 @@ import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createAutomationIdempotencyRepository, createCampaignSendRepository, createConsentDefinitionRepository, createSuppressionRepository } from './marketing-repositories.js';
+import { createMarketingImportTransaction, createMarketingImportTransactionRepos } from './marketing-contact-transactions.js';
 import { directoryCtx, directoryValue } from './marketing-contact-test-fixture.js';
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
 import { deliveryCtx, deliveryWebhookCtx } from './marketing-delivery-test-fixture.js';
@@ -341,6 +343,60 @@ it.each([
   expect(await repository.list(tenantId, { emailHmac, limit: 10 })).toMatchObject({ suppressions: [{
     reason: 'complaint', email: null, sourceRef: sendId, meta: null,
   }] });
+});
+
+it.each([
+  { tenantId: 'staff-source-only', email: address, source: 'erasure', erased: false },
+  { tenantId: 'legacy-contact-tombstone', email: memberTombstone('legacy-contact-member').email, source: 'staff', erased: true },
+])('looks for a legacy tombstone rather than trusting the contact source ($tenantId)', async ({ tenantId, email, source, erased }) => {
+  await seed(tenantId);
+  const emailHmac = hmac.compute(tenantId, address);
+  await database.db.insert(marketingContacts).values({ id: `${tenantId}-contact`, tenantId, email, emailHmac, source, createdAt: now, updatedAt: now });
+  expect(await createSuppressionRepository(database.db).isErased(tenantId, { email: address, emailHmac })).toBe(erased);
+});
+
+it('scrubs the old address from a live send complaint after staff edits an erased contact source', async () => {
+  const tenantId = 'live-send-erased-contact';
+  const memberId = `${tenantId}-member`;
+  const successorId = `${tenantId}-successor`;
+  const contactId = `${tenantId}-contact`;
+  const sendId = `${tenantId}-live-send`;
+  const messageId = `${tenantId}-live`;
+  const emailHmac = hmac.compute(tenantId, address);
+  const { db } = database;
+  await seed(tenantId);
+  await db.update(members).set({ email: 'new@example.test' }).where(eq(members.id, memberId));
+  await db.insert(marketingContacts).values({ id: contactId, tenantId, memberId, email: address, emailHmac, createdAt: now, updatedAt: now });
+  await erase(tenantId);
+  await db.update(marketingContacts).set({ email: address }).where(eq(marketingContacts.id, contactId));
+  const deps = inboxDeps();
+  const infrastructure = { hmac, clock: deps.clock, ids: deps.ids, contentHash: deps.hash };
+  expect(await updateMarketingContact(directoryCtx(tenantId), { contactId, source: 'staff' }, {
+    ...infrastructure, ...createMarketingImportTransactionRepos(db, infrastructure), transaction: createMarketingImportTransaction(db, infrastructure),
+  })).toMatchObject(ok({ contact: { source: 'staff' } }));
+  await db.insert(members).values({ id: successorId, tenantId, userId: successorId, email: address, createdAt: now });
+  await db.insert(campaignSends).values({ id: sendId, tenantId, ownerMemberId: successorId, ownerRecordedAt: now,
+    memberId: successorId, source: 'api', email: address, subject: 'Live subject', status: 'sent', sesMessageId: messageId, sentAt: now, createdAt: now,
+  });
+  const { envelope } = receipt(tenantId, 'marketing', 'complaint');
+  const message = JSON.stringify({ eventType: 'Complaint', mail: { messageId, destination: [address], commonHeaders: { to: ['Private Person'] } },
+    complaint: { timestamp: now, complaintFeedbackType: 'abuse', complainedRecipients: [{ emailAddress: address }] },
+  });
+  const repository = createSuppressionRepository(db);
+  expect(await repository.findActive(tenantId, emailHmac)).toBeNull();
+  expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), {
+    rawBody: JSON.stringify({ Message: message }), envelope: { ...envelope, message }, bodySha256: deps.hash.sha256(message),
+  }, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
+  await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  await assertInboxScrubbed(tenantId);
+  expect(await createEmailSendRepository(db, hmac).findById(tenantId, 'marketing', sendId))
+    .toMatchObject({ subject: 'Live subject', recipient: address });
+  const events = (await rows(tenantId)).filter((row) => row.refId === sendId && row.type === 'complained');
+  expect(events.map((event) => event.meta)).toEqual([{ rawProviderPayload: {
+    eventType: 'Complaint', mail: { messageId }, complaint: { timestamp: now, complaintFeedbackType: 'abuse' },
+  } }]);
+  expect(await repository.findActive(tenantId, emailHmac)).toMatchObject({ emailHmac, reason: 'complaint', email: null, meta: null, sourceRef: sendId });
 });
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {

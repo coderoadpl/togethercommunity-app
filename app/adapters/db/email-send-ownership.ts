@@ -8,7 +8,7 @@ import { erasurePlaceholder, marketingContactErasureProof } from './marketing-co
 import { campaignSends, emailOutbox, erasedMemberImports, marketingConsents, marketingContacts, memberEvents, members, orders, orderStaffRefunds, suppressions, tenants } from './schema.js';
 
 type SendTable = typeof emailOutbox | typeof campaignSends;
-type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
+export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 const refundNoticePrefix = 'order-refund-issued:';
 

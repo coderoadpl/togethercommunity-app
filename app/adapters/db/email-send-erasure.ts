@@ -3,10 +3,9 @@ import { and, eq, exists, inArray, isNotNull, isNull, lt, notInArray, or, sql, t
 import { emailEventSchema, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, isOwnerlessSend } from './email-send-ownership.js';
+import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, isOwnerlessSend, type Tx } from './email-send-ownership.js';
 import { campaignSends, emailEvents, emailOutbox, marketingConsents, orders, orderStaffRefunds, tenants } from './schema.js';
 
-type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 type ErasedSendOwner = { memberId: string; contactIds: readonly string[]; at: string };
 
 const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;

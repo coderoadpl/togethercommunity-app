@@ -48,6 +48,7 @@ interface Hoisted {
   shipxSettings: ReturnType<typeof vi.fn>;
   shipxConfigure: ReturnType<typeof vi.fn>;
   provisionOperatorTenant: ReturnType<typeof vi.fn>;
+  backfillRequestHeaders: ReturnType<typeof vi.fn>;
   operatorErasureBackfillChunk: ReturnType<typeof vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>>;
   getOperatorTenantReadiness: ReturnType<typeof vi.fn>;
   activitySummary: ReturnType<typeof vi.fn>;
@@ -163,6 +164,7 @@ const h = vi.hoisted(
     shipxSettings: vi.fn(),
     shipxConfigure: vi.fn(),
     provisionOperatorTenant: vi.fn(),
+    backfillRequestHeaders: vi.fn(),
     operatorErasureBackfillChunk: vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>(),
     getOperatorTenantReadiness: vi.fn(),
     activitySummary: vi.fn(),
@@ -293,7 +295,7 @@ vi.mock('./config.js', () => ({
 
 vi.mock('#core/client/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof ClientModule>(),
-  createApiClient: () => ({
+  createApiClient: (options: ClientModule.ApiClientOptions) => ({
     listOrders: h.listOrders,
     orderChanges: h.orderChanges,
     exportOrders: h.exportOrders,
@@ -326,7 +328,10 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     shipxSettings: h.shipxSettings,
     shipxConfigure: h.shipxConfigure,
     provisionOperatorTenant: h.provisionOperatorTenant,
-    operatorErasureBackfillChunk: h.operatorErasureBackfillChunk,
+    operatorErasureBackfillChunk: (...args: Parameters<ClientModule.ApiClient['operatorErasureBackfillChunk']>) => {
+      h.backfillRequestHeaders(options.headers?.() ?? {});
+      return h.operatorErasureBackfillChunk(...args);
+    },
     getOperatorTenantReadiness: h.getOperatorTenantReadiness,
     activitySummary: h.activitySummary,
     memberActivity: h.memberActivity,
@@ -3457,6 +3462,7 @@ const backfillSecret = 'hidden-operator-secret';
 
 describe('operator erased-address backfill', () => {
   beforeEach(() => {
+    h.backfillRequestHeaders.mockClear();
     h.operatorErasureBackfillChunk.mockReset().mockResolvedValue(ok({ ...backfillSummary, cursor: null }));
     vi.stubEnv('OPERATOR_SECRET', backfillSecret);
   });
@@ -3476,6 +3482,34 @@ describe('operator erased-address backfill', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it('sends exactly the explicit workspace ID even with a global slug', async () => {
+    const tenantId = 'A9_work-space'.padEnd(64, 'Z');
+    await run('--json', '--tenant', 'global-slug', ...backfillArgs, '--tenant-id', tenantId, '--apply');
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledExactlyOnceWith({ apply: true, tenantId }, backfillSecret);
+    expect(h.backfillRequestHeaders).toHaveBeenCalledExactlyOnceWith({});
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    { label: 'stored profile', args: backfillArgs, env: undefined },
+    { label: 'environment', args: backfillArgs, env: 'env-slug' },
+    { label: 'root --tenant', args: ['--tenant', 'global-slug', ...backfillArgs], env: undefined },
+    { label: 'legacy --tenant at the end', args: [...backfillArgs, '--tenant', 'legacy-slug'], env: undefined },
+  ])('does not use workspace settings from $label', async ({ args, env }) => {
+    vi.stubEnv('TOGETHER_CLI_TENANT', env);
+    await run('--json', ...args);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledExactlyOnceWith({ apply: false }, backfillSecret);
+    expect(h.backfillRequestHeaders).toHaveBeenCalledExactlyOnceWith({});
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each(['', '_workspace', 'workspace/one', 'workspace one', 'workspace\n', 'x'.repeat(65)])('rejects invalid workspace ID %j', async (tenantId) => {
+    await run('--json', ...backfillArgs, '--tenant-id', tenantId);
+    expect(h.operatorErasureBackfillChunk).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(2);
+  });
+
   it.each(['internal', 'unavailable'] as const)('retries the same cursor once on %s and emits one apply envelope', async (code) => {
     const totals = { ...backfillSummary, mode: 'apply' as const, tenants: 1, addressKeys: 2, receiptsToScrub: 1,
       eventsToScrub: 2, suppressionsToScrub: 3, written: 6 };
@@ -3483,7 +3517,7 @@ describe('operator erased-address backfill', () => {
       .mockResolvedValueOnce(ok({ ...backfillSummary, mode: 'apply', tenants: 1, cursor: 'same-cursor' }))
       .mockResolvedValueOnce(err(appError(code, 'Transient failure')))
       .mockResolvedValueOnce(ok({ ...totals, tenants: 0, cursor: null }));
-    await run('--json', ...backfillArgs, '--tenant', 'workspace-id', '--apply');
+    await run('--json', ...backfillArgs, '--tenant-id', 'workspace-id', '--apply');
     const input = { apply: true, tenantId: 'workspace-id' };
     expect(h.operatorErasureBackfillChunk.mock.calls).toEqual([
       [input, backfillSecret], [{ ...input, cursor: 'same-cursor' }, backfillSecret], [{ ...input, cursor: 'same-cursor' }, backfillSecret],
@@ -3535,7 +3569,7 @@ describe('operator erased-address backfill', () => {
     expect(process.exitCode).toBe(6);
   });
 
-  it.each([[], ['--secret', 'do-not-print'], ['--tenant'], ['--unexpected'], ['unexpected-argument']])('rejects missing credentials or invalid flags before transport (%j)', async (...args) => {
+  it.each([[], ['--secret', 'do-not-print'], ['--tenant-id'], ['--unexpected'], ['unexpected-argument']])('rejects missing credentials or invalid flags before transport (%j)', async (...args) => {
     if (args.length === 0) vi.stubEnv('OPERATOR_SECRET', '');
     await run(...backfillArgs, ...args);
     expect(process.exitCode).toBe(2);

@@ -820,7 +820,17 @@ registerSalesLinkCommands(program, cliCtx);
 registerReportCommands(program, cliCtx);
 registerTeamCommands(program, cliCtx);
 registerOrganizationCommands(program, cliCtx);
-registerOperatorCommands(program, cliCtx);
+registerOperatorCommands(program, cliCtx, () => {
+  const globals = parsedInput(globalOptionsSchema.omit({ tenant: true }), rawGlobalOptions(), 'Invalid global CLI options');
+  if (!globals.ok) return globals;
+  const env = parsedInput(cliEnvSchema.omit({ TOGETHER_CLI_TENANT: true }), process.env, 'Invalid CLI environment');
+  if (!env.ok) return env;
+  const { apiUrl } = resolveCliConfig({
+    config: loadConfig(), cwd: process.cwd(), env: env.value,
+    ...(globals.value.apiUrl === undefined ? {} : { apiUrl: globals.value.apiUrl }),
+  });
+  return ok({ api: createApiClient({ baseUrl: apiUrl }), json: globals.value.json });
+});
 (await import('./shop-manifest/commands.js')).registerShopManifestCommands(program, cliCtx);
 registerShopKeyCommands(program, cliCtx);
 

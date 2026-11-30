@@ -1239,7 +1239,8 @@ readiness evidence limits and recovery behavior.
 capability and the `x-scheduler-operator-secret` header. The route-specific
 operator-secret guard rejects invalid secrets before session resolution, and
 the endpoint checks the secret before parsing input or accessing repositories.
-Session roles cannot run the backfill.
+Session roles cannot run the backfill. The CLI limits its scope only when given
+`--tenant-id <id>`; global workspace settings do not narrow an instance-wide run.
 
 The server encrypts and authenticates its continuation cursor. The cursor binds
 mode, workspace scope, the checked workspaces, and progress, and expires after

@@ -167,7 +167,7 @@ state the rule produces. The command uses the instance operator secret; the
 work runs on the server with the server's own key.
 
 ```bash
-OPERATOR_SECRET=... together operator erasure backfill-erased-addresses --tenant <tenant-id>
+OPERATOR_SECRET=... together operator erasure backfill-erased-addresses --tenant-id <id>
 ```
 
 Before scanning, the server samples contacts that have not been erased, including
@@ -178,11 +178,12 @@ of its address keys match, the command stops with `erasure_key_mismatch` (exit
 is used there: `contact_erased` events, erased-member import records, and
 erasure suppressions. An address key mismatch on its own does not prove that
 a placeholder-shaped address was substituted. To skip an unverified workspace,
-run with `--tenant` for each workspace you want to include.
+run with `--tenant-id` for each workspace you want to include.
 
-The command defaults to a dry run and prints one JSON summary. Omit `--tenant`
-to check all workspaces. A run must finish within six hours, the lifetime of
-its sealed cursor. On large instances run the command with `--tenant` for each
+The command defaults to a dry run and prints one JSON summary. Omit `--tenant-id`
+to check all workspaces. The global `--tenant` and configured workspace defaults
+do not narrow the run. A run must finish within six hours, the lifetime of its
+sealed cursor. On large instances run the command with `--tenant-id` for each
 workspace: a single run can check at most 250 workspaces and must fit their IDs
 in the cursor before any scrubbing starts. Errors identify the workspace when
 applicable, without printing addresses or database error details.

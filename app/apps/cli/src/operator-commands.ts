@@ -34,7 +34,10 @@ const checklist = (readiness: OperatorTenantReadiness): string => [
   `publishedProducts=${readiness.publishedProducts}`,
 ].join('\n');
 
-const backfillOptionsSchema = z.object({ tenant: z.string().optional(), apply: z.boolean().default(false) });
+const backfillOptionsSchema = z.object({
+  tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
+  apply: z.boolean().default(false),
+});
 const MAX_BACKFILL_CHUNKS = 10_000;
 
 const backfillAddresses = async (
@@ -76,6 +79,7 @@ const emitBackfill = (result: Result<ErasureBackfillSummary, AppError>, json: bo
 export const registerOperatorCommands = (
   program: Command,
   context: () => Result<OperatorCliContext, AppError>,
+  backfillContext: () => Result<OperatorCliContext, AppError>,
 ): void => {
   const operator = program.command('operator').description('Instance operator commands');
   const tenant = operator.command('tenant').description('Operator workspace provisioning and readiness');
@@ -130,19 +134,17 @@ export const registerOperatorCommands = (
   };
   operator.command('erasure').description('Instance erasure maintenance')
     .command('backfill-erased-addresses').description('Preview or apply historical erasure redaction')
-    .option('--tenant <id>', 'Limit the run to a single workspace id')
+    .option('--tenant-id <id>', 'Limit the run to a single workspace ID')
     .option('--apply', 'Write the redactions')
     .allowExcessArguments(false)
-    .action(async (_raw: unknown, command: Command) => {
-      const ctx = context();
+    .action(async (raw: unknown) => {
+      const ctx = backfillContext();
       if (!ctx.ok) { emitBackfill(ctx, program.opts()['json'] === true); return; }
       const { api, json } = ctx.value;
       const secret = operatorSecret(json);
       if (secret === null) return;
-      const options = backfillOptionsSchema.safeParse(command.optsWithGlobals());
-      const input = options.success ? erasureBackfillInputSchema.safeParse({ apply: options.data.apply,
-        ...(options.data.tenant === undefined ? {} : { tenantId: options.data.tenant }),
-      }) : options;
+      const options = backfillOptionsSchema.safeParse(raw);
+      const input = options.success ? erasureBackfillInputSchema.safeParse(options.data) : options;
       if (!input.success) {
         emitBackfill(err(validation('Invalid erasure backfill options')), json);
         return;

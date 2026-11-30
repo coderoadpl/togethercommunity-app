@@ -38,7 +38,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.
 
-Closed capability count: 148. Route rows: 586. Exported `Ctx` use-case rows: 438.
+Closed capability count: 149. Route rows: 587. Exported `Ctx` use-case rows: 439.
 
 ## Human-readable diff
 
@@ -122,6 +122,7 @@ no changes
 | `POST /api/webhooks/stripe/:tenantId` | webhook:process | webhook | webhook | yes | public route manifest |
 | `POST /api/internal/tenants/provision` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `GET /api/internal/tenants/:slug/readiness` | tenant:readiness | operator-secret | operator-secret | yes | Operator secret |
+| `POST /api/internal/erasure/backfill-addresses` | erasure:backfill | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/organizations` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/organizations/:organizationId/limits` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/dispatch-email` | scheduler:dispatch | operator-secret | operator-secret | yes | E-mail dispatch secret |
@@ -740,6 +741,7 @@ no changes
 | `entitlements.ts#getCourseStructureWithAccess` | lesson:play | owner, admin, member | owner, admin, member | yes | core/server/usecases/entitlements.ts authorization call |
 | `entitlements.ts#listMyCourses` | lesson:play | owner, admin, member | owner, admin, member | yes | core/server/usecases/entitlements.ts authorization call |
 | `entitlements.ts#getNextLesson` | lesson:play | owner, admin, member | owner, admin, member | yes | core/server/usecases/entitlements.ts authorization call |
+| `erasure-backfill.ts#runErasureBackfillChunk` | erasure:backfill | operator-secret | operator-secret | yes | core/server/usecases/erasure-backfill.ts authorization call |
 | `events.ts#createEvent` | event:write | owner, admin | owner, admin | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#updateEvent` | event:write | owner, admin | owner, admin | yes | core/server/usecases/events.ts authorization call |
 | `events.ts#deleteEvent` | event:write | owner, admin | owner, admin | yes | core/server/usecases/events.ts authorization call |
@@ -1084,14 +1086,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 
 | Kind | Location | Expression |
 |---|---|---|
-| api-key | `apps/server/src/internal-app.ts:36` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:221` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1331` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1333` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1355` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1369` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1903` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1903` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:37` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:222` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1333` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1335` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1357` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1371` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1905` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1905` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:45` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |

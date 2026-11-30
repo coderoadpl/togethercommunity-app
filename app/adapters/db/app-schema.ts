@@ -2516,7 +2516,7 @@ export const platformAuditEvents = pgTable(
   {
     id: text('id').primaryKey(),
     action: text('action', {
-      enum: ['platform:data-reset', 'reseed-acme', 'sanitize-staging-secrets'],
+      enum: ['platform:data-reset', 'reseed-acme', 'sanitize-staging-secrets', 'erasure-backfill'],
     }).notNull(),
     actorUserId: text('actor_user_id').notNull(),
     actorEmail: text('actor_email').notNull(),

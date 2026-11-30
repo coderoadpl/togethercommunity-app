@@ -89,7 +89,19 @@ frame that detaches during the wait is skipped, and nothing is retried), then a
 paint is requested in it and awaited for at most two seconds without failing
 the capture (Chrome does not run animation frames in a hidden cross-origin
 frame, so a paint cannot always be confirmed), and
-data grids finish sizing their content to their measured rows before screenshots. Panel stories load their shell
+data grids finish sizing their content to their measured rows before screenshots.
+Before a full-page Storybook capture, after those waits and after the screen's
+own settle step, the page is scrolled from the top down one visible height at a
+time to the bottom with a paint wait at each stop, then returned to its previous
+scroll position for a final paint wait right before the single screenshot;
+viewport captures skip this pass. A full-page shot
+composites tiles that Chrome may have rasterised only off-screen, and repeated
+frames of one page on the CI runner differed in such regions (the disclosure
+icons of the mobile sales-link offer, and on another capture a mobile survey
+editor left blank below the first viewport); frames taken after the pass matched
+the baselines. The pass removes that observed cause but does not make a
+differing frame impossible, so the comparison limit is unchanged and nothing is
+retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public
 sidebar icons and editor upload control before the screenshot: repeated runs of

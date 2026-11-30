@@ -74,7 +74,7 @@ const backfillAddresses = async (
 
 const emitBackfill = (result: Result<ErasureBackfillSummary, AppError>, json: boolean): void =>
   emit(result.ok ? result : err({ code: result.error.code, message: json ? result.error.message : terminalSafeText(result.error.message) }),
-    json, (value) => JSON.stringify(value));
+    json, (value) => JSON.stringify(value), 'line');
 
 export const registerOperatorCommands = (
   program: Command,
@@ -141,8 +141,11 @@ export const registerOperatorCommands = (
       const ctx = backfillContext();
       if (!ctx.ok) { emitBackfill(ctx, program.opts()['json'] === true); return; }
       const { api, json } = ctx.value;
-      const secret = operatorSecret(json);
-      if (secret === null) return;
+      const secret = process.env['OPERATOR_SECRET'];
+      if (!secret) {
+        emitBackfill(err(validation('OPERATOR_SECRET is required')), json);
+        return;
+      }
       const options = backfillOptionsSchema.safeParse(raw);
       const input = options.success ? erasureBackfillInputSchema.safeParse(options.data) : options;
       if (!input.success) {

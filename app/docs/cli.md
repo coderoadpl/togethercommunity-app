@@ -437,22 +437,25 @@ See [report definitions and limitations](reports-api.md).
 ## Operator erasure
 
 Preview or apply the [erased-address backfill](member-erasure.md#operator-erased-address-backfill)
-with the instance secret in `OPERATOR_SECRET`:
+with the instance secret in `OPERATOR_SECRET`. From `app/` in the release
+checkout, set the API URL and run:
 
 ```bash
-OPERATOR_SECRET=... together [--api-url <url>] [--json] operator erasure backfill-erased-addresses [--tenant-id <id>] [--apply]
+TOGETHER_CLI_API_URL=... OPERATOR_SECRET=... pnpm --silent run cli --json operator erasure backfill-erased-addresses [--tenant-id <id>] [--apply]
 ```
 
 The default is a dry run across every workspace. Only `--tenant-id` selects a
 workspace; pass an ID matching `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, not a slug.
 The global `--tenant`, `TOGETHER_CLI_TENANT`, and profile workspace are ignored.
 Without `--tenant-id`, `--apply` writes redactions across all workspaces. The CLI
-follows all chunks
-and prints one JSON summary line without `--json`; with `--json` it prints one
-standard envelope. A failed run prints no partial summary. A server key
-mismatch returns `erasure_key_mismatch` (exit 41); no scrub writes have happened.
-An invalid or expired cursor (including a run older than six hours) returns
-`validation` (exit 2).
+follows all chunks and prints one JSON summary line without `--json`.
+With `--json`, stdout contains exactly one line: the standard success envelope
+or an error envelope with only `code` and `message`. A failed run prints no
+partial summary. `--help` works without API or credential configuration.
+
+Exit codes: `0` success, `2` validation (including a missing secret or an invalid
+or expired cursor), `3` unauthorized, `6` conflict, `7` workspace not found,
+`10` internal, `20` unavailable, and `41` erasure key mismatch (no scrub writes).
 
 ## Organizations
 

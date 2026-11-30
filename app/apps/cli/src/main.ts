@@ -5002,10 +5002,10 @@ try {
 } catch (error) {
   if (error instanceof CommanderError) {
     if (error.exitCode !== 0) {
-      emit(err(validation(error.message.replace(/^error:\s*/i, ''))), wantsJson, () => '');
+      emit(err(validation(error.message.replace(/^error:\s*/i, ''))), wantsJson, () => '', 'line');
     }
   } else if (error instanceof Error && error.message.startsWith('together:')) {
-    emit(err(internal(error.message)), wantsJson, () => '');
+    emit(err(internal(error.message)), wantsJson, () => '', 'line');
   } else {
     throw error;
   }

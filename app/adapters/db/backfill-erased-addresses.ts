@@ -38,9 +38,9 @@ const addressEvidence = (db: Db, tenantId: string) => db.select({
   placeholder: sql<string | null>`${marketingContacts.email}`,
 }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), erasurePlaceholder(marketingContacts.email)))).as('address_evidence');
 
-const readEvidence = (db: Db, tenantId: string, keys: string[]) => {
+const readEvidence = (db: Db, tenantId: string) => {
   const evidence = addressEvidence(db, tenantId);
-  return db.select().from(evidence).where(inArray(evidence.emailHmac, keys));
+  return db.select().from(evidence).orderBy(evidence.emailHmac);
 };
 
 const historicalRecipients = (evidence: Awaited<ReturnType<typeof readEvidence>>, hash: (email: string) => string) => {
@@ -99,67 +99,51 @@ const historicDeliveryRefs = async (db: Db, tenantId: string, recipients: Return
   };
 };
 
-const scrubDeliveryEvents = async (db: Db, tenantId: string, refs: Awaited<ReturnType<typeof historicDeliveryRefs>>, apply: boolean, counted: Set<string>) => {
-  const batchSize = 500;
+const DELIVERY_PAGE_SIZE = 500;
+
+const scrubDeliveryEvents = async (db: Db, tenantId: string, refs: Awaited<ReturnType<typeof historicDeliveryRefs>>, apply: boolean) => {
   let changed = 0;
   for (const kind of ['marketing', 'transactional'] as const) {
     const ids = [...refs[kind]];
-    for (let offset = 0; offset < ids.length; offset += batchSize) {
-      const batch = ids.slice(offset, offset + batchSize);
+    for (let offset = 0; offset < ids.length; offset += DELIVERY_PAGE_SIZE) {
+      const batch = ids.slice(offset, offset + DELIVERY_PAGE_SIZE);
       let cursor: string | undefined;
-      while (true) {
-        const rows = await db.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
-          inArray(emailEvents.refId, batch), cursor === undefined ? undefined : gt(emailEvents.id, cursor)))
-          .orderBy(emailEvents.id).limit(batchSize);
-        const last = rows.at(-1);
-        if (last === undefined) break;
-        for (const row of rows) {
-          if (counted.has(row.id) || !await scrubStoredEmailEvent(db, tenantId, row, apply)) continue;
-          changed += 1;
-          if (!apply) counted.add(row.id);
-        }
-        cursor = last.id;
-      }
+      do {
+        const result = await db.transaction(async (tx) => {
+          await lockEmailEventErasure(tx, tenantId);
+          const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
+            inArray(emailEvents.refId, batch), cursor === undefined ? undefined : gt(emailEvents.id, cursor)))
+            .orderBy(emailEvents.id).limit(DELIVERY_PAGE_SIZE);
+          let pageChanged = 0;
+          for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, apply)) pageChanged += 1;
+          return { changed: pageChanged, next: rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1)?.id : undefined };
+        });
+        changed += result.changed;
+        cursor = result.next;
+      } while (cursor !== undefined);
     }
   }
   return changed;
 };
 
 export const backfillErasedAddresses = async (db: Db, tenantId: string, hmac: EmailHmac, apply: boolean) => {
-  const totals = { addressKeys: 0, suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0 };
-  const countedEvents = new Set<string>();
-  const countedReceipts = new Set<string>();
-  let cursor: string | undefined;
-  while (true) {
-    const page = await db.transaction(async (tx) => {
+  const { recipients, refs } = await db.transaction(async (tx) => {
+    const recipients = historicalRecipients(await readEvidence(tx, tenantId), (email) => hmac.compute(tenantId, email));
+    const refs = recipients.keys.length === 0 ? null : await historicDeliveryRefs(tx, tenantId, recipients);
+    return { recipients, refs };
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  const inbox = await scrubStoredEmailInbox(db, tenantId, (event) => refs !== null && (refs.messageIds.has(event.messageId)
+    || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId))
+    || event.recipients.some(recipients.address)), apply, hmac, { lockEachPage: true });
+  const eventsToScrub = refs === null ? 0 : await scrubDeliveryEvents(db, tenantId, refs, apply);
+  let suppressionsToScrub = 0;
+  for (let offset = 0; offset < recipients.keys.length; offset += KEY_PAGE_SIZE) {
+    const keys = recipients.keys.slice(offset, offset + KEY_PAGE_SIZE);
+    suppressionsToScrub += await db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
-      const evidence = addressEvidence(tx, tenantId);
-      const keys = (await tx.selectDistinct({ emailHmac: evidence.emailHmac }).from(evidence)
-        .where(cursor === undefined ? undefined : gt(evidence.emailHmac, cursor)).orderBy(evidence.emailHmac).limit(KEY_PAGE_SIZE)).map((row) => row.emailHmac);
-      const last = keys.at(-1);
-      if (last === undefined) return null;
-      const recipients = historicalRecipients(await readEvidence(tx, tenantId, keys), (email) => hmac.compute(tenantId, email));
-      if (recipients.keys.length === 0) return { last, addressKeys: 0, suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0 };
-      await lockErasureAddresses(tx, tenantId, recipients.keys);
-      const refs = await historicDeliveryRefs(tx, tenantId, recipients);
-      const suppressionCount = await scrubAddressSuppressions(tx, tenantId, recipients.keys, apply);
-      const inbox = await scrubStoredEmailInbox(tx, tenantId, (event) => refs.messageIds.has(event.messageId)
-        || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId))
-        || event.recipients.some(recipients.address), apply, hmac, { matchingOnly: true, ...(apply ? {} : { counted: countedReceipts }) });
-      const eventCount = await scrubDeliveryEvents(tx, tenantId, refs, apply, countedEvents);
-      return { last, addressKeys: recipients.keys.length, suppressionsToScrub: suppressionCount, receiptsToScrub: inbox.changed, eventsToScrub: eventCount };
+      await lockErasureAddresses(tx, tenantId, keys);
+      return scrubAddressSuppressions(tx, tenantId, keys, apply);
     });
-    if (page === null) break;
-    cursor = page.last;
-    totals.addressKeys += page.addressKeys;
-    totals.suppressionsToScrub += page.suppressionsToScrub;
-    totals.receiptsToScrub += page.receiptsToScrub;
-    totals.eventsToScrub += page.eventsToScrub;
   }
-  const canonicalized = await db.transaction(async (tx) => {
-    await lockEmailEventErasure(tx, tenantId);
-    return scrubStoredEmailInbox(tx, tenantId, () => false, apply, hmac, { counted: countedReceipts });
-  });
-  totals.receiptsToScrub += canonicalized.changed;
-  return totals;
+  return { addressKeys: recipients.keys.length, suppressionsToScrub, receiptsToScrub: inbox.changed, eventsToScrub };
 };

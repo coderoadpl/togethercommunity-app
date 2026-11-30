@@ -26,34 +26,52 @@ export const scrubStoredEmailEvent = async (db: Db, tenantId: string, row: typeo
   return true;
 };
 
+const INBOX_PAGE_SIZE = 500;
+
+const scrubInboxPage = async (
+  db: Db, tenantId: string, matches: (event: MarketingSesCorrelation) => boolean, apply: boolean, hmac: EmailHmac, cursor: string | undefined,
+) => {
+  const rows = await db.select({ id: marketingSnsInbox.id, rawBody: marketingSnsInbox.rawBody, bodySha256: marketingSnsInbox.bodySha256,
+    messageType: marketingSnsInbox.messageType, topicArn: marketingSnsInbox.topicArn,
+  }).from(marketingSnsInbox).where(and(eq(marketingSnsInbox.tenantId, tenantId), isNotNull(marketingSnsInbox.rawBody),
+    cursor === undefined ? undefined : gt(marketingSnsInbox.id, cursor))).orderBy(asc(marketingSnsInbox.id)).limit(INBOX_PAGE_SIZE);
+  const totals = { matched: 0, changed: 0 };
+  for (const row of rows) {
+    if (row.rawBody === null) continue;
+    const canonical = storedCanonicalSnsEnvelopeSchema.safeParse(marketingSnsJsonValue(row.rawBody));
+    const canonicalBody = canonical.success ? JSON.stringify(canonical.data) : row.rawBody;
+    const recipientErased = row.messageType === 'Notification' && readStoredMarketingSesCorrelations(canonicalBody, row.topicArn).some(matches);
+    const bodySha256 = canonical.success ? createContentHash().sha256(canonicalBody) : row.bodySha256;
+    const rawBody = recipientErased ? scrubErasedMarketingSnsBody(canonicalBody, row.topicArn, (email) => hmac.compute(tenantId, email)) : canonicalBody;
+    const changed = rawBody !== row.rawBody || bodySha256 !== row.bodySha256;
+    if (recipientErased || changed) totals.matched += 1;
+    if (!changed) continue;
+    if (apply) {
+      const [updated] = await db.update(marketingSnsInbox).set({ rawBody, bodySha256 }).where(and(eq(marketingSnsInbox.tenantId, tenantId),
+        eq(marketingSnsInbox.id, row.id), eq(marketingSnsInbox.rawBody, row.rawBody))).returning({ id: marketingSnsInbox.id });
+      if (updated === undefined) continue;
+    }
+    totals.changed += 1;
+  }
+  return { ...totals, next: rows.length === INBOX_PAGE_SIZE ? rows.at(-1)?.id : undefined };
+};
+
 export const scrubStoredEmailInbox = async (
   db: Db, tenantId: string, matches: (event: MarketingSesCorrelation) => boolean, apply: boolean, hmac: EmailHmac,
-  options: { matchingOnly?: boolean; counted?: Set<string> } = {},
+  options: { lockEachPage?: boolean } = {},
 ): Promise<{ matched: number; changed: number }> => {
   const totals = { matched: 0, changed: 0 };
   let cursor: string | undefined;
-  while (true) {
-    const rows = await db.select().from(marketingSnsInbox).where(and(eq(marketingSnsInbox.tenantId, tenantId), isNotNull(marketingSnsInbox.rawBody),
-      cursor === undefined ? undefined : gt(marketingSnsInbox.id, cursor))).orderBy(asc(marketingSnsInbox.id)).limit(500);
-    if (rows.length === 0) break;
-    for (const row of rows) {
-      if (options.counted?.has(row.id)) continue;
-      const canonical = storedCanonicalSnsEnvelopeSchema.safeParse(marketingSnsJsonValue(row.rawBody ?? ''));
-      const canonicalBody = canonical.success ? JSON.stringify(canonical.data) : row.rawBody;
-      const recipientErased = row.messageType === 'Notification' && readStoredMarketingSesCorrelations(canonicalBody, row.topicArn).some(matches);
-      if (options.matchingOnly && !recipientErased) continue;
-      const bodySha256 = canonical.success ? createContentHash().sha256(canonicalBody ?? '') : row.bodySha256;
-      const rawBody = recipientErased ? scrubErasedMarketingSnsBody(canonicalBody, row.topicArn, (email) => hmac.compute(tenantId, email)) : canonicalBody;
-      const changed = rawBody !== row.rawBody || bodySha256 !== row.bodySha256;
-      if (!recipientErased && !changed) continue;
-      totals.matched += 1;
-      if (!changed) continue;
-      totals.changed += 1;
-      options.counted?.add(row.id);
-      if (apply) await db.update(marketingSnsInbox).set({ rawBody, bodySha256 }).where(and(eq(marketingSnsInbox.tenantId, tenantId), eq(marketingSnsInbox.id, row.id)));
-    }
-    cursor = rows.at(-1)?.id;
-  }
+  do {
+    const page = (tx: Db) => scrubInboxPage(tx, tenantId, matches, apply, hmac, cursor);
+    const result = options.lockEachPage ? await db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      return page(tx);
+    }) : await page(db);
+    totals.matched += result.matched;
+    totals.changed += result.changed;
+    cursor = result.next;
+  } while (cursor !== undefined);
   return totals;
 };
 

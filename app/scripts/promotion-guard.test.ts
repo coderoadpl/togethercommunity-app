@@ -11,6 +11,7 @@ import {
   evaluateWorkflowRuns,
   renderPromotionComment,
   workflowReasons,
+  workflowRunQueryArgs,
   type WorkflowRun,
 } from './promotion-guard.js';
 
@@ -102,6 +103,16 @@ describe('promotion guard', () => {
         check: 'staging freeze',
         message: 'freeze staging first (STAGING_FREEZE=true) so auto-merge cannot move the tip during the promotion',
       },
+    ]);
+  });
+
+  it.each(['ci.yml', 'staging-smoke.yml'] as const)('queries only staging push runs of %s for the exact head SHA', (workflow) => {
+    expect(workflowRunQueryArgs('example/repo', workflow, 'abc1234')).toEqual([
+      'api', '--method', 'GET', `/repos/example/repo/actions/workflows/${workflow}/runs`,
+      '--field', 'branch=staging',
+      '--field', 'head_sha=abc1234',
+      '--field', 'event=push',
+      '--field', 'per_page=100',
     ]);
   });
 
@@ -353,12 +364,55 @@ describe('promotion guard waiting for the staging runs', () => {
     });
   });
 
-  it('uses the first push run returned by the API when creation times tie', () => {
-    const first = run('staging-smoke.yml', 'completed', 'failure', 3, 'push', smokeSuccess.created_at);
+  it.each([true, false])('rejects a failure tied with a success at the newest instant (success first: %s)', async (successFirst) => {
+    const failure = run('staging-smoke.yml', 'completed', 'failure', 3, 'push', '2026-01-01T00:00:02Z');
+    const tiedRuns = successFirst ? [smokeSuccess, failure] : [failure, smokeSuccess];
+    const { deps, sleep } = waitHarness([[ciSuccess, ...tiedRuns]]);
 
-    expect(evaluateWorkflowRuns([ciSuccess, first, smokeSuccess])[1]).toEqual({
-      workflow: 'staging-smoke.yml', passed: false, url: first.url, conclusion: 'failure',
+    const wait = await awaitWorkflowRuns(deps);
+
+    expect(sleep).not.toHaveBeenCalled();
+    expect(evaluateWorkflowRuns(wait.runs)[1]).toEqual({
+      workflow: 'staging-smoke.yml', passed: false, url: failure.url, conclusion: 'failure',
     });
+  });
+
+  it.each([true, false])('waits for an unfinished run tied with a success (success first: %s)', async (successFirst) => {
+    const running = run('staging-smoke.yml', 'in_progress', null, 3, 'push', smokeSuccess.created_at);
+    const tiedRuns = successFirst ? [smokeSuccess, running] : [running, smokeSuccess];
+    const { deps, sleep } = waitHarness([
+      [ciSuccess, ...tiedRuns],
+      [ciSuccess, ...tiedRuns.map((candidate) => candidate === running
+        ? { ...running, status: 'completed', conclusion: 'success' }
+        : candidate)],
+    ]);
+
+    const wait = await awaitWorkflowRuns(deps);
+
+    expect(evaluateWorkflowRuns([ciSuccess, ...tiedRuns])[1]).toEqual({
+      workflow: 'staging-smoke.yml', passed: false, url: running.url, conclusion: null,
+    });
+    expect(sleep.mock.calls).toEqual([[30_000]]);
+    expect(wait).toMatchObject({ waitedMs: 30_000, unfinished: [] });
+    expect(evaluateWorkflowRuns(wait.runs)[1]).toEqual({
+      workflow: 'staging-smoke.yml', passed: true, url: tiedRuns[0]?.url, conclusion: 'success',
+    });
+  });
+
+  it('does not pass a run with a success conclusion until its status is completed', async () => {
+    const running = { ...smokeSuccess, status: 'in_progress' };
+    const initialRuns = [ciSuccess, running];
+    const { deps, sleep } = waitHarness([initialRuns, [ciSuccess, smokeSuccess]]);
+
+    expect(evaluateWorkflowRuns(initialRuns)[1]).toEqual({
+      workflow: 'staging-smoke.yml', passed: false, url: running.url, conclusion: 'success',
+    });
+
+    const wait = await awaitWorkflowRuns(deps);
+
+    expect(sleep.mock.calls).toEqual([[30_000]]);
+    expect(wait).toMatchObject({ waitedMs: 30_000, unfinished: [] });
+    expect(evaluateWorkflowRuns(wait.runs)[1]?.passed).toBe(true);
   });
 
   it.each(['success', 'failure'])('waits past an older success and follows a newer push run that ends in %s', async (conclusion) => {

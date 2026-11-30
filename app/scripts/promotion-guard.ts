@@ -170,33 +170,42 @@ export function evaluateStagingFreeze(value: string | undefined): GuardReason[] 
     }];
 }
 
-function latestStagingPushRun(runs: WorkflowRun[], workflow: RequiredWorkflow): WorkflowRun | undefined {
-  let latest: WorkflowRun | undefined;
+function latestStagingPushRuns(runs: WorkflowRun[], workflow: RequiredWorkflow): WorkflowRun[] {
+  let latest: WorkflowRun[] = [];
+  let latestCreatedAt = -Infinity;
   for (const run of runs) {
     if (run.workflow !== workflow || run.event !== 'push') continue;
-    if (latest === undefined || Date.parse(run.created_at) > Date.parse(latest.created_at)) latest = run;
+    const createdAt = Date.parse(run.created_at);
+    if (createdAt > latestCreatedAt) {
+      latest = [run];
+      latestCreatedAt = createdAt;
+    } else if (createdAt === latestCreatedAt) {
+      latest.push(run);
+    }
   }
   return latest;
 }
 
 export function evaluateWorkflowRuns(runs: WorkflowRun[]): WorkflowEvidence[] {
   return requiredWorkflows.map((workflow) => {
-    const latest = latestStagingPushRun(runs, workflow);
+    const latest = latestStagingPushRuns(runs, workflow);
+    const firstNonPassing = latest.find((run) => run.status !== 'completed' || run.conclusion !== 'success');
+    const reported = firstNonPassing ?? latest[0];
 
     return {
       workflow,
-      passed: latest?.conclusion === 'success',
-      url: latest?.url ?? null,
-      conclusion: latest?.conclusion ?? null,
+      passed: latest.length > 0 && firstNonPassing === undefined,
+      url: reported?.url ?? null,
+      conclusion: reported?.conclusion ?? null,
     };
   });
 }
 
 export function unfinishedWorkflows(runs: WorkflowRun[]): UnfinishedWorkflow[] {
   return requiredWorkflows.flatMap((workflow): UnfinishedWorkflow[] => {
-    const latest = latestStagingPushRun(runs, workflow);
-    if (latest === undefined) return [{ workflow, state: 'missing' }];
-    return latest.status === 'completed' ? [] : [{ workflow, state: 'running' }];
+    const latest = latestStagingPushRuns(runs, workflow);
+    if (latest.length === 0) return [{ workflow, state: 'missing' }];
+    return latest.some((run) => run.status !== 'completed') ? [{ workflow, state: 'running' }] : [];
   });
 }
 
@@ -465,26 +474,32 @@ function fetchBranchRefs(): void {
   ]);
 }
 
+export function workflowRunQueryArgs(repo: string, workflow: RequiredWorkflow, headSha: string): string[] {
+  return [
+    'api',
+    '--method',
+    'GET',
+    `/repos/${repo}/actions/workflows/${workflow}/runs`,
+    '--field',
+    'branch=staging',
+    '--field',
+    `head_sha=${headSha}`,
+    '--field',
+    'event=push',
+    '--field',
+    'per_page=100',
+  ];
+}
+
 function readWorkflowRuns(env: RuntimeEnv): WorkflowRun[] {
   return requiredWorkflows.flatMap((workflow) => {
-    const response = ghJson(env, [
-      'api',
-      '--method',
-      'GET',
-      `/repos/${env.REPO}/actions/workflows/${workflow}/runs`,
-      '--field',
-      'branch=staging',
-      '--field',
-      `head_sha=${env.HEAD_SHA}`,
-      '--field',
-      'per_page=100',
-    ]);
+    const response = ghJson(env, workflowRunQueryArgs(env.REPO, workflow, env.HEAD_SHA));
     const parsed = workflowRunResponseSchema.parse(response);
 
     return parsed.workflow_runs.map((run) => ({
       workflow,
       event: run.event,
-      status: run.status ?? (run.conclusion === null ? 'unknown' : 'completed'),
+      status: run.status ?? 'unknown',
       conclusion: run.conclusion,
       url: run.html_url,
       created_at: run.created_at,

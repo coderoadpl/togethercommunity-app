@@ -6,6 +6,7 @@ import {
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
   changeProposalGroupOpen,
+  changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
@@ -13,6 +14,8 @@ import {
   sameProposalImage,
   QUARANTINED_IMAGE_LIMITS,
   sha256HexOfBytes,
+  storedShipxSender,
+  type ShipxStoredSender,
   notFound,
   ok,
   validation,
@@ -85,6 +88,7 @@ export interface FakeCatalogState {
   courses: Course[];
   modules: CourseModule[];
   lessons: CourseLesson[];
+  shipxSenders: Array<{ tenantId: string; stored: unknown }>;
 }
 
 export const emptyCatalogState = (): FakeCatalogState => ({
@@ -102,7 +106,11 @@ export const emptyCatalogState = (): FakeCatalogState => ({
   courses: [],
   modules: [],
   lessons: [],
+  shipxSenders: [],
 });
+
+export const storedShipxSenderOf = (value: unknown): ShipxStoredSender =>
+  storedShipxSender(value === null || value === undefined ? null : JSON.stringify(value));
 
 const unavailable = (name: string) => () => Promise.reject(new Error(`${name} is not part of the change proposal fake`));
 
@@ -376,6 +384,12 @@ const catalogRepositoriesOver = (
         })),
       lockStaged: async () => null,
     },
+    shipxSender: {
+      read: async (tenantId) => storedShipxSenderOf(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored),
+      save: async (tenantId, sender) => {
+        state.shipxSenders = [...state.shipxSenders.filter((entry) => entry.tenantId !== tenantId), { tenantId, stored: structuredClone(sender) }];
+      },
+    },
     quarantinedImages: {
       inLiveUse: async (tenantId, path) => imageInLiveUse(state, tenantId, path),
       lockForPublication: async (tenantId, apiKeyId, image) => {
@@ -590,6 +604,8 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       if (current.items.length + 1 !== proposal.groupPosition || (first !== undefined && first.expiresAt !== proposal.expiresAt)) {
         return { kind: 'group_changed' };
       }
+      const repeated = changeProposalGroupRepeatedItem(current.items, proposal.operation);
+      if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
       const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });

@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { ApiError } from '#core/client/index.js';
-import { unauthorized } from '#core/domain/index.js';
+import { erasureKeyMismatch, unauthorized } from '#core/domain/index.js';
 
 import { en } from './i18n/en.js';
 import { RootErrorFallback, renderRootErrorFallback } from './RootErrorFallback.js';
@@ -15,6 +15,13 @@ describe('renderRootErrorFallback', () => {
     expect(alert).toHaveTextContent(en.errors.headingSessionEnded);
     expect(alert).toHaveTextContent(en.errors.messageUnauthorized);
     expect(alert).not.toHaveTextContent('Your session expired');
+  });
+
+  it('uses the generic heading for an erasure key mismatch', () => {
+    render(renderRootErrorFallback(new ApiError(erasureKeyMismatch())));
+
+    expect(screen.getByRole('heading')).toHaveTextContent(en.errors.headingGeneric);
+    expect(screen.getByRole('alert')).toHaveTextContent(en.errors.messageInternal);
   });
 
   it('offers sign-in as the primary action once the session has ended', () => {

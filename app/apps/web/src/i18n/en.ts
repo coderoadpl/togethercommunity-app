@@ -741,6 +741,7 @@ export const en: Messages = {
     },
     targetPending: 'Not created yet',
     targetGone: 'No longer exists',
+    targetId: ({ id }) => format('id {id}', { id }),
     targetCreated: ({ kind, name }) => format('{kind}: “{name}”, created when this change was approved', { kind, name }),
     targetCreatedUnnamed: ({ kind }) => format('{kind}: created when this change was approved', { kind }),
     targetWithPrice: ({ product, price }) => format('{product}: {price}', { product, price }),

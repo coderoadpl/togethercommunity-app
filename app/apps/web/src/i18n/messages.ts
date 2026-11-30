@@ -700,6 +700,7 @@ export interface Messages {
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
+    targetId: (params: { id: string }) => string;
     targetCreated: (params: { kind: string; name: string }) => string;
     targetCreatedUnnamed: (params: { kind: string }) => string;
     targetWithPrice: (params: { product: string; price: string }) => string;

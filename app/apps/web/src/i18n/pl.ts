@@ -748,6 +748,7 @@ export const pl: Messages = {
     },
     targetPending: 'Jeszcze nie istnieje',
     targetGone: 'Już nie istnieje',
+    targetId: ({ id }) => format('identyfikator {id}', { id }),
     targetCreated: ({ kind, name }) => format('{kind}: „{name}”, utworzono po zatwierdzeniu tej zmiany', { kind, name }),
     targetCreatedUnnamed: ({ kind }) => format('{kind}: utworzono po zatwierdzeniu tej zmiany', { kind }),
     targetWithPrice: ({ product, price }) => format('{product}: {price}', { product, price }),

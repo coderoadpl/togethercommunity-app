@@ -79,8 +79,17 @@ type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation'> 
 const STORED_NAME_KINDS: ReadonlySet<ChangeProposalTargetKind> = new Set(['course', 'lesson', 'module']);
 
 const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
+  const t = useTranslations().changeProposals;
   const { id } = proposal.target;
-  return isCourseRename(proposal) && id !== null ? <>{' '}<FinePrint component="span" data-testid="proposal-target-id">{id}</FinePrint></> : null;
+  if (!isCourseRename(proposal) || id === null) return null;
+  return (
+    <>
+      {' '}
+      <FinePrint component="span" data-testid="proposal-target-id">
+        <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
+      </FinePrint>
+    </>
+  );
 };
 
 const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {

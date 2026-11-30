@@ -50,7 +50,7 @@ const moduleSentences = (t: Words): Expected => [
   ['no-grants-change', t.courseRenameNoGrants],
 ];
 
-const targetOf = (t: Words, kind: 'lesson' | 'module', label: string, id: string): string => normalized(`${t.targetKind[kind]}: ${label} ${id}`);
+const targetOf = (t: Words, kind: 'lesson' | 'module', label: string, id: string): string => normalized(`${t.targetKind[kind]}: ${label} ${t.targetId({ id })}`);
 
 const asShown = (expected: Expected): Array<[string, string]> => expected.map(([kind, text]) => [kind, normalized(text)]);
 
@@ -186,7 +186,7 @@ describe('the target of a lesson or module rename', () => {
   it.each(LANGUAGES)('says a lesson deleted after submission no longer exists, beside its id, on the card and in the confirmation (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(<LanguageProvider><TargetLine proposal={goneLessonRenameProposal} inline /><ApprovalSummary proposal={goneLessonRenameProposal} /></LanguageProvider>);
-    const expected = normalized(`${t.targetKind.lesson}: ${t.targetGone} lesson-studio-clay`);
+    const expected = normalized(`${t.targetKind.lesson}: ${t.targetGone} ${t.targetId({ id: 'lesson-studio-clay' })}`);
     expect(screen.getAllByTestId('proposal-target').map((line) => normalized(line.textContent))).toEqual([expected, expected]);
   });
 
@@ -202,6 +202,15 @@ describe('the target of a lesson or module rename', () => {
     const expected = [targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay'), targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay-evening')];
     expect(sameNameRenameGroupProposals.map((item) => normalized(within(screen.getByTestId(`proposal-group-item-${item.id}`)).getByTestId('proposal-target').textContent))).toEqual(expected);
     expect(sameNameRenameGroupProposals.map((item) => confirmationIn(screen.getByTestId(`proposal-approve-course-${item.id}`)).target)).toEqual(expected);
+  });
+
+  it.each(LANGUAGES)('tells two same-named lessons apart by an isolated id that labels a hidden character (%s)', (language, t) => {
+    languagePreference.save(language);
+    const ids = ['lesson-studio-clay', 'lesson-studio-clay\u200b'];
+    renderWithProviders(<LanguageProvider>{ids.map((id) => <TargetLine key={id} proposal={{ ...lessonRenameProposal, target: { kind: 'lesson', id } }} />)}</LanguageProvider>);
+    const lines = screen.getAllByTestId('proposal-target');
+    expect(lines.map((line) => normalized(line.textContent))).toEqual([targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay'), targetOf(t, 'lesson', 'Clay', 'lesson-studio-clay[U+200B]')]);
+    expect(lines.map((line) => within(line).getByTestId('proposal-target-id').querySelector('bdi')?.textContent)).toEqual(['lesson-studio-clay', 'lesson-studio-clay[U+200B]']);
   });
 
   it('shows an unreadable rename\'s stored hidden characters as escapes in its literal view', () => {

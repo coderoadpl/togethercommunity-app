@@ -37,6 +37,7 @@ and no session route accepts it. The shop routes look keys up only in
 | The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
 | Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, a new lesson without content, a new name for a lesson, a new title or prefix for a module, and in a group a new module of a course the group creates, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
+| Coupons: reads for a key with `shop:coupons:read`, in either mode, and a new coupon proposed by a propose-mode key with `shop:coupons:write`, never in a group ([below](#coupon-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
 ## Backend only
@@ -82,12 +83,17 @@ access.
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
 | `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix, whose outcomes tell the key that the lesson or module id exists in the workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:coupons:read` | Read every coupon of the workspace, archived ones included: its id, code, discount, products, subscription rule, validity window, limits, status and creation time; no partner label, payment provider id, redemption record or count and nothing about members or buyers ([Coupon routes](#coupon-routes)). Anyone who learns an active code can enter it at checkout. Valid in direct and propose mode |
+| `shop:coupons:write` | Propose a new coupon of the workspace, for every product or for products named by id, never in a group; its refusals tell the key whether a code is used by a coupon of the workspace, archived ones included, and whether a product id exists, both of which its read scopes answer ([Coupon routes](#coupon-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:coupons:read` and `shop:catalog:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
 (`400`, also when the mode is left at its default), the database refuses such
 a row (`shop_management_keys_direct_courses_write_check`), and every course
 write route refuses a direct-mode key with `403` before any handler runs.
+`shop:coupons:write` is refused the same way: at creation with `400`, by the
+database (`shop_management_keys_direct_coupons_write_check`) and with `403` on
+the coupon create route.
 A direct-mode key with
 `shop:integrations:write` carries financial and configuration power: keep it
 short-lived and separate from catalog or warehouse keys. On a propose-mode key
@@ -214,7 +220,8 @@ A key is created in one of two modes, fixed for its lifetime:
   do the [download file](#download-files) upload, completion, copy and discard
   routes, which stage a private file that reaches buyers only through an
   approved proposal. The InPost sender route stores a proposal as well
-  ([Integration data](change-proposals.md#integration-data)). Every other write
+  ([Integration data](change-proposals.md#integration-data)), and so does the
+  [coupon create route](#coupon-routes), never in a group. Every other write
   route (order fulfilment, the other integration routes) answers `403`. Reads
   behave as on a direct key, except the narrow sender read
   (`GET /api/m2m/shop/integrations/shipx/sender`), which only a propose-mode
@@ -241,6 +248,10 @@ On a propose-mode key `shop:courses:write` grants only
 `proposal:submit:courses` and needs `shop:courses:read`: creation without it
 answers `400` and the database refuses such a row
 (`shop_management_keys_propose_read_scopes_check`).
+On a propose-mode key `shop:coupons:write` grants only
+`proposal:submit:coupons` and needs both `shop:coupons:read` and
+`shop:catalog:read`: creation without either answers `400` and the same check
+refuses such a row.
 `shop:fulfilment:write` is refused at creation with `400`. The key lists, reads and withdraws only its
 own proposals under `/api/m2m/shop/proposals` (CLI `shop proposals
 list|show|withdraw`); a direct-mode key is refused there with `403`. The key
@@ -275,7 +286,9 @@ and sends each proposal with the header `x-proposal-group: <group id>` (CLI
 can add to it, read it or withdraw it; for any other key the group answers
 `404`. A direct-mode key's writes that its scopes allow ignore the header and
 stay live; the seven [course write routes](#course-write-routes) refuse a
-direct-mode key whatever the header.
+direct-mode key whatever the header. The coupon create route refuses a
+direct-mode key whatever the header too, and refuses any coupon proposal that
+names a group with `409`.
 
 A receipt carries the validated input stored for the proposal, the target id
 and the status, and after
@@ -293,7 +306,10 @@ whether a proposed sales address equals the stored one or whether one is
 stored, the refusal of an archive tells that at least one product names the
 course, and the refusal of an opening tells that the stored sales address
 fails the rule for a proposed one; none returns the address, a product id,
-title or count. See [Change proposals](change-proposals.md) for the
+title or count. A coupon key holds `shop:coupons:read` and
+`shop:catalog:read`, which already answer what its refusals tell: whether a
+code is used by a coupon of the workspace, archived ones included, and whether
+a product id exists in the workspace. See [Change proposals](change-proposals.md) for the
 route classes, statuses, limits and what is not available yet.
 
 ## Authenticating a request
@@ -1020,6 +1036,72 @@ the scope earlier can propose all of these too, and that nothing changes until
 the owner approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to
 standard error.
+
+## Coupon routes
+
+A key with `shop:coupons:read`, in direct or in propose mode, reads the coupons
+of its workspace, so that it knows which codes and discounts exist. A
+propose-mode key that also holds `shop:coupons:write` and `shop:catalog:read`
+proposes a new coupon. The reads write nothing; as every keyed `GET`, a read
+counts against the key's [rate limits](#rate-limits) and writes no key history
+row. Revoking the key does not take back what it has read.
+
+| Method and path | Scope | Success |
+|---|---|---|
+| `GET /api/m2m/shop/coupons` | `shop:coupons:read` | `{ coupons, nextCursor }` |
+| `GET /api/m2m/shop/coupons/:id` | `shop:coupons:read` | `{ coupon }` |
+| `POST /api/m2m/shop/coupons` | `shop:coupons:write` | `202` with a proposal receipt; propose mode only |
+
+A coupon in an answer carries only `id`, `code`, `kind` (`percent` or
+`amount`), `value` (the percent, or the amount in minor units), `currency` (or
+`null`), `scope` (`{ "kind": "all" }` or `{ "kind": "products", "productIds":
+[...] }`), `appliesTo`, `recurringDuration`, `startsAt` and `endsAt` (or
+`null`), `maxRedemptions` and `maxRedemptionsPerMember` (or `null`), `status`
+(`active` or `archived`) and `createdAt`. No answer has a field for a partner
+label, a payment provider id, a redemption or a count, and none about members
+or buyers. The contract schemas (`shopCouponContracts` in `core/contract`) are
+strict.
+
+The list holds every coupon of the workspace, archived ones included, and
+`status=active` or `status=archived` narrows it. It is ordered, paged and
+bounded in bytes exactly as the [course structure
+lists](#course-structure-routes): by creation instant, ties by id, `limit` 1
+to 100 (50 by default), `cursor` from the previous page's `nextCursor`. A
+cursor continues only the list of the workspace and the `status` that answered
+it; any other cursor answers `400` "Invalid coupons cursor: continue only with
+a cursor this list answered". An unknown query parameter or a `limit` outside
+its range answers `400` "Invalid coupons list query", and an id longer than
+200 characters or malformed answers `400` "Invalid coupon id". A well-formed
+id of another workspace answers the same `404` "Coupon not found" as an id
+that does not exist. A stored coupon the answer cannot hold answers `500
+internal` "The stored coupon <id> does not fit the coupon answer", naming the
+id only when it is plain, as the course reads do. A key without the scope gets
+`403` on both reads.
+
+The create route takes the input of a `coupon.create` proposal: the code, the
+discount, the products, the purchase kinds, the subscription rule, the window
+and the limits, each within the bounds listed under
+[Coupons](change-proposals.md#coupons), which also lists its refusals, what an
+approval writes and what the owner reads. A direct-mode key gets `403`, and a
+request with a well-formed `x-proposal-group` header and a valid input gets
+`409`: a coupon proposal is always on its own. A proposed coupon is in the
+list only once the owner has approved it.
+
+```bash
+curl -s -H "$KEY" "$SHOP/coupons?status=active&limit=20"
+curl -s -H "$KEY" "$SHOP/coupons/<coupon-id>"
+curl -s -H "$KEY" -H "$JSON" -d '{"code":"spring10","kind":"percent","value":10,"scope":{"kind":"all"},"appliesTo":"one_time"}' "$SHOP/coupons"
+```
+
+The typed client calls are `listCoupons({ status, cursor, limit })`,
+`getCoupon(id)` and `proposeCoupon(input)`; the CLI commands are `shop coupons
+list|show|create` ([CLI](cli.md)).
+
+```bash
+pnpm --silent run cli --tenant acme shop coupons list --status active
+pnpm --silent run cli --tenant acme shop coupons show <coupon-id>
+pnpm --silent run cli --tenant acme shop coupons create --code spring10 --kind percent --value 10 --applies-to one_time
+```
 
 ## Product covers, gallery images and sales links
 
@@ -2556,8 +2638,30 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
-A retreat from this release to `bdb6f525`, the release before it, needs no
-data step. Migration `0180_change_proposal_structure_targets`, which lets the
+A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
+needs no data step. Migration `0181_shop_coupons_scopes` is not rolled back:
+the checks it widens and adds stay, so `1bcd3dfd` reports
+`schemaFingerprintMatch: false` and the health monitor alerts once as the note
+above describes. The migration takes an `ACCESS EXCLUSIVE` lock on
+`shop_management_keys` and on `change_proposals` until the migration
+transaction commits, so key authentication and every proposal read and write
+wait for it, the validation scans included; it waits at most 5 seconds for a
+lock and allows each statement at most 15 seconds, so a blocked or slow run
+fails the deploy and changes nothing. On literal copies of that build's code,
+`scripts/change-proposal-coupons-c1-rollback-1bcd3dfd.test.ts` shows that
+`1bcd3dfd` reads a key that holds a coupon scope with its scopes as stored,
+grants nothing for either coupon scope in either mode while the key keeps what
+its other scopes grant, and refuses a coupon scope at key creation; that it
+reads a pending `coupon.create` as pending, knows neither the operation nor
+the `coupon` target kind and finds such a proposal not applicable, with the
+unknown-operation note; and that the owner can reject it and its key withdraw
+it. What that build's approval, proposal list and owner view do with these
+rows is not tested ([Rolling back](change-proposals.md#rolling-back) lists
+what the test copies and the query that counts the pending coupon
+proposals).
+
+A retreat from the lesson and module proposals to `bdb6f525`, the release
+before them, needs no data step. Migration `0180_change_proposal_structure_targets`, which lets the
 target kind check allow `lesson` and `module`, is not rolled back. In
 `bdb6f525` `shop:courses:write` carries the same capabilities as in this
 release, and that build has no lesson or module write route. It does not know

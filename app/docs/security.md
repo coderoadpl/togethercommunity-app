@@ -658,7 +658,8 @@ scopes on every shop key.
   is no renewal.
 - **Scopes.** `shop:catalog:read|write`, `shop:orders:read`,
   `shop:fulfilment:write`, `shop:settings:read|write`,
-  `shop:integrations:read|write` and `shop:courses:read|write` map to a fixed
+  `shop:integrations:read|write`, `shop:courses:read|write` and
+  `shop:coupons:read|write` map to a fixed
   capability list. The request
   acts as the issuer's real account with the capabilities of its scopes
   intersected with the owner's, so `authorize()` stays default-deny and a key
@@ -716,6 +717,30 @@ scopes on every shop key.
   whether one is stored, an archive that at least one product names the
   course, and an opening that the stored address fails the rule. A course id of another workspace answers
   the same `404` as an id that does not exist and is never touched.
+- **Coupon scopes.** `shop:coupons:read` grants `coupon:catalog:read` in
+  both modes. The two coupon reads under `/api/m2m/shop/coupons` need it and
+  answer only a shop management key: every other caller gets `403`. They
+  answer every coupon of the workspace, archived ones included, with its code,
+  discount, products, subscription rule, window, limits, status and creation
+  time, and never a partner label, a payment provider id, a redemption, a
+  count or anything about members or buyers. Anyone who learns an active code
+  can enter it at checkout, so such a key can hand out discounts.
+  `shop:coupons:write` grants nothing live in any mode: key creation refuses
+  it on a direct-mode key, the default mode included, a database check
+  (`shop_management_keys_direct_coupons_write_check`) refuses such a row, the
+  coupon create route refuses a direct-mode key with `403` before any handler
+  runs, and the server refuses to start when a route that needs the scope
+  lacks that refusal. On a propose-mode key it grants only
+  `proposal:submit:coupons` and needs `shop:coupons:read` and
+  `shop:catalog:read` (creation and a database check); its proposals are
+  authorized with `coupon:catalog:read` through the same family function as
+  every other proposal. A key proposes a new coupon for every product or for
+  products named by id, never in a group; the approving owner's session
+  writes it, and no payment provider is called until a checkout applies the
+  code. Its refusals tell the key whether a code is used by a coupon of the
+  workspace, archived ones included, and whether a product id exists, which
+  its two read scopes already answer; the refusal of a group tells it nothing
+  about the group ([Coupons](change-proposals.md#coupons)).
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need
   it, and so do the nine course proposal routes, where it is the read
@@ -912,13 +937,18 @@ scopes on every shop key.
   `shop:fulfilment:write` cannot be granted to it. A catalogue or settings
   write scope requires its read scope (`shop:catalog:write` needs
   `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`,
-  `shop:courses:write` needs `shop:courses:read`): the
+  `shop:courses:write` needs `shop:courses:read`, `shop:coupons:write` needs
+  `shop:coupons:read` and `shop:catalog:read`): the
   creation schema, a database check on `shop_management_keys` and the
   submission use-case, which also authorizes the family's read capability
-  (`product:read`, `tenant:settings:read`, `course:catalog:read`, and
+  (`product:read`, `tenant:settings:read`, `course:catalog:read`,
+  `coupon:catalog:read`, and
   `integration:settings:read` for
   integration data, which `shop:integrations:write` carries itself) through one
-  function for single and grouped proposals, each enforce it. Whether a dry run
+  function for single and grouped proposals, each enforce it; for a coupon
+  proposal the use-case checks `coupon:catalog:read`, and the
+  `shop:catalog:read` beside it rests on the creation schema and the database
+  check. Whether a dry run
   accepts or refuses a proposal depends on live state (a negative stock
   adjustment, the effect size), so a write-only key could otherwise probe
   values it cannot read; with the rule, a propose-mode key learns nothing from
@@ -937,7 +967,8 @@ scopes on every shop key.
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
   routes, the settings update, the three product file write routes, the
-  InPost sender route and the nine course write routes store a
+  InPost sender route, the nine course write routes and the coupon create
+  route store a
   [change proposal](change-proposals.md) instead of running their handler,
   the four product cover and branding image routes and the four download file
   staging routes (class `direct`) run their handler: the image routes upload
@@ -1204,7 +1235,12 @@ scopes on every shop key.
   `lesson.create` and `module.create`; its approval, as read from its code,
   applies no item of a group that holds one. Such rows keep their stored
   status there, and a pending single proposal or an open group holding one
-  can still be rejected by the owner or withdrawn by its key.
+  can still be rejected by the owner or withdrawn by its key. `1bcd3dfd`, the
+  release before the coupon proposals, keeps both coupon scopes as stored and
+  grants nothing for them, refuses them at key creation, does not know
+  `coupon.create` and finds such a proposal not applicable; the owner can
+  still reject it and its key withdraw it
+  ([Rolling back](change-proposals.md#rolling-back)).
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

@@ -32,6 +32,7 @@ exactly the effect the owner saw, or applies nothing.
 | Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
 | Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, and the review sentences in the owner panel and the owner CLI ([Course reach](#course-reach)) | Available |
 | Lessons and modules: a new lesson without content, and a new module with its chapters and lessons in a course created earlier in the same group, with chapter ids made by the server ([Lessons and modules](#lessons-and-modules)); a new name for a lesson and a new title or prefix for a module, with its review in the owner panel and the owner CLI ([Lesson and module renames](#lesson-and-module-renames)) | Available |
+| Coupons: a new coupon for every product or for products named by id, proposed by a propose-mode key with `shop:coupons:write` and never in a group, with its review in the owner panel and the owner CLI ([Coupons](#coupons)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -47,8 +48,10 @@ A proposal stores two things:
   [Course reach](#course-reach)), `lesson.create` only a name,
   `module.create` a course reference, a title, an optional prefix and its
   chapters ([Lessons and modules](#lessons-and-modules)), `lesson.update` a
-  lesson id with a name, and `module.update` a module id with a title, a
-  prefix or both ([Lesson and module renames](#lesson-and-module-renames)). The stored input is what an
+  lesson id with a name, `module.update` a module id with a title, a
+  prefix or both ([Lesson and module renames](#lesson-and-module-renames)),
+  and `coupon.create` the coupon fields under bounds of its own
+  ([Coupons](#coupons)). The stored input is what an
   approval will run, never a re-read of the original request. The list of
   operations lives in the domain (`core/domain/change-proposal.ts`); the
   database checks only the shape of the name (a lowercase family, a dot, a
@@ -75,7 +78,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the twenty-seven operations below.
+holds the twenty-eight operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -115,6 +118,7 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `module.create` | `POST /api/m2m/shop/modules` | a new module, only in a group ([Lessons and modules](#lessons-and-modules)) |
 | `lesson.update` | `POST /api/m2m/shop/lessons/:id` | lesson ([Lesson and module renames](#lesson-and-module-renames)) |
 | `module.update` | `POST /api/m2m/shop/modules/:id` | module ([Lesson and module renames](#lesson-and-module-renames)) |
+| `coupon.create` | `POST /api/m2m/shop/coupons` | a new coupon, never in a group ([Coupons](#coupons)) |
 
 A draft deletion has its own effect: it lists everything the deletion
 destroys, not only the product fields. Besides the product fields it holds
@@ -157,7 +161,7 @@ behaviour. On a propose-mode key:
   run) unless the key also holds the read capability of the operation's family
   (`product:read` for the catalogue, `tenant:settings:read` for the settings,
   `integration:settings:read` for integration data, `course:catalog:read` for
-  courses); one function,
+  courses, `coupon:catalog:read` for coupons); one function,
   `authorizeProposalFamily` in `core/server/change-proposal-access.ts`, makes
   this check for single and grouped proposals alike;
 - `shop:catalog:write` grants only `proposal:submit:catalog` and
@@ -178,9 +182,14 @@ behaviour. On a propose-mode key:
 - `shop:courses:write` grants only `proposal:submit:courses` and needs
   `shop:courses:read`: creation answers `400` without it and the database
   refuses such a row; the proposals it makes are authorized with
-  `course:catalog:read` ([Courses](#courses)). It is the one write scope a
-  direct-mode key cannot hold: creation answers `400` and the database
-  refuses such a row;
+  `course:catalog:read` ([Courses](#courses)). A direct-mode key cannot hold
+  it: creation answers `400` and the database refuses such a row;
+- `shop:coupons:write` grants only `proposal:submit:coupons` and needs both
+  `shop:coupons:read` and `shop:catalog:read`: creation answers `400` without
+  either and the database refuses such a row; the proposals it makes are
+  authorized with `coupon:catalog:read` ([Coupons](#coupons)). A direct-mode
+  key cannot hold it either: creation answers `400` and the database refuses
+  such a row (`shop_management_keys_direct_coupons_write_check`);
 - `shop:fulfilment:write` cannot be granted: creation answers `400`;
 - every propose-mode key holds `proposal:own:manage`, which reaches only the
   proposals that key made.
@@ -611,20 +620,73 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
+Migration `0181_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
+also allow `shop:coupons:read` and `shop:coupons:write`, adds
+`shop_management_keys_direct_coupons_write_check` (a direct-mode row may not
+hold `shop:coupons:write`), lets
+`shop_management_keys_propose_read_scopes_check` also need
+`shop:coupons:read` and `shop:catalog:read` beside `shop:coupons:write` on a
+propose-mode row, and lets `change_proposals_target_kind_check` also allow
+`coupon`, for the [coupon proposals](#coupons). It sets `lock_timeout` to 5
+seconds and `statement_timeout` to 15 seconds for its transaction, drops each
+check it replaces, adds every new check `NOT VALID` and then validates it. A lock wait
+longer than 5 seconds fails the statement, and the transaction that applies
+the migration rolls back, so the old checks stay. Dropping a check takes
+`ACCESS EXCLUSIVE` on its table, and the migrator runs every migration in one
+transaction, so key authentication and every proposal read and write wait
+until that transaction commits, the validating scans included. No release
+before it writes the new scopes or the new target kind, so no stored row
+fails the new checks.
+
+Rolling back to `1bcd3dfd`, the release before the coupon proposals: the
+migration is not rolled back and the widened checks stay.
+`scripts/change-proposal-coupons-c1-rollback-1bcd3dfd.test.ts` holds literal
+copies from that build of its scope list, key schemas, capability mapping and
+key creation schema, its target kind list, its operation registry with its
+applicability check and unknown-operation note, its stored proposal reader
+with its statuses, and its decision on a single pending proposal. It does not
+run that build. Over a propose-mode key holding `shop:catalog:read` and both
+coupon scopes, a direct-mode key holding `shop:catalog:read` and
+`shop:coupons:read`, and two `coupon.create` proposals stored by this
+release's submission, which wrote no coupon, its assertions show:
+
+- the copied key schemas read both keys with their scopes exactly as stored,
+  and read the revocation time of a revoked one;
+- the copied scope list knows neither coupon scope; in either mode the copied
+  mapping grants nothing for them and grants each key exactly what
+  `shop:catalog:read` alone grants, and the copied creation schema refuses a
+  key with a coupon scope;
+- the copied reader reads each coupon proposal as pending; the copied
+  registry does not know `coupon.create`, the copied target kind list refuses
+  `coupon`, and the copied applicability check finds each proposal not
+  applicable, with the note "This release does not know the operation
+  "coupon.create", so the proposal cannot be applied; nothing was changed";
+- the copied single decision moves a pending coupon proposal to rejected by
+  the owner or to withdrawn by its key.
+
+What that build's approval, proposal list and owner view do with these rows
+is not tested. Before such a rollback, count the pending coupon proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and target_kind = 'coupon'
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
 `apps/server/src/shop-machine-auth.ts`; the server refuses to start when a
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
-key is unaffected on every route except the nine course write routes, which
-refuse it with `403` before any handler runs; the server also refuses to start
-when a route that needs `shop:courses:write`, which a direct-mode key cannot
-hold, lacks that refusal.
+key is unaffected on every route except the nine course write routes and the
+coupon create route, which refuse it with `403` before any handler runs; the
+server also refuses to start when a route that needs `shop:courses:write` or
+`shop:coupons:write`, which a direct-mode key cannot hold, lacks that refusal.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the twenty-eight write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the twenty-nine write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
@@ -780,7 +842,7 @@ the panel reads one page and makes no further call per item:
 | Field | Meaning |
 |---|---|
 | `operation`, `target` | what the proposal changes, with the target kind and id (a `$proposal:` reference inside a group) |
-| `targetLabel` | the target's title read from live state at read time: the product title, the product title of a price, the sales link title, the course name; for a creation, the created resource once applied (for an applied `price.create`, the product of the created price, also when the product was a `$proposal:` reference in a group); `null` when the target does not exist (yet), always `null` for a settings change, which the page names in the viewer's language, and always `null` for a `lesson.create` or `module.create`, whose history line, once such an item is applied, names what was created by the name or title in its input |
+| `targetLabel` | the target's title read from live state at read time: the product title, the product title of a price, the sales link title, the course name; for a creation, the created resource once applied (for an applied `price.create`, the product of the created price, also when the product was a `$proposal:` reference in a group); `null` when the target does not exist (yet), always `null` for a settings change, which the page names in the viewer's language, and always `null` for a `lesson.create` or `module.create`, whose history line, once such an item is applied, names what was created by the name or title in its input, and always `null` for a coupon |
 | `targetPrice` | for a price target, and for an applied `price.create`, the live terms of that price as data: `kind`, `interval`, `intervalCount`, `amountCents`, `currency`, so a card tells a monthly from a yearly price of the same product; `null` otherwise |
 | `effect`, `input` | the stored before/after and command |
 | `groupId`, `groupTitle`, `groupPosition` | the group, when the proposal belongs to one |
@@ -789,6 +851,7 @@ the panel reads one page and makes no further call per item:
 | `decidedAt`, `decidedByUserId`, `decidedByEmail`, `decidedByIsFormerTeamMember`, `decisionNote`, `failureCode`, `failureMessage`, `appliedResourceId` | the decision of a settled proposal |
 | `accessLabels` | only on a `product.set-access` and on a [reach proposal](#course-reach) whose effect records the preview lessons of its course, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }`, read from live state at read time: for a `product.set-access`, for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after; for a reach proposal, no course, the modules placed in the course as the effect records them (none for a `course.archive` or a `course.update` that names `salesUrl` but not `publiclyVisible`, which record no modules) and its preview lessons as the effect records them; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either access list ([Product access](#product-access)) |
 | `targetCourse` | only on a proposal whose target is a course that exists when the view is read (for an applied `course.create`, or an applied `course.update` of a course its group created, a rename or a reach item, the created course), absent on every other proposal, a pending creation included: `{ publiclyVisible, archived }` of that course, read at read time for display only ([Courses](#courses)) |
+| `scopeProducts` | only on a `coupon.create`, absent on every other proposal: for a coupon whose effect records a product scope, `[{ id, title }]` for every product id of that scope in code-unit order of the ids, with the product title read from live state at read time, `null` for an id that no longer names a product of the workspace; `[]` for a coupon of every product and for an effect that cannot be read as a new coupon ([Coupons](#coupons)) |
 | `proposedFiles` | only on a `download.add` or `download.replace`, absent on every other proposal: `[{ id, available, copiedFrom }]` for the staged file it attaches, read at read time: `available` says whether the proposal still holds that staged file, and `copiedFrom` is `{ productId, productTitle, versionNumber }` for a server-side copy (`productTitle` `null` when that product is gone), `null` for an upload or once the staged file is gone ([Download files](#download-files)) |
 
 `proposedFiles` is a key that a panel page or a CLI built from a release
@@ -802,7 +865,9 @@ affected. This is accepted and not worked around
 ([Rolling back](#download-files) under Download files). `accessLabels` is such
 a key too for a release without `product.set-access` proposals, such as
 `8141fd15`, with the same consequence once a `product.set-access` proposal
-exists ([Product access](#product-access)).
+exists ([Product access](#product-access)), and `scopeProducts` is such a key
+for a release without coupon proposals, such as `1bcd3dfd`, once a
+`coupon.create` proposal exists ([Coupons](#coupons)).
 
 An e-mail (`issuerEmail`, `decidedByEmail`) is returned only for an account
 that still holds a staff grant in this workspace, direct or derived from the
@@ -1452,7 +1517,7 @@ issuing account is still a verified owner.
 
 ## Limits
 
-The three count limits are checked read-only before the dry run, so a key at
+The count limits are checked read-only before the dry run, so a key at
 a limit is answered at once, and again in the transaction that stores the
 proposal, so two concurrent proposals cannot both take the last slot. Over a
 limit the key gets `409 conflict` with the limit named in
@@ -1461,6 +1526,7 @@ limit the key gets `409 conflict` with the limit named in
 | Limit | Value | `changeProposalCap` |
 |---|---|---|
 | Pending, unexpired proposals per key | 200 | `key_pending` |
+| Pending, unexpired coupon proposals per key, checked only for a coupon proposal | 50 | `key_coupons` |
 | Pending, unexpired proposals per workspace | 1,000 | `workspace_pending` |
 | Proposals created per key in 24 hours, any status | 500 | `key_daily` |
 | Stored effect | 1.25 MiB | `effect_size` |
@@ -1554,10 +1620,11 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the nine course write routes refuse a direct-mode key whatever the
-header. A group is
+live; the nine course write routes and the coupon create route refuse a
+direct-mode key whatever the header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
-an open group (`409` otherwise).
+an open group (`409` otherwise). A coupon proposal never joins a group
+([Coupons](#coupons)).
 
 ### References
 
@@ -4183,6 +4250,112 @@ as a rename says so and lists its stored fields literally, as for
 [new lessons and modules](#lessons-and-modules), and its single confirmation
 uses the generic approval sentence.
 
+## Coupons
+
+A propose-mode key with `shop:coupons:write`, which it holds only together
+with `shop:coupons:read` and `shop:catalog:read`, can propose a new coupon of
+its workspace, for every product or for products it names by id. A direct-mode
+key cannot hold the scope, and the route refuses a direct-mode key with `403`
+before any handler runs. A coupon proposal never joins a group.
+
+| Operation | Shop route | Body | Stored input |
+|---|---|---|---|
+| `coupon.create` | `POST /api/m2m/shop/coupons` | for example `{ "code": "spring10", "kind": "percent", "value": 10, "scope": { "kind": "all" }, "appliesTo": "one_time" }` | the parsed input: the code in capitals, the product ids without repeats and sorted |
+
+**Input.** The input is strict: an unknown key at any depth answers `400`
+"Invalid coupon" with the field named, and so does every bound below. Nothing
+is stored after a refusal.
+
+| Field | Bound |
+|---|---|
+| `code` | 3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; stored in capitals |
+| `kind`, `value` | `percent` with a whole number from 1 to 100, or `amount` with a whole number of minor units from 1 to 10,000,000 |
+| `currency` | `PLN`, `EUR` or `USD`; required for `amount`, refused for `percent` |
+| `scope` | `{ "kind": "all" }`, or `{ "kind": "products", "productIds": [...] }` with 1 to 50 ids, each at most 200 UTF-16 code units, without a NUL character, an unpaired surrogate or a [reference](#references) |
+| `appliesTo` | `one_time`, `recurring` or `both` |
+| `recurringDuration` | `first_invoice` or `forever`; required for `recurring` and `both`, refused for `one_time`, which stores `first_invoice` |
+| `startsAt`, `endsAt` | optional or `null`; a UTC instant on a whole minute, such as `2030-01-31T09:30:00Z`, stored with `.000Z`; the start before the end |
+| `maxRedemptions` | optional or `null`; 1 to 100,000 |
+| `maxRedemptionsPerMember` | optional or `null`; 1 to 1,000, and not above `maxRedemptions` |
+
+The partner label of a coupon cannot be proposed: a proposed coupon has none.
+At submission only, the end must lie after the submission instant ("Invalid
+coupon: the coupon would end before it could be used") and neither instant
+more than 1830 days after it ("Invalid coupon: an instant is more than 1830
+days away"), both `400`.
+
+**Order of refusals.** The route checks the group header first: a malformed
+one answers `400`. It then parses the input, then refuses any coupon proposal
+that names a group with `409` "Coupon proposals cannot be part of a group:
+submit each coupon proposal on its own, outside a group; nothing was stored",
+before the group is looked up, so the answer is the same whether or not the
+group exists. Without a group it checks the window, that the key still
+exists, the [count limits](#limits) and then runs the dry run.
+
+**Effect and kept facts.** The effect lists `exists` (from `false` to `true`)
+and each field the new coupon holds a value in: the code, kind, value, scope,
+`appliesTo`, `recurringDuration` and the status `active`, and the currency,
+the start, the end and each use limit when set. Two facts are kept: `codeFree`, that no coupon of the
+workspace, archived ones included, has the same code in any letter case, and,
+for a product scope, `scopeProducts`, the ids of the named products that
+exist. A dry run that finds the code taken answers `400` "Invalid coupon: this
+code is already used by a coupon of this workspace"; one that misses a named
+product answers `404` "Product not found". Nothing is stored after either.
+
+**Approval.** It writes one coupon row, status `active`, with the fields of
+the effect, no partner label, no payment provider ids and the approval time as
+its creation time, and one `created` event of that coupon. It calls no payment
+provider: the provider's coupon and promotion code are created the first time
+a checkout applies the code, as for a coupon an owner creates. An approval
+ends `stale` with nothing written when the code is taken by then (also by an
+archived coupon, also between the review and the insert), when a named
+product no longer exists, or when the stored effect differs from the run.
+An approval does not check the window again. Every review that states an end
+says "If this is approved at or after *end*, the code never works." and "A
+payment page opened before *end* can still be paid with the discount.".
+
+**Locks.** A dry run and an approval take the named products in id order with
+a shared lock, so a live write of those products waits until the transaction
+ends; the coupon target itself takes no lock. Two inserts of the same code in
+any letter case meet on the workspace's unique code index: the later one waits
+until the earlier one commits or rolls back, and inserts nothing when it
+committed. Every wait has the 5-second bound of
+[Lock waits](#lock-waits): when it runs out the answer is `503` with
+`retry-after: 5`, and a proposal being approved stays `pending`.
+
+**Groups.** The use-case and the store both refuse to add a coupon proposal to
+a group, and a coupon item that a group holds anyway ends
+`stale` at the group's approval. A coupon for a product that a group creates is proposed once the group
+is approved, naming the product's id.
+
+**What the key learns.** The receipt carries the key's own input, the status,
+a generic failure code, the decision note and, once approved, the new
+coupon's id in `appliedResourceId`, as every [receipt](#receipts). From
+refusals a key learns whether a code is used by a coupon of its workspace,
+archived ones included, which the coupon list of `shop:coupons:read` already
+answers; whether a product id exists in its workspace, which the product list
+of `shop:catalog:read` already answers; that it holds 50 pending coupon
+proposals, which its own receipts show; and nothing from the group refusal.
+The other count limits answer as for every operation.
+
+**Review.** The owner CLI prints `once you approve:` while the item is
+pending, or `what the review stated:` once it is decided, then one indented
+sentence per line, each warning prefixed `warning: `, and every instant as
+`YYYY-MM-DD HH:MM UTC`. The sentences state the code, the discount on the
+products' total, before shipping, the purchase kinds, the invoices a
+subscription discount covers, the products by live title and id (or every
+product, including later ones), where the code works, the window, the two use
+limits and, when either is set, that a refund gives no use back. A warning
+says when an order can be completed without payment. The owner panel titles
+the card "New coupon" and states the same sentences in English or Polish,
+warnings in a warning box above the list, every instant in the viewer's time
+zone with UTC in brackets when it differs; a single confirmation lists them.
+A stored effect the review cannot read as a new coupon shows "This change
+could not be read as a new coupon" in the panel and `this item could not be
+read as a new coupon; its stored changes follow as they are` in the CLI, with
+the stored fields. The sentences rest on the stored effect, not on the input;
+only the product titles are read live ([Owner view](#owner-view)).
+
 ## Not yet available
 
 - **Other course changes.** The description and the image of a course,
@@ -4190,6 +4363,9 @@ uses the generic approval sentence.
   its group, a lesson placed in a module that existed before its group, other
   lesson placements, lesson content and preview flags cannot be proposed; an
   owner session sets them as before.
+- **Other coupon changes.** Archiving a coupon, a partner label and any change
+  to an existing coupon cannot be proposed; an owner session sets them as
+  before.
 - **Product gallery images.** The product gallery image upload and completion
   routes refuse a propose-mode key. A `product.create` or `product.update` that
   sets `images` may reorder, remove or re-describe images already in the live

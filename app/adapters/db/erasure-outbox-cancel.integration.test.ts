@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, count, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone } from '#core/domain/index.js';
@@ -80,6 +80,28 @@ it('cancels a queued owned send and records one address-free skipped event', asy
   expect(new Date(events[0]?.occurredAt ?? '').toISOString()).toBe(deletedAt);
   expect(await createEmailSendRepository(db, hmac).findById(tenantId, 'transactional', row.id))
     .toMatchObject({ status: 'failed', failureCode: 'suppressed', failureMessage: null });
+});
+
+it('cancels a backlog larger than one event insert can bind', async () => {
+  const { tenantId, memberId, row } = await setup('backlog');
+  const { db } = database;
+  const size = 8200;
+  await db.execute(sql`insert into ${emailOutbox}
+    (id, tenant_id, kind, "to", payload, owner_member_id, owner_recorded_at, created_at, next_attempt_at)
+    select ${row.id} || '-' || n, ${tenantId}, ${row.kind}, ${row.to}, ${JSON.stringify(row.payload)}::jsonb,
+      ${memberId}, ${queuedAt}::timestamptz, ${queuedAt}::timestamptz, ${queuedAt}::timestamptz
+    from generate_series(1, ${size}::int) as backlog(n)`);
+
+  expect(await erase(tenantId, memberId)).toMatchObject({ alreadyDeleted: false });
+
+  expect(await db.select({ total: count() }).from(emailOutbox).innerJoin(emailEvents, and(
+    eq(emailEvents.id, sql`${emailOutbox.id} || ':skipped:erasure'`), eq(emailEvents.tenantId, emailOutbox.tenantId),
+    eq(emailEvents.refId, emailOutbox.id), eq(emailEvents.mailKind, 'transactional'), eq(emailEvents.type, 'skipped'),
+    eq(emailEvents.occurredAt, deletedAt), eq(emailEvents.createdAt, deletedAt), sql`${emailEvents.meta} = '{"reason":"erasure"}'::jsonb`,
+  )).where(and(
+    eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.status, 'failed'), eq(emailOutbox.attempts, terminal.attempts),
+    eq(emailOutbox.lastErrorCode, terminal.lastErrorCode), eq(emailOutbox.lastError, terminal.lastError),
+  ))).toEqual([{ total: size }]);
 });
 
 it('removes the cancelled send from pending and dispatchable mail', async () => {

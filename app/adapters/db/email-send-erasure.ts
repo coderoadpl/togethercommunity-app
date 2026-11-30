@@ -10,6 +10,7 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 type ErasedSendOwner = { memberId: string; contactIds: readonly string[]; at: string };
 
 const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
+const SKIPPED_EVENT_BATCH_SIZE = 1000;
 
 const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;
 
@@ -82,11 +83,12 @@ export const cancelOwnedQueuedSends = async (tx: Tx, tenantId: string, input: Er
     sql`lower(btrim(${emailOutbox.to})) is distinct from (${supportAddress})`,
   )).returning({ id: emailOutbox.id });
 
-  if (cancelled.length > 0) {
-    await tx.insert(emailEvents).values(cancelled.map(({ id }) => emailEventSchema.parse({
+  for (let start = 0; start < cancelled.length; start += SKIPPED_EVENT_BATCH_SIZE) {
+    const events = cancelled.slice(start, start + SKIPPED_EVENT_BATCH_SIZE).map(({ id }) => emailEventSchema.parse({
       id: `${id}:skipped:erasure`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
       occurredAt: input.at, createdAt: input.at, meta: { reason: 'erasure' },
-    }))).onConflictDoNothing();
+    }));
+    await tx.insert(emailEvents).values(events).onConflictDoNothing();
   }
   return cancelled.length;
 };

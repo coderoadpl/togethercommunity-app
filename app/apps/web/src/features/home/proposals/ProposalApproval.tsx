@@ -41,6 +41,8 @@ import {
   CourseReachApprovalLead,
   CourseReachSentenceList,
   courseReachSentencesOf,
+  COURSE_STRUCTURE_REVIEWED_FIELDS,
+  courseStructureSentencesOf,
   courseSummaryOf,
 } from './ProposedCourse.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
@@ -232,7 +234,17 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
     const course = courseSummaryOf(proposal);
     return course === null ? fallback : { text: <CourseApprovalText summary={course} />, names: course.reviewedFields };
   }
-  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'lesson.create' || operation === 'module.create') return fallback;
+  if (operation === 'lesson.create' || operation === 'module.create') {
+    const sentences = courseStructureSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : {
+        text: t.approveCourseStructure,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_STRUCTURE_REVIEWED_FIELDS,
+      };
+  }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

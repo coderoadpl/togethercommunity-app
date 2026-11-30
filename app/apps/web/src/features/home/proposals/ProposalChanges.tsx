@@ -29,7 +29,17 @@ import {
 } from './proposal-display.js';
 import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-text.js';
 import { AccessChangeRow, AccessList } from './ProposedAccess.js';
-import { courseCreateNote, CourseName, CourseReachRows, courseReachSentencesOf, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
+import {
+  courseCreateNote,
+  CourseName,
+  CourseReachRows,
+  courseReachSentencesOf,
+  CourseRenameRows,
+  COURSE_STRUCTURE_REVIEWED_FIELDS,
+  courseStructureSentencesOf,
+  courseSummaryOf,
+  type CourseStructureGroup,
+} from './ProposedCourse.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
 import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
@@ -285,6 +295,7 @@ export const ProposalFieldRows = ({
   labelComponent = 'h3',
   pendingProposalId = null,
   followUp = null,
+  group,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
   targetKind?: ChangeProposalTargetKind;
@@ -293,6 +304,7 @@ export const ProposalFieldRows = ({
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
   followUp?: CourseGroupFollowUp;
+  group?: CourseStructureGroup | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -300,12 +312,14 @@ export const ProposalFieldRows = ({
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal);
-  const reach = courseReachSentencesOf(proposal);
-  const creates = proposalCreatesRecord(proposal) || course?.operation === 'course.create';
+  const structure = courseStructureSentencesOf(proposal, group);
+  const reach = courseReachSentencesOf(proposal) ?? structure;
+  const creates = structure === null && (proposalCreatesRecord(proposal) || course?.operation === 'course.create');
   const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)
     .filter((row) => (files?.complete !== true || row.field !== 'files') && ((access === null && grants === null) || row.field !== 'accessItems')
-      && (sender === null || !isSenderEffectField(row.field)) && (course === null || !course.reviewedFields.includes(row.field)));
+      && (sender === null || !isSenderEffectField(row.field)) && (course === null || !course.reviewedFields.includes(row.field))
+      && (structure === null || !COURSE_STRUCTURE_REVIEWED_FIELDS.includes(row.field)));
   const removal = proposalRemovesRecord(proposal);
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {

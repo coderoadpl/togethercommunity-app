@@ -8,6 +8,11 @@ const plural = (count: number, one: string, few: string, many: string): string =
   return many;
 };
 
+const stepList = (steps: readonly number[]): string => {
+  const named = steps.map(String);
+  return named.length < 2 ? named.join('') : `${named.slice(0, -1).join(', ')} i ${named.at(-1) ?? ''}`;
+};
+
 type CourseAddressForm = 'unknownSite' | 'site' | 'writtenSite';
 
 const courseAddressForm = ({ site, written }: CourseReachAddressParams): CourseAddressForm =>
@@ -1113,6 +1118,27 @@ export const pl: Messages = {
     courseReachMembersListReturns: 'Kurs, który nie jest w archiwum, jest na liście kursów każdego uczestnika, którego dostęp obejmuje któryś z jego modułów (także moduł bez lekcji) albo którąś z jego lekcji; dostęp do całego kursu liczy się tylko w tym kursie.',
     approveCourseReach: ({ course }) => format('Po zatwierdzeniu kurs „{course}” zmieni się tak:', { course }),
     approveCourseReachUnnamed: 'Po zatwierdzeniu kurs zmieni się tak:',
+    courseStructureLessonCreated: ({ name }) => format('Powstanie nowa lekcja „{name}”.', { name }),
+    courseStructureLessonUnplaced: 'Nie ma treści, a ten krok nie umieszcza jej w żadnym module.',
+    courseStructureLessonPlacedLater: 'Późniejszy krok tej grupy umieszcza ją w module.',
+    courseStructureModuleCreated: ({ name, step }) => format('Do kursu utworzonego w kroku {step} zostanie dodany nowy moduł „{name}”.', { name, step }),
+    courseStructureModuleCreatedInGroup: ({ name }) => format('Do kursu, który tworzy ta grupa, zostanie dodany nowy moduł „{name}”.', { name }),
+    courseStructureChapter: ({ position, name, lessons }) => format('Rozdział {position}, „{name}”, zawiera w tej kolejności lekcje: {lessons}.', { position, name, lessons }),
+    courseStructureChapterEmpty: ({ position, name }) => format('Rozdział {position}, „{name}”, nie zawiera żadnej lekcji.', { position, name }),
+    courseStructureNoChapters: 'Nie ma rozdziałów.',
+    courseStructureFirstModule: 'Będzie pierwszym modułem kursu.',
+    courseStructureAfterEarlierSteps: 'Znajdzie się po modułach, które dodają wcześniejsze kroki tej grupy.',
+    courseStructureAfterSteps: ({ steps }) => format(
+      plural(
+        steps.length,
+        'Znajdzie się po module, który dodaje krok {steps}.',
+        'Znajdzie się po modułach, które dodają kroki {steps}.',
+        'Znajdzie się po modułach, które dodają kroki {steps}.',
+      ),
+      { steps: stepList(steps) },
+    ),
+    courseStructureStaffOpen: 'Dostęp żadnego uczestnika się nie zmieni; zespół może otwierać nowe lekcje.',
+    approveCourseStructure: 'Po zatwierdzeniu:',
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',
     rejectGroupTitle: 'Odrzucić całą grupę?',
@@ -1224,6 +1250,8 @@ export const pl: Messages = {
       archived: 'W archiwum',
       salesUrl: 'Adres strony oferty',
       moduleOrder: 'Moduły',
+      prefix: 'Prefiks',
+      isPreview: 'Lekcja próbna',
       productId: 'Produkt',
       tracked: 'Liczenie stanu magazynu',
       onHand: 'Sztuki w magazynie',

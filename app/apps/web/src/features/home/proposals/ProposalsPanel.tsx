@@ -200,7 +200,11 @@ const HistoryDetails = ({ proposal, siblings, besideNotApplicable }: {
   const t = useTranslations();
   const { language } = useLanguage();
   const detail = useQuery(actions.changeProposal(proposal.id));
-  const references = proposal.groupId === null ? undefined : groupReferences(siblings.filter((entry) => entry.groupId === proposal.groupId));
+  const members = siblings.filter((entry) => entry.groupId !== null && entry.groupId === proposal.groupId)
+    .toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  const references = proposal.groupId === null ? undefined : groupReferences(members);
+  const index = members.findIndex((entry) => entry.id === proposal.id);
+  const group = index === -1 ? undefined : { items: members, index };
   if (detail.isPending) return <StatusView state={{ kind: 'loading', label: t.changeProposals.detailsLoading }} />;
   if (detail.isError) {
     return (
@@ -211,7 +215,7 @@ const HistoryDetails = ({ proposal, siblings, besideNotApplicable }: {
   }
   return (
     <Stack useFlexGap spacing="1rem">
-      <ProposalBody proposal={detail.data.proposal} {...(references === undefined ? {} : { references })} live={false} labelComponent="h3" />
+      <ProposalBody proposal={detail.data.proposal} {...(references === undefined ? {} : { references })} live={false} labelComponent="h3" group={group} />
       <Stack useFlexGap spacing="0.35rem">
         <Typography variant="h3" component="h3">{t.changeProposals.timelineHeading}</Typography>
         <Stack component="ol" useFlexGap spacing="0.25rem" sx={{ m: 0, pl: '1.1rem' }} data-testid="proposal-timeline">

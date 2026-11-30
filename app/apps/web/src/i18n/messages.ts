@@ -880,6 +880,19 @@ export interface Messages {
     courseReachMembersListReturns: string;
     approveCourseReach: (params: { course: string }) => string;
     approveCourseReachUnnamed: string;
+    courseStructureLessonCreated: (params: { name: string }) => string;
+    courseStructureLessonUnplaced: string;
+    courseStructureLessonPlacedLater: string;
+    courseStructureModuleCreated: (params: { name: string; step: number }) => string;
+    courseStructureModuleCreatedInGroup: (params: { name: string }) => string;
+    courseStructureChapter: (params: { position: number; name: string; lessons: string }) => string;
+    courseStructureChapterEmpty: (params: { position: number; name: string }) => string;
+    courseStructureNoChapters: string;
+    courseStructureFirstModule: string;
+    courseStructureAfterEarlierSteps: string;
+    courseStructureAfterSteps: (params: { steps: readonly number[] }) => string;
+    courseStructureStaffOpen: string;
+    approveCourseStructure: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;
@@ -963,6 +976,8 @@ export interface Messages {
       archived: string;
       salesUrl: string;
       moduleOrder: string;
+      prefix: string;
+      isPreview: string;
       productId: string;
       tracked: string;
       onHand: string;

@@ -291,6 +291,61 @@ describe('i18n dictionaries', () => {
     expect(pl.changeProposals.courseReachStated).toBe(expectedCourseReviewPl.reachStated);
   });
 
+  it('words every course structure sentence as one complete message with its names in place, and says nothing about a page or a visitor', () => {
+    const texts = (t: Messages['changeProposals']): string[] => [
+      t.courseStructureLessonCreated({ name: 'NAME' }), t.courseStructureLessonUnplaced, t.courseStructureLessonPlacedLater,
+      t.courseStructureModuleCreated({ name: 'NAME', step: 3 }), t.courseStructureModuleCreatedInGroup({ name: 'NAME' }),
+      t.courseStructureChapter({ position: 2, name: 'NAME', lessons: 'LESSONS' }), t.courseStructureChapterEmpty({ position: 2, name: 'NAME' }),
+      t.courseStructureNoChapters, t.courseStructureFirstModule, t.courseStructureAfterEarlierSteps,
+      ...[[5], [5, 6], [2, 3, 4, 5, 6]].map((steps) => t.courseStructureAfterSteps({ steps })),
+      t.courseStructureStaffOpen, t.approveCourseStructure,
+    ];
+    for (const messages of Object.values(dictionaries)) {
+      const t = messages.changeProposals;
+      for (const text of texts(t)) {
+        expect(text).not.toMatch(/\{\w+\}/u);
+        expect(text).not.toMatch(/nobody|no one|\bnikt/iu);
+        expect(text).not.toMatch(/product|produkt/iu);
+      }
+      expect(new Set(texts(t)).size).toBe(texts(t).length);
+    }
+    const polish = texts(pl.changeProposals);
+    const english = texts(en.changeProposals);
+    expect(polish.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+    expect(polish.filter((text) => expectedCourseReviewPl.structureAudience.test(text))).toEqual([]);
+    expect(english.filter((text) => /page|visitor|public|internet/iu.test(text))).toEqual([]);
+    expect(polish.filter((text, index) => text === english[index])).toEqual([]);
+    expect(en.changeProposals.courseStructureStaffOpen).toBe('No member\'s grants change; staff can open the new lessons.');
+    expect(en.changeProposals.courseStructureStaffOpen).not.toBe(en.changeProposals.courseReachMemberAccessUnchanged);
+  });
+
+  it('states the claim of each course structure sentence in the words that carry it, with the plural of its steps, in both languages', () => {
+    const polishClaims = expectedCourseReviewPl.structureClaims;
+    const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
+      ['a lesson is created', (t) => t.courseStructureLessonCreated({ name: 'NAME' }), /^A new lesson .NAME. is created\.$/u, polishClaims.lessonCreated],
+      ['it is empty and unplaced', (t) => t.courseStructureLessonUnplaced, /^It has no content, and this step places it in no module\.$/u, polishClaims.lessonUnplaced],
+      ['a later step places it', (t) => t.courseStructureLessonPlacedLater, /^A later step of this group places it in a module\.$/u, polishClaims.lessonPlacedLater],
+      ['a module is added to the course of a step', (t) => t.courseStructureModuleCreated({ name: 'NAME', step: 3 }),
+        /^A new module .NAME. is added to the course created in step 3\.$/u, polishClaims.moduleCreated],
+      ['a module is added to the course of the group', (t) => t.courseStructureModuleCreatedInGroup({ name: 'NAME' }),
+        /^A new module .NAME. is added to the course this group creates\.$/u, polishClaims.moduleCreatedInGroup],
+      ['a chapter lists its lessons in order', (t) => t.courseStructureChapter({ position: 2, name: 'NAME', lessons: 'LESSONS' }),
+        /^Chapter 2, .NAME., places in this order: LESSONS\.$/u, polishClaims.chapter],
+      ['an empty chapter', (t) => t.courseStructureChapterEmpty({ position: 2, name: 'NAME' }), /^Chapter 2, .NAME., places no lesson\.$/u, polishClaims.chapterEmpty],
+      ['no chapters', (t) => t.courseStructureNoChapters, /^It has no chapters\.$/u, polishClaims.noChapters],
+      ['the first module', (t) => t.courseStructureFirstModule, /^It is the first module of the course\.$/u, polishClaims.firstModule],
+      ['after the modules of earlier steps', (t) => t.courseStructureAfterEarlierSteps, /^It comes after the modules that earlier steps of this group add\.$/u, polishClaims.afterEarlierSteps],
+      ['after one step', (t) => t.courseStructureAfterSteps({ steps: [5] }), /^It comes after the module that step 5 adds\.$/u, polishClaims.afterOneStep],
+      ['after two steps', (t) => t.courseStructureAfterSteps({ steps: [5, 6] }), /^It comes after the modules that steps 5 and 6 add\.$/u, polishClaims.afterTwoSteps],
+      ['after five steps', (t) => t.courseStructureAfterSteps({ steps: [2, 3, 4, 5, 6] }), /^It comes after the modules that steps 2, 3, 4, 5 and 6 add\.$/u, polishClaims.afterFiveSteps],
+      ['no grant changes and staff can open', (t) => t.courseStructureStaffOpen, /^No member's grants change; staff can open the new lessons\.$/u, polishClaims.staffOpen],
+    ];
+    for (const [claim, text, english, polish] of claims) {
+      expect(text(en.changeProposals), claim).toMatch(english);
+      expect(text(pl.changeProposals), claim).toMatch(polish);
+    }
+  });
+
   it('share an identical key structure across every language', () => {
     expect(keyShape(dictionaries.en)).toEqual(keyShape(dictionaries.pl));
   });

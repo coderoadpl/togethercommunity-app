@@ -2,6 +2,11 @@ import { format, type CourseReachAddressParams, type Messages } from './messages
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
 
+const stepList = (steps: readonly number[]): string => {
+  const named = steps.map(String);
+  return named.length < 2 ? named.join('') : `${named.slice(0, -1).join(', ')} and ${named.at(-1) ?? ''}`;
+};
+
 type CourseAddressForm = 'unknownSite' | 'site' | 'writtenSite';
 
 const courseAddressForm = ({ site, written }: CourseReachAddressParams): CourseAddressForm =>
@@ -1073,6 +1078,22 @@ export const en: Messages = {
     courseReachMembersListReturns: 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons; a grant of a whole course counts only for that course.',
     approveCourseReach: ({ course }) => format('When you approve, the course “{course}” changes as follows:', { course }),
     approveCourseReachUnnamed: 'When you approve, the course changes as follows:',
+    courseStructureLessonCreated: ({ name }) => format('A new lesson “{name}” is created.', { name }),
+    courseStructureLessonUnplaced: 'It has no content, and this step places it in no module.',
+    courseStructureLessonPlacedLater: 'A later step of this group places it in a module.',
+    courseStructureModuleCreated: ({ name, step }) => format('A new module “{name}” is added to the course created in step {step}.', { name, step }),
+    courseStructureModuleCreatedInGroup: ({ name }) => format('A new module “{name}” is added to the course this group creates.', { name }),
+    courseStructureChapter: ({ position, name, lessons }) => format('Chapter {position}, “{name}”, places in this order: {lessons}.', { position, name, lessons }),
+    courseStructureChapterEmpty: ({ position, name }) => format('Chapter {position}, “{name}”, places no lesson.', { position, name }),
+    courseStructureNoChapters: 'It has no chapters.',
+    courseStructureFirstModule: 'It is the first module of the course.',
+    courseStructureAfterEarlierSteps: 'It comes after the modules that earlier steps of this group add.',
+    courseStructureAfterSteps: ({ steps }) => format(
+      plural(steps.length, 'It comes after the module that step {steps} adds.', 'It comes after the modules that steps {steps} add.'),
+      { steps: stepList(steps) },
+    ),
+    courseStructureStaffOpen: 'No member\'s grants change; staff can open the new lessons.',
+    approveCourseStructure: 'When you approve:',
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',
     rejectGroupTitle: 'Reject the whole group?',
@@ -1184,6 +1205,8 @@ export const en: Messages = {
       archived: 'Archived',
       salesUrl: 'Sales address',
       moduleOrder: 'Modules',
+      prefix: 'Prefix',
+      isPreview: 'Preview lesson',
       productId: 'Product',
       tracked: 'Stock tracked',
       onHand: 'Pieces on hand',

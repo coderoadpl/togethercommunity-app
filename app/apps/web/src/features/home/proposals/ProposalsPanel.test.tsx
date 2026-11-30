@@ -72,6 +72,9 @@ import {
   RENAMED_COURSE_GROUP_ID,
   renamedCourseChangeProposalGroup,
   renamedCourseGroupProposals,
+  STRUCTURE_GROUP_ID,
+  structureChangeProposalGroup,
+  structureGroupProposals,
 } from '../../../test/course-proposal-fixtures.js';
 import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
@@ -1798,6 +1801,34 @@ describe('ProposalsPanel course reach proposals', () => {
       const confirmed = normalized(within(dialog).getByTestId('proposal-approve-course-proposal-reach-group-private').textContent ?? '');
       expect(confirmed).toContain(normalized(words.courseReachPageCloses({ names: lessonName(words, 'Warm-up drills'), count: 1 })));
       expect(confirmed).toContain(stays);
+      languagePreference.save('en');
+    },
+  );
+});
+
+describe('ProposalsPanel course structure proposals', () => {
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'shows the sentences of each new lesson and module on the group card and repeats them in the confirmation (%s)',
+    async (language, words) => {
+      languagePreference.save(language);
+      usePending(structureGroupProposals, structureChangeProposalGroup);
+
+      renderPanel('owner', {}, true);
+
+      const group = await screen.findByTestId(`proposal-group-card-${STRUCTURE_GROUP_ID}`);
+      const module = await within(group).findByTestId('proposal-group-item-proposal-ceramics-basics');
+      const chapter = normalized(words.courseStructureChapter({ position: 1, name: 'Start', lessons: ['Glaze', 'Clay'].map((name) => words.accessName({ name })).join(', ') }));
+      expect(module).toHaveTextContent(words.groupStep({ position: 5, operation: words.operation['module.create'] }));
+      expect(within(module).getAllByTestId('proposal-course-reach-module-chapter').map((item) => normalized(item.textContent ?? ''))[0]).toBe(chapter);
+      const lesson = within(group).getByTestId('proposal-group-item-proposal-ceramics-clay');
+      expect(within(lesson).getByTestId('proposal-course-reach-lesson-placed-later')).toHaveTextContent(words.courseStructureLessonPlacedLater);
+      expect(within(lesson).getByTestId('proposal-course-reach-staff-open-new-lessons')).toHaveTextContent(words.courseStructureStaffOpen);
+
+      await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      const confirmed = within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-basics');
+      expect(within(confirmed).getAllByTestId('proposal-approve-course-reach-module-chapter').map((item) => normalized(item.textContent ?? ''))[0]).toBe(chapter);
+      expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-course')).toHaveTextContent(words.courseLaterStepAddsModules);
       languagePreference.save('en');
     },
   );

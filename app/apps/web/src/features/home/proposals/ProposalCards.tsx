@@ -30,7 +30,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { GroupCourseSentences } from './ProposedCourse.js';
+import { GroupCourseSentences, type CourseStructureGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -248,12 +248,14 @@ export const ProposalBody = ({
   live,
   labelComponent,
   followUp = null,
+  group,
 }: {
   proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
   followUp?: CourseGroupFollowUp;
+  group?: CourseStructureGroup | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const stockNow = useStockNow(proposal, live);
@@ -277,6 +279,7 @@ export const ProposalBody = ({
         labelComponent={labelComponent}
         pendingProposalId={live ? proposal.id : null}
         followUp={followUp}
+        group={group}
       />
     </Stack>
   );
@@ -517,12 +520,14 @@ const GroupItem = ({
   references,
   live,
   followUp,
+  group,
 }: {
   item: ChangeProposalOwnerView;
   position: number;
   references: GroupReferences;
   live: boolean;
   followUp: CourseGroupFollowUp;
+  group: CourseStructureGroup;
 }) => {
   const t = useTranslations().changeProposals;
   return (
@@ -531,7 +536,7 @@ const GroupItem = ({
         {t.groupStep({ position, operation: proposalTitle(t, item) })}
       </Typography>
       <TargetLine proposal={item} references={references} />
-      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" followUp={followUp} />
+      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" followUp={followUp} group={group} />
     </Stack>
   );
 };
@@ -664,6 +669,7 @@ export const GroupProposalCard = ({
                 references={references}
                 live={open}
                 followUp={courseGroupFollowUp(items, index)}
+                group={{ items, index }}
               />
             ))}
           </Stack>

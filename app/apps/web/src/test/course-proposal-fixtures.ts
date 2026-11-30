@@ -504,3 +504,139 @@ export const pendingReachProposals = [
   reachArchivedVisibilityProposal,
   reachUnknownShapeProposal,
 ];
+
+export const STRUCTURE_GROUP_ID = 'proposal-group-ceramics';
+
+const structureGroupItem = <F extends object>(position: number, id: string, fields: F) => ({
+  ...groupItem(position, id, `2026-11-30T10:00:0${String(position)}.000Z`, fields),
+  groupId: STRUCTURE_GROUP_ID,
+  groupTitle: 'Build the ceramics course',
+});
+
+const structureRef = (id: string): string => `$proposal:${id}`;
+
+const newLessonEffect = (name: string) => ({
+  exists: { before: false, after: true },
+  name: { before: null, after: name },
+  isPreview: { before: null, after: false },
+  contentBlocks: { before: null, after: 0 },
+});
+
+const structureLesson = (position: number, id: string, name: string) => structureGroupItem(position, id, {
+  operation: 'lesson.create',
+  target: { kind: 'lesson' as const, id: null },
+  targetLabel: null,
+  input: { name },
+  effect: newLessonEffect(name),
+});
+
+const CERAMICS = structureRef('proposal-ceramics-course');
+
+const CLAY = structureRef('proposal-ceramics-clay');
+
+const GLAZE = structureRef('proposal-ceramics-glaze');
+
+const KILN = structureRef('proposal-ceramics-kiln');
+
+export const structureGroupProposals = [
+  structureGroupItem(1, 'proposal-ceramics-course', {
+    operation: 'course.create',
+    target: { kind: 'course' as const, id: null },
+    targetLabel: null,
+    input: { name: 'Ceramics' },
+    effect: newCourseEffect('Ceramics'),
+  }),
+  structureLesson(2, 'proposal-ceramics-clay', 'Clay'),
+  structureLesson(3, 'proposal-ceramics-glaze', 'Glaze'),
+  structureLesson(4, 'proposal-ceramics-kiln', 'Kiln'),
+  structureGroupItem(5, 'proposal-ceramics-basics', {
+    operation: 'module.create',
+    target: { kind: 'module' as const, id: null },
+    targetLabel: null,
+    input: { courseId: CERAMICS, title: 'Basics', prefix: 'Part 1', chapters: [{ name: 'Start', lessons: [GLAZE, CLAY] }, { name: 'Empty', lessons: [] }] },
+    effect: {
+      exists: { before: false, after: true },
+      title: { before: null, after: 'Basics' },
+      prefix: { before: null, after: 'Part 1' },
+      name: { before: null, after: 'Part 1 - Basics' },
+      courseIds: { before: null, after: [CERAMICS] },
+      chapters: {
+        before: null,
+        after: [
+          { id: 'proposal-ceramics-basics.c1', name: 'Start', contents: [
+            { id: 'proposal-ceramics-basics.c1.e1', name: 'Glaze', lessonId: GLAZE },
+            { id: 'proposal-ceramics-basics.c1.e2', name: 'Clay', lessonId: CLAY },
+          ] },
+          { id: 'proposal-ceramics-basics.c2', name: 'Empty', contents: [] },
+        ],
+      },
+      courseModuleOrder: { before: [], after: [structureRef('proposal-ceramics-basics')] },
+    },
+  }),
+  structureGroupItem(6, 'proposal-ceramics-firing', {
+    operation: 'module.create',
+    target: { kind: 'module' as const, id: null },
+    targetLabel: null,
+    input: { courseId: CERAMICS, title: 'Firing', chapters: [{ name: 'Heat', lessons: [KILN] }] },
+    effect: {
+      exists: { before: false, after: true },
+      title: { before: null, after: 'Firing' },
+      name: { before: null, after: 'Firing' },
+      courseIds: { before: null, after: [CERAMICS] },
+      chapters: {
+        before: null,
+        after: [{ id: 'proposal-ceramics-firing.c1', name: 'Heat', contents: [{ id: 'proposal-ceramics-firing.c1.e1', name: 'Kiln', lessonId: KILN }] }],
+      },
+      courseModuleOrder: { before: [structureRef('proposal-ceramics-basics')], after: [structureRef('proposal-ceramics-basics'), structureRef('proposal-ceramics-firing')] },
+    },
+  }),
+  structureGroupItem(7, 'proposal-ceramics-pack', {
+    operation: 'product.create',
+    target: { kind: 'product' as const, id: null },
+    targetLabel: null,
+    input: {
+      title: 'Ceramics pack', slug: 'ceramics-pack', type: 'digital_download', priceCents: 4900, currency: 'PLN',
+      accessItems: [{ level: 'course', courseId: CERAMICS }],
+    },
+    effect: {
+      exists: { before: false, after: true },
+      title: { before: null, after: 'Ceramics pack' },
+      slug: { before: null, after: 'ceramics-pack' },
+      type: { before: null, after: 'digital_download' },
+      priceCents: { before: null, after: 4900 },
+      currency: { before: null, after: 'PLN' },
+      published: { before: null, after: false },
+      accessItems: { before: null, after: [{ level: 'course', courseId: CERAMICS }] },
+    },
+  }),
+];
+
+export const structureChangeProposalGroup = {
+  id: STRUCTURE_GROUP_ID,
+  title: 'Build the ceramics course',
+  status: 'open' as const,
+  proposedBy: proposer,
+  createdAt: '2026-11-30T09:59:00.000Z',
+  expiresAt: '2026-12-27T10:00:00.000Z',
+  items: structureGroupProposals.map((item) => ({
+    ...item,
+    events: [{ sequence: 1, kind: 'proposed' as const, actorUserId: null, apiKeyId: proposer.keyId, note: null, at: item.createdAt }],
+  })),
+};
+
+export const appliedStructureGroupProposals =structureGroupProposals.map((item, index) => ({
+  ...item,
+  status: 'applied' as const,
+  decidedByUserId: 'fixture-user-studio-owner',
+  decidedByEmail: 'creator@together.dev',
+  decidedAt: '2026-11-30T11:00:00.000Z',
+  appliedResourceId: `resource-ceramics-${String(index + 1)}`,
+}));
+
+export const lessonCreateProposal = single('proposal-lesson-single', '2026-11-30T09:00:00.000Z', {
+  operation: 'lesson.create',
+  target: { kind: 'lesson' as const, id: null },
+  targetLabel: null,
+  input: { name: 'Wheel throwing' },
+  effect: newLessonEffect('Wheel throwing'),
+});

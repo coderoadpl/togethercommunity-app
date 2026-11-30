@@ -1,4 +1,4 @@
-import type { CourseReachLabel, CourseReachSentence, CourseSalesAddress } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseReviewSentence, CourseSalesAddress } from '#core/domain/index.js';
 
 import type { Messages } from '../../../i18n/index.js';
 import type { CourseReachAddressParams } from '../../../i18n/messages.js';
@@ -54,7 +54,15 @@ const addressChangeMessage = (t: Translations, before: CourseSalesAddress, after
   parts: [...addressParts(after), ...addressParts(before)],
 });
 
-export const courseReachMessage = (t: Translations, sentence: CourseReachSentence): CourseReachMessage => {
+const lessonLabels = (lessons: readonly string[]): CourseReachLabel[] => lessons.map((title, index) => ({ id: String(index), title }));
+
+const modulePositionMessage = (t: Translations, afterSteps: ReadonlyArray<number | null>): CourseReachMessage => {
+  if (afterSteps.length === 0) return plain(t.courseStructureFirstModule);
+  const steps = afterSteps.filter((step): step is number => step !== null);
+  return plain(steps.length < afterSteps.length ? t.courseStructureAfterEarlierSteps : t.courseStructureAfterSteps({ steps }));
+};
+
+export const courseReachMessage = (t: Translations, sentence: CourseReviewSentence): CourseReachMessage => {
   switch (sentence.kind) {
     case 'renamed': {
       const renamed = sentence.publicPage ? t.courseReachRenamedPublic : t.courseReachRenamed;
@@ -95,6 +103,31 @@ export const courseReachMessage = (t: Translations, sentence: CourseReachSentenc
       return plain(t.courseReachMembersListLeaves);
     case 'members-list-returns':
       return plain(t.courseReachMembersListReturns);
+    case 'lesson-created':
+      return { text: (name = '') => t.courseStructureLessonCreated({ name }), parts: [text(sentence.name)] };
+    case 'lesson-unplaced':
+      return plain(t.courseStructureLessonUnplaced);
+    case 'lesson-placed-later':
+      return plain(t.courseStructureLessonPlacedLater);
+    case 'module-created': {
+      const step = sentence.courseStep;
+      return {
+        text: (name = '') => (step === null ? t.courseStructureModuleCreatedInGroup({ name }) : t.courseStructureModuleCreated({ name, step })),
+        parts: [text(sentence.name)],
+      };
+    }
+    case 'module-chapter': {
+      const { position } = sentence;
+      return sentence.lessons.length === 0
+        ? { text: (name = '') => t.courseStructureChapterEmpty({ position, name }), parts: [text(sentence.name)] }
+        : { text: (name = '', lessons = '') => t.courseStructureChapter({ position, name, lessons }), parts: [text(sentence.name), names(lessonLabels(sentence.lessons))] };
+    }
+    case 'module-no-chapters':
+      return plain(t.courseStructureNoChapters);
+    case 'module-position':
+      return modulePositionMessage(t, sentence.afterSteps);
+    case 'staff-open-new-lessons':
+      return plain(t.courseStructureStaffOpen);
   }
 };
 
@@ -105,7 +138,7 @@ const plainPart = (t: Translations, part: CourseReachPart): string => part.kind 
     return name.sentence(name.value);
   }).join(COURSE_REACH_NAME_SEPARATOR);
 
-export const courseReachMessageText = (t: Translations, sentence: CourseReachSentence): string => {
+export const courseReachMessageText = (t: Translations, sentence: CourseReviewSentence): string => {
   const message = courseReachMessage(t, sentence);
   return message.text(...message.parts.map((part) => plainPart(t, part)));
 };

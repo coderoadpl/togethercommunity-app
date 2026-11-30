@@ -147,16 +147,17 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
   },
   'lesson.create': {
     ...product, operation: 'lesson.create', target: { kind: 'lesson', id: null }, targetLabel: null, input: { name: 'Clay' },
-    effect: { exists: { before: false, after: true }, name: { before: null, after: 'Clay' } },
+    effect: { exists: { before: false, after: true }, name: { before: null, after: 'Clay' }, contentBlocks: { before: null, after: 0 } },
   },
   'module.create': {
     ...product, operation: 'module.create', target: { kind: 'module', id: null }, targetLabel: null,
     input: { courseId: '$proposal:proposal-course', title: 'Basics', chapters: [] },
-    effect: { exists: { before: false, after: true }, title: { before: null, after: 'Basics' }, name: { before: null, after: 'Basics' } },
+    effect: {
+      exists: { before: false, after: true }, name: { before: null, after: 'Basics' }, courseIds: { before: null, after: ['$proposal:proposal-course'] },
+      chapters: { before: null, after: [] }, courseModuleOrder: { before: [], after: ['$proposal:proposal-module'] },
+    },
   },
 };
-
-const GENERIC_UNTIL_REVIEWED: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create']);
 
 const summaryOf = (proposal: ApprovalFacts): string => {
   const { unmount } = render(<ApprovalSummary proposal={proposal} />);
@@ -178,11 +179,6 @@ describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(25);
     for (const operation of registeredChangeProposalOperationSchema.options) {
-      if (GENERIC_UNTIL_REVIEWED.has(operation)) {
-        expect(summaryOf(samples[operation]), operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
-        expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
-        continue;
-      }
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
       expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
     }
@@ -229,9 +225,7 @@ describe('the approval confirmation', () => {
   it('never claims nothing else changes while an effect row is left unnamed', () => {
     for (const operation of registeredChangeProposalOperationSchema.options) {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
-      if (GENERIC_UNTIL_REVIEWED.has(operation)) {
-        expect(summary, operation).not.toContain(t.approveNothingElse);
-      } else if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
+      if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
       } else {
         expect(summary, operation).not.toContain(t.approveNothingElse);

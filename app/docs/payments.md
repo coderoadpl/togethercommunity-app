@@ -936,10 +936,10 @@ sources`) also shows the source of each group.
 An event of a payment object is delivered to the endpoints of the Stripe account
 that owns the object, and refunds and cancellations of that object need a key of
 that account. To avoid leaving a payment object on an account the workspace no
-longer uses, a switch is allowed only when the workspace has no recorded payment
-object of that mode or when both configurations are proven to be the same
-account. The fresh switch cannot account for the in-flight checkout described
-under [Known limitations](#known-limitations).
+longer uses, a fresh switch requires no recorded payment object of that mode
+and no recent checkout awaiting a session. The alternative is to prove that
+both configurations use the same account. A fresh switch cannot detect every
+in-flight checkout; see [Known limitations](#known-limitations).
 
 **To the organization** needs the organization's key of that mode to decrypt as
 a key of that mode and its current endpoint row to parse and decrypt (the rule
@@ -949,15 +949,17 @@ of the payment source reader). Otherwise the answer is `conflict` with
 - **Fresh workspace**: the workspace holds no own credential of that mode at
   all (no key, signing secret or endpoint id row) and no payment object of that
   mode. References that the count does not assign to a mode block both modes.
-  A checkout snapshot of that mode, or without a mode, counts whether or not a
-  provider session is attached, also when a simulated purchase created it.
+  A checkout snapshot with a provider session counts for its mode, or for both
+  modes if its mode is unknown. A snapshot carrying only the local session id of
+  a free order or of a simulated purchase does not count.
   Counted: Stripe orders and Stripe subscriptions of that mode in any status,
   prices with a provider price id, coupons with a provider coupon or promotion
   code, coupon checkout sessions with a provider session, claimed provider
-  customers, members with a stored Stripe customer id, checkout snapshots,
-  processed payment events of that mode (test events are stored with a `test:`
-  prefix), consent captures of a provider checkout session, and for the live
-  mode recorded paid-event refusals and adopted-subscription member events.
+  customers, members with a stored Stripe customer id, snapshots with a
+  provider session, processed payment events of that mode (test events are
+  stored with a `test:` prefix), consent captures of a provider checkout session,
+  and for the live mode recorded paid-event refusals and adopted-subscription
+  member events.
   Any of them answers `conflict` with `provider_objects_present`. Local
   simulated history does not count: simulated orders and subscriptions,
   processed events whose id carries the simulator's
@@ -965,6 +967,12 @@ of the payment source reader). Otherwise the answer is `conflict` with
   of the workspace, and coupon checkout sessions whose session id carries the
   simulator's `simulated_` prefix or is the checkout session of a simulated
   order of the workspace.
+  If no provider object blocks the switch, a snapshot without a session counts
+  for 60 minutes after it was created, including the end of that window,
+  because its request may still be creating a session. A snapshot newer than
+  the switch's reference time also counts. It counts for its mode, or for both
+  modes if its mode is unknown. The switch then answers `conflict` with
+  `checkout_in_progress` and can be retried later.
 - **Same account**: when the workspace holds any own credential row for the
   mode, the organization's key and the workspace's own key must both retrieve
   the workspace's stored webhook endpoint of that mode, and the endpoint each
@@ -1019,8 +1027,9 @@ answers `conflict` with `configuration_changed`. A request whose snapshot showed
 the requested source in force made no proof and no readiness check, so it never
 reaches the decision. A decision without a proof that finds an own credential of
 the mode, or a way back without a proof, answers `configuration_changed` as
-well. A fresh switch counts the payment objects inside this transaction. Finally
-it inserts or deletes the one source row and writes the existing audit kinds
+well. A fresh switch checks for payment objects and recent session-less
+snapshots inside this transaction. If the switch can proceed, it inserts or
+deletes the one source row and writes the existing audit kinds
 `config_source.changed` on the organization side (data: group, from, to and
 whether the same-account proof was made) and on the workspace side (reason
 `<group>:<from>-><to>`), with `from` and `to` taken from the locked state, and
@@ -1109,17 +1118,17 @@ outstanding, do not retreat.
 - A change made at the provider to the endpoint between the proof and the
   commit (disabling it, changing its address or events, deleting it) is not
   seen; the transaction compares only the stored rows.
-- A checkout whose provider call was already under way with a workspace key
-  that is deleted before a fresh switch is not seen: the fresh way requires that
-  no credential row and no payment object exist when the transaction counts
-  them, and a request in flight is neither.
+- A fresh switch does not synchronize with checkout requests. A provider call
+  already under way with a workspace key can still be missed after that key is
+  deleted, for example if the request has not recorded a snapshot yet or has
+  outlasted the in-flight window.
 - Deleting the workspace's own endpoint after a switch back stops the delivery
   of events for objects created while the workspace inherited, as for any
   workspace that removes its payment configuration.
-- The payment object count is conservative: every checkout snapshot, including
-  abandoned and simulated checkouts, blocks its stored mode or both modes if it
-  has none. Processed events are split by the `test:` prefix; paid-event
-  refusals and adopted-subscription events block live only.
+- A snapshot with a provider session but no known mode blocks both modes, even
+  if the session was created in only one mode. Processed events are split by
+  the `test:` prefix. Paid-event refusals and adopted-subscription events block
+  live only.
 - In human output, `stripe configure` and `stripe test-mode configure` add the
   line `saved; the organization's configuration stays in force` when
   `GET /api/tenant/config-sources` reports that the configured mode is inherited.

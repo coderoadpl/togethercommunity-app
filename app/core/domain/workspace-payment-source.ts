@@ -4,6 +4,9 @@ import type { StripeMode } from './integration.js';
 
 export const PAYMENT_CONFIG_GROUPS = ['payments_live', 'payments_test'] as const;
 
+// The window must outlast a single checkout's provider calls, including retries and cleanup.
+export const CHECKOUT_IN_FLIGHT_WINDOW_MINUTES = 60;
+
 const paymentConfigGroupSchema = z.enum(PAYMENT_CONFIG_GROUPS);
 
 export type PaymentConfigGroup = z.infer<typeof paymentConfigGroupSchema>;
@@ -57,6 +60,7 @@ export const paymentSourceErrorDetailsSchema = z.object({
     'organization_payments_unconfigured',
     'workspace_payments_unconfigured',
     'provider_objects_present',
+    'checkout_in_progress',
   ]),
 });
 

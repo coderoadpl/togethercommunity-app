@@ -324,6 +324,7 @@ describe('workspace payment source repository', () => {
       const audit = { actorUserId: h.owner, actorEmail: 'owner@example.test', at };
       return h.repository.change(h.tenantId, {
         organizationId: h.org, mode: 'live', ...input, actor: { side: 'organization', userId: h.owner }, expected: evidence, sameAccountProven: false,
+        checkoutInFlightSince: '2026-11-25T11:00:00.000Z',
         organizationAudit: { ...audit, id: `${h.tenantId}-direct`, kind: 'config_source.changed', actorKeyId: null, subjectTenantId: h.tenantId, subjectUserId: null },
         tenantAudit: { ...audit, id: `${h.tenantId}-direct-tenant`, kind: 'config_source.changed', subjectMemberId: null },
       });

@@ -1,5 +1,6 @@
 import {
   appError,
+  CHECKOUT_IN_FLIGHT_WINDOW_MINUTES,
   err,
   forbidden,
   integrationUnavailable,
@@ -37,6 +38,7 @@ import type {
   WorkspacePaymentSourceRefusal,
   WorkspacePaymentSourceRepository,
 } from '../ports.js';
+import { minutesBefore } from '../time.js';
 import { workspaceStripeWebhookUrl } from './configure-stripe.js';
 
 export interface WorkspacePaymentSourceDeps extends TenantUrlDeps {
@@ -53,6 +55,7 @@ const MESSAGES: Readonly<Record<PaymentSourceRefusalReason, string>> = {
   organization_payments_unconfigured: 'The organization payment configuration of this mode is not usable',
   workspace_payments_unconfigured: 'The workspace payment configuration of this mode is not usable',
   provider_objects_present: 'The workspace already holds Stripe objects of this mode',
+  checkout_in_progress: `A checkout of this workspace was started in the last ${CHECKOUT_IN_FLIGHT_WINDOW_MINUTES} minutes and may still be in progress; retry later`,
 };
 
 const refusal = (reason: PaymentSourceRefusalReason): AppError => appError('conflict', MESSAGES[reason], { reason });
@@ -129,6 +132,7 @@ const refusalError = (result: WorkspacePaymentSourceRefusal): AppError => {
     case 'configuration_changed': return refusal('configuration_changed');
     case 'provider_account_mismatch': return refusal('provider_account_mismatch');
     case 'provider_objects_present': return refusal('provider_objects_present');
+    case 'checkout_in_progress': return refusal('checkout_in_progress');
     case 'not_in_organization': return notFound('Workspace not found in this organization');
     case 'organization_owner_required': return forbidden('Organization ownership is required');
     case 'workspace_owner_required': return forbidden('Switching a payment source back requires a direct owner grant in the workspace');
@@ -159,6 +163,7 @@ const changeSource = async (
     actor: { side: input.actor.side, userId: input.actor.userId },
     expected: state.evidence,
     sameAccountProven,
+    checkoutInFlightSince: minutesBefore(at, CHECKOUT_IN_FLIGHT_WINDOW_MINUTES),
     organizationAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null, at },
     tenantAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', subjectMemberId: null, at },
   });

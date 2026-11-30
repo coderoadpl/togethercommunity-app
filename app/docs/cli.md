@@ -683,9 +683,10 @@ A switch is refused with `conflict` and one of these reasons, printed on stderr
 in human mode and in `error.details.reason` in JSON mode:
 `organization_payments_unconfigured`, `workspace_payments_unconfigured`,
 `provider_objects_present` (the workspace already has payment objects of that
-mode and no same-account proof), `provider_account_mismatch` (the same-account
-proof failed) and `configuration_changed` (a concurrent change; retry). An
-unreachable payment provider is `integration_unavailable`. See
+mode and no same-account proof), `checkout_in_progress` (a recent checkout may
+still be creating a payment session; retry later), `provider_account_mismatch`
+(the same-account proof failed) and `configuration_changed` (a concurrent
+change; retry). An unreachable payment provider is `integration_unavailable`. See
 [Switching the payment source](payments.md#switching-the-payment-source) for
 the rules.
 

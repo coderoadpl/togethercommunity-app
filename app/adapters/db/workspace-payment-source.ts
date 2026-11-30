@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, isNull, like, not, notLike, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gte, inArray, isNotNull, isNull, like, not, notLike, or, sql } from 'drizzle-orm';
 
 import { organizationStripeEndpointSchema, paymentGroupOfStripeMode, type StripeMode } from '#core/domain/index.js';
 import type {
@@ -94,17 +94,16 @@ const sameEvidence = (left: WorkspacePaymentEvidence, right: WorkspacePaymentEvi
 
 const SIMULATED_EVENT = 'sim\\_evt\\_%';
 const SIMULATED_COUPON_SESSION = 'simulated\\_%';
+const FREE_CHECKOUT_SESSION = 'free\\_%';
 
-// A reference whose mode cannot be proven counts for both modes, and a checkout snapshot counts before its session is
-// attached: counting either for neither mode could leave a payment on an account the workspace no longer uses.
-const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode): Promise<boolean> => {
+// A provider reference of unknown mode may still need the account being replaced in either mode.
+const providerObjectsPresent = (db: Db, tenantId: string, mode: StripeMode) => {
   const one = { one: sql`1` };
   const live = mode === 'live';
-  const simulatedCheckout = (reference: typeof processedPaymentEvents.objectId | typeof couponCheckoutSessions.providerSessionId) =>
+  const simulatedCheckout = (reference: typeof processedPaymentEvents.objectId | typeof couponCheckoutSessions.providerSessionId | typeof checkoutSnapshots.providerSessionId) =>
     exists(db.select(one).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.provider, 'simulated'),
       sql`${orders.providerObjectIds}->>'checkoutSession' = ${reference}`)));
-  const [row] = await db.select({
-    present: sql<boolean>`${or(
+  return sql<boolean>`${or(
       exists(db.select(one).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.provider, 'stripe'), eq(orders.mode, mode)))),
       exists(db.select(one).from(memberSubscriptions).where(and(eq(memberSubscriptions.tenantId, tenantId),
         eq(memberSubscriptions.provider, 'stripe'), eq(memberSubscriptions.mode, mode)))),
@@ -119,7 +118,9 @@ const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode
       exists(db.select(one).from(members).where(and(eq(members.tenantId, tenantId),
         sql`coalesce(${members.externalCustomerIds}->>'stripe', '') <> ''`))),
       exists(db.select(one).from(checkoutSnapshots).where(and(eq(checkoutSnapshots.tenantId, tenantId),
-        or(eq(checkoutSnapshots.mode, mode), isNull(checkoutSnapshots.mode))))),
+        or(eq(checkoutSnapshots.mode, mode), isNull(checkoutSnapshots.mode)), isNotNull(checkoutSnapshots.providerSessionId),
+        notLike(checkoutSnapshots.providerSessionId, SIMULATED_COUPON_SESSION), notLike(checkoutSnapshots.providerSessionId, FREE_CHECKOUT_SESSION),
+        not(simulatedCheckout(checkoutSnapshots.providerSessionId))))),
       exists(db.select(one).from(processedPaymentEvents).where(and(eq(processedPaymentEvents.tenantId, tenantId),
         live ? notLike(processedPaymentEvents.id, 'test:%') : like(processedPaymentEvents.id, 'test:%'),
         notLike(processedPaymentEvents.id, SIMULATED_EVENT), not(simulatedCheckout(processedPaymentEvents.objectId))))),
@@ -128,9 +129,24 @@ const providerObjectsPresent = async (db: Db, tenantId: string, mode: StripeMode
       live ? exists(db.select(one).from(paymentEventRejections).where(eq(paymentEventRejections.tenantId, tenantId))) : sql`false`,
       live ? exists(db.select(one).from(memberEvents).where(and(eq(memberEvents.tenantId, tenantId),
         eq(memberEvents.type, 'subscription-adopted')))) : sql`false`,
-    )}`,
+    )}`;
+};
+
+const checkoutInFlight = (db: Db, tenantId: string, mode: StripeMode, since: string) =>
+  exists(db.select({ one: sql`1` }).from(checkoutSnapshots).where(and(
+    eq(checkoutSnapshots.tenantId, tenantId), isNull(checkoutSnapshots.providerSessionId),
+    or(eq(checkoutSnapshots.mode, mode), isNull(checkoutSnapshots.mode)), gte(checkoutSnapshots.createdAt, since),
+  )));
+
+const freshSwitchRefusal = async (db: Db, tenantId: string, mode: StripeMode, since: string) => {
+  const [row] = await db.select({
+    reason: sql<'provider_objects_present' | 'checkout_in_progress' | null>`case
+      when ${providerObjectsPresent(db, tenantId, mode)} is not false then 'provider_objects_present'
+      when ${checkoutInFlight(db, tenantId, mode, since)} then 'checkout_in_progress'
+      else null
+    end`,
   }).from(tenants).where(eq(tenants.id, tenantId));
-  return row?.present !== false;
+  return row === undefined ? 'provider_objects_present' : row.reason;
 };
 
 const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
@@ -189,7 +205,8 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
       if (input.source === 'organization') {
         if (!input.sameAccountProven) {
           if (holdsOwnCredential(current.evidence)) return { status: 'configuration_changed' } as const;
-          if (await providerObjectsPresent(tx, tenantId, input.mode)) return { status: 'provider_objects_present' } as const;
+          const refusal = await freshSwitchRefusal(tx, tenantId, input.mode, input.checkoutInFlightSince);
+          if (refusal !== null) return { status: refusal } as const;
         }
         await tx.insert(tenantConfigSources).values({
           tenantId, configGroup: paymentGroupOfStripeMode(input.mode), source: 'organization',

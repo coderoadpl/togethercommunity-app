@@ -3112,6 +3112,7 @@ export type WorkspacePaymentSourceRefusal =
   | { status: 'organization_owner_required' }
   | { status: 'workspace_owner_required' }
   | { status: 'provider_objects_present' }
+  | { status: 'checkout_in_progress' }
   | { status: 'provider_account_mismatch' }
   | OrganizationSuspended;
 
@@ -3123,6 +3124,7 @@ export interface WorkspacePaymentSourceChange {
   actor: { side: 'organization' | 'workspace'; userId: string };
   expected: WorkspacePaymentEvidence;
   sameAccountProven: boolean;
+  checkoutInFlightSince: string;
   organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
   tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
 }

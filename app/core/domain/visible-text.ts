@@ -28,7 +28,7 @@ const nextCodePoint = (text: string, index: number): string => {
   return code === undefined ? '' : String.fromCodePoint(code);
 };
 
-// The bracket of a literal text shaped like a label is labelled too, so a label can also stand for that bracket.
+// A stored literal such as "[U+000A]" must not read as a stored line break.
 export const visibleUntrustedText = (text: string): string => {
   const shown: string[] = [];
   let index = 0;

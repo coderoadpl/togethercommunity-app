@@ -316,7 +316,7 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
 
-// Only a shop management key exercises these, and no session route uses them; the owner holds them so the key's owner intersection keeps them.
+// Only a shop management key exercises these (no session route uses them); the owner holds them so the key's owner intersection keeps them.
 const ownerDelegatedKeyCapabilities = [
   'integration:settings:read',
   'course:catalog:read',

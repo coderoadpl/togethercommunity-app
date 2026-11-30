@@ -351,6 +351,51 @@ export interface CourseArchiveRepository {
   >;
 }
 
+export interface CourseFieldChanges {
+  name?: string;
+  description?: string;
+  imageUrl?: string | null;
+  salesUrl?: string | null;
+  moduleOrder?: string[];
+  publiclyVisible?: boolean;
+}
+
+export interface CourseModuleFieldChanges {
+  courseIds?: string[];
+  title?: string;
+  prefix?: string | null;
+  chapters?: CourseModule['chapters'];
+}
+
+interface CourseWriteCourses {
+  updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
+  setArchived: CourseArchiveRepository['setArchived'];
+}
+
+interface CourseWriteModules {
+  list(tenantId: string): Promise<CourseModule[]>;
+  updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
+}
+
+export interface CourseWriteRepositories {
+  courses: CourseWriteCourses;
+  modules: CourseWriteModules;
+  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+}
+
+interface CourseWriteLocks {
+  course: Course | null;
+  module: CourseModule | null;
+}
+
+export interface CourseWriteTransaction {
+  run<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
+}
+
 export interface CourseModuleRepository {
   list(tenantId: string): Promise<CourseModule[]>;
   findById(tenantId: string, id: string): Promise<CourseModule | null>;
@@ -1173,6 +1218,10 @@ export interface SecretCrypto {
 
 export interface TenantSecretResolver {
   resolve(tenantId: string, key: TenantSecretKey): Promise<Result<string, AppError>>;
+}
+
+export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
+  readonly scope: 'workspace';
 }
 
 export interface PaymentWebhookEvent {
@@ -2935,6 +2984,19 @@ type InheritedConfig<Value> = { source: 'workspace' } | { source: 'organization'
 export interface EffectiveTenantConfigReader {
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
+}
+
+export interface OrganizationPaymentConfig {
+  source: 'organization';
+  keyPresent: boolean;
+  webhookReady: boolean;
+  keyMode: StripeMode | null;
+}
+
+export type PaymentSource = { source: 'workspace' } | OrganizationPaymentConfig;
+
+export interface PaymentSourceReader {
+  read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
 }
 
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;

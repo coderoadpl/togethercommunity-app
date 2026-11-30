@@ -140,7 +140,8 @@ changes before the correction is saved, it exits with code 38
 `order shipx create <orderId>` creates and pays for the label, stores the
 tracking number and leaves the order **to pack** without e-mailing the buyer.
 `order shipx create <orderId> --mark-shipped` buys the label and marks the
-order as shipped in one step.
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 
@@ -352,27 +353,6 @@ mixes these forms is refused before any request. With a propose-mode key it
 prints the proposal receipt and accepts `--group <id>`, and the product may be
 a `'$proposal:<id>'`; a direct-mode key gets `forbidden` from the server and
 changes nothing ([What a product grants](shop-management-keys.md#what-a-product-grants)).
-With a key holding `shop:courses:read`, in either mode,
-`shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
-`shop modules list [--cursor <cursor>] [--limit <n>]`,
-`shop lessons list [--cursor <cursor>] [--limit <n>]` and `shop lessons show <id>`
-print the [course structure](shop-management-keys.md#course-structure-routes)
-of the workspace: courses with their visibility, archived state and module
-count in the list, and with the ids of their modules in display order in
-`show`; modules with their courses and the lesson ids of each chapter; and
-lessons with their preview flag, duration, block types and ready attachment
-count. In text output a list prints `next: --cursor <cursor>` when another page
-follows, and stored names and ids are printed with control, direction and line
-separator characters shown as escapes; with `--json` each prints one envelope
-whose field values, `nextCursor` included, are those of the answer, unchanged.
-With a propose-mode key holding `shop:courses:write`,
-`shop courses create --name <name>` proposes a new course and
-`shop courses rename <id> --name <name>` proposes a new name for a course of the
-workspace; both check the name with the server's name rule and the id with
-the id rule of the course reads before sending anything, print the proposal
-receipt, accept `--group <id>`, and in a
-group the course of `rename` may be a `'$proposal:<id>'` of an earlier
-`shop courses create` item ([Course write routes](shop-management-keys.md#course-write-routes)).
 `shop integrations shipx sender show` prints the narrow read a propose-mode key
 with `shop:integrations:write` holds: one line per carrier connection
 (`sandbox: configured` or `sandbox: not configured`, then the same for
@@ -404,6 +384,27 @@ a line that approving changes nothing, as
 printed with control, direction and line separator characters and backslashes
 as escapes and a double quote as `\"`, in place of the fields of its raw
 effect that the review accounts for.
+With a key holding `shop:courses:read`, in either mode,
+`shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
+`shop modules list [--cursor <cursor>] [--limit <n>]`,
+`shop lessons list [--cursor <cursor>] [--limit <n>]` and `shop lessons show <id>`
+print the [course structure](shop-management-keys.md#course-structure-routes)
+of the workspace: courses with their visibility, archived state and module
+count in the list, and with the ids of their modules in display order in
+`show`; modules with their courses and the lesson ids of each chapter; and
+lessons with their preview flag, duration, block types and ready attachment
+count. In text output a list prints `next: --cursor <cursor>` when another page
+follows, and stored names and ids are printed with control, direction and line
+separator characters shown as escapes; with `--json` each prints one envelope
+whose field values, `nextCursor` included, are those of the answer, unchanged.
+With a propose-mode key holding `shop:courses:write`,
+`shop courses create --name <name>` proposes a new course and
+`shop courses rename <id> --name <name>` proposes a new name for a course of the
+workspace; both check the name with the server's name rule and the id with
+the id rule of the course reads before sending anything, print the proposal
+receipt, accept `--group <id>`, and in a
+group the course of `rename` may be a `'$proposal:<id>'` of an earlier
+`shop courses create` item ([Course write routes](shop-management-keys.md#course-write-routes)).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
@@ -674,9 +675,10 @@ pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
 The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-The Stripe keys and the telemetry connection are stored only through their
-dedicated flows, and webhook secrets, endpoint ids, storage, video and Meta
-conversions credentials stay per workspace, so these are `validation` errors.
+It refuses the Stripe keys and the telemetry connection, and no command or
+route stores an organization's Stripe key yet; webhook secrets, endpoint ids,
+storage, video and Meta conversions credentials stay per workspace. Each
+refusal is a `validation` error.
 Deleting a secret is a `conflict` while a workspace of the organization takes
 that key's group from the organization. Each change is recorded as `secret.set`
 or `secret.deleted` with the key name and its configuration group, never any

@@ -242,10 +242,10 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
-`6befddc8` and every later release read such rows the same way. The
-server of a release before `6befddc8` that reads these tables checks the rows
-it reads more strictly than its clients do: a read fails when it parses a row
-that holds one of these values, whatever the status of that row:
+Every release from `6befddc8` on reads such rows the same way. The server of
+a release before `6befddc8` that reads these tables checks the rows it reads
+more strictly than its clients do: a read fails when it parses a row that
+holds one of these values, whatever the status of that row:
 
 - a key with a scope it does not know;
 - a proposal with a target kind it does not know, or with an operation it knows
@@ -270,7 +270,7 @@ proposal, and a panel tab loaded from such a release fails the same way on the
 proposal answers it reads. An image kind it does not know is no such cause:
 in these answers an image appears only as an address string. Nor is an
 operation it does not know, on a target kind it knows, nor an operation it
-knows stored with another target kind it knows: that release already reads
+knows stored with another target kind it knows: such a release already reads
 both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
 that release does not know.
@@ -281,13 +281,14 @@ a scope no release before `6befddc8` knows. A release before `6befddc8` that
 reads shop management keys (migration `0159_shop_management_keys` or later)
 parses their scopes with a closed list, so it fails on every key created with
 that scope: its key authentication, the workspace's key list and revocation;
-a release before `0159` never reads shop management keys. This release is
-therefore merged into the staging branch only after a separate promotion that
-carries `6befddc8` or a later release is deployed to production, and once a
-key with `shop:courses:read` exists, no release before `6befddc8`, such as the
-production release before that promotion, may be a rollback target. A retreat
-to `6befddc8` itself needs no data step; what that release does with such a
-key is under [Rollback](shop-management-keys.md#rollback).
+a release before `0159` never reads shop management keys. `6befddc8` is in
+the history this release is built on, so this release reaches production only
+together with `6befddc8` or after it, and once a key with `shop:courses:read`
+exists, no release before `6befddc8`, such as a production release deployed
+before the promotion that carries `6befddc8`, may be a rollback target. A
+retreat to the release before this one, or further to `6befddc8`, needs no
+data step for that scope; what those releases do with such a key is under
+[Rollback](shop-management-keys.md#rollback).
 
 Migration `0176_propose_integration_scope` replaces the check
 `shop_management_keys_propose_scopes_check`: a propose-mode row may now hold
@@ -300,13 +301,38 @@ rollback the relaxed check stays. Reverting the scope later needs a reviewed
 migration that first rewrites the scopes of the incompatible rows, revoked keys
 included, because revocation keeps a key's scopes.
 
-Rolling back to `883a763a`, the release on production when the sender proposal
-was added:
+Rolling back to the release the sender proposal followed, which carries the
+readers described under Values this release does not know, above. Read from
+its code:
+
+- its key schema reads a stored propose-mode key row holding
+  `shop:integrations:write`; its propose-mode mapping gives that scope no
+  capability and leaves what the key's other scopes grant as it is, so the key
+  reads and proposes nothing of the integrations there; its creation schema
+  refuses a new such key;
+- its registry has no `shipx.set-sender`, so it reads a stored sender proposal,
+  whose target kind `settings` it knows, as an [unknown operation](#approval):
+  listed, shown and counted, open to rejection and withdrawal, never applied.
+  Its approval ends the proposal `stale` with the unknown-operation note before
+  any target lock. A group that holds the sender item takes no new item, and
+  its approval, unless the group has expired, ends before any item runs, with
+  every item `stale` and nothing applied.
+
+The tests of that release, not of this one, check the same rules on other
+values: its propose-mode mapping test gives `shop:integrations:write` no
+capability, and its tests of operations it does not know (`image.attach-cover`
+alone, `course.update` in a group) end the approval `stale` with the
+unknown-operation note and change nothing. No test runs a `shipx.set-sender`
+proposal through that release.
+
+Rolling back further, to `883a763a`, the release on production when the
+sender proposal was added:
 `scripts/change-proposal-sender-rollback-883a763a.test.ts` holds copies of that
 release's key schemas and propose-mode capability mapping, its stored proposal
 and owner detail schemas, its registry lookup and the first statements of its
 approval step (up to the unknown-operation check, before any target lock),
-taken from that release as it shipped. Its assertions on those copies show:
+taken from that release as it shipped. Its assertions on those copies show the
+behaviour of that older release:
 
 - the copied key schema parses a stored propose-mode key row holding
   `shop:integrations:write`, and the copied propose-mode mapping gives that
@@ -334,14 +360,14 @@ and file checks first, and an earlier check can end the group before any item
 runs. Otherwise the items run in order inside a savepoint: an earlier item can
 end the group before the sender item is reached, and otherwise the sender item
 ends `stale`; the savepoint is then rolled back. In every case no live effect
-of the group is committed. On that release the four integration writes without
-a resource id (Stripe configuration and probe, storage configuration and the
-ShipX configuration) again record a top-level `id` or `productId` of the
-request body as the resource id in the key history, also for a request the
-route then refuses.
+of the group is committed. On both earlier releases the four integration writes
+without a resource id (Stripe configuration and probe, storage configuration
+and the ShipX configuration) again record a top-level `id` or `productId` of
+the request body as the resource id in the key history, also for a request the
+route then refuses; this too is read from their code.
 
-Before such a rollback, count the pending, unexpired proposals that release
-cannot apply (the summary counts a pending row only until it expires):
+Before either rollback, count the pending, unexpired proposals that neither
+release can apply (the summary counts a pending row only until it expires):
 
 ```sql
 select count(*) from change_proposals where status = 'pending' and operation = 'shipx.set-sender'
@@ -2887,11 +2913,16 @@ checked at its approval and ends `failed` when its list fails it, as does a
 `product.create` proposal stored before the check existed.
 
 The check is a point-in-time check. It reads the courses, modules and lessons
-when the list is written, and the write locks only the courses (`FOR UPDATE`)
-until it commits; modules and lessons are not locked, so nothing prevents a
-module detach, chapter edit or lesson move during or after the check, and a
-list that passed can later name a module or lesson its course no longer
-reaches. The access issues report (`GET /api/products/access-issues`)
+when the list is written. Of the rows the check reads, only the courses are
+locked (`FOR UPDATE`) until the write commits; modules and lessons are not. The
+write also locks the product row it writes. A staff module detach
+locks the course row first, so it waits while the write or an approval holds
+that course. The owner's editor runs the check before its write takes the
+course locks, so a detach can still commit between the check and the lock,
+and any detach can run after the commit. A chapter edit or lesson move takes
+no course lock, so it can run during or after the check. A list that passed
+can therefore later name a module or lesson its course no longer reaches. The
+access issues report (`GET /api/products/access-issues`)
 lists a stored module of a `modules` item or lesson of a `lessons` item that the
 item's course does not reach.
 
@@ -3304,6 +3335,6 @@ effect and compares it with `targetCourse`.
 Approval locks the target row and compares effects, so it never applies
 something different from what the owner saw. A live writer (an owner tab or a
 direct-mode key) that read the row before the approval took its lock can still
-overwrite the applied change afterwards. That lost update exists today between
-any two writers of the same row; closing it needs a revision column and is out
-of scope.
+overwrite the applied change afterwards. That lost update exists between two
+writers that replace the same field from an older read; closing it needs a
+revision column and is out of scope.

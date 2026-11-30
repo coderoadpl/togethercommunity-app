@@ -733,10 +733,10 @@ its one JSON envelope.
 - `d5857f06` and the later releases, this one included, grant
   `course:catalog:read` for `shop:courses:read`.
 
-`d5857f06`, the release that added `shop:courses:read`, therefore needs
-`6befddc8` or a later release deployed to production first, through a
-separate promotion, and once a key with `shop:courses:read` exists, no release
-before `6befddc8`, such as the production release before that promotion, may
+`6befddc8` is in the history this release is built on, so this release
+reaches production only together with `6befddc8` or after it, and once a key
+with `shop:courses:read` exists, no release before `6befddc8`, such as a
+production release deployed before the promotion that carries `6befddc8`, may
 be a rollback target. This release adds `shop:courses:write`, which meets the
 same ranges: a release from `0159` on that predates `6befddc8` fails on a key
 that holds it, releases from `6befddc8` up to `d5857f06` keep it as stored and
@@ -1377,7 +1377,8 @@ pnpm --silent run cli --tenant acme shop orders shipx discard <order-id>
 ```
 
 `shop orders shipx create` buys the label without dispatching the order
-or e-mailing the buyer. Use `--mark-shipped` to do both in one step. The CLI
+or e-mailing the buyer. Use `--mark-shipped` to do both in one step (a
+test-mode order is marked shipped without an e-mail). The CLI
 sends `markShipped` as a boolean (`false` without the flag). Use a matching
 server release for `--sending-method`; a release that predates migration
 `0175_shipx_sending_method` accepts `markShipped` but rejects `sendingMethod`.
@@ -2297,15 +2298,23 @@ release's source, not tested.
 A retreat from migration `0176_propose_integration_scope` needs no data step
 and no purge. The migration replaces one check on `shop_management_keys` so
 that a propose-mode row may hold `shop:integrations:write`, and it stays after
-an application rollback. For the release on production when the sender
-proposal was added, `883a763a`, copies of its key schema and propose-mode
-mapping in `scripts/change-proposal-sender-rollback-883a763a.test.ts` parse
-such a row and give that scope no capability on a propose-mode key, so the key
-reads and proposes nothing of the integrations there; the copy of its creation
-schema refuses new such keys. That release treats a pending `shipx.set-sender`
-proposal as an unknown operation; [Rolling back](change-proposals.md#rolling-back)
-under The credential lists what the test checks on copies of that release and
-what follows from reading its code. Reverting
+an application rollback. The release the sender proposal followed, which
+carries the readers of [Unknown scopes](#unknown-scopes), reads such a row, and its
+propose-mode mapping gives that scope no capability while the key keeps what
+its other scopes grant, so the key reads and proposes nothing of the
+integrations there; its creation schema refuses new such keys, and it treats a
+pending `shipx.set-sender` proposal as an unknown operation it never applies.
+This is read from that release's code. For the older release on production
+when the sender proposal was added, `883a763a`, copies of its key schema and
+propose-mode mapping in
+`scripts/change-proposal-sender-rollback-883a763a.test.ts` parse such a row
+and give that scope no capability on a propose-mode key; the copy of its
+creation schema refuses new such keys, and that release treats a pending
+`shipx.set-sender` proposal as an unknown operation too.
+[Rolling back](change-proposals.md#rolling-back) under The credential lists
+what the test checks on copies of `883a763a`, what the tests of the release
+the sender proposal followed check, and what follows from reading the code of
+each. Reverting
 the scope rule itself needs a reviewed migration that first rewrites the
 scopes of the incompatible rows, revoked keys included.
 
@@ -2338,8 +2347,8 @@ This release reads key rows, proposals and proposal images that hold a scope,
 a target kind, an operation or an image kind it does not know, and writes none
 of them; what it does with each is under
 [Unknown scopes](#unknown-scopes) and [Values this release does not
-know](change-proposals.md#rolling-back). Since `6befddc8`, every release reads
-them this way.
+know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
+release before this one included, reads them this way.
 
 A retreat from this release to `d5857f06`, the build it was made on, needs no
 data step. Migration `0178_shop_courses_write_scope` replaces the check
@@ -2396,7 +2405,7 @@ select count(*) from change_proposals where status = 'pending' and target_kind =
 ```
 
 A retreat from `d5857f06` to `6befddc8` needs no data step. Migration
-`0177_shop_courses_read_scope` only replaces the check
+`0178_shop_courses_read_scope` only replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:read`; the type and non-empty conditions and every other check
 of the table stay as they were. The migration takes an `ACCESS EXCLUSIVE` lock
@@ -2417,7 +2426,14 @@ known scopes keeps exactly their grants; a propose-mode key that holds only it
 lists, shows and withdraws its own proposal and reaches no other key's; and
 its key creation refuses the scope. Read from the source of `6befddc8`, not
 tested: it has no course structure routes (`404`), and its CLI lists the scope
-followed by `(unknown to this version, grants nothing)`.
+followed by `(unknown to this version, grants nothing)`. The release before
+this one also holds the sender proposal and the atomic course writes, which
+change none of these three with respect to `shop:courses:read`: its stored key
+schema still reads any non-empty scope, its capability mapping still gives a
+scope it does not know, `shop:courses:read` included, nothing in either mode,
+and its creation schema still refuses that scope; its changes to them concern
+only `shop:integrations:write` on a propose-mode key. It has no course
+structure routes either. This is read from its code, not tested.
 
 A release before `6befddc8` that reads these tables parses key scopes,
 proposal target kinds and proposal image kinds with closed lists (a release
@@ -2431,8 +2447,8 @@ and revocation included; a quarantined image row fails the quarantine release
 of its workspace that selects it; and its publication sweep fails only on a due
 publication record of a kind it does not know. Such a release must therefore
 not be a rollback target once a key with `shop:courses:read` exists, and this
-release is merged into the staging branch only after a separate promotion that
-carries `6befddc8` or a later release is deployed to production
+release, built on a history that holds `6befddc8`, reaches production only
+together with `6befddc8` or after it
 ([Release order](#course-structure-routes)). Before retreating past
 `6befddc8`, check that no key holds a scope, no proposal holds a target kind or
 a known operation with another target kind, and no quarantined image or

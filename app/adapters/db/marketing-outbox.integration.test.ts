@@ -1,13 +1,14 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { appError, err } from '#core/domain/index.js';
+import { appError, DELETED_MEMBER_DISPLAY, err, memberTombstone } from '#core/domain/index.js';
 import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 
 import { createMarketingDirectoryEventRepository } from './marketing-contact-repositories.js';
+import { createMemberErasureRepository } from './repositories.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { marketingOutbox, campaignSends, unsubscribeTokens, emailEvents, marketingContacts, members } from './schema.js';
+import { marketingOutbox, campaignSends, unsubscribeTokens, emailEvents, marketingContacts, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
@@ -72,6 +73,29 @@ describe('durable marketing outbox', () => {
     expect(await fixture.db.select().from(campaignSends)).toHaveLength(0);
     expect(await fixture.db.select().from(unsubscribeTokens)).toHaveLength(0);
     expect(await fixture.db.select().from(emailEvents)).toHaveLength(0);
+  }, 60000);
+
+  it('never dispatches a queued send to a previous address once its recorded owner is erased', async () => {
+    fixture = await createDeliveryFixture();
+    const previous = 'previous@example.test';
+    await fixture.db.insert(user).values({ id: 'user-a', email: 'user-a@example.test', name: 'Member' });
+    await fixture.db.insert(members).values({ id: 'member-a', tenantId: 'delivery-a', userId: 'user-a', email: previous, createdAt: DELIVERY_NOW });
+    await fixture.consent(previous);
+    const queued = await sendMarketingMessages(deliveryCtx(), [message(previous)], fixture.deps);
+    expect(queued.ok && queued.value[0]?.status).toBe('queued');
+    await fixture.db.update(campaignSends).set({ memberId: null, contactId: null, ownerMemberId: 'member-a', ownerContactId: null, ownerRecordedAt: DELIVERY_NOW });
+    await fixture.db.update(members).set({ email: 'current@example.test' }).where(eq(members.id, 'member-a'));
+    const tombstone = memberTombstone('member-a');
+    expect(await createMemberErasureRepository(fixture.db, fixture.deps.hmac).pseudonymize('delivery-a', {
+      memberId: 'member-a', deletedAt: DELIVERY_NOW, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).not.toBeNull();
+
+    const result = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, fixture.deps);
+
+    expect(result.ok && result.value).toMatchObject({ sent: 0, skipped: 1 });
+    expect(fixture.sent).toHaveLength(0);
+    expect(await fixture.db.select({ status: marketingOutbox.status }).from(marketingOutbox)).toEqual([{ status: 'skipped' }]);
+    expect(await fixture.db.select({ status: campaignSends.status }).from(campaignSends)).toEqual([{ status: 'skipped' }]);
   }, 60000);
 
   it('fences stale claims and retains uncertain acceptance without resending', async () => {

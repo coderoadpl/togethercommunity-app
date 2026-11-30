@@ -704,6 +704,10 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     return found === undefined ? null : structuredClone(found);
   }
 
+  async isErasedForDispatch(tenantId: string, sendId: string): Promise<boolean> {
+    return !this.rows.some((row) => sameTenant(tenantId, row) && row.id === sendId);
+  }
+
   async findForApi(tenantId: string, sendId: string): Promise<MarketingMessageDto | null> {
     const send = await this.findById(tenantId, sendId);
     return send === null ? null : marketingMessageDto(send);

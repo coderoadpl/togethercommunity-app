@@ -158,6 +158,13 @@ export const sendRedaction = (db: Db, send: SendTable, { recipientHmac }: { reci
   return sql<boolean>`(${or(ownedSendRedaction(db, send), ownerlessErasure, consentErasure, addressErasure)})`;
 };
 
+export const campaignSendErasedForDispatch = (db: Db): SQL<boolean> => sql<boolean>`(${or(
+  sendRedaction(db, campaignSends),
+  erasedMember(db, campaignSends, campaignSends.memberId),
+  erasedMember(db, campaignSends, campaignSends.ownerMemberId),
+  erasedContact(db, campaignSends, campaignSends.ownerContactId, false),
+)})`;
+
 export const finishSendRedaction = async <T>(
   db: Db, hmac: EmailHmac, tenantId: string,
   rows: { send: T; addressErasureEligible: boolean; redacted: boolean }[], recipient: (send: T) => string,

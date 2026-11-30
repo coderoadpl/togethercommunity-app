@@ -1,6 +1,6 @@
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
-import { campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
+import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
 
@@ -570,6 +570,11 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
   findById: async (tenantId, sendId, hmac) => hmac === undefined
     ? findCampaignSend(db, tenantId, eq(campaignSends.id, sendId))
     : correlateCampaignSend(db, tenantId, eq(campaignSends.id, sendId), hmac),
+  isErasedForDispatch: async (tenantId, sendId) => {
+    const [row] = await db.select({ erased: campaignSendErasedForDispatch(db) }).from(campaignSends)
+      .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);
+    return row?.erased !== false;
+  },
   findForApi: async (tenantId, sendId, hmac) => {
     const rows = await marketingMessageRows(db).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);
     return (await projectMarketingMessages(db, tenantId, hmac, rows))[0] ?? null;

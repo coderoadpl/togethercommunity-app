@@ -26,11 +26,13 @@ const Frame = ({ children }: { children: ReactNode }) => (
 const SingleRename = ({ proposal }: { proposal: ChangeProposalOwnerView }) => {
   const pending = proposal.status === 'pending';
   return (
-    <Frame>
-      <TargetLine proposal={proposal} />
-      <ProposalFieldRows proposal={proposal} pendingProposalId={pending ? proposal.id : null} />
-      {pending ? <Stack useFlexGap spacing="0.5rem"><ApprovalSummary proposal={proposal} /></Stack> : null}
-    </Frame>
+    <Stack useFlexGap spacing="1.25rem">
+      <Frame>
+        <TargetLine proposal={proposal} />
+        <ProposalFieldRows proposal={proposal} pendingProposalId={pending ? proposal.id : null} />
+      </Frame>
+      {pending ? <Frame><Stack useFlexGap spacing="0.5rem"><ApprovalSummary proposal={proposal} /></Stack></Frame> : null}
+    </Stack>
   );
 };
 

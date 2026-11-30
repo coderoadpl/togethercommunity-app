@@ -40,6 +40,18 @@ describe('visual regression determinism', () => {
     expect(harness).toContain("{ APP_COMMIT_SHA: '' }");
   });
 
+  it('verifies the GPU raster pin before creating a golden capture', () => {
+    expect(storybookCapture).toMatch(/chromium\.launch\(\{\s*headless: true,\s*args: \[rasterPinSwitch\],/u);
+    expect(storybookCapture).toContain("await session.send('SystemInfo.getInfo')");
+    const launch = storybookCapture.indexOf('await chromium.launch(');
+    const readFacts = storybookCapture.indexOf('await readRasterizationFacts(browser)');
+    const check = storybookCapture.indexOf('if (!isRasterPinActive(rasterizationFacts.driverBugWorkarounds))');
+    const capture = storybookCapture.indexOf('await createVisualCapture(browser, viewport');
+    expect(readFacts).toBeGreaterThan(launch);
+    expect(check).toBeGreaterThan(readFacts);
+    expect(capture).toBeGreaterThan(check);
+  });
+
   it('pins the native macOS date controls independently of JavaScript emulation', () => {
     const workflow = readFileSync(join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci.yml'), 'utf8');
     const nativeLocale = 'defaults write NSGlobalDomain AppleLocale -string en_PL';

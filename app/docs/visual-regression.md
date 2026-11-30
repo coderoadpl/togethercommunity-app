@@ -21,6 +21,19 @@ states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
 
+## Rasterization pin
+
+Under the default launch on the CI runner, the same shape could use either
+four-sample antialiasing or coverage antialiasing, producing two different
+images. Launching with `--msaa_is_slow_2` disables multisampling for that path
+and produced one image across all measured launches.
+
+All goldens must be recorded with this workaround active. Both comparison and
+authoring check for `msaa_is_slow_2` in the browser's GPU workaround list before
+the first capture. When bumping the browser version, verify that the workaround
+still appears in the list. `measurements.json` records `driverBugWorkarounds`
+and `featureStatus` alongside `browserVersion`.
+
 ## Storybook
 
 The shared screen inventory in `scripts/visual-screen-inventory.ts` defines

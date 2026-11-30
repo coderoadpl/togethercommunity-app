@@ -3,14 +3,29 @@ import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
 import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
+import { isRasterPinActive, rasterPinSwitch, rasterPinWorkaround } from './storybook-raster-pin.js';
 import { SCREENS, VIEWPORTS, includesViewport, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
+
+const rasterizationFactsSchema = z.object({
+  driverBugWorkarounds: z.array(z.string()).default([]),
+  featureStatus: z.record(z.string()).nullable().default(null),
+});
+const readRasterizationFacts = async (browser: Browser) => {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const { gpu } = await session.send('SystemInfo.getInfo');
+    return rasterizationFactsSchema.parse(gpu);
+  } finally {
+    await session.detach().catch(() => undefined);
+  }
+};
 
 const updateMode = process.argv.includes('--update');
 const goldenAuthoringPlatform = 'darwin';
@@ -39,24 +54,36 @@ await new Promise<void>((resolve) => server.listen(0, '0.0.0.0', resolve));
 const address = server.address();
 if (address === null || typeof address === 'string') throw new Error('Missing static server port');
 const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-const browser = await chromium.launch(executablePath ? { headless: true, executablePath } : { headless: true, channel: 'chrome' }).catch((error: unknown) => { server.close(); throw error; });
+const browser = await chromium.launch({
+  headless: true,
+  args: [rasterPinSwitch],
+  ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+}).catch((error: unknown) => { server.close(); throw error; });
 const browserVersion = browser.version();
 const measurements: unknown[] = [];
 const startedAt = Date.now();
-const captureScreens: readonly ScreenSpec[] = [...pageScreens, ...componentScreens, ...[...serverHtmlScreenNames].map((name) => {
-  const screen = SCREENS.find((entry) => entry.name === name);
-  if (!screen) throw new Error(`Missing server HTML screen ${name}`);
-  return {
-    ...screen,
-    ready: async (page) => {
-      await page.frameLocator('iframe').getByTestId(name).waitFor({ timeout: 20000 });
-    },
-    settled: async (page) => {
-      await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; });
-    },
-  } satisfies ScreenSpec;
-})];
+let rasterizationFacts: z.infer<typeof rasterizationFactsSchema> | undefined;
+const writeMeasurements = () => writeFileSync(join(output, 'measurements.json'), JSON.stringify({
+  browserVersion, ...rasterizationFacts, milliseconds: Date.now() - startedAt, measurements,
+}, null, 2));
 try {
+  rasterizationFacts = await readRasterizationFacts(browser);
+  if (!isRasterPinActive(rasterizationFacts.driverBugWorkarounds)) {
+    throw new Error(`Missing GPU workaround ${rasterPinWorkaround}; captures would not match goldens recorded under it.`);
+  }
+  const captureScreens: readonly ScreenSpec[] = [...pageScreens, ...componentScreens, ...[...serverHtmlScreenNames].map((name) => {
+    const screen = SCREENS.find((entry) => entry.name === name);
+    if (!screen) throw new Error(`Missing server HTML screen ${name}`);
+    return {
+      ...screen,
+      ready: async (page) => {
+        await page.frameLocator('iframe').getByTestId(name).waitFor({ timeout: 20000 });
+      },
+      settled: async (page) => {
+        await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; });
+      },
+    } satisfies ScreenSpec;
+  })];
   const index = z.object({ entries: z.record(z.object({ type: z.string() })) }).parse(JSON.parse(await readFile(join(root, 'index.json'), 'utf8')));
   const goldens = await readdir(resolve('tasks/visual-goldens'));
   const expectedGoldens = new Set<string>();
@@ -135,7 +162,7 @@ try {
         const result = { fixturePath, fixtureSha256, baseline, file, id, mode, viewport, milliseconds: Date.now() - captureStartedAt, comparison: comparison?.reason ?? `${String(countedPixels)} px differ`, countedPixels, byteIdentical, failure, missingFixtureCalls: diagnosticFields.missingFixtureCalls, fixtureExpectationIssues: diagnosticFields.fixtureExpectationIssues, unreadableFixtureDiagnostics: diagnosticFields.unreadableFixtureDiagnostics, errorBoundaryRendered: diagnosticFields.errorBoundaryRendered, pageErrors: diagnosticFields.pageErrors, diagnostics };
         if (spec.isolateCapture) await capture.context.close();
         measurements.push(result);
-        writeFileSync(join(output, 'measurements.json'), JSON.stringify({ browserVersion, milliseconds: Date.now() - startedAt, measurements }, null, 2));
+        writeMeasurements();
         console.log(`${file}: ${result.comparison}; byte-identical=${byteIdentical}${failure ? `; ${failure}` : ''}${diagnosticFields.logSuffix}`);
       }
       await sharedCapture.context.close();
@@ -149,8 +176,11 @@ try {
   process.exitCode = 1;
   throw error;
 } finally {
-  await browser.close();
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  try {
+    await browser.close();
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
   console.log(`storybook-capture: ${process.exitCode === 1 ? 'FAIL' : 'PASS'} — ${measurements.length} captures compared with committed goldens`);
-  writeFileSync(join(output, 'measurements.json'), JSON.stringify({ browserVersion, milliseconds: Date.now() - startedAt, measurements }, null, 2));
+  writeMeasurements();
 }

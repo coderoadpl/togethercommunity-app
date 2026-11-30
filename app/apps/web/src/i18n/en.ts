@@ -1230,7 +1230,7 @@ export const en: Messages = {
     freeOrderUnavailable: 'Delivery is not available for free orders',
     shippedTo: ({ destination }) => `Will be shipped to ${destination}`,
     settingsHeading: 'Shipping',
-    settingsIntro: 'Delivery options offered at checkout for physical products set to shipping. Stripe collects the delivery address and phone number; the fee is charged once per order. Up to five options.',
+    settingsIntro: 'Delivery options offered at checkout for physical products set to shipping. Every InPost option asks the buyer for a Polish mobile number, which the order keeps. Stripe collects the delivery address and also asks for a phone, which other carriers use. The fee is charged once per order. Up to five options.',
     rateId: 'Option ID',
     rateLabel: 'Name shown to buyers',
     ratePrice: 'Price',
@@ -1334,7 +1334,7 @@ export const en: Messages = {
     markShippedTest: 'Mark as shipped right away (no e-mail is sent)',
     createConfirmBody: ({ service, size }) => `InPost creates and charges a ${service} shipment, size ${size}. The label will be ready to print; the order stays to pack until you mark it as shipped.`,
     createConfirmBodyShipped: ({ service, size, email }) => `InPost creates and charges a ${service} shipment, size ${size}. The order is then marked as shipped and ${email} receives the tracking e-mail.`,
-    createConfirmBodyTest: ({ service, size }) => `Test order: the InPost sandbox creates a ${service} shipment, size ${size}. Nothing is charged and no e-mail is sent.`,
+    createConfirmBodyTest: ({ service, size }) => `Test order: the InPost sandbox creates and buys a ${service} shipment, size ${size}. No e-mail is sent.`,
     createConfirm: 'Create shipment',
     parcelTemplateOverrideLabel: 'Parcel size for this shipment',
     parcelTemplateAutomatic: ({ size }) => `Automatic: the largest product size, ${size}`,
@@ -4069,7 +4069,7 @@ export const en: Messages = {
     breakdownTotal: 'Total',
     goToPayment: ({ price }) => format('Go to payment · {price}', { price }),
     nextStep: ({ email, address, terms }) => {
-      const parts = [...(email ? ['email'] : []), ...(address ? ['delivery address'] : []), ...(terms ? ['terms'] : []), 'payment'];
+      const parts = [...(email ? ['email'] : []), ...(address ? ['delivery address', 'phone'] : []), ...(terms ? ['terms'] : []), 'payment'];
       const list = parts.length === 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1) ?? ''}`;
       return `Next step, on the Stripe page: ${list}.`;
     },

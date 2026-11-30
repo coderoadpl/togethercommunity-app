@@ -140,7 +140,8 @@ changes before the correction is saved, it exits with code 38
 `order shipx create <orderId>` creates and pays for the label, stores the
 tracking number and leaves the order **to pack** without e-mailing the buyer.
 `order shipx create <orderId> --mark-shipped` buys the label and marks the
-order as shipped in one step.
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 
@@ -614,9 +615,10 @@ pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
 The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-The Stripe keys and the telemetry connection are stored only through their
-dedicated flows, and webhook secrets, endpoint ids, storage, video and Meta
-conversions credentials stay per workspace, so these are `validation` errors.
+It refuses the Stripe keys and the telemetry connection, and no command or
+route stores an organization's Stripe key yet; webhook secrets, endpoint ids,
+storage, video and Meta conversions credentials stay per workspace. Each
+refusal is a `validation` error.
 Deleting a secret is a `conflict` while a workspace of the organization takes
 that key's group from the organization. Each change is recorded as `secret.set`
 or `secret.deleted` with the key name and its configuration group, never any

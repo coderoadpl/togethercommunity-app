@@ -1139,7 +1139,8 @@ pnpm --silent run cli --tenant acme shop orders shipx discard <order-id>
 ```
 
 `shop orders shipx create` buys the label without dispatching the order
-or e-mailing the buyer. Use `--mark-shipped` to do both in one step. The CLI
+or e-mailing the buyer. Use `--mark-shipped` to do both in one step (a
+test-mode order is marked shipped without an e-mail). The CLI
 sends `markShipped` as a boolean (`false` without the flag). Use a matching
 server release for `--sending-method`; the previous release accepts
 `markShipped` but rejects `sendingMethod`.

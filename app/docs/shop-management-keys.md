@@ -924,8 +924,8 @@ as above. The CLI commands are `shop lessons create --name <name>` and
 `shop modules create --course <reference> --title <title> [--prefix <prefix>] --chapters-file <path>`,
 each with `--group <id>`. The chapters file is a JSON array of
 `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, or `-` for
-standard input; `shop modules create` without `--group` is refused before any
-request:
+standard input, read up to 1 MiB; `shop modules create` without `--group` is
+refused before any request:
 
 ```bash
 pnpm --silent run cli --tenant acme shop lessons create --name 'Clay' --group <group-id>

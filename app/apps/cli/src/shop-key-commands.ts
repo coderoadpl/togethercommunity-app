@@ -1,4 +1,4 @@
-import { openAsBlob } from 'node:fs';
+import { createReadStream, openAsBlob } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
@@ -205,14 +205,34 @@ const salesLinkFileInput = async <S extends z.ZodTypeAny>(source: string, schema
   return contractInput(schema, { ...fields.data, id }, 'Invalid sales-link update');
 };
 
-const moduleChaptersInput = async (source: string): Promise<Result<unknown, AppError>> => {
-  let raw: string;
-  try {
-    raw = source === '-' ? await readStdin() : await readFile(source, 'utf8');
-  } catch (cause) {
-    return err(validation(`Could not read the chapters JSON from "${source}": ${String(cause)}`));
+const CHAPTERS_MAX_BYTES = 1024 * 1024;
+
+const readAtMost = async (input: AsyncIterable<unknown>, limit: number): Promise<Buffer | null> => {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of input) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += bytes.length;
+    if (size > limit) return null;
+    chunks.push(bytes);
   }
-  return inlineJson(raw, 'chapters');
+  return Buffer.concat(chunks);
+};
+
+const moduleChaptersInput = async (source: string): Promise<Result<unknown, AppError>> => {
+  const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
+  let raw: Buffer | null;
+  try {
+    raw = await readAtMost(source === '-' ? process.stdin : createReadStream(source, { end: CHAPTERS_MAX_BYTES }), CHAPTERS_MAX_BYTES);
+  } catch {
+    return err(validation(`Could not read the chapters JSON from ${where}`));
+  }
+  if (raw === null) return err(validation(`The chapters JSON from ${where} is larger than 1 MiB`));
+  try {
+    return ok(JSON.parse(raw.toString('utf8')));
+  } catch {
+    return err(validation(`The chapters JSON from ${where} is not valid JSON`));
+  }
 };
 
 const fileNoteSchema = keyOnlySchema.extend({ note: keyDownloadAttachInputSchema.shape.versionNote });
@@ -554,11 +574,16 @@ const receiptLines = (proposal: ChangeProposalKeyReceipt): string => [
 const receiptLine = (proposal: ChangeProposalKeyReceipt): string =>
   `${proposal.createdAt}\t${proposal.status}\t${terminalSafeText(proposal.operation)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${proposal.groupId === null ? '-' : `group:${proposal.groupId}`}\t(${proposal.id})`;
 
+const referable = (operation: string): boolean => {
+  const kind = changeProposalCreatedKind(operation);
+  return kind !== null && kind !== 'module';
+};
+
 const referenceHint = (operation: string, proposalId: string, lead: string): string =>
-  changeProposalCreatedKind(operation) === null ? '' : `${lead}$proposal:${proposalId}`;
+  referable(operation) ? `${lead}$proposal:${proposalId}` : '';
 
 const groupReceiptLines = (group: ChangeProposalGroupKeyReceipt): string => [
-  `group ${group.id}: ${group.title} [${group.status}]`,
+  `group ${group.id}: ${terminalSafeText(group.title)} [${group.status}]`,
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,
   `items: ${String(group.items.length)}`,
@@ -569,8 +594,8 @@ const proposedLines = (value: ChangeProposalProposedOutput): string => [
   'proposed, waiting for the owner\'s decision:',
   receiptLines(value.proposal),
   ...(value.group === undefined ? [] : [
-    `group: ${value.group.title} (${value.group.id}), item ${String(value.group.items.length)}`,
-    ...(changeProposalCreatedKind(value.proposal.operation) === null ? [] : [referenceHint(value.proposal.operation, value.proposal.id, 'refer to what this item creates as ')]),
+    `group: ${terminalSafeText(value.group.title)} (${value.group.id}), item ${String(value.group.items.length)}`,
+    ...(referable(value.proposal.operation) ? [referenceHint(value.proposal.operation, value.proposal.id, 'refer to what this item creates as ')] : []),
   ]),
 ].join('\n');
 

@@ -1222,14 +1222,41 @@ describe('shop key CLI with a proposal group', () => {
       { ...receipt, id: 'proposal-3', groupId: 'group-1', operation: 'sales-link.create', target: { kind: 'sales-link', id: null } },
       { ...receipt, id: 'proposal-4', groupId: 'group-1', operation: 'stock.adjust' },
       { ...receipt, id: 'proposal-5', groupId: 'group-1', operation: 'product.publish' },
+      { ...receipt, id: 'proposal-6', groupId: 'group-1', operation: 'lesson.create', target: { kind: 'lesson', id: null } },
+      { ...receipt, id: 'proposal-7', groupId: 'group-1', operation: 'module.create', target: { kind: 'module', id: null } },
     ];
-    h.fetchImpl = async () => Response.json({ ok: true, data: { group: groupReceipt(items) } });
+    h.fetchImpl = async () => Response.json({ ok: true, data: { group: { ...groupReceipt(items), title: 'Spring\u001b[2J\nlaunch' } } });
     process.argv = ['node', 'together', 'shop', 'proposals', 'group', 'show', 'group-1'];
     vi.resetModules();
     await import('./main.js');
-    const lines = String(logSpy.mock.calls[0]?.[0]).split('\n').filter((line) => line.startsWith('  '));
-    expect(lines.map((line) => line.includes('refer to what it creates as $proposal:'))).toEqual([true, true, true, false, false]);
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    const lines = printed.split('\n').filter((line) => line.startsWith('  '));
+    expect(lines.map((line) => line.includes('refer to what it creates as $proposal:'))).toEqual([true, true, true, false, false, true, false]);
     expect(lines[0]).toContain('$proposal:proposal-1');
+    expect(printed.split('\n')[0]).toBe('group group-1: Spring\\u001b[2J\\u000alaunch [open]');
+    expect(printed).not.toContain('\u001b');
+  });
+
+  it('gives no hint to refer to a proposed module, and escapes the group title of the receipt', async () => {
+    const proposal = { ...receipt, groupId: 'group-1', operation: 'module.create', target: { kind: 'module', id: null } };
+    h.fetchImpl = async (input, init) => {
+      await groupFetch(input, init);
+      return Response.json({ ok: true, data: { outcome: 'proposed', proposal, group: { ...groupReceipt([proposal]), title: 'Spring\u0007\rlaunch' } } }, { status: 202 });
+    };
+    const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-'));
+    try {
+      const file = join(directory, 'chapters.json');
+      await writeFile(file, JSON.stringify([{ name: 'Start', lessons: [] }]));
+      process.argv = ['node', 'together', 'shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-0', '--title', 'Basics', '--chapters-file', file];
+      vi.resetModules();
+      await import('./main.js');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    expect(printed).toContain('group: Spring\\u0007\\u000dlaunch (group-1), item 1');
+    expect(printed).not.toContain('refer to what this item creates');
+    expect(printed).not.toContain('$proposal:proposal-1');
   });
 });
 
@@ -1793,6 +1820,33 @@ describe('shop lesson and module proposal CLI', () => {
     await run('shop', 'lessons', 'create', '--name', 'Clay\nbody');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(calls).toEqual([]);
+  });
+
+  const secretLike = 'chapter-secret-token';
+  const oversized = `[{"name":"${secretLike}","lessons":[]}${' '.repeat(1024 * 1024)}]`;
+
+  it.each([
+    ['a file over 1 MiB', 'file', oversized, 'is larger than 1 MiB'],
+    ['malformed JSON in a file', 'file', `[{"name":"${secretLike}",`, 'is not valid JSON'],
+    ['stdin over 1 MiB', 'stdin', oversized, 'The chapters JSON from stdin is larger than 1 MiB'],
+    ['malformed JSON on stdin', 'stdin', `{${secretLike}`, 'The chapters JSON from stdin is not valid JSON'],
+    ['a missing file', 'missing', '', 'Could not read the chapters JSON from'],
+  ] as const)('refuses %s with a fixed message that echoes none of its content', async (_name, source, content, message) => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-\u001b[31m'));
+    try {
+      const file = join(directory, 'chapters.json');
+      if (source === 'file') await writeFile(file, content);
+      if (source === 'stdin') stdinOf(content);
+      await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', source === 'stdin' ? '-' : file);
+      const printed = printedOutput();
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining(message) } });
+      expect(printed).not.toContain(secretLike);
+      expect(printed).not.toContain('\u001b');
+      expect(printed).not.toMatch(/ENOENT|SyntaxError|position/);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 

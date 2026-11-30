@@ -709,8 +709,10 @@ describe('group storage rules', () => {
       publiclyVisible: { before: false, after: true }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
       placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
     });
-    const setAccess = (accessItems: ChangeProposalInput[]): Build => (groupId, id, position) =>
-      renameItem(groupId, id, position, 'product.set-access', { kind: 'product', id: 'live' }, { id: 'live', accessItems }, { accessItems: { before: [], after: accessItems } });
+    const setAccess = (accessItems: ChangeProposalInput[], before: ChangeProposalInput[] = []): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, 'product.set-access', { kind: 'product', id: 'live' }, { id: 'live', accessItems }, { accessItems: { before, after: accessItems } });
+    const createProduct = (accessItems: ChangeProposalInput[]): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, 'product.create', { kind: 'product', id: null }, { title: 'Clay kit', accessItems }, { exists: { before: false, after: true } });
     const deleteDraft: Build = (groupId, id, position) => renameItem(groupId, id, position, 'product.delete-draft', { kind: 'product', id: 'draft' }, { productId: 'draft' }, {
       exists: { before: true, after: false }, accessItems: { before: lessonGrant, after: null },
     });
@@ -725,6 +727,12 @@ describe('group storage rules', () => {
       ['a product naming the module after its rename', 'product_access_after_structure_rename', renameModule, setAccess(moduleGrant)],
       ['a rename after deleting a draft that grants the lesson', 'structure_rename_after_product', deleteDraft, renameLesson],
       ['deleting a draft that grants the lesson after its rename', 'product_access_after_structure_rename', renameLesson, deleteDraft],
+      ['a rename after a product whose earlier list alone names the lesson', 'structure_rename_after_product', setAccess([], lessonGrant), renameLesson],
+      ['a product whose earlier list alone names the lesson after its rename', 'product_access_after_structure_rename', renameLesson, setAccess([], lessonGrant)],
+      ['a rename after a product whose earlier list alone names the module', 'structure_rename_after_product', setAccess([], moduleGrant), renameModule],
+      ['a product whose earlier list alone names the module after its rename', 'product_access_after_structure_rename', renameModule, setAccess([], moduleGrant)],
+      ['a rename after a new product that grants the lesson', 'structure_rename_after_product', createProduct(lessonGrant), renameLesson],
+      ['a new product that grants the lesson after its rename', 'product_access_after_structure_rename', renameLesson, createProduct(lessonGrant)],
     ] as const)('refuses %s under the group lock, keeping only the earlier row', async (_label, kind, first, second) => {
       const groupId = await newGroup();
       expect(await addAt(first(groupId, `${groupId}-first`, 1))).toMatchObject({ kind: 'created' });

@@ -22,7 +22,7 @@ const undecided = {
   failureMessage: null,
 } as const;
 
-const single = <F extends object>(id: string, createdAt: string, fields: F) => ({
+export const single = <F extends object>(id: string, createdAt: string, fields: F) => ({
   id,
   groupId: null,
   groupTitle: null,

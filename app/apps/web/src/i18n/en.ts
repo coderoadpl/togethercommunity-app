@@ -1121,6 +1121,48 @@ export const en: Messages = {
     courseRenameNoGrants: 'No member\'s grants change.',
     courseRenameUnreadable: 'This change could not be read as a lesson or module rename, so its fields are listed below as they were stored.',
     courseRenameUnreadableEmpty: 'This change could not be read as a lesson or module rename, and no field was stored for it.',
+    couponCreated: ({ code }) => format('Approving creates the coupon code “{code}”. Buyers can type it in any letter case.', { code }),
+    couponWhere: 'It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.',
+    couponPercentOff: ({ percent }) => format('The discount is {percent}% of the products\' total, rounded to the smallest currency unit; the code is not applied when the discount rounds to zero.', { percent }),
+    couponAmountOff: ({ amount, currency }) => format('The discount is {amount}, or the products\' total when that is lower; it applies only to prices in {currency}.', { amount, currency }),
+    couponProductsTotal: 'The products\' total is each product\'s price times its quantity, before shipping.',
+    couponOneTimeOnly: 'It applies to one-time purchases only.',
+    couponSubscriptionsOnly: 'It applies to subscriptions only.',
+    couponBothPurchaseKinds: 'It applies to one-time purchases and to subscriptions.',
+    couponFirstInvoice: 'On a subscription it discounts the first invoice only.',
+    couponEveryInvoice: 'On a subscription it discounts every invoice for as long as the subscription runs.',
+    couponSubscriptionCreated: 'On a subscription, when the discount covers the whole invoice, the subscription is still created at the payment provider.',
+    couponScopeAll: 'It works on every product of the workspace, including products added later.',
+    couponScopeProducts: ({ products, count }) => format(count === 1
+      ? 'It works only on orders of this one product (name as it is now): {products}.'
+      : 'It works only on orders whose products are all among these {count} products (names as they are now): {products}.', { products, count }),
+    couponScopeProduct: ({ title, id }) => format('“{title}” (id {id})', { title, id }),
+    couponScopeProductGone: ({ id }) => format('a product that no longer exists (id {id})', { id }),
+    couponTotalLimit: ({ count }) => format(count === 1
+      ? 'New checkouts are refused the code once 1 use is recorded.'
+      : 'New checkouts are refused the code once {count} uses are recorded.', { count }),
+    couponNoTotalLimit: 'No total limit.',
+    couponBuyerLimit: ({ count }) => format(count === 1
+      ? 'Each buyer email address can use it once; the buyer gives the email before the code is accepted.'
+      : 'Each buyer email address can use it {count} times; the buyer gives the email before the code is accepted.', { count }),
+    couponNoBuyerLimit: 'No limit per buyer.',
+    couponUsesKept: 'A refund does not give a use back.',
+    couponWindow: ({ start, end }) => {
+      if (start === null) return end === null ? 'New checkouts accept the code from approval on, with no end date.' : format('New checkouts accept the code from approval until {end}.', { end });
+      return end === null
+        ? format('New checkouts accept the code from {start}, or from approval if that is later, with no end date.', { start })
+        : format('New checkouts accept the code from {start}, or from approval if that is later, until {end}.', { start, end });
+    },
+    couponPageOpened: ({ end }) => format('A payment page opened before {end} can still be paid with the discount.', { end }),
+    couponNeverWorks: ({ end }) => format('If this is approved at or after {end}, the code never works.', { end }),
+    couponFreeFull: 'At 100% off, an otherwise eligible one-time order without shipping can be completed without payment.',
+    couponFreeAmount: ({ amount }) => format('An order whose products\' total is {amount} or less is fully discounted: an otherwise eligible one-time order without shipping can then be completed without payment.', { amount }),
+    couponFreeRounding: ({ threshold, example }) => format(threshold === 1
+      ? 'A products\' total of 1 smallest currency unit or less rounds to a full discount (for example, {example} in a currency with two decimal places): an otherwise eligible one-time order without shipping can then be completed without payment.'
+      : 'A products\' total of {threshold} smallest currency units or less rounds to a full discount (for example, {example} in a currency with two decimal places): an otherwise eligible one-time order without shipping can then be completed without payment.', { threshold, example }),
+    couponFreeShipped: 'An order with shipping is never completed this way: it still pays for shipping, or it is refused.',
+    couponUnreadable: 'This change could not be read as a new coupon, so its fields are listed below as they were stored.',
+    couponUnreadableEmpty: 'This change could not be read as a new coupon, and no field was stored for it.',
     approveCourseStructure: 'When you approve:',
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',

@@ -1,0 +1,36 @@
+export const expectedCouponReviewPl = {
+  created: 'Zatwierdzenie tworzy kod kuponu „CODE”. Osoba kupująca może go wpisać małymi lub wielkimi literami.',
+  scopeProductsOne: 'Działa tylko w zamówieniach, w których jest wyłącznie ten produkt (nazwa obecna): PRODUCTS.',
+  scopeProductsCount: {
+    2: /\(2 produkty; nazwy obecne\)/u,
+    4: /\(4 produkty; nazwy obecne\)/u,
+    5: /\(5 produktów; nazwy obecne\)/u,
+    22: /\(22 produkty; nazwy obecne\)/u,
+  },
+  scopeProduct: '„TITLE” (id ID)',
+  scopeProductGone: 'produkt, którego już nie ma (id ID)',
+  buyerLimit: {
+    1: /użyć kodu 1 raz;/u,
+    2: /użyć kodu 2 razy;/u,
+    5: /użyć kodu 5 razy;/u,
+    22: /użyć kodu 22 razy;/u,
+  },
+  freeRounding: {
+    1: /^Suma produktów do 1 najmniejszej jednostki waluty włącznie/u,
+    2: /^Suma produktów do 2 najmniejszych jednostek waluty włącznie/u,
+    5: /^Suma produktów do 5 najmniejszych jednostek waluty włącznie/u,
+    22: /^Suma produktów do 22 najmniejszych jednostek waluty włącznie/u,
+  },
+  claims: {
+    percentOff: /zaokrąglony do najmniejszej jednostki waluty; jeśli po zaokrągleniu wynosi zero, kod nie zostaje przyjęty/u,
+    amountOff: /gdy suma produktów jest niższa – tyle, ile ta suma; działa tylko przy cenach w CUR/u,
+    productsTotal: /razy liczba sztuk, bez kosztu wysyłki/u,
+    pageOpened: /otwartą przed END można jeszcze opłacić z rabatem/u,
+    neverWorks: /zatwierdzona END lub później, kod nigdy nie zadziała/u,
+    windowFromApproval: /od START \(albo od zatwierdzenia, jeśli nastąpi później\) do END/u,
+    freeFull: /bez wysyłki, które spełnia pozostałe warunki, można złożyć bez płacenia/u,
+    freeShipped: /płaci się w nim za wysyłkę albo zostaje odrzucone/u,
+    usesKept: /^Zwrot pieniędzy nie przywraca użycia\.$/u,
+    unreadable: /^Tej zmiany nie da się odczytać jako nowego kuponu/u,
+  },
+} as const;

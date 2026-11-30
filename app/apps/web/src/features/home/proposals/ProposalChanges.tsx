@@ -52,6 +52,7 @@ import {
   isCourseRename,
   type CourseStructureGroup,
 } from './ProposedCourse.js';
+import { CouponRows, couponSentencesOf } from './ProposedCoupon.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
 import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
@@ -380,11 +381,18 @@ const PLAIN_KEY = /^\w+$/u;
 
 const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
-const StoredFields = ({ effect, rename }: { effect: ChangeProposalOwnerView['effect']; rename: boolean }) => {
+type UnreadableKind = 'structure' | 'rename' | 'coupon';
+
+const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
   const t = useTranslations().changeProposals;
   const stored = Object.entries(effect);
+  const note = {
+    structure: { some: t.courseStructureUnreadable, none: t.courseStructureUnreadableEmpty },
+    rename: { some: t.courseRenameUnreadable, none: t.courseRenameUnreadableEmpty },
+    coupon: { some: t.couponUnreadable, none: t.couponUnreadableEmpty },
+  }[kind];
   if (stored.length === 0) {
-    return <FinePrint component="p" data-testid="proposal-structure-unreadable">{rename ? t.courseRenameUnreadableEmpty : t.courseStructureUnreadableEmpty}</FinePrint>;
+    return <FinePrint component="p" data-testid="proposal-structure-unreadable">{note.none}</FinePrint>;
   }
   const entries = stored.map(([field, change]): NewRecordEntry => {
     const lines = 'delta' in change
@@ -402,7 +410,7 @@ const StoredFields = ({ effect, rename }: { effect: ChangeProposalOwnerView['eff
   });
   return (
     <>
-      <FinePrint component="p" data-testid="proposal-structure-unreadable">{rename ? t.courseRenameUnreadable : t.courseStructureUnreadable}</FinePrint>
+      <FinePrint component="p" data-testid="proposal-structure-unreadable">{note.some}</FinePrint>
       <RecordList entries={entries} testIdOf={() => 'proposal-stored-field'} />
     </>
   );
@@ -420,7 +428,7 @@ export const ProposalFieldRows = ({
   followUp = null,
   group,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'scopeProducts'>>;
   targetKind?: ChangeProposalTargetKind;
   references?: GroupReferences;
   stockNow?: StockNow | undefined;
@@ -463,7 +471,17 @@ export const ProposalFieldRows = ({
     );
   }
   if (unreadable || isCourseRename(proposal)) {
-    return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} rename={!unreadable} /></Stack>;
+    return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} kind={unreadable ? 'structure' : 'rename'} /></Stack>;
+  }
+  if (proposal.operation === 'coupon.create') {
+    const coupon = couponSentencesOf(proposal);
+    return (
+      <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+        {coupon === null
+          ? <StoredFields effect={proposal.effect} kind="coupon" />
+          : <CouponRows sentences={coupon} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
+      </Stack>
+    );
   }
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {

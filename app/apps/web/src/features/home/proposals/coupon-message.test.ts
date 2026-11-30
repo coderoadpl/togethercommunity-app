@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+
+import type { CouponReviewSentence } from '#core/domain/index.js';
+
+import { expectedCouponReviewPl } from '../../../i18n/coupon-review-copy.expected.pl.js';
+import { en } from '../../../i18n/en.js';
+import { pl } from '../../../i18n/pl.js';
+import { formatDateTimeWithUtc } from '../../../lib/format.js';
+import { couponMessageText, type CouponFormat } from './coupon-message.js';
+
+const FORMAT: CouponFormat = {
+  instant: (value) => `<${value}>`,
+  amount: (amountMinor, currency) => `${String(amountMinor)} ${currency}`,
+  example: (amountMinor) => `#${String(amountMinor)}`,
+};
+
+const english = (sentence: CouponReviewSentence): string => couponMessageText(en.changeProposals, FORMAT, sentence);
+
+const polish = (sentence: CouponReviewSentence): string => couponMessageText(pl.changeProposals, FORMAT, sentence);
+
+const polishRaw = (sentence: CouponReviewSentence): string => couponMessageText(pl.changeProposals, { ...FORMAT, instant: (value) => value }, sentence);
+
+const products = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `product-${String(index)}`, title: `Item ${String(index)}` }));
+
+describe('the coupon sentences', () => {
+  it('words each sentence with its values in place', () => {
+    expect(english({ kind: 'coupon-created', code: 'SPRING60' })).toBe('Approving creates the coupon code “SPRING60”. Buyers can type it in any letter case.');
+    expect(english({ kind: 'percent-off', percent: 60 })).toBe('The discount is 60% of the products\' total, rounded to the smallest currency unit; the code is not applied when the discount rounds to zero.');
+    expect(english({ kind: 'amount-off', amountMinor: 5000, currency: 'PLN' })).toBe('The discount is 5000 PLN, or the products\' total when that is lower; it applies only to prices in PLN.');
+    expect(english({ kind: 'window', startsAt: null, endsAt: null })).toBe('New checkouts accept the code from approval on, with no end date.');
+    expect(english({ kind: 'window', startsAt: null, endsAt: 'E' })).toBe('New checkouts accept the code from approval until <E>.');
+    expect(english({ kind: 'window', startsAt: 'S', endsAt: null })).toBe('New checkouts accept the code from <S>, or from approval if that is later, with no end date.');
+    expect(english({ kind: 'window', startsAt: 'S', endsAt: 'E' })).toBe('New checkouts accept the code from <S>, or from approval if that is later, until <E>.');
+    expect(english({ kind: 'page-opened', endsAt: 'E' })).toBe('A payment page opened before <E> can still be paid with the discount.');
+    expect(english({ kind: 'never-works', endsAt: 'E' })).toBe('If this is approved at or after <E>, the code never works.');
+    expect(english({ kind: 'free-amount', amountMinor: 500, currency: 'EUR' })).toMatch(/^An order whose products' total is 500 EUR or less is fully discounted:/u);
+    expect(english({ kind: 'free-rounding', threshold: 50 })).toMatch(/^A products' total of 50 smallest currency units or less rounds to a full discount \(for example, #50 in a currency/u);
+    expect(english({ kind: 'free-rounding', threshold: 1 })).toMatch(/^A products' total of 1 smallest currency unit or less .*for example, #1 in/u);
+  });
+
+  it('names every scope product with its current title and its id, and a removed one by its id', () => {
+    const sentence: CouponReviewSentence = {
+      kind: 'scope-products',
+      products: [{ id: 'product-studio-bowl', title: 'Glazed bowl' }, { id: 'product-studio-mug', title: 'Glazed bowl' }, { id: 'product-studio-old', title: null }],
+    };
+    expect(english(sentence)).toBe('It works only on orders whose products are all among these 3 products (names as they are now): '
+      + '“Glazed bowl” (id product-studio-bowl), “Glazed bowl” (id product-studio-mug), a product that no longer exists (id product-studio-old).');
+    expect(english({ kind: 'scope-products', products: products(1) })).toBe('It works only on orders of this one product (name as it is now): “Item 0” (id product-0).');
+    expect(polish({ kind: 'scope-products', products: [{ id: 'ID', title: 'TITLE' }] }))
+      .toBe(expectedCouponReviewPl.scopeProductsOne.replace('PRODUCTS', expectedCouponReviewPl.scopeProduct));
+    expect(polish({ kind: 'scope-products', products: [{ id: 'ID', title: null }] })).toContain(expectedCouponReviewPl.scopeProductGone);
+  });
+
+  it('counts uses, buyers and products in the singular and the plural', () => {
+    expect(english({ kind: 'total-limit', count: 1 })).toBe('New checkouts are refused the code once 1 use is recorded.');
+    expect(english({ kind: 'total-limit', count: 22 })).toBe('New checkouts are refused the code once 22 uses are recorded.');
+    expect(english({ kind: 'buyer-limit', count: 1 })).toBe('Each buyer email address can use it once; the buyer gives the email before the code is accepted.');
+    expect(english({ kind: 'buyer-limit', count: 5 })).toBe('Each buyer email address can use it 5 times; the buyer gives the email before the code is accepted.');
+    expect(english({ kind: 'total-limit', count: null })).toBe('No total limit.');
+    expect(english({ kind: 'buyer-limit', count: null })).toBe('No limit per buyer.');
+  });
+
+  it.each([1, 2, 5, 22] as const)('uses the Polish plural form for %i', (count) => {
+    expect(polish({ kind: 'buyer-limit', count })).toMatch(expectedCouponReviewPl.buyerLimit[count]);
+    expect(polish({ kind: 'free-rounding', threshold: count })).toMatch(expectedCouponReviewPl.freeRounding[count]);
+  });
+
+  it.each([2, 4, 5, 22] as const)('counts %i scope products in Polish', (count) => {
+    expect(polish({ kind: 'scope-products', products: products(count) })).toMatch(expectedCouponReviewPl.scopeProductsCount[count]);
+  });
+
+  it('states each claim in Polish in the words that carry it', () => {
+    const claims = expectedCouponReviewPl.claims;
+    expect(polish({ kind: 'coupon-created', code: 'CODE' })).toBe(expectedCouponReviewPl.created);
+    expect(polish({ kind: 'percent-off', percent: 60 })).toMatch(claims.percentOff);
+    expect(polish({ kind: 'amount-off', amountMinor: 1, currency: 'CUR' })).toMatch(claims.amountOff);
+    expect(polish({ kind: 'products-total' })).toMatch(claims.productsTotal);
+    expect(polishRaw({ kind: 'page-opened', endsAt: 'END' })).toMatch(claims.pageOpened);
+    expect(polishRaw({ kind: 'never-works', endsAt: 'END' })).toMatch(claims.neverWorks);
+    expect(polishRaw({ kind: 'window', startsAt: 'START', endsAt: 'END' })).toMatch(claims.windowFromApproval);
+    expect(polish({ kind: 'free-full' })).toMatch(claims.freeFull);
+    expect(polish({ kind: 'free-shipped' })).toMatch(claims.freeShipped);
+    expect(polish({ kind: 'uses-kept' })).toMatch(claims.usesKept);
+    expect(pl.changeProposals.couponUnreadable).toMatch(claims.unreadable);
+    expect(pl.changeProposals.couponUnreadableEmpty).toMatch(claims.unreadable);
+  });
+});
+
+describe('a coupon instant', () => {
+  const instant = '2030-01-01T08:00:00.000Z';
+
+  it.each(['en', 'pl'])('shows the viewer zone by name and the same instant in UTC (%s)', (language) => {
+    const shown = formatDateTimeWithUtc(instant, language, 'Europe/Warsaw');
+    expect(shown).toMatch(/09:00.*\(.*08:00.*UTC\)$/u);
+    expect(shown).not.toMatch(/^[^(]*UTC/u);
+  });
+
+  it.each(['en', 'pl'])('shows UTC once when the viewer is in UTC (%s)', (language) => {
+    const shown = formatDateTimeWithUtc(instant, language, 'UTC');
+    expect(shown).toMatch(/08:00.*UTC$/u);
+    expect(shown).not.toContain('(');
+  });
+});

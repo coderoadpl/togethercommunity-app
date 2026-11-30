@@ -68,7 +68,21 @@ export const formatTime = (value: string, language: string, timeZone?: string): 
 export const formatDateTime = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(value));
 
-export const formatDateTimeWithSeconds = (value: string, language: string): string =>
+const zonedDateTime = (value: string, language: string, timeZone: string | undefined): string =>
+  new Intl.DateTimeFormat(localeFor(language), {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short', timeZone,
+  }).format(new Date(value));
+
+export const formatDateTimeWithUtc = (value: string, language: string, timeZone?: string): string => {
+  const utc = zonedDateTime(value, language, 'UTC');
+  const local = zonedDateTime(value, language, timeZone);
+  return local === utc ? utc : `${local} (${utc})`;
+};
+
+export const formatHundredths = (amountMinor: number, language: string): string =>
+  new Intl.NumberFormat(localeFor(language), { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }).format(amountMinor / 100);
+
+export const formatDateTimeWithSeconds =(value: string, language: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value));
 
 export const formatFileSize = (bytes: number, language: string): string => {

@@ -50,13 +50,14 @@ import {
   courseSummaryOf,
   isCourseRename,
 } from './ProposedCourse.js';
+import { CouponSentenceList, couponSentencesOf } from './ProposedCoupon.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
 import { fileTypeLabel, Isolated, itemOperationTitle, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
 
 export type ApprovalFacts = Pick<
   ChangeProposalOwnerView,
-  'id' | 'operation' | 'target' | 'targetLabel' | 'targetPrice' | 'input' | 'effect' | 'appliedResourceId' | 'proposedFiles' | 'accessLabels' | 'targetCourse'
+  'id' | 'operation' | 'target' | 'targetLabel' | 'targetPrice' | 'input' | 'effect' | 'appliedResourceId' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'scopeProducts'
 >;
 
 type CopySource = ChangeProposalProposedFile['copiedFrom'];
@@ -260,7 +261,13 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         closing: false,
       };
   }
-  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'coupon.create') return fallback;
+  if (operation === 'coupon.create') {
+    const sentences = couponSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : { text: t.approveCourseStructure, list: <CouponSentenceList sentences={sentences} testIdPrefix="proposal-approve-coupon" />, names: 'every-row', closing: false };
+  }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

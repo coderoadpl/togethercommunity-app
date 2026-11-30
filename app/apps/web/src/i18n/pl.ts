@@ -1166,6 +1166,48 @@ export const pl: Messages = {
     courseRenameNoGrants: 'Przyznane uczestnikom dostępy się nie zmienią.',
     courseRenameUnreadable: 'Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',
     courseRenameUnreadableEmpty: 'Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, a nie zapisano dla niej żadnego pola.',
+    couponCreated: ({ code }) => format('Zatwierdzenie tworzy kod kuponu „{code}”. Osoba kupująca może go wpisać małymi lub wielkimi literami.', { code }),
+    couponWhere: 'Kod działa, gdy osoba kupująca wpisze go przy zakupie albo otworzy link sprzedażowy, który go zawiera. Nie zmienia żadnej ceny w ofercie i sam nie pojawia się na żadnej stronie.',
+    couponPercentOff: ({ percent }) => format('Rabat wynosi {percent}% sumy produktów, zaokrąglony do najmniejszej jednostki waluty; jeśli po zaokrągleniu wynosi zero, kod nie zostaje przyjęty.', { percent }),
+    couponAmountOff: ({ amount, currency }) => format('Rabat wynosi {amount}, a gdy suma produktów jest niższa – tyle, ile ta suma; działa tylko przy cenach w {currency}.', { amount, currency }),
+    couponProductsTotal: 'Suma produktów to cena każdego produktu razy liczba sztuk, bez kosztu wysyłki.',
+    couponOneTimeOnly: 'Dotyczy tylko zakupów jednorazowych.',
+    couponSubscriptionsOnly: 'Dotyczy tylko subskrypcji.',
+    couponBothPurchaseKinds: 'Dotyczy zakupów jednorazowych i subskrypcji.',
+    couponFirstInvoice: 'W subskrypcji obniża tylko pierwszą fakturę.',
+    couponEveryInvoice: 'W subskrypcji obniża każdą fakturę, dopóki subskrypcja trwa.',
+    couponSubscriptionCreated: 'Gdy rabat pokrywa całą fakturę subskrypcji, subskrypcja i tak zostaje utworzona u operatora płatności.',
+    couponScopeAll: 'Działa dla wszystkich produktów, także dodanych później.',
+    couponScopeProducts: ({ products, count }) => (count === 1
+      ? format('Działa tylko w zamówieniach, w których jest wyłącznie ten produkt (nazwa obecna): {products}.', { products })
+      : format('Działa tylko w zamówieniach, w których są wyłącznie produkty z tej listy ({count} {noun}; nazwy obecne): {products}.', {
+        products, count, noun: plural(count, 'produkt', 'produkty', 'produktów'),
+      })),
+    couponScopeProduct: ({ title, id }) => format('„{title}” (id {id})', { title, id }),
+    couponScopeProductGone: ({ id }) => format('produkt, którego już nie ma (id {id})', { id }),
+    couponTotalLimit: ({ count }) => format('Gdy liczba zapisanych użyć osiągnie {count}, nowe zamówienia nie przyjmą już kodu.', { count }),
+    couponNoTotalLimit: 'Bez limitu łącznego.',
+    couponBuyerLimit: ({ count }) => format('Jeden adres e-mail osoby kupującej może użyć kodu {count} {times}; e-mail podaje się, zanim kod zostanie przyjęty.', {
+      count, times: plural(count, 'raz', 'razy', 'razy'),
+    }),
+    couponNoBuyerLimit: 'Bez limitu na osobę kupującą.',
+    couponUsesKept: 'Zwrot pieniędzy nie przywraca użycia.',
+    couponWindow: ({ start, end }) => {
+      if (start === null) return end === null ? 'Nowe zamówienia przyjmują kod od zatwierdzenia, bez daty końca.' : format('Nowe zamówienia przyjmują kod od zatwierdzenia do {end}.', { end });
+      return end === null
+        ? format('Nowe zamówienia przyjmują kod od {start} (albo od zatwierdzenia, jeśli nastąpi później), bez daty końca.', { start })
+        : format('Nowe zamówienia przyjmują kod od {start} (albo od zatwierdzenia, jeśli nastąpi później) do {end}.', { start, end });
+    },
+    couponPageOpened: ({ end }) => format('Stronę płatności otwartą przed {end} można jeszcze opłacić z rabatem.', { end }),
+    couponNeverWorks: ({ end }) => format('Jeśli zmiana zostanie zatwierdzona {end} lub później, kod nigdy nie zadziała.', { end }),
+    couponFreeFull: 'Przy rabacie 100% zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można złożyć bez płacenia.',
+    couponFreeAmount: ({ amount }) => format('Zamówienie, w którym suma produktów wynosi {amount} lub mniej, dostaje pełny rabat: zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można wtedy złożyć bez płacenia.', { amount }),
+    couponFreeRounding: ({ threshold, example }) => format('Suma produktów do {threshold} {unit} waluty włącznie zaokrągla się do pełnego rabatu (przykładowo do {example} w walucie z dwoma miejscami po przecinku): zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można wtedy złożyć bez płacenia.', {
+      threshold, example, unit: plural(threshold, 'najmniejszej jednostki', 'najmniejszych jednostek', 'najmniejszych jednostek'),
+    }),
+    couponFreeShipped: 'Zamówienie z wysyłką nigdy nie zostanie tak złożone: płaci się w nim za wysyłkę albo zostaje odrzucone.',
+    couponUnreadable: 'Tej zmiany nie da się odczytać jako nowego kuponu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',
+    couponUnreadableEmpty: 'Tej zmiany nie da się odczytać jako nowego kuponu, a nie zapisano dla niej żadnego pola.',
     approveCourseStructure: 'Po zatwierdzeniu:',
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',

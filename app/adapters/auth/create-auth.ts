@@ -679,12 +679,13 @@ const createAuthEmailSender = (settings: AuthSettings) => {
   };
   return {
     /**
-     * The queued row makes failed transports visible without storing the rendered body. Delivery
-     * stays outside the response path so timing and status do not reveal membership.
+     * The queued row makes failed transports visible without storing the rendered body. The owner
+     * lookup, the queued row and delivery stay outside the response path so timing and status do
+     * not reveal membership.
      */
     send: async (input: {
       tenantId: string | undefined;
-      authUserId: string | null;
+      authUserId: string | null | (() => Promise<string | null>);
       to: string;
       kind: RedactedAuthEmailKind;
       message: EmailMessage;
@@ -705,18 +706,21 @@ const createAuthEmailSender = (settings: AuthSettings) => {
         settings.dispatchEmail();
         return;
       }
-      const queued = await settings.authSendLog.queue({
-        id,
-        tenantId,
-        to: input.to,
-        kind: input.kind,
-        authUserId: input.authUserId,
-        now: settings.clock.nowIso(),
-      });
-      if (!queued.ok) {
-        process.stderr.write(`[auth] ${safeLogMessage(`Could not queue the auth send log: ${queued.error.message}`)}\n`);
-      }
-      track(deliverAuthEmail(settings, { id, tenantId, to: input.to, message: input.message }));
+      track((async () => {
+        const authUserId = typeof input.authUserId === 'function' ? await input.authUserId() : input.authUserId;
+        const queued = await settings.authSendLog.queue({
+          id,
+          tenantId,
+          to: input.to,
+          kind: input.kind,
+          authUserId,
+          now: settings.clock.nowIso(),
+        });
+        if (!queued.ok) {
+          process.stderr.write(`[auth] ${safeLogMessage(`Could not queue the auth send log: ${queued.error.message}`)}\n`);
+        }
+        await deliverAuthEmail(settings, { id, tenantId, to: input.to, message: input.message });
+      })());
     },
     drain: async (): Promise<void> => {
       while (pending.size > 0) await Promise.all([...pending]);
@@ -930,7 +934,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
             await authEmails.send({
               tenantId: context.tenantId,
               to: normalizedEmail,
-              authUserId: context.tenantId === undefined ? null : (await ctx?.context.internalAdapter.findUserByEmail(normalizedEmail))?.user.id ?? null,
+              authUserId: async () => (await ctx?.context.internalAdapter.findUserByEmail(normalizedEmail))?.user.id ?? null,
               kind: 'auth-magic-link',
               message: renderMagicLink(context.language, {
                 tenantName,

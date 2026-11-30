@@ -458,6 +458,8 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
     const priceIds = idsOfKind(targets, 'price');
     const salesLinkIds = idsOfKind(targets, 'sales-link');
     const courseIds = idsOfKind(targets, 'course');
+    const lessonIds = idsOfKind(targets, 'lesson');
+    const moduleIds = idsOfKind(targets, 'module');
     const productRows = productIds.length === 0 ? [] : await db
       .select({ id: products.id, label: products.title })
       .from(products)
@@ -483,6 +485,14 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
       .select({ id: courses.id, label: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt })
       .from(courses)
       .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, courseIds)));
+    const lessonRows = lessonIds.length === 0 ? [] : await db
+      .select({ id: courseLessons.id, label: courseLessons.name })
+      .from(courseLessons)
+      .where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, lessonIds)));
+    const moduleRows = moduleIds.length === 0 ? [] : await db
+      .select({ id: courseModules.id, prefix: courseModules.prefix, title: courseModules.title })
+      .from(courseModules)
+      .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, moduleIds)));
     return [
       ...productRows.map((row) => ({ kind: 'product' as const, ...row, price: null, course: null })),
       ...priceRows.map(({ id, label, ...price }) => ({ kind: 'price' as const, id, label, price: changeProposalTargetPriceSchema.parse(price), course: null })),
@@ -494,6 +504,8 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
         price: null,
         course: { publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null },
       })),
+      ...lessonRows.map((row) => ({ kind: 'lesson' as const, ...row, price: null, course: null })),
+      ...moduleRows.map((row) => ({ kind: 'module' as const, id: row.id, label: computeCourseModuleName(row.prefix, row.title), price: null, course: null })),
     ];
   },
   accessTitles: async (tenantId, ids) => ({

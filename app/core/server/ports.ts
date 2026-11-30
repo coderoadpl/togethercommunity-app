@@ -3430,7 +3430,7 @@ export interface ChangeProposalGroupRepository {
 }
 
 export interface ChangeProposalTargetLabelRequest {
-  kind: 'product' | 'price' | 'sales-link' | 'course';
+  kind: 'product' | 'price' | 'sales-link' | 'course' | 'lesson' | 'module';
   id: string;
 }
 

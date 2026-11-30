@@ -20,6 +20,8 @@ import {
 import {
   changeProposalEvents,
   changeProposals,
+  courseLessons,
+  courseModules,
   courses,
   productPrices,
   products,
@@ -546,7 +548,7 @@ describe('change proposal storage checks', () => {
   });
 });
 
-describe('change proposal target labels of courses', () => {
+describe('change proposal target labels of courses, lessons and modules', () => {
   it('answers the name and reach of a course of the workspace only, also when another workspace holds the same id', async () => {
     await database.db.insert(courses).values([
       { id: 'course-shared', tenantId: TENANT, name: 'Acme shared course', description: '', publiclyVisible: false, createdAt: CREATED },
@@ -560,6 +562,31 @@ describe('change proposal target labels of courses', () => {
     ]);
 
     expect(labels).toEqual([{ kind: 'course', id: 'course-shared', label: 'Acme shared course', price: null, course: { publiclyVisible: false, archived: false } }]);
+    expect(JSON.stringify(labels)).not.toContain('Studio');
+  });
+
+  it('answers the live name of a lesson and the shown name of a module of the workspace only, and nothing for a row that is gone', async () => {
+    await database.db.insert(courseLessons).values([
+      { id: 'lesson-shared', tenantId: TENANT, name: 'Acme lesson', createdAt: CREATED },
+      { id: 'lesson-shared', tenantId: NEIGHBOUR, name: 'Studio lesson', createdAt: CREATED },
+    ]);
+    await database.db.insert(courseModules).values([
+      { id: 'module-shared', tenantId: TENANT, title: 'Basics', prefix: 'Part 1', createdAt: CREATED },
+      { id: 'module-shared', tenantId: NEIGHBOUR, title: 'Studio module', createdAt: CREATED },
+      { id: 'module-studio-only', tenantId: NEIGHBOUR, title: 'Studio only module', createdAt: CREATED },
+    ]);
+
+    const labels = await createChangeProposalTargetLabelReader(database.db).labels(TENANT, [
+      { kind: 'lesson', id: 'lesson-shared' },
+      { kind: 'lesson', id: 'lesson-gone' },
+      { kind: 'module', id: 'module-shared' },
+      { kind: 'module', id: 'module-studio-only' },
+    ]);
+
+    expect(labels).toEqual([
+      { kind: 'lesson', id: 'lesson-shared', label: 'Acme lesson', price: null, course: null },
+      { kind: 'module', id: 'module-shared', label: 'Part 1 - Basics', price: null, course: null },
+    ]);
     expect(JSON.stringify(labels)).not.toContain('Studio');
   });
 });

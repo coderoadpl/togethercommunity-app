@@ -1051,6 +1051,11 @@ export const changeProposalOwnerViewFakes = (
           ...target, label: course.name, price: null, course: { publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) },
         }];
       }
+      if (target.kind === 'lesson' || target.kind === 'module') {
+        const named = (row: { tenantId: string; id: string }) => row.tenantId === tenantId && row.id === target.id;
+        const name = target.kind === 'lesson' ? state.lessons.find(named)?.name : state.modules.find(named)?.name;
+        return name === undefined ? [] : [{ ...target, label: name, price: null, course: null }];
+      }
       const label = target.kind === 'product'
         ? titleOf(target.id)
         : state.salesLinks.find((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted)?.title;

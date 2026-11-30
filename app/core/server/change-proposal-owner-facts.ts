@@ -1,6 +1,7 @@
 import {
   accessItemIds,
   changeProposalAccessChange,
+  changeProposalRenamesCourseStructure,
   changeProposalKeyState,
   changeProposalStagedFileId,
   courseReachFacts,
@@ -46,7 +47,10 @@ type FactsSubject = Pick<
 const labelRequest = (proposal: FactsSubject): ChangeProposalTargetLabelRequest | null => {
   const { id } = proposal.target;
   const kind = knownChangeProposalTargetKind(proposal.target.kind);
-  if (kind === null || kind === 'settings' || kind === 'lesson' || kind === 'module') return null;
+  if (kind === null || kind === 'settings') return null;
+  if (kind === 'lesson' || kind === 'module') {
+    return changeProposalRenamesCourseStructure(proposal) && id !== null && !isChangeProposalReference(id) ? { kind, id } : null;
+  }
   const applied = proposal.status === 'applied' ? proposal.appliedResourceId : null;
   if (proposal.operation === 'price.create' && applied !== null) return { kind: 'price', id: applied };
   if (id !== null && !isChangeProposalReference(id)) return { kind, id };

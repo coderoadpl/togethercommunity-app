@@ -27,7 +27,7 @@ import {
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
 import { approveChangeProposalGroup, createChangeProposalGroup, getChangeProposalGroup, submitGroupedChangeProposal } from './change-proposal-groups.js';
-import { approveChangeProposal, submitChangeProposal } from './change-proposals.js';
+import { approveChangeProposal, getChangeProposal, submitChangeProposal } from './change-proposals.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
 
 const TENANT = 'tenant-acme';
@@ -419,5 +419,19 @@ describe('renames in a group', () => {
     const refused = await h.join(groupId, 'lesson.update', { id: `$proposal:${created}`, name: 'Wet clay' });
     expect(refused).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(refused.ok ? '' : refused.error.message).toContain('a lesson an item of a group creates is named in that item');
+  });
+});
+
+describe('the target of a rename on the owner view', () => {
+  it('names the live lesson and the shown module name of the workspace, and no name once the row is gone', async () => {
+    const h = harness();
+    const lessonRename = unwrap(await h.propose('lesson.update', { id: 'lesson-b', name: 'Wet clay' }));
+    const moduleRename = unwrap(await h.propose('module.update', { id: 'module-b', title: 'Foundations' }));
+    const labelOf = async (id: string) => unwrap(await getChangeProposal(ownerSession, { id }, h.deps)).targetLabel;
+
+    expect([await labelOf(lessonRename.id), await labelOf(moduleRename.id)]).toEqual(['Clay', 'Part 1 - Basics']);
+
+    h.state.lessons.splice(h.state.lessons.findIndex((row) => row.id === 'lesson-b'), 1, { ...lesson('lesson-b', 'Elsewhere'), tenantId: NEIGHBOUR });
+    expect(await labelOf(lessonRename.id)).toBeNull();
   });
 });

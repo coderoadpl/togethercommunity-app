@@ -1,12 +1,13 @@
 import { and, eq, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import type { MarketingSesCorrelation } from '#core/domain/marketing-sns-erasure.js';
-import type { BackfillPageMode, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
+import type { BackfillPageMode, BackfillPageResult, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure, scrubInboxPage, scrubStoredEmailEvent } from './email-event-erasure.js';
 import { buyerNoticeOrderId, buyerRefundNoticeMatch, erasurePlaceholder } from './email-send-ownership.js';
 import { contactErasureEventMatch, lockErasureAddresses, scrubAddressSuppressions } from './marketing-suppression-privacy.js';
+import { lockNotAvailable } from './pg-errors.js';
 import { createPlatformAuditRepository } from './platform-audit.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, orders, orderStaffRefunds, suppressions, tenants } from './schema.js';
 
@@ -81,17 +82,17 @@ const currentLiveOwners = async (db: Db, tenantId: string, kind: 'marketing' | '
   if (kind === 'marketing') {
     const sends = await db.select({ id: campaignSends.id, contactId: campaignSends.contactId }).from(campaignSends)
       .where(and(eq(campaignSends.tenantId, tenantId), or(inArray(campaignSends.id, refIds), inArray(campaignSends.sesMessageId, messageIds))))
-      .orderBy(campaignSends.id).for('no key update');
+      .orderBy(campaignSends.id).for('no key update', { noWait: true });
     if (sends.length === 0) return [];
     const contactIds = [...new Set(sends.flatMap(({ contactId }) => contactId === null ? [] : [contactId]))];
     if (contactIds.length > 0) await db.select({ id: marketingContacts.id }).from(marketingContacts)
       .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contactIds)))
-      .orderBy(marketingContacts.id).for('no key update');
+      .orderBy(marketingContacts.id).for('no key update', { noWait: true });
     return marketingOwners(db, tenantId).where(and(eq(campaignSends.tenantId, tenantId), inArray(campaignSends.id, sends.map(({ id }) => id)), live));
   }
   const outbox = await db.select({ id: emailOutbox.id }).from(emailOutbox)
     .where(and(eq(emailOutbox.tenantId, tenantId), or(inArray(emailOutbox.id, refIds), inArray(emailOutbox.sesMessageId, messageIds))))
-    .orderBy(emailOutbox.id).for('no key update');
+    .orderBy(emailOutbox.id).for('no key update', { noWait: true });
   if (outbox.length === 0) return [];
   return transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, outbox.map(({ id }) => id)), live));
 };
@@ -129,6 +130,20 @@ const auditChangedPage = async (tx: Db, mode: BackfillPageMode, changed: number)
   if (mode.apply && changed > 0) await createPlatformAuditRepository(tx).record(mode.audit(changed));
 };
 
+const runDeliveryPage = async <Position>(db: Db, tenantId: string, after: Position | null,
+  scrub: (tx: Db) => Promise<{ changed: number; next: Position | null }>,
+): Promise<BackfillPageResult<Position>> => {
+  try {
+    return await db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      return scrub(tx);
+    });
+  } catch (error) {
+    if (!lockNotAvailable(error)) throw error;
+    return { changed: 0, next: after, busy: true };
+  }
+};
+
 export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBackfillRepository => ({
   listTenantIds: async ({ tenantId, afterId, createdAtOrBefore, limit }) => {
     const rows = await db.select({ id: tenants.id }).from(tenants).where(and(
@@ -143,14 +158,12 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     readEvidence: () => readEvidence(tx, tenantId),
     readDeliveryCandidates: () => readDeliveryCandidates(tx, tenantId),
   }), { isolationLevel: 'repeatable read', accessMode: 'read only' }),
-  scrubInboxPage: (tenantId, matcher, mode, afterId) => db.transaction(async (tx) => {
-    await lockEmailEventErasure(tx, tenantId);
+  scrubInboxPage: (tenantId, matcher, mode, afterId) => runDeliveryPage(db, tenantId, afterId, async (tx) => {
     const { changed, next } = await scrubInboxPage(tx, tenantId, (events) => matchInboxPage(tx, tenantId, matcher, events), mode.apply, matcher.hmac, afterId ?? undefined);
     await auditChangedPage(tx, mode, changed);
     return { changed, next: next ?? null };
   }),
-  scrubEventPage: (tenantId, kind, refIds, after, mode) => db.transaction(async (tx) => {
-    await lockEmailEventErasure(tx, tenantId);
+  scrubEventPage: (tenantId, kind, refIds, after, mode) => runDeliveryPage(db, tenantId, after, async (tx) => {
     const ref = sql<string>`${emailEvents.refId} collate "C"`;
     const seek = after === null ? undefined : or(
       gt(ref, after.refId),

@@ -1,5 +1,5 @@
 import {
-  ERASURE_BACKFILL_MAX_WORKSPACES, erasureBackfillCursorSchema, erasureBackfillInputSchema, erasureKeyMismatch, err, ok, tenantNotFound, validation,
+  ERASURE_BACKFILL_MAX_WORKSPACES, erasureBackfillCursorSchema, erasureBackfillInputSchema, erasureKeyMismatch, err, ok, tenantNotFound, unavailable, validation,
   type AppError, type ErasureBackfillChunk, type ErasureBackfillCursor, type ErasureBackfillEventPosition,
   type ErasureBackfillInput, type ErasureBackfillSummary, type PlatformAuditEvent, type Result,
 } from '#core/domain/index.js';
@@ -23,7 +23,7 @@ type VerifyCursor = Extract<ErasureBackfillCursor, { phase: 'verify' }>;
 type ScrubCursor = Exclude<ErasureBackfillCursor, VerifyCursor>;
 type EventCursor = Extract<ScrubCursor, { phase: 'events-marketing' | 'events-transactional' }>;
 
-type PhaseHandler = (state: ScrubCursor) => Promise<ScrubCursor | null>;
+type PhaseHandler = (state: ScrubCursor) => Promise<ScrubCursor | null | 'busy'>;
 type AuditEvent = (status: PlatformAuditEvent['status'], detail: string) => PlatformAuditEvent;
 
 const VERIFY_LIMIT = 100;
@@ -95,6 +95,7 @@ const scrubEventPage = async (state: EventCursor, ids: string[], mode: BackfillP
   if (last === undefined) return null;
   const kind = state.phase === 'events-marketing' ? 'marketing' : 'transactional';
   const result = await repository.scrubEventPage(state.tenantId, kind, batch, after, mode);
+  if (result.busy) return 'busy' as const;
   summary.eventsToScrub += result.changed;
   const completedBatch: ErasureBackfillEventPosition | null = offset + batch.length < ids.length ? { refId: last, eventId: null } : null;
   return result.next ?? completedBatch;
@@ -133,12 +134,14 @@ const scrubHandler = async (state: ScrubCursor, summary: ErasureBackfillSummary,
           matches: (event) => refs.marketingByMessage.has(event.messageId) || refs.transactionalByMessage.has(event.messageId)
             || (event.campaignSendId !== undefined && refs.marketing.has(event.campaignSendId)) || event.recipients.some(recipients.address),
         }, mode, page.position);
+        if (result.busy) return 'busy';
         summary.receiptsToScrub += result.changed;
         return result.next === null ? { ...page, phase: 'events-marketing', position: null } : { ...page, position: result.next };
       }
       case 'events-marketing':
       case 'events-transactional': {
         const next = await scrubEventPage(page, refIds, mode, summary, deps.repository);
+        if (next === 'busy') return next;
         if (next !== null) return { ...page, position: next };
         const phase = page.phase === 'events-marketing' ? 'events-transactional' : 'suppressions';
         return { ...page, phase, position: null };
@@ -163,7 +166,9 @@ const scrub = async (state: ScrubCursor, summary: ErasureBackfillSummary, elapse
   if (!handle.ok) return handle;
   let page: ScrubCursor | null = state;
   for (let index = 0; index < MAX_PAGES && page !== null; index += 1) {
-    page = await handle.value(page);
+    const next = await handle.value(page);
+    if (next === 'busy') return index === 0 ? err(unavailable('A backfill page is busy; retry the request')) : ok(page);
+    page = next;
     if (page?.phase !== state.phase || elapsed() >= BUDGET_MS) break;
   }
   return ok(page);

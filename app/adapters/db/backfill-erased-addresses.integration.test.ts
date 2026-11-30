@@ -160,8 +160,10 @@ const complaintReceipt = (id: string, messageId: string, email: string, campaign
 it.each([
   { phase: 'events', link: 'before-page' },
   { phase: 'events', link: 'during-page' },
+  { phase: 'events', link: 'locked-before-page' },
   { phase: 'inbox-by-message', link: 'before-page' },
   { phase: 'inbox-by-message', link: 'during-page' },
+  { phase: 'inbox-by-message', link: 'locked-before-page' },
   { phase: 'inbox-by-tag', link: 'before-page' },
 ] as const)('serializes a contact upsert $link for $phase', async ({ phase, link }) => {
   fixture = await createDeliveryFixture();
@@ -192,6 +194,26 @@ it.each([
   const writer = new pg.Client({ connectionString: url });
   await writer.connect();
   try {
+    if (link === 'locked-before-page') {
+      const reader = new pg.Pool({ connectionString: url, statement_timeout: 2000 });
+      try {
+        const boundedBackfill = backfillDeps(drizzle(reader, { schema }), deps.hmac, DELIVERY_NOW);
+        await writer.query('begin');
+        await writer.query('select id from marketing_contacts where tenant_id = $1 and id = $2 for no key update', [tenantId, linkedContactId]);
+        const page = { apply: true, tenantId, cursor };
+        await expect(runErasureBackfillChunk(operatorCtx, page, boundedBackfill)).resolves.toMatchObject({ ok: false, error: { code: 'unavailable' } });
+        expect(await readBody()).toEqual(original);
+        const lock = await writer.query<{ acquired: boolean }>('select pg_try_advisory_xact_lock(hashtextextended($1, 814)) as acquired', [tenantId]);
+        expect(lock.rows).toEqual([{ acquired: true }]);
+        await writer.query('rollback');
+        expect(await backfillChunk(boundedBackfill, true, tenantId, cursor)).toMatchObject({ written: 1 });
+        expect(await readBody()).not.toEqual(original);
+      } finally {
+        await writer.query('rollback');
+        await reader.end();
+      }
+      return;
+    }
     const contacts = createMarketingContactRepository(drizzle(writer, { schema }), { ...deps, contentHash: deps.hash });
     const upsert = () => contacts.upsertByEmail(tenantId, { email: linkedRecipient });
     if (link === 'before-page') {

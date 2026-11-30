@@ -103,8 +103,8 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // The live write of a product's access items locks its courses before the product row; taking the courses of every
 // item before any item locks a product keeps that order, so a group never waits on it in a cycle.
 // A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
-// modules and then renamed lessons follow, each in id order: no live writer takes a course after a module or a module
-// after a lesson, and two groups that rename the same rows take them in one order.
+// modules and then renamed lessons follow, each in id order, so two groups that rename the same rows take them in one
+// order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],

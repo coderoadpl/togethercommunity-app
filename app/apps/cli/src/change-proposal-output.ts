@@ -400,7 +400,8 @@ export const changeProposalCourseStructureLines = (
   const alone = context !== null && 'shownAloneFromGroup' in context ? context.shownAloneFromGroup : null;
   const group = context !== null && !('shownAloneFromGroup' in context) ? context : undefined;
   const sentences = changeProposalApplicable(proposal) ? courseStructureSentences(proposal, group === undefined ? {} : { group }) : null;
-  if (sentences === null) return { lines: [STRUCTURE_UNREADABLE_LINE], rest: proposal.effect };
+  const pointer = alone === null || proposal.status !== 'pending' ? [] : [groupShownLine(alone)];
+  if (sentences === null) return { lines: [STRUCTURE_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
   const changed = Object.entries(STRUCTURE_FIELD_LABEL).flatMap(([field, label]) => {
     const change = proposal.effect[field];
     return change === undefined || !('before' in change) ? [] : [`  ${label}: ${reachValue(change.before)} -> ${reachValue(change.after)}`];
@@ -411,7 +412,7 @@ export const changeProposalCourseStructureLines = (
       ...changed,
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseStructureSentenceText(sentence)}`),
-      ...(alone === null || proposal.status !== 'pending' ? [] : [groupShownLine(alone)]),
+      ...pointer,
     ],
     rest: {},
   };

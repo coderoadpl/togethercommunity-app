@@ -3906,5 +3906,24 @@ describe('owner review of new lessons and modules', () => {
       await run('proposals', 'list');
       expect(logSpy).toHaveBeenCalledWith(`1998-08-01T00:00:00.000Z\tpending\tlesson.create\tlesson:(new)\tAgent\\u000aone\tgroup Spring launch #2 (group-1)\t(proposal-2)`);
     });
+
+    it('points the single view of the pending unreadable step to the group view, and drops the pointer once decided', async () => {
+      const unreadable = 'this item could not be read as a new lesson or module; its stored changes follow as they are';
+      const pointer = '  this item is one step of a group; read the whole group with: together proposals group show group-1';
+      h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: odd }));
+      await run('proposals', 'show', 'proposal-2');
+      const pending = String(logSpy.mock.calls[0]?.[0]).split('\n');
+      expect(pending.slice(pending.indexOf(unreadable), pending.indexOf('effect:') + 1)).toEqual([unreadable, pointer, 'effect:']);
+      logSpy.mockClear();
+      h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...odd, status: 'rejected' } }));
+      await run('proposals', 'show', 'proposal-2');
+      const decided = String(logSpy.mock.calls[0]?.[0]).split('\n');
+      expect(decided.slice(decided.indexOf(unreadable), decided.indexOf('effect:') + 1)).toEqual([unreadable, 'effect:']);
+      logSpy.mockClear();
+      h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...odd, groupId: null, groupTitle: null, groupPosition: null } }));
+      await run('proposals', 'show', 'proposal-2');
+      const ungrouped = String(logSpy.mock.calls[0]?.[0]).split('\n');
+      expect(ungrouped.slice(ungrouped.indexOf(unreadable), ungrouped.indexOf('effect:') + 1)).toEqual([unreadable, 'effect:']);
+    });
   });
 });

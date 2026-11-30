@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import type { Browser, Page } from 'playwright-core';
-import sharp from 'sharp';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { pageStoryId } from './storybook-page-screens.js';
 import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
@@ -54,6 +54,98 @@ export const deriveOverlapBoxes = (bell: Edges, badge: Edges, digit: Edges, view
   overlapBox: intersectCrop(bell, badge, viewport, overlapMargin),
   digitBox: intersectCrop(digit, badge, viewport, 0),
 });
+
+interface CropBox extends Size {
+  left: number;
+  top: number;
+}
+
+const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const paeth = (left: number, up: number, upLeft: number) => {
+  const estimate = left + up - upLeft;
+  const leftDistance = Math.abs(estimate - left);
+  const upDistance = Math.abs(estimate - up);
+  const upLeftDistance = Math.abs(estimate - upLeft);
+  if (leftDistance <= upDistance && leftDistance <= upLeftDistance) return left;
+  return upDistance <= upLeftDistance ? up : upLeft;
+};
+
+export const decodePng = (png: Buffer) => {
+  if (!png.subarray(0, 8).equals(pngSignature)) throw new Error('Badge experiment screenshot is not a PNG');
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const compressed: Buffer[] = [];
+  for (let offset = 8; offset + 12 <= png.length;) {
+    const length = png.readUInt32BE(offset);
+    const type = png.toString('latin1', offset + 4, offset + 8);
+    const body = png.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      const colorType = body.readUInt8(9);
+      channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+      if (body.readUInt8(8) !== 8 || channels === 0 || body.readUInt8(12) !== 0) throw new Error('Badge experiment screenshot is not an 8-bit non-interlaced RGB or RGBA PNG');
+    }
+    if (type === 'IDAT') compressed.push(body);
+    offset += length + 12;
+  }
+  const stride = width * channels;
+  const filtered = inflateSync(Buffer.concat(compressed));
+  if (stride === 0 || filtered.length !== (stride + 1) * height) throw new Error('Badge experiment screenshot has an unexpected pixel data length');
+  const pixels = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = filtered.readUInt8(y * (stride + 1));
+    if (filter > 4) throw new Error(`Badge experiment screenshot uses unknown row filter ${String(filter)}`);
+    for (let x = 0; x < stride; x++) {
+      const left = x >= channels ? pixels.readUInt8(y * stride + x - channels) : 0;
+      const up = y > 0 ? pixels.readUInt8((y - 1) * stride + x) : 0;
+      const upLeft = x >= channels && y > 0 ? pixels.readUInt8((y - 1) * stride + x - channels) : 0;
+      const predicted = filter === 0 ? 0 : filter === 1 ? left : filter === 2 ? up : filter === 3 ? (left + up) >> 1 : paeth(left, up, upLeft);
+      pixels.writeUInt8((filtered.readUInt8(y * (stride + 1) + 1 + x) + predicted) & 255, y * stride + x);
+    }
+  }
+  return { width, height, channels, pixels };
+};
+
+export const cropRgba = (image: ReturnType<typeof decodePng>, box: CropBox) => {
+  if (box.left < 0 || box.top < 0 || box.left + box.width > image.width || box.top + box.height > image.height) throw new Error('Badge experiment crop is outside the screenshot');
+  const rgba = Buffer.alloc(box.width * box.height * 4, 255);
+  for (let y = 0; y < box.height; y++) {
+    for (let x = 0; x < box.width; x++) {
+      const source = ((box.top + y) * image.width + box.left + x) * image.channels;
+      image.pixels.copy(rgba, (y * box.width + x) * 4, source, source + image.channels);
+    }
+  }
+  return rgba;
+};
+
+const pngChunk = (type: string, body: Buffer) => {
+  const typed = Buffer.concat([Buffer.from(type, 'latin1'), body]);
+  const chunk = Buffer.alloc(typed.length + 8);
+  chunk.writeUInt32BE(body.length, 0);
+  typed.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(typed), typed.length + 4);
+  return chunk;
+};
+
+export const encodeEnlargedPng = (rgba: Buffer, { width, height }: Size, scale: number) => {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width * scale, 0);
+  header.writeUInt32BE(height * scale, 4);
+  header.writeUInt8(8, 8);
+  header.writeUInt8(6, 9);
+  const stride = width * scale * 4 + 1;
+  const rows = Buffer.alloc(stride * height * scale);
+  for (let y = 0; y < height * scale; y++) {
+    for (let x = 0; x < width * scale; x++) {
+      const source = (Math.floor(y / scale) * width + Math.floor(x / scale)) * 4;
+      rgba.copy(rows, y * stride + 1 + x * 4, source, source + 4);
+    }
+  }
+  return Buffer.concat([pngSignature, pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))]);
+};
 
 interface OverlapHash {
   screen: string;
@@ -153,8 +245,9 @@ const captureSample = async ({ browser, port }: ExperimentOptions, target: Retur
     const png = await takeFrame(page, errors, spec, viewport, port, arm);
     const geometry = await readGeometry(page);
     const { overlapBox, digitBox } = deriveOverlapBoxes(geometry.bell, geometry.badge, geometry.digit, viewport);
-    const overlapPixels = await sharp(png).extract(overlapBox).ensureAlpha().raw().toBuffer();
-    const digitPixels = await sharp(png).extract(digitBox).ensureAlpha().raw().toBuffer();
+    const frame = decodePng(png);
+    const overlapPixels = cropRgba(frame, overlapBox);
+    const digitPixels = cropRgba(frame, digitBox);
     return {
       overlapPixels,
       row: {
@@ -196,10 +289,7 @@ export const runBadgeOverlapExperiment = async (options: ExperimentOptions) => {
             const { row, overlapPixels } = await captureSample(options, target, arm);
             const overlapPng = `${imageDir}/${row.screen}--${arm}--${row.overlapSha256}.png`;
             if (!saved.has(overlapPng)) {
-              const { width, height } = row.overlapBox;
-              const enlarged = await sharp(overlapPixels, { raw: { width, height, channels: 4 } })
-                .resize(width * enlargement, height * enlargement, { kernel: 'nearest' }).png().toBuffer();
-              writeFileSync(join(output, overlapPng), enlarged);
+              writeFileSync(join(output, overlapPng), encodeEnlargedPng(overlapPixels, row.overlapBox, enlargement));
               saved.add(overlapPng);
             }
             captures.push({ ...row, iteration, overlapPng });

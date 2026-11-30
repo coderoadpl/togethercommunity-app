@@ -12,6 +12,9 @@ import type {
   OrderRefundJobView,
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
+  ShipxLockerSendingMethod,
+  ShipxSenderField,
+  ShipxSenderFieldChange,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -20,6 +23,17 @@ import type {
 } from '#core/domain/index.js';
 
 export type MessageParams = Record<string, string | number>;
+
+interface SenderSentenceParams {
+  name: string;
+  company: string | null;
+  email: string;
+  phone: string;
+  street: string;
+  building: string;
+  postCode: string;
+  city: string;
+}
 
 export const format = (template: string, params: MessageParams): string =>
   template.replace(/\{(\w+)\}/g, (_match, key: string) =>
@@ -88,6 +102,10 @@ export interface Messages {
     internalTitle: string;
     publicHeading: string;
     slug: string;
+    variantGroup: string;
+    variantLabel: string;
+    variantHelp: string;
+    coverUrl: string;
     description: string;
     products: string;
     addProduct: string;
@@ -707,6 +725,9 @@ export interface Messages {
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
+    unknownOperationNotApprovableInGroup: string;
+    unknownTargetKind: (params: { kind: string }) => string;
+    unknownTargetKindName: (params: { kind: string }) => string;
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
@@ -731,6 +752,7 @@ export interface Messages {
     columnRemoved: string;
     newRecordCaption: string;
     imageNotShown: string;
+    imageUnavailableInThisVersion: string;
     proposedImageAlt: string;
     proposedImageLoading: string;
     proposedImageFailed: string;
@@ -838,6 +860,21 @@ export interface Messages {
     approveGroupProductSetAccessRefusedDeleted: (params: { target: string }) => string;
     approveProductSetAccessUnchanged: (params: { target: string; access: string }) => string;
     approveProductSetAccessUnchangedNothing: (params: { target: string }) => string;
+    senderField: Record<ShipxSenderField, string>;
+    senderChange: Record<ShipxSenderFieldChange | 'replaced', string>;
+    senderFieldHeading: (params: { field: string; change: string }) => string;
+    senderNoCompany: string;
+    senderUnreadableValue: string;
+    senderUnreadablePending: string;
+    senderUnreadableDecided: string;
+    senderSharedNote: string;
+    approveSenderChange: (params: { fields: string }) => string;
+    approveSenderSet: (params: SenderSentenceParams) => string;
+    approveSenderReplaceUnreadable: (params: SenderSentenceParams) => string;
+    approveSenderNoVisibleChange: string;
+    approveSenderRemove: string;
+    approveSenderCutover: string;
+    approveSenderRemoveCutover: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;
@@ -854,6 +891,8 @@ export interface Messages {
     outcomeStale: string;
     outcomeImageUnavailable: string;
     outcomeStaleUnconfirmed: string;
+    outcomeStaleNotApplicable: string;
+    outcomeStaleUndetermined: string;
     outcomeFileUnavailable: string;
     outcomeFailed: (params: { reason: string }) => string;
     refusal: Record<ChangeProposalRefusal, string>;
@@ -877,6 +916,10 @@ export interface Messages {
     eventStaleImageUnavailable: string;
     statusStaleFileUnavailable: string;
     eventStaleFileUnavailable: string;
+    statusStaleNotApplicable: string;
+    eventStaleNotApplicable: string;
+    statusStaleUndetermined: string;
+    eventStaleUndetermined: string;
     fields: {
       type: string;
       slug: string;
@@ -1019,6 +1062,7 @@ export interface Messages {
     deliveryHeading: string;
     deliveryOptionsLabel: string;
     deliveryEstimate: (params: { min: number; max: number }) => string;
+    freeDeliveryFrom: (params: { price: string }) => string;
     lockerPhoneLabel: string;
     lockerPhoneHint: string;
     lockerPhoneInvalid: string;
@@ -1055,6 +1099,8 @@ export interface Messages {
     rateId: string;
     rateLabel: string;
     ratePrice: string;
+    rateFreeFrom: string;
+    rateFreeFromHint: string;
     rateVat: string;
     rateCarrier: string;
     ratePickupPoint: string;
@@ -1122,6 +1168,12 @@ export interface Messages {
     credentialSaved: (params: { preview: string }) => string;
     credentialMissing: string;
     clearCredentials: string;
+    lockerSendingMethodLabel: string;
+    courierSendingMethodLabel: string;
+    sendingMethodHint: string;
+    sendingMethodOverrideLabel: string;
+    sendingMethodSummary: Record<ShipxLockerSendingMethod, string>;
+    sendingMethods: Record<ShipxLockerSendingMethod, string>;
     senderHeading: string;
     senderHint: string;
     senderName: string;
@@ -1168,6 +1220,7 @@ export interface Messages {
       unconfirmedNotFound: string;
       lostLock: string;
       leaseHeld: string;
+      sendingMethodLocked: { unconfirmed: string; shipment: string };
       manualShipped: (params: { trackingNumber: string }) => string;
       orderLeftPackingList: (params: { trackingNumber: string }) => string;
       environmentMismatch: (params: { environment: string; settingsEnvironment: string }) => string;

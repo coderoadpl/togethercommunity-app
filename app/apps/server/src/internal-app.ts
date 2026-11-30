@@ -16,6 +16,7 @@ import { telemetryStoreInputSchema } from '#core/contract/index.js';
 import { campaignWithoutStatistics, sendWithoutEngagement } from '#core/domain/telemetry-report.js';
 import { telemetryDeliveryEngagementHidden, telemetryReportsHidden, getTelemetryStore, connectTelemetryStore, probeTelemetryStore, disconnectTelemetryStore } from '#core/server/usecases/telemetry-store.js';
 import { registerOperatorTenantRoutes } from './operator-tenant-routes.js';
+import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
@@ -451,6 +452,7 @@ import {
   setTenantSecret,
   simulateValidatedPurchase,
   captureCheckoutSelection,
+  priceShippedCheckout,
   simulateSubscriptionCycle,
   simulateSubscriptionFailure,
   startSesIdentityVerification,
@@ -510,7 +512,9 @@ import { shopDownloadRoutes } from './shop-download-routes.js';
 import { shopIntegrationRoutes } from './shop-integration-routes.js';
 import { shopSettingsRoutes } from './shop-settings-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
+import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
+import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { registerShopMachineRoutes } from './shop-machine-auth.js';
 import {
   createNotificationEventStream,
@@ -871,6 +875,7 @@ const dispatchDueOrderRefunds = async (
 export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   const selfAuthenticatingRouteStart = app.routes.length;
   registerOperatorTenantRoutes(app, deps);
+  registerOperatorErasureRoutes(app, deps);
   registerOperatorOrganizationRoutes(app, deps);
   const sesWebhookBaseUrl = createSesWebhookBaseUrlResolver({
     tenants: deps.tenants,
@@ -1053,8 +1058,6 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];
-      const totalCents = selection.value.productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0)
-        ?? selection.value.price?.amountCents ?? selection.value.product.priceCents;
 
       const consent = await validateTermsConsent(
         tenant.value.tenant.id,
@@ -1087,18 +1090,22 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ) {
         result = err(internal('Coupon checkout is not configured'));
       } else {
-        const price = selection.value.price;
-        const validated = await validateCouponForCheckout(
+        const priced = await priceShippedCheckout(tenant.value.tenant.id, parsed.data, selection.value, deps);
+        if (!priced.ok) return respond(priced);
+        const { selection: checkout } = priced.value;
+        const { price, product, productPrices, salesLinkId } = checkout;
+        const products = checkout.products ?? [product];
+        const validated = priced.value.coupon ?? await validateCouponForCheckout(
           tenant.value.tenant.id,
           {
             code: parsed.data.couponCode,
             email: parsed.data.email,
-            productId: selection.value.product.id,
-            ...(selection.value.productPrices === undefined ? {} : { productIds: selectedProducts.map((product) => product.id), products: selection.value.productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
+            productId: product.id,
+            ...(productPrices === undefined ? {} : { productIds: products.map((item) => item.id), products: productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
             priceId: price?.id ?? null,
             priceKind: price?.kind ?? 'one_time',
-            amountCents: totalCents,
-            currency: selection.value.productPrices?.[0]?.currency ?? price?.currency ?? selection.value.product.currency,
+            amountCents: productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0) ?? price?.amountCents ?? product.priceCents,
+            currency: productPrices?.[0]?.currency ?? price?.currency ?? product.currency,
           },
           {
             coupons: deps.coupons,
@@ -1110,9 +1117,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!validated.ok) {
           result = validated;
         } else {
-          const captured = await captureCheckoutSelection(tenant.value.tenant.id, selection.value, deps);
+          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
           if (!captured.ok) return respond(captured);
-          const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products: selectedProducts, lines: captured.value.lines }, deps);
+          const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);
           try {
             const couponSessionId = deps.ids.nextId();
@@ -1134,7 +1141,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
               couponId: validated.value.coupon.id,
               providerSessionId: objectId,
               memberEmail: parsed.data.email,
-              productId: selection.value.product.id,
+              productId: product.id,
               priceId: price?.id ?? null,
               originalCents: validated.value.breakdown.originalCents,
               discountCents: validated.value.breakdown.discountCents,
@@ -1159,13 +1166,13 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
                 }),
                 metadata: {
                   tenantId: tenant.value.tenant.id,
-                  productId: selection.value.product.id,
+                  productId: product.id,
                   priceId: price?.id ?? null,
                   memberEmail: parsed.data.email,
                   language,
                   couponCheckoutSessionId: couponSessionId,
                   checkoutConsentCaptureId: captureId,
-                  ...(selection.value.salesLinkId === undefined ? {} : { salesLinkId: selection.value.salesLinkId, productIds: selectedProducts.map((product) => product.id).join(',') }),
+                  ...(salesLinkId === undefined ? {} : { salesLinkId, productIds: products.map((item) => item.id).join(',') }),
                   ...(captured.value.checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId: captured.value.checkoutSnapshotId }),
                 },
               },
@@ -1376,7 +1383,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerMarketingImportWorkerRoute(app, deps);
   registerM2mImportRoutes(app, deps);
   registerReportRoutes(app, deps);
-  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps)]);
+  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...purchaseSmokeRoutes(deps)]);
 
   assertSelfAuthenticatingRouteManifest(
     app.routes.slice(selfAuthenticatingRouteStart),
@@ -2709,6 +2716,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await getTenantSetupReadiness(ctxOf(c), {
       tenants: deps.tenants,
       tenantSecrets: deps.tenantSecrets,
+      paymentSource: deps.paymentSource,
       spaces: deps.spaces,
       sesSettings: deps.marketing?.sesSettings ?? null,
     });
@@ -2814,6 +2822,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         secretCrypto: deps.secretCrypto,
         ids: deps.ids,
         clock: deps.clock,
+        logger: deps.logger,
       },
     ));
   });

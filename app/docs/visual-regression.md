@@ -75,8 +75,33 @@ frame navigation, so capture readiness does not use its network-idle wait.
 It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
-animation freezing. Each story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle before screenshots. Panel stories load their shell
+animation freezing. The request policy first aborts the mutation paths it lists
+and lets other local requests through. Of the remaining external requests, an
+image gets a fixed placeholder and a navigation of an identified child frame to
+an external document gets a blank black stand-in document, so an embedded player
+does not show the browser's own error page, whose layout depends on when the
+frame was sized; every other external request, including a document whose frame
+cannot be identified, is aborted. Each
+story must finish its fixture calls and queries before capture; fonts and
+image decoding also settle, every attached child frame showing an `http` or
+`https` document finishes loading within 20 seconds or fails the capture (a
+frame that detaches during the wait is skipped, and nothing is retried), then a
+paint is requested in it and awaited for at most two seconds without failing
+the capture (Chrome does not run animation frames in a hidden cross-origin
+frame, so a paint cannot always be confirmed), and
+data grids finish sizing their content to their measured rows before screenshots.
+Before a full-page Storybook capture, after those waits and after the screen's
+own settle step, the page is scrolled from the top down one visible height at a
+time to the bottom with a paint wait at each stop, then returned to its previous
+scroll position for a final paint wait right before the single screenshot;
+viewport captures skip this pass. A full-page shot
+composites tiles that Chrome may have rasterised only off-screen, and repeated
+frames of one page on the CI runner differed in such regions (the disclosure
+icons of the mobile sales-link offer, and on another capture a mobile survey
+editor left blank below the first viewport); frames taken after the pass matched
+the baselines. The pass removes that observed cause but does not make a
+differing frame impossible, so the comparison limit is unchanged and nothing is
+retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public
 sidebar icons and editor upload control before the screenshot: repeated runs of
@@ -233,8 +258,8 @@ password and magic-link sign-in establish creator and member sessions. The boot
 splash holds `/api/me`, waits for public branding, captures the pending state,
 then releases the request and requires the dashboard to replace the splash.
 The lesson requires the server's HTTPS frame policy and script nonce and a real
-HTTPS media embed. External media delivery remains blocked by the shared request
-policy; provider uptime is outside this gate.
+HTTPS media embed. The shared request policy replaces the external embed with a
+blank stand-in document, so provider uptime is outside this gate.
 
 This e2e subset asserts live behavior and retains screenshots in
 `out/visual-app/current`. Pixel comparison belongs to the Storybook gate, so

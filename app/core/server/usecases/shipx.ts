@@ -10,6 +10,7 @@ import {
   orderLabel,
   orderShipmentAllowed,
   productLines,
+  resolveShipxSendingMethod,
   SHIPX_LEGACY_SECRET_KEYS,
   SHIPX_ENVIRONMENTS,
   SHIPX_OPERATION_DEADLINE_MS,
@@ -29,6 +30,7 @@ import {
   shipxOrderInputSchema,
   shipxPurchaseFailure,
   shipxReference,
+  shipxSendingMethodsFor,
   shipxServiceFor,
   shipxShipmentBought,
   shipxStateError,
@@ -43,7 +45,8 @@ import {
   type ShipxOperationOutcome,
   type ShipxOrderView,
   type ShipxRemoteShipment,
-  type ShipxSender,
+  type ShipxSendingMethod,
+  type ShipxWorkspaceSettings,
   type ShipxService,
   type ShipxSettingsView,
   type ShipxShipment,
@@ -126,13 +129,13 @@ const slotView = async (
 };
 
 const settingsView = async (tenantId: string, deps: Pick<ShipxSettingsDeps, 'shipxSettings' | 'tenantSecrets'>): Promise<ShipxSettingsView> => {
-  const [sender, secrets] = await Promise.all([deps.shipxSettings.findSender(tenantId), deps.tenantSecrets.listByTenant(tenantId)]);
+  const [workspace, secrets] = await Promise.all([deps.shipxSettings.findSettings(tenantId), deps.tenantSecrets.listByTenant(tenantId)]);
   const legacyEnvironment = legacyEnvironmentOf(tenantId, deps);
   const [sandbox, production] = await Promise.all([
     slotView('sandbox', secrets, legacyEnvironment),
     slotView('production', secrets, legacyEnvironment),
   ]);
-  return { sender, sandbox, production };
+  return { ...workspace, sandbox, production };
 };
 
 export const getShipxSettings = async (
@@ -174,7 +177,13 @@ export const configureShipx = async (
     ...(slot.organizationId === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.organizationId, slot.organizationId, deps)]),
     ...(slot.token === undefined ? [] : [buildTenantSecret(tenant.value, slot.keys.token, slot.token, deps)]),
   ]);
-  if (parsed.data.sender !== undefined) await deps.shipxSettings.saveSender(tenant.value, parsed.data.sender);
+  const { sender, lockerSendingMethod, courierSendingMethod } = parsed.data;
+  const workspace = {
+    ...(sender === undefined ? {} : { sender }),
+    ...(lockerSendingMethod === undefined ? {} : { lockerSendingMethod }),
+    ...(courierSendingMethod === undefined ? {} : { courierSendingMethod }),
+  };
+  if (Object.keys(workspace).length > 0) await deps.shipxSettings.saveSettings(tenant.value, workspace);
   for (const slot of slots) {
     if (slot.clearCredentials === true) await clearSlot(tenant.value, slot.environment, deps);
   }
@@ -307,7 +316,8 @@ type ShipxViewDeps = Pick<ShipxOrderDeps, 'orderDetails' | 'products' | 'shipxSh
 
 interface OrderShipmentState {
   order: OrderListItem;
-  view: Omit<ShipxOrderView, 'shipment'>;
+  view: Omit<ShipxOrderView, 'shipment' | 'sendingMethod' | 'sendingMethodAfterDiscard'>;
+  defaultSendingMethod: ShipxSendingMethod | null;
   stored: ShipxShipmentRecord | null;
   credentials: boolean;
 }
@@ -319,21 +329,32 @@ const orderShipmentState = async (tenantId: string, input: unknown, deps: ShipxV
   if (!order.ok) return order;
   const service = order.value.shipping == null ? null : shipxServiceFor(order.value.shipping);
   const environment = orderEnvironment(order.value);
-  const [stored, parcelTemplate, credentials] = await Promise.all([
+  const [stored, parcelTemplate, credentials, workspace] = await Promise.all([
     deps.shipxShipments.findByOrder(tenantId, order.value.id),
     orderParcelTemplate(tenantId, order.value, deps),
     credentialsPresent(tenantId, environment, deps),
+    deps.shipxSettings.findSettings(tenantId),
   ]);
+  const defaultSendingMethod = service === null ? null : shipxSendingMethodsFor(service, workspace).defaultMethod;
   const reason = service === null
     ? 'not_inpost'
     : order.value.fulfilmentStatus !== 'to_pack'
       ? 'not_to_pack'
-      : credentials ? null : 'credentials_missing';
-  return ok({ order: order.value, view: { available: reason === null, reason, environment, service, parcelTemplate }, stored, credentials });
+      : !credentials
+        ? 'credentials_missing'
+        : null;
+  return ok({ order: order.value, view: { available: reason === null, reason, environment, service, parcelTemplate }, defaultSendingMethod, stored, credentials });
 };
 
-const orderShipmentView = (state: OrderShipmentState, shipment: ShipxShipmentRecord | null): ShipxOrderView =>
-  ({ ...state.view, shipment: shipment === null ? null : { ...publicShipment(shipment), operationClaimed: shipment.operationToken !== null } });
+const orderShipmentView = (state: OrderShipmentState, shipment: ShipxShipmentRecord | null): ShipxOrderView => {
+  const unconfirmed = shipment !== null && shipxAttemptUnconfirmed(shipment);
+  return {
+    ...state.view,
+    sendingMethod: shipment?.shipxShipmentId == null && !unconfirmed ? state.defaultSendingMethod : null,
+    ...(unconfirmed && state.defaultSendingMethod !== null ? { sendingMethodAfterDiscard: state.defaultSendingMethod } : {}),
+    shipment: shipment === null ? null : { ...publicShipment(shipment), operationClaimed: shipment.operationToken !== null },
+  };
+};
 
 export const getInpostShipment = async (
   ctx: Ctx,
@@ -376,10 +397,11 @@ interface ShipmentRun {
   order: OrderListItem;
   shipping: OrderShipping;
   service: ShipxService;
-  sender: ShipxSender | null;
+  workspace: ShipxWorkspaceSettings;
   shipment: ShipxShipmentRecord;
   credentials: ShipxCredentials;
   parcelTemplate: ParcelTemplate | null;
+  sendingMethod: ShipxSendingMethod | undefined;
   token: string;
   deadline: number;
   lease: { released: boolean };
@@ -473,7 +495,8 @@ const createRemote = async (run: ShipmentRun, client: ShipxClient, deps: CreateI
     orderId: run.order.id,
     memberEmail: run.order.memberEmail,
     shipping: run.shipping,
-    sender: run.sender,
+    ...run.workspace,
+    sendingMethod: run.sendingMethod,
     parcelTemplate: run.parcelTemplate ?? await orderParcelTemplate(run.tenantId, run.order, deps),
   });
   if (!request.ok) return releaseAttempt(run, request, deps);
@@ -590,6 +613,7 @@ const OUTCOME_BY_STATE: Record<ShipxErrorState['state'], ShipxOperationOutcome> 
   manual_shipped: 'bought',
   label_canceled: 'failed',
   lease_held: 'failed',
+  sending_method_locked: 'failed',
   environment_mismatch: 'failed',
   organization_mismatch: 'failed',
   setup_missing: 'failed',
@@ -604,6 +628,11 @@ const operationOutcome = (result: Result<unknown, AppError>, released: boolean):
   if (result.error.code === 'conflict' && shipxBoughtLabelDetailsSchema.safeParse(result.error.details).success) return 'bought';
   return 'failed';
 };
+
+const sendingMethodConflict = (shipment: ShipxShipment): AppError =>
+  shipment.shipxShipmentId === null
+    ? shipxStateError('conflict', 'The previous InPost attempt is unconfirmed; its sending method cannot be changed. Check the order in Manager Paczek without paying. Retrying without sendingMethod continues the previous attempt and may pay for it with its original sending method. Discard the attempt only after checking in Manager Paczek that InPost has no shipment for this order', { state: 'sending_method_locked', attempt: 'unconfirmed' })
+    : shipxStateError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Retry without sendingMethod to continue it, or change it in Manager Paczek', { state: 'sending_method_locked', attempt: 'shipment' });
 
 export const createInpostShipment = async (
   ctx: Ctx,
@@ -621,10 +650,17 @@ export const createInpostShipment = async (
   const shipping = order.value.shipping;
   const service = shipping == null ? null : shipxServiceFor(shipping);
   if (shipping == null || service === null) return err(validation('The order does not use an InPost delivery option'));
+  const override = parsed.data.sendingMethod;
+  if (override !== undefined) {
+    const stored = await deps.shipxShipments.findByOrder(tenant.value, order.value.id);
+    if (stored !== null && (stored.shipxShipmentId !== null || stored.createAttemptedAt !== null)) return err(sendingMethodConflict(stored));
+  }
   const environment = orderEnvironment(order.value);
+  const workspace = await deps.shipxSettings.findSettings(tenant.value);
+  const sendingMethod = resolveShipxSendingMethod(service, workspace, override);
+  if (!sendingMethod.ok) return sendingMethod;
   const credentials = await resolveCredentials(tenant.value, environment, deps);
   if (!credentials.ok) return credentials;
-  const sender = await deps.shipxSettings.findSender(tenant.value);
 
   const startedAt = deps.clock.nowIso();
   const token = deps.ids.nextId();
@@ -637,11 +673,13 @@ export const createInpostShipment = async (
     now: startedAt,
     leaseExpiredBefore: leaseExpiredBefore(startedAt),
     actorUserId: ctx.identity.userId,
+    requireNewShipment: override !== undefined,
     orderShippable: (locked) => locked !== null && orderShipmentAllowed(locked).ok,
   });
   if (acquired.kind === 'order_changed') {
     return err(appError('conflict', 'The order is no longer waiting to be packed, for example because a staff refund took it off the packing list; refresh the order'));
   }
+  if (acquired.kind === 'shipment_already_attempted') return err(sendingMethodConflict(acquired.shipment));
   if (acquired.kind === 'in_progress') {
     return err(shipxStateError('fulfilment_conflict', 'Another request is creating the InPost shipment for this order; refresh the order in a moment', { state: 'lease_held' }));
   }
@@ -651,10 +689,11 @@ export const createInpostShipment = async (
     order: order.value,
     shipping,
     service,
-    sender,
+    workspace,
     shipment: acquired.shipment,
     credentials: credentials.value,
     parcelTemplate: parsed.data.parcelTemplate ?? null,
+    sendingMethod: override,
     token,
     deadline: Date.parse(startedAt) + SHIPX_OPERATION_DEADLINE_MS,
     lease: { released: false },
@@ -722,4 +761,12 @@ export const inpostShipmentLabel = async (
   await deps.shipxShipments.markLabelFetched(tenant.value, order.value.id, { actorUserId: ctx.identity.userId, at: deps.clock.nowIso() });
   const name = (shipment.trackingNumber ?? shipment.shipxShipmentId).replace(/[^A-Za-z0-9-]/g, '');
   return ok({ filename: `inpost-${name}.pdf`, contentType: label.value.contentType, bytes: label.value.bytes });
+};
+
+export const shipxConnectionsConfigured = async (
+  tenantId: string,
+  deps: Pick<ShipxOrderDeps, 'tenantSecrets' | 'shipxSettings'>,
+): Promise<Record<ShipxEnvironment, boolean>> => {
+  const [sandbox, production] = await Promise.all([credentialsPresent(tenantId, 'sandbox', deps), credentialsPresent(tenantId, 'production', deps)]);
+  return { sandbox, production };
 };

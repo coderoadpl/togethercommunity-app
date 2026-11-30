@@ -1,6 +1,6 @@
 {
-  "hash": "9e31214de111eff636d8c65bb4c1d3861531c98fc54d916964b3d3d728202163",
-  "shortId": "9e31214de111",
+  "hash": "095febea9f2b317c3a93c604061594cf50ffb25517ac8be579cd22bb1a3b8d08",
+  "shortId": "095febea9f2b",
   "schema": {
     "constraints": [
       {
@@ -27,6 +27,11 @@
         "definition": "CHECK ((((kind = 'upload'::text) = (copied_from_asset_id IS NULL)) AND ((copied_from_product_id IS NULL) = (copied_from_asset_id IS NULL)) AND ((copied_from_asset_id IS NULL) = (copied_from_version IS NULL))))",
         "name": "change_proposal_download_uploads_shape_check",
         "table": "change_proposal_download_uploads"
+      },
+      {
+        "definition": "CHECK ((((purpose IS NULL) AND (purpose_expires_at IS NULL)) OR ((purpose = 'purchase-smoke'::text) AND (purpose_expires_at IS NOT NULL) AND (tenant_id = 'tenant-acme'::text) AND (mode = 'direct'::text) AND (scopes = '[\"shop:catalog:read\"]'::jsonb) AND (expires_at = '1970-01-01T00:00:00.000Z'::text))))",
+        "name": "shop_management_keys_purchase_smoke_check",
+        "table": "shop_management_keys"
       },
       {
         "definition": "CHECK ((((status = 'failed'::text) AND (failure_code IS NOT NULL)) OR ((status <> 'failed'::text) AND (failure_code IS NULL) AND (failure_message IS NULL))))",
@@ -149,7 +154,7 @@
         "table": "change_proposals"
       },
       {
-        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\"]'::jsonb)))",
+        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\"]'::jsonb)))",
         "name": "shop_management_keys_scopes_check",
         "table": "shop_management_keys"
       },
@@ -174,7 +179,7 @@
         "table": "shop_management_keys"
       },
       {
-        "definition": "CHECK (((mode <> 'propose'::text) OR (NOT (scopes ?| ARRAY['shop:fulfilment:write'::text, 'shop:integrations:write'::text]))))",
+        "definition": "CHECK (((mode <> 'propose'::text) OR (NOT ((scopes ? 'shop:fulfilment:write'::text) OR ((scopes ? 'shop:integrations:read'::text) AND (scopes ? 'shop:integrations:write'::text))))))",
         "name": "shop_management_keys_propose_scopes_check",
         "table": "shop_management_keys"
       },
@@ -262,6 +267,11 @@
         "definition": "CHECK (((value >= 0) AND ((kind <> 'percent'::text) OR (value <= 100))))",
         "name": "coupons_value_check",
         "table": "coupons"
+      },
+      {
+        "definition": "CHECK (((variant_group IS NULL) = (variant_label IS NULL)))",
+        "name": "sales_links_variant_pair_check",
+        "table": "sales_links"
       },
       {
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
@@ -679,6 +689,11 @@
         "table": "change_proposal_download_files"
       },
       {
+        "definition": "CHECK ((shipx_courier_sending_method = ANY (ARRAY['pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_courier_sending_method_check",
+        "table": "tenants"
+      },
+      {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "organizations_shipx_environment_check",
         "table": "organizations"
@@ -686,6 +701,11 @@
       {
         "definition": "CHECK ((shipx_environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "tenants_shipx_environment_check",
+        "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((shipx_locker_sending_method = ANY (ARRAY['parcel_locker'::text, 'pop'::text, 'dispatch_order'::text])))",
+        "name": "tenants_shipx_locker_sending_method_check",
         "table": "tenants"
       },
       {
@@ -1057,6 +1077,11 @@
         "definition": "FOREIGN KEY (redemption_id) REFERENCES coupon_redemptions(id) ON DELETE RESTRICT",
         "name": "coupon_redemption_events_redemption_id_coupon_redemptions_id_fk",
         "table": "coupon_redemption_events"
+      },
+      {
+        "definition": "FOREIGN KEY (reference) REFERENCES purchase_smoke_checkouts(reference) ON DELETE CASCADE",
+        "name": "purchase_smoke_receipts_reference_fkey",
+        "table": "purchase_smoke_receipts"
       },
       {
         "definition": "FOREIGN KEY (report_id) REFERENCES post_reports(id) ON DELETE RESTRICT",
@@ -1567,6 +1592,16 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "provider_customer_owners_tenant_id_fkey",
         "table": "provider_customer_owners"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "purchase_smoke_checkouts_tenant_id_fkey",
+        "table": "purchase_smoke_checkouts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "purchase_smoke_receipts_tenant_id_fkey",
+        "table": "purchase_smoke_receipts"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2544,6 +2579,11 @@
         "table": "provider_customer_owners"
       },
       {
+        "definition": "PRIMARY KEY (reference)",
+        "name": "purchase_smoke_checkouts_pkey",
+        "table": "purchase_smoke_checkouts"
+      },
+      {
         "definition": "PRIMARY KEY (scope, key)",
         "name": "rate_limit_buckets_scope_key_pk",
         "table": "rate_limit_buckets"
@@ -2722,6 +2762,11 @@
         "definition": "PRIMARY KEY (tenant_id, product_id)",
         "name": "product_stock_tenant_id_product_id_pk",
         "table": "product_stock"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, reference, event_id)",
+        "name": "purchase_smoke_receipts_pkey",
+        "table": "purchase_smoke_receipts"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, sales_link_id, revision)",
@@ -3203,6 +3248,11 @@
         "table": "email_events"
       },
       {
+        "definition": "CREATE INDEX email_outbox_buyer_order_timeline_idx ON email_outbox USING btree (tenant_id, ( CASE (payload ->> 'kind'::text) WHEN 'order-shipped'::text THEN (payload #>> '{shipment,orderNumber}'::text[]) WHEN 'welcome-sign-in'::text THEN (payload #>> '{purchase,orderNumber}'::text[]) WHEN 'order-sold-out-refund'::text THEN (payload ->> 'orderId'::text) ELSE NULL::text END), created_at, id) WHERE ( CASE (payload ->> 'kind'::text) WHEN 'order-shipped'::text THEN (payload #>> '{shipment,orderNumber}'::text[]) WHEN 'welcome-sign-in'::text THEN (payload #>> '{purchase,orderNumber}'::text[]) WHEN 'order-sold-out-refund'::text THEN (payload ->> 'orderId'::text) ELSE NULL::text END IS NOT NULL)",
+        "name": "email_outbox_buyer_order_timeline_idx",
+        "table": "email_outbox"
+      },
+      {
         "definition": "CREATE INDEX email_outbox_dispatch_idx ON email_outbox USING btree (status, next_attempt_at)",
         "name": "email_outbox_dispatch_idx",
         "table": "email_outbox"
@@ -3536,6 +3586,11 @@
         "definition": "CREATE INDEX provider_customer_owners_tenant_idx ON provider_customer_owners USING btree (tenant_id)",
         "name": "provider_customer_owners_tenant_idx",
         "table": "provider_customer_owners"
+      },
+      {
+        "definition": "CREATE INDEX purchase_smoke_checkouts_created_idx ON purchase_smoke_checkouts USING btree (tenant_id, created_at)",
+        "name": "purchase_smoke_checkouts_created_idx",
+        "table": "purchase_smoke_checkouts"
       },
       {
         "definition": "CREATE INDEX rate_limit_buckets_expiry_idx ON rate_limit_buckets USING btree (expires_at)",
@@ -4056,6 +4111,16 @@
         "definition": "CREATE UNIQUE INDEX products_tenant_slug_uidx ON products USING btree (tenant_id, slug)",
         "name": "products_tenant_slug_uidx",
         "table": "products"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX purchase_smoke_checkouts_run_uidx ON purchase_smoke_checkouts USING btree (tenant_id, api_key_id, run_id, scenario)",
+        "name": "purchase_smoke_checkouts_run_uidx",
+        "table": "purchase_smoke_checkouts"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX purchase_smoke_checkouts_session_uidx ON purchase_smoke_checkouts USING btree (tenant_id, session_id)",
+        "name": "purchase_smoke_checkouts_session_uidx",
+        "table": "purchase_smoke_checkouts"
       },
       {
         "definition": "CREATE UNIQUE INDEX sales_links_tenant_slug_uidx ON sales_links USING btree (tenant_id, slug) WHERE (deleted_at IS NULL)",
@@ -4846,6 +4911,22 @@
             "generated": "",
             "identity": "",
             "name": "default_language",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "'parcel_locker'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_locker_sending_method",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "'pop'::text",
+            "generated": "",
+            "identity": "",
+            "name": "shipx_courier_sending_method",
             "notNull": true,
             "type": "text"
           },
@@ -6635,6 +6716,22 @@
             "identity": "",
             "name": "name",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "purpose",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "purpose_expires_at",
+            "notNull": false,
             "type": "text"
           },
           {
@@ -11208,6 +11305,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "cover_url",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "created_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -11315,6 +11420,22 @@
             "name": "valid_to",
             "notNull": false,
             "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_group",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_label",
+            "notNull": false,
+            "type": "text"
           }
         ],
         "name": "sales_links"
@@ -12861,6 +12982,75 @@
           }
         ],
         "name": "change_proposal_download_deletions"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "api_key_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reference",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "run_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scenario",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "url",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "purchase_smoke_checkouts"
       },
       {
         "columns": [
@@ -17596,6 +17786,43 @@
           }
         ],
         "name": "sns_webhook_deliveries"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "event_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "receipt",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reference",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "purchase_smoke_receipts"
       },
       {
         "columns": [

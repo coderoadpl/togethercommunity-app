@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 
 import { createShopManagementClient } from './http.js';
 
@@ -218,7 +218,7 @@ const order = {
   amountCents: 6398, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0,
   createdAt: '2026-11-15T10:00:00.000Z', memberEmail: 'buyer@example.org', memberName: 'Buyer', productTitle: 'Printed handbook', couponCode: null,
 };
-const shipxView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null };
+const shipxView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null };
 const exportFile = { filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number' };
 
 describe('shop management client order calls', () => {
@@ -273,7 +273,7 @@ describe('shop management client order calls', () => {
     }
   });
 
-  it('sends the chosen parcel template in the keyed ShipX create body', async () => {
+  it('sends the chosen parcel template and sending method in the keyed ShipX create body', async () => {
     const bodies: unknown[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
       bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
@@ -282,8 +282,8 @@ describe('shop management client order calls', () => {
     });
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl });
 
-    expect(await client.shipxCreate({ orderId: 'order-1', parcelTemplate: 'large', markShipped: true })).toMatchObject({ ok: true });
-    expect(bodies).toEqual([{ parcelTemplate: 'large', markShipped: true }]);
+    expect(await client.shipxCreate({ orderId: 'order-1', parcelTemplate: 'large', sendingMethod: 'pop', markShipped: true })).toMatchObject({ ok: true });
+    expect(bodies).toEqual([{ parcelTemplate: 'large', sendingMethod: 'pop', markShipped: true }]);
   });
 });
 
@@ -510,7 +510,7 @@ describe('shop management client download file calls', () => {
 describe('shop management client integration calls', () => {
   it('sends every integration call to its keyed route with only the key and workspace headers', async () => {
     const masked = { maskedPreview: '••••1234', updatedAt: '2026-11-15T10:00:00.000Z' };
-    const shipxView = { sender: null, sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
+    const shipxView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
     const seen: { method: string; path: string; headers: Headers; body: unknown }[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
@@ -537,7 +537,7 @@ describe('shop management client integration calls', () => {
       await client.probeStripe({ mode: 'test' }),
       await client.configureStorage(storage),
       await client.getShipxSettings(),
-      await client.configureShipx({ sandbox: { organizationId: '1234', token: 'token-1234' } }),
+      await client.configureShipx({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { organizationId: '1234', token: 'token-1234' } }),
     ];
     expect(results.filter((result) => !result.ok)).toEqual([]);
     expect(seen.map((call) => `${call.method} ${call.path}`)).toEqual([
@@ -552,7 +552,7 @@ describe('shop management client integration calls', () => {
     ]);
     expect(seen.map((call) => call.body)).toEqual([
       null, { key: 'ksef.token', value: 'ksef-token-1234' }, null, { mode: 'test', restrictedKey: 'rk_test_1234' }, { mode: 'test' }, storage, null,
-      { sandbox: { organizationId: '1234', token: 'token-1234' } },
+      { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { organizationId: '1234', token: 'token-1234' } },
     ]);
     for (const call of seen) {
       expect(call.headers.get('x-api-key')).toBe('shop-secret');
@@ -560,4 +560,88 @@ describe('shop management client integration calls', () => {
       expect(call.headers.has('authorization')).toBe(false);
     }
   });
+});
+
+describe('shop management client course structure calls', () => {
+  it('sends the five reads to their keyed routes with the paging query and encoded ids, and parses the strict answers', async () => {
+    const seen: { method: string; url: string; headers: Headers }[] = [];
+    const course = { id: 'course 1', name: 'Course', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
+    const module = { id: 'module-1', title: 'Basics', prefix: null, name: 'Basics', courseIds: ['course 1'], chapters: [{ id: 'chapter-1', name: 'Start', lessonIds: ['lesson/1'] }], createdAt: '2026-11-15T10:00:00.000Z' };
+    const lesson = { id: 'lesson/1', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt: '2026-11-15T10:00:00.000Z', blocks: ['video', 'html'], attachmentCount: 2 };
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      seen.push({ method: init?.method ?? 'GET', url, headers: new Headers(init?.headers) });
+      const path = new URL(url).pathname;
+      const data = path === '/api/m2m/shop/courses' ? { courses: [course], nextCursor: 'next-courses' }
+        : path.startsWith('/api/m2m/shop/courses/') ? { course }
+          : path === '/api/m2m/shop/modules' ? { modules: [module], nextCursor: null }
+            : path === '/api/m2m/shop/lessons' ? { lessons: [lesson], nextCursor: null }
+              : { lesson };
+      return new Response(JSON.stringify({ ok: true, data }), { headers: { 'content-type': 'application/json' } });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl });
+
+    expect(await client.listCourses({ limit: 10, cursor: 'abc' })).toEqual({ ok: true, value: { courses: [course], nextCursor: 'next-courses' } });
+    expect(await client.getCourse('course 1')).toEqual({ ok: true, value: { course } });
+    expect(await client.listModules()).toEqual({ ok: true, value: { modules: [module], nextCursor: null } });
+    expect(await client.listLessons({ limit: 1 })).toEqual({ ok: true, value: { lessons: [lesson], nextCursor: null } });
+    expect(await client.getLesson('lesson/1')).toEqual({ ok: true, value: { lesson } });
+    expect(seen.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET https://platform.example.test${SHOP_COURSE_ROUTES.listCourses.path}?limit=10&cursor=abc`,
+      'GET https://platform.example.test/api/m2m/shop/courses/course%201',
+      `GET https://platform.example.test${SHOP_COURSE_ROUTES.listModules.path}`,
+      `GET https://platform.example.test${SHOP_COURSE_ROUTES.listLessons.path}?limit=1`,
+      'GET https://platform.example.test/api/m2m/shop/lessons/lesson%2F1',
+    ]);
+    for (const call of seen) {
+      expect(call.headers.get('x-api-key')).toBe('shop-secret');
+      expect(call.headers.get('x-tenant')).toBe('acme');
+      expect(call.headers.get('authorization')).toBeNull();
+    }
+  });
+
+  it('refuses a course answer that carries a description', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      ok: true,
+      data: { course: { id: 'c', name: 'Course', description: 'About', publiclyVisible: false, archived: false, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: [] } },
+    }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect((await client.getCourse('c')).ok).toBe(false);
+  });
+
+  it('refuses an answer that carries a field the projection does not list', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      ok: true,
+      data: { lesson: { id: 'l', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt: '2026-11-15T10:00:00.000Z', blocks: [], attachmentCount: 0, contents: [] } },
+    }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect((await client.getLesson('l')).ok).toBe(false);
+  });
+});
+
+it('uses only machine authentication for fixed purchase start and own-result reads', async () => {
+  const reference = '00000000-0000-4000-8000-000000000001';
+  const checkout = { runId: 'run-1', scenario: 'digital-course', reference, sessionId: 'cs_test_1' };
+  const seen: Array<{ path: string; headers: Headers; body: unknown }> = [];
+  const client = createShopManagementClient({
+    baseUrl: 'https://platform.example.test', apiKey: 'purchase-key', tenant: 'acme',
+    fetchImpl: async (input, init) => {
+      const path = String(input);
+      seen.push({ path, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
+      const data = path.endsWith('/result') ? { ...checkout, paid: false, refundState: 'none', refundedAmountCents: 0, receipts: [] }
+        : { ...checkout, url: 'https://checkout.stripe.com/test' };
+      return new Response(JSON.stringify({ ok: true, data }));
+    },
+  });
+  expect((await client.startPurchaseSmokeCheckout({ runId: 'run-1', scenario: 'digital-course' })).ok).toBe(true);
+  expect((await client.getPurchaseSmokeResult(reference)).ok).toBe(true);
+  expect(seen.map(({ path }) => new URL(path).pathname)).toEqual([
+    '/api/m2m/shop/purchase-smoke/checkouts', `/api/m2m/shop/purchase-smoke/checkouts/${reference}/result`,
+  ]);
+  expect(seen[0]?.body).toEqual({ runId: 'run-1', scenario: 'digital-course' });
+  for (const { headers } of seen) {
+    expect(headers.get('x-api-key')).toBe('purchase-key');
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('cookie')).toBe(false);
+  }
 });

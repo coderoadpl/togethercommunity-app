@@ -198,13 +198,13 @@ consent-withdrawal arrangements.
 
 ## Direct sales-link checkout
 
-Public `/offer/<slug>` URLs send buyers straight to live Stripe Checkout. The server
-renders the sales-link title, description, Open Graph metadata and tenant favicon,
+Eligible public `/offer/<slug>` URLs send buyers straight to live Stripe Checkout.
+The server renders the sales-link title, description, Open Graph metadata and tenant favicon,
 then posts to `/api/public/sales-links/<slug>/checkout` with an optional `returnUrl` and replaces the page
-with the returned URL. The endpoint always creates live sessions and rejects a
-`mode` field, including `mode: "test"` or `mode: "live"`, with a 400 validation
-error. It does not read the staff test session. A noscript POST button supports
-browsers without JavaScript.
+with the returned URL. Any Stripe sessions the endpoint creates are live. It
+rejects a `mode` field, including `mode: "test"` or `mode: "live"`, with a 400
+validation error and does not read the staff test session. A noscript POST
+button supports browsers without JavaScript.
 The existing public-write limiter limits the POST per IP and tenant. GET requests
 do not create sessions. `/link/<key>` redirects into the same flow. Cancellation
 can return to an external tenant-configured HTTPS address through `cancelReturnUrl`
@@ -222,9 +222,14 @@ agents are refused as well. This also applies to `?checkout=together` and
 `status=success|cancelled` URLs: the edge forwards crawlers before the browser
 fallback rewrites.
 
-Stripe receives one line per product, the tenant language, tax ID collection and
-a mandatory terms checkbox. A URL coupon (`?code=`) is applied as a Stripe
-promotion code and the Stripe promotion-code field stays disabled. Stripe accepts
+The direct handoff requires configured live payments before it creates any
+checkout record or calls Stripe. Stripe receives one line per product, the
+tenant language, tax ID collection and a mandatory terms checkbox. An eligible
+URL coupon (`?code=`) that leaves an amount to pay and does not require the
+buyer's email is applied as a Stripe promotion code. An eligible coupon that
+covers the whole amount or needs the buyer's email uses the Together checkout
+page instead.
+The Stripe promotion-code field stays disabled. Stripe accepts
 only letters, digits and dashes in a promotion code, so its customer-facing code
 is the local code with every other character removed (`SUMMER 20%` becomes
 `SUMMER20`, `SUMMER-20` stays unchanged). A code with no letters or digits, or one
@@ -363,8 +368,11 @@ InPost rates, including courier.
 
 ## Shipping in Stripe Checkout
 
-A checkout with a shipped product passes the delivery fee to Stripe as exactly
-one shipping option instead of a line item: `shipping_options[0].shipping_rate_data`
+A checkout with a shipped product that reaches Stripe passes the delivery fee as
+exactly one shipping option instead of a line item. See the [Together checkout
+page](shop.md#layout-of-the-together-checkout-page) for how delivery is priced or
+refused when the products are free or fully discounted.
+`shipping_options[0].shipping_rate_data`
 is `{ type: 'fixed_amount', fixed_amount: { amount, currency }, display_name,
 tax_behavior: 'inclusive' }`, with `delivery_estimate` in business days when the
 option has one. The session also sets `shipping_address_collection.allowed_countries`
@@ -595,6 +603,111 @@ not mark fulfillment complete; a later delivery can process after checkout has
 created the subscription. Checkout completion remains responsible for the initial
 order and enrollment.
 
+## Workspaces linked to an organization
+
+A workspace linked to an organization takes the payment configuration of a mode
+from the organization only while a configuration source row names the
+organization for that mode's group (`payments_live` or `payments_test`); see
+`org workspace sources` in the [CLI reference](cli.md). No route, CLI command
+or Studio screen creates such a row, so without one every payment answer is
+the workspace's own, exactly as for an unlinked workspace.
+
+The server readers below first look up which source is in force for the
+workspace and mode. That lookup reads the source row, joined to the workspace's
+linked organization, and, for the organization source, the organization's key;
+it never reads the workspace's own secrets.
+
+- Checkout: public product and cart checkout, sales-link checkout, direct sales
+  links and staff test checkout.
+- The public payment configuration.
+- The creator onboarding step, the setup checklist and the operator readiness
+  answer.
+- The Stripe mode of the masked secrets list, which Studio → Integrations and
+  the shop management secrets view show.
+
+**Workspace source** (no row): each reader applies its own rule to the
+workspace's stored rows, as before, and the payment fields of the setup
+checklist, the operator readiness answer and the masked list come from the one
+list of rows that answer loaded. A payable checkout, with or without a coupon,
+returns `Stripe is not configured for this tenant` before any call to the payment
+provider if the restricted key or webhook signing secret for the checkout mode
+is missing or cannot be read, or if the key belongs to the other mode. A one-time
+order without delivery that charges nothing completes without configured payments.
+See [Shipping in Stripe Checkout](#shipping-in-stripe-checkout) for free products
+with delivery and [Direct sales-link checkout](#direct-sales-link-checkout) for
+the direct handoff.
+
+**Organization source**: the payment provider would use the organization's key
+for that mode, but no organization webhook endpoint exists yet, so no checkout
+can be started for the mode. Checkout and the public payment configuration
+report that mode as not configured, also when the workspace still holds its own
+key and signing secret. The onboarding step and the setup checklist read the
+live group only: they report not configured when the live group is inherited,
+and they keep answering from the workspace's own live rows when only the test
+group is inherited. Operator
+readiness does not count the inherited slot; when only one group is inherited
+it can still be ready through the other slot. The masked list answers a key
+mode, not a configured flag: while the live group is inherited, its Stripe mode
+is the mode of the organization's key. Local simulated payments mark the
+onboarding step done only for the workspace source. A suspended organization
+changes nothing in these answers.
+
+The public checkout route looks the source up once the request's selection is
+resolved and the mode is known, because the mode depends on a verified staff
+test session. A checkout without a sales link resolves the signed-in buyer
+first; a sales-link checkout checks only for a staff test session before the
+lookup. An inherited mode that is not ready is then refused with
+`Stripe is not configured for this tenant`, free orders and coupon checkouts
+included. The refusal comes before every checkout record (the consent capture,
+the staff test member that the route ensures, the checkout snapshot, a stock
+hold and a coupon checkout session) and before any call to the payment
+provider. What comes before it is unchanged and the same for every workspace:
+request accounting (rate limits) and, for a parcel-locker selection, the
+pickup-point lookup. For a checkout without a sales link the identity resolution
+of a signed-in buyer, which can ensure that user's member row or refresh a
+member's e-mail address, also comes before it; on a sales-link checkout that
+resolution runs only after the source check has passed, and only when the
+buyer's e-mail is needed for the provider's terms collection. An invalid selection or
+a product out of stock is answered first, with its own error. A direct sales
+link checks its link, products and legal settings first and refuses at its
+readiness check, before any checkout record or provider call.
+`startCheckoutSession` refuses an inherited mode at its own start as well.
+
+The changed payment answers gain no field: none of them carries the source, the
+organization's key, its preview or an organization identifier. There is no
+explicit source field, but staff and keys that can read the masked list can
+still infer inheritance by comparing its Stripe mode with the stored key
+previews.
+
+Events delivered to `/api/webhooks/stripe/<tenantId>` are verified with the
+workspace's own signing secret, also while the group is inherited. When
+verifying an `invoice.paid` or `invoice.payment_failed` event needs the
+invoice's payments from the Stripe API, the lookup uses the workspace's own
+restricted key, because that endpoint receives events from the workspace's own
+Stripe account. The stored key and signing secret must therefore belong to the
+same Stripe account; `stripe configure` writes them together.
+
+Known limitations until a product flow can create a source row:
+
+- The Studio Stripe card's configured chip, its webhook hint and whether its
+  connection-test button is enabled, `stripe test-mode status` in the CLI and
+  the shop manifest plan read the workspace's own stored rows. They describe
+  the stored workspace credentials, not the configuration in force. The card's
+  mode and its warning that the live slot holds a test key follow the masked
+  list's Stripe mode, which for an inherited live group is the mode of the
+  organization's key.
+- The connection test, the permission check and Studio coupon promotions use
+  the key in force, which for an inherited group is the organization's key.
+- Refunds and subscription cancellations (in webhook payment adjustments and in
+  member removal) also use the key in force, and a subscription the provider
+  does not know counts as already cancelled. For an existing payment or
+  subscription, that key can belong to another Stripe account than the one
+  that holds the object.
+- Subscription adoption looks the subscription up with the key in force as
+  well; it does not depend on earlier payments of the workspace.
+- The source is read on each call, so a source that changes while a checkout
+  is being started is not coordinated with that checkout.
+
 ## Payments that could not be recorded
 
 A signature-verified live `checkout.session.completed` or
@@ -692,6 +805,11 @@ together stripe test-mode remove
 ```
 
 Keep credentials out of shared terminal history. Test records are retained as audit history; removal disconnects the integration and does not purge records. Stripe documents the separation between sandbox and live credentials in [API keys](https://docs.stripe.com/keys).
+
+The staging run tests purchases and staff refunds. The production fixture uses
+a dedicated machine key and verifies inbound provider refund reconciliation,
+not the staff refund flow. See
+[Purchase end-to-end on a deployed host](observability.md#purchase-end-to-end-on-a-deployed-host).
 
 ## Permission check
 

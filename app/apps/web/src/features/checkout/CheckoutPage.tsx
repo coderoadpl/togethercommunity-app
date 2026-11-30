@@ -26,7 +26,7 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, SALES_LINK_VARIANT_PARAM } from '#core/domain/index.js';
+import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, SALES_LINK_VARIANT_PARAM } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
@@ -236,15 +236,14 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     : (bundle?.lines ?? []).flatMap((line) => line.compliance == null ? [] : [{ productId: line.productId, title: line.name, coverUrl: line.coverUrl, compliance: line.compliance }]);
   const multiProduct = (bundle?.lines.length ?? 0) > 1;
   const selectedPrice = product?.prices.find((price) => price.id === selectedPriceId) ?? product?.prices[0] ?? null;
+  const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const personalization = usePersonalizations(salesLinkSlug === undefined ? offerProduct === undefined || selectedPrice?.kind === 'recurring' ? [] : [{ productId: offerProduct.id, name: offerProduct.title, personalization: offerProduct.personalization }] : bundle?.lines ?? []);
   const shippingRequired = salesLinkSlug === undefined
     ? singleOffer.data?.products.find((candidate) => candidate.id === productId)?.deliveryMethod === 'shipping'
     : bundle?.lines.some((line) => line.deliveryMethod === 'shipping') === true;
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
-  const deliveryCents = delivery.status === 'ready'
-    ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId)?.amountCents ?? 0
-    : 0;
+  const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
 
   const simulatePurchase = useMutation({
@@ -275,9 +274,10 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     },
   });
   const appliedCoupon = testEnabled ? undefined : couponValidation.data;
-  const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const selectedCurrency = selectedPrice?.currency ?? product?.currency ?? '';
-  const payableCents = (appliedCoupon?.breakdown.finalCents ?? selectedAmountCents) + deliveryCents;
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? selectedAmountCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
 
   const legal = offer.data?.tenant.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
@@ -790,6 +790,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
           {shippingRequired ? (
             <DeliveryStep
               rates={shippingRates}
+              productsTotalCents={selectedAmountCents}
+              productsPayableCents={productsPayableCents}
               state={checkoutState}
               dispatch={dispatchCheckout}
               checkLocker={checkLocker}

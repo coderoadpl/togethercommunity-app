@@ -1,4 +1,8 @@
+import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
+import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
+
 import type {
+  PurchaseSmokeReceipt,
   StorageListInput,
   StorageListPage,
   StorageReferenceInventory,
@@ -155,7 +159,7 @@ import type {
   ChangeProposalListStatus,
   ChangeProposalEvent,
   ChangeProposalGroup,
-  ChangeProposalTarget,
+  ChangeProposalStoredTarget,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -196,6 +200,7 @@ import type {
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
+import type { ShipxSenderStore } from './shipx-sender-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -335,6 +340,51 @@ export interface CourseArchiveRepository {
     | { kind: 'not_found' }
     | { kind: 'referenced'; productTitles: string[] }
   >;
+}
+
+export interface CourseFieldChanges {
+  name?: string;
+  description?: string;
+  imageUrl?: string | null;
+  salesUrl?: string | null;
+  moduleOrder?: string[];
+  publiclyVisible?: boolean;
+}
+
+export interface CourseModuleFieldChanges {
+  courseIds?: string[];
+  title?: string;
+  prefix?: string | null;
+  chapters?: CourseModule['chapters'];
+}
+
+interface CourseWriteCourses {
+  updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
+  setArchived: CourseArchiveRepository['setArchived'];
+}
+
+interface CourseWriteModules {
+  list(tenantId: string): Promise<CourseModule[]>;
+  updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
+}
+
+export interface CourseWriteRepositories {
+  courses: CourseWriteCourses;
+  modules: CourseWriteModules;
+  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+}
+
+interface CourseWriteLocks {
+  course: Course | null;
+  module: CourseModule | null;
+}
+
+export interface CourseWriteTransaction {
+  run<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
 }
 
 export interface CourseModuleRepository {
@@ -1161,7 +1211,12 @@ export interface TenantSecretResolver {
   resolve(tenantId: string, key: TenantSecretKey): Promise<Result<string, AppError>>;
 }
 
+export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
+  readonly scope: 'workspace';
+}
+
 export interface PaymentWebhookEvent {
+  apiVersion?: string | null;
   foreignTenant?: true;
   tenantIds?: string[];
   customerId?: string | null;
@@ -1299,7 +1354,7 @@ export interface PaymentProvider {
     promotionCodeId?: string;
     couponCheckoutSessionId?: string;
     expiresAt?: string;
-  }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;
     couponId: string;
@@ -1315,7 +1370,7 @@ export interface PaymentProvider {
     mode?: 'live' | 'test';
     tenantId: string;
     sessionId: string;
-  }): Promise<Result<{ expired: true }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ expired: true }, AppError>>;
   cancelSubscription(input: {
     mode?: 'live' | 'test';
     tenantId: string;
@@ -2146,6 +2201,16 @@ export interface CheckoutConsentJobRepository {
   complete(tenantId: string, checkoutSessionId: string, completedAt: string): Promise<void>;
 }
 
+export interface PurchaseSmokeRefundAdvance {
+  orderId: string;
+  status: 'partially_refunded' | 'refunded';
+}
+
+export interface PurchaseSmokeEventRepository {
+  hasCheckout(tenantId: string, sessionId: string): Promise<boolean>;
+  recordAppliedEvent(tenantId: string, sessionId: string, receipt: PurchaseSmokeReceipt, refundAdvance?: PurchaseSmokeRefundAdvance): Promise<void>;
+}
+
 export interface PaymentTransactionPort {
   /** Every payment projection write of one webhook branch commits together or not at all. */
   run<T>(
@@ -2167,6 +2232,7 @@ export interface PaymentTransactionPort {
       marketingConsents: MarketingConsentRepository;
       confirmations: ConsentConfirmationTokenRepository;
       processedPaymentEvents: ProcessedPaymentEventRepository;
+      purchaseSmoke?: PurchaseSmokeEventRepository;
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
     }) => Promise<Result<T, AppError>>,
@@ -2472,7 +2538,12 @@ export interface CampaignSendRepository {
 
 export interface SuppressionRepository {
   isErased(tenantId: string, input: { email: string; emailHmac: string; memberId?: string | null; contactId?: string | null }): Promise<boolean>;
-  record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean>;
+  record(
+    tenantId: string,
+    suppression: Suppression,
+    event?: EmailEvent,
+    subject?: { memberId?: string | null; campaignSendId?: string | null },
+  ): Promise<boolean>;
   findActive(tenantId: string, emailHmac: string): Promise<Suppression | null>;
   isSuppressed(tenantId: string, emailHmac: string): Promise<boolean>;
   lift(tenantId: string, suppression: Suppression): Promise<Suppression | null>;
@@ -2923,6 +2994,19 @@ export interface EffectiveTenantConfigReader {
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
 }
 
+export interface OrganizationPaymentConfig {
+  source: 'organization';
+  keyPresent: boolean;
+  webhookReady: boolean;
+  keyMode: StripeMode | null;
+}
+
+export type PaymentSource = { source: 'workspace' } | OrganizationPaymentConfig;
+
+export interface PaymentSourceReader {
+  read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
+}
+
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
 
 type OrganizationMemberChangeResult<Done extends string> =
@@ -3228,7 +3312,8 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'not_found' }
   | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
   | { kind: 'group_full' }
-  | { kind: 'group_changed' };
+  | { kind: 'group_changed' }
+  | { kind: 'repeated_item'; existingId: string };
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3355,11 +3440,11 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
-   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
-  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
 }
@@ -3527,6 +3612,7 @@ export interface ChangeProposalRepositories {
   quarantinedImages: QuarantinedImageLocks;
   keyDownloadAttach: KeyDownloadAttachRepository;
   productFiles: ChangeProposalProductFiles;
+  shipxSender: ShipxSenderStore;
 }
 
 export interface ChangeProposalPostCommitEffects {
@@ -3558,4 +3644,54 @@ export interface ChangeProposalTransaction {
     operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>,
     options?: { groupId?: string },
   ): Promise<Result<T, AppError>>;
+}
+
+export interface ErasedAddressEvidence {
+  emailHmac: string;
+  erasedAt: string | null;
+  memberId: string | null;
+  contactId: string | null;
+  placeholder: string | null;
+}
+
+export interface BackfillDeliveryCandidate {
+  id: string;
+  sesMessageId: string | null;
+  email: string;
+  createdAt: string;
+  ownerId: string | null;
+  ownerDeletedAt: string | null;
+}
+
+export interface BackfillDeliveryCandidates {
+  marketing: (BackfillDeliveryCandidate & { contactId: string | null })[];
+  transactional: BackfillDeliveryCandidate[];
+}
+
+export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number): PlatformAuditEvent };
+
+export type BackfillPageResult<Position, Counts = unknown> = ({ changed: number; next: Position | null; busy?: never } & Counts)
+  | { changed: 0; next: Position | null; busy: true };
+
+export interface ErasedAddressBackfillRepository {
+  listTenantIds(input: { tenantId: string | null; afterId: string | null; createdAtOrBefore: string; limit: number }): Promise<string[]>;
+  checkAddressKey(tenantId: string, hmac: EmailHmac): Promise<'matches' | 'mismatch' | 'unverified'>;
+  readSnapshot<T>(tenantId: string, read: (snapshot: {
+    readEvidence(): Promise<ErasedAddressEvidence[]>;
+    readDeliveryCandidates(): Promise<BackfillDeliveryCandidates>;
+  }) => Promise<T>): Promise<T>;
+  scrubInboxPage(tenantId: string, matcher: {
+    matches(event: MarketingSesCorrelation, delivery?: { kind: 'marketing' | 'transactional'; id: string }): boolean;
+    matchesAddress(email: string): boolean;
+    hmac: EmailHmac;
+  }, mode: BackfillPageMode, afterId: string | null):
+    Promise<BackfillPageResult<string, { deferred: number }>>;
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode):
+    Promise<BackfillPageResult<ErasureBackfillEventPosition>>;
+  scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
+}
+
+export interface BackfillCursorCodec {
+  seal(cursor: ErasureBackfillCursor): string;
+  open(token: string): unknown;
 }

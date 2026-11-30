@@ -196,7 +196,10 @@ describe('createShopManagementKey', () => {
     expect(h.rows[0]?.keyHash).not.toBe('hash:super-secret-value');
     expect(h.rows[0]?.keyHash).toMatch(/^hash:.+super-secret-value$/u);
     expect(await createShopManagementKey(ctx('owner'), {
-      ...shopInput, mode: 'propose', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:integrations:write'],
+      ...shopInput, mode: 'propose', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:fulfilment:write'],
+    }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await createShopManagementKey(ctx('owner'), {
+      ...shopInput, mode: 'propose', scopes: ['shop:integrations:read', 'shop:integrations:write'],
     }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(await createShopManagementKey(ctx('owner'), {
       ...shopInput, mode: 'propose', scopes: ['shop:catalog:write'],

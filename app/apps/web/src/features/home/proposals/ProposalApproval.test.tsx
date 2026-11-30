@@ -100,6 +100,11 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     effect: { accessItems: { before: [], after: [{ level: 'course', courseId: 'course-intro' }] } },
     accessLabels: { courses: [{ id: 'course-intro', title: 'Intro course' }], modules: [], lessons: [] },
   },
+  'shipx.set-sender': {
+    ...product, operation: 'shipx.set-sender', target: { kind: 'settings', id: null }, targetLabel: null,
+    input: { sender: { name: 'Acme Studio', company: null, email: 'parcels@acme.example.test', phone: '600000001', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' } },
+    effect: { senderPhone: { before: '600000000', after: '600000001' } },
+  },
   'download.add': {
     ...product, operation: 'download.add', input: { productId: 'product-mug', stagedFileId: careSheet.id },
     effect: { files: { before: [mugGuide], after: [mugGuide, careSheet] } },
@@ -132,10 +137,15 @@ const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['p
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(18);
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(19);
     for (const operation of registeredChangeProposalOperationSchema.options) {
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
     }
+  });
+
+  it('names the changed sender fields instead of the fallback sentence', () => {
+    expect(summaryOf(samples['shipx.set-sender'])).toBe(`${t.approveSenderChange({ fields: t.senderField.phone })} ${t.approveNothingElse}`);
+    expect(summaryOf(samples['shipx.set-sender'])).not.toContain(t.approveFallback({ operation: t.operation['shipx.set-sender'] }));
   });
 
   it('never claims nothing else changes while an effect row is left unnamed', () => {

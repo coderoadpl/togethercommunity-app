@@ -495,8 +495,17 @@ describe('change proposal storage checks', () => {
 
   it('refuses a propose-mode key with a live-only scope at the database', async () => {
     await expect(database.db.insert(shopManagementKeys).values({
-      ...shopKey({ id: 'key-bad', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:integrations:write'] }),
+      ...shopKey({ id: 'key-bad', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:fulfilment:write'] }),
     })).rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_propose_scopes_check/u) } });
+  });
+
+  it('refuses a propose-mode key with both integration scopes at the database and stores either one alone', async () => {
+    await expect(database.db.insert(shopManagementKeys).values({
+      ...shopKey({ id: 'key-pair', scopes: ['shop:integrations:read', 'shop:integrations:write'] }),
+    })).rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_propose_scopes_check/u) } });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-sender-only', scopes: ['shop:integrations:write'] }) });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-reader-only', scopes: ['shop:integrations:read'] }) });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-pair-direct', mode: 'direct', scopes: ['shop:integrations:read', 'shop:integrations:write'] }) });
   });
 
   it.each([

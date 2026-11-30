@@ -1558,13 +1558,23 @@ export const applyVerifiedSesEvent = async (
   const recipientMatches = (email: string) => event.recipient !== undefined
     ? normalizeEmail(event.recipient) === normalizeEmail(email)
     : event.recipientHmac === undefined || event.recipientHmac === deps.hmac.compute(tenantId.value, email);
-  const recipientErased = () => event.recipient !== undefined ? addressErased(event.recipient)
-    : event.recipientHmac === undefined ? Promise.resolve(false)
-      : deps.suppressions.isErased(tenantId.value, { email: '', emailHmac: event.recipientHmac });
+  const recipientHmac = event.recipientHmac ?? (event.recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, event.recipient));
+  const recipientErased = () => recipientHmac === undefined ? Promise.resolve(false)
+    : deps.suppressions.isErased(tenantId.value, { email: event.recipient ?? '', emailHmac: recipientHmac });
   let erased = false;
   const feedbackEvent = (...args: Parameters<typeof lifecycleEvent>): EmailEvent => {
     const value = lifecycleEvent(...args);
     return erased ? scrubErasedEmailEvent(value) : value;
+  };
+  const recordFeedbackSuppression = async (mailKind: 'marketing' | 'transactional', sendId: string, reason: 'complaint' | 'hard_bounce') => {
+    if (recipientHmac === undefined) return;
+    const redactAddress = await recipientErased();
+    await deps.suppressions.record(tenantId.value, {
+      id: deps.ids.nextId(), tenantId: tenantId.value,
+      email: redactAddress ? null : event.recipient ?? null, emailHmac: recipientHmac, reason, sourceRef: sendId,
+      meta: redactAddress || event.recipient === undefined ? null : event.raw,
+      createdAt: deps.clock.nowIso(), liftedAt: null, liftedBy: null,
+    }, feedbackEvent(deps, tenantId.value, mailKind, sendId, 'suppressed_written', { reason }, event.occurredAt));
   };
   let send = await deps.sends.correlateBySesMessageId(tenantId.value, event.messageId, deps.hmac);
   if (send === null && event.campaignSendId !== undefined) send = await deps.sends.findById(tenantId.value, event.campaignSendId, deps.hmac);
@@ -1632,32 +1642,7 @@ export const applyVerifiedSesEvent = async (
       });
       if (!marked.ok) return marked;
       if (classification !== null && bounceAction(classification).suppress) {
-        const reason =
-          classification === 'complaint' ? 'complaint' : 'hard_bounce';
-        await deps.suppressions.record(
-          tenantId.value,
-          {
-            id: deps.ids.nextId(),
-            tenantId: tenantId.value,
-            email: erased ? null : outbox.to,
-            emailHmac: deps.hmac.compute(tenantId.value, outbox.to),
-            reason,
-            sourceRef: outbox.id,
-            meta: erased ? null : event.raw,
-            createdAt: deps.clock.nowIso(),
-            liftedAt: null,
-            liftedBy: null,
-          },
-          feedbackEvent(
-            deps,
-            tenantId.value,
-            'transactional',
-            outbox.id,
-            'suppressed_written',
-            { reason },
-            event.occurredAt,
-          ),
-        );
+        await recordFeedbackSuppression('transactional', outbox.id, classification === 'complaint' ? 'complaint' : 'hard_bounce');
       }
       return ok({ kind: 'applied' });
     }
@@ -1718,30 +1703,7 @@ export const applyVerifiedSesEvent = async (
       )],
     );
     if (bounceAction(classification).suppress) {
-      await deps.suppressions.record(
-        tenantId.value,
-        {
-          id: deps.ids.nextId(),
-          tenantId: tenantId.value,
-          email: erased ? null : send.email,
-          emailHmac: event.recipientHmac ?? deps.hmac.compute(tenantId.value, event.recipient ?? send.email),
-          reason: classification === 'complaint' ? 'complaint' : 'hard_bounce',
-          sourceRef: send.id,
-          meta: erased ? null : event.raw,
-          createdAt: deps.clock.nowIso(),
-          liftedAt: null,
-          liftedBy: null,
-        },
-        feedbackEvent(
-          deps,
-          tenantId.value,
-          'marketing',
-          send.id,
-          'suppressed_written',
-          { reason: classification === 'complaint' ? 'complaint' : 'hard_bounce' },
-          event.occurredAt,
-        ),
-      );
+      await recordFeedbackSuppression('marketing', send.id, classification === 'complaint' ? 'complaint' : 'hard_bounce');
     }
     return ok({ kind: 'applied' });
 };

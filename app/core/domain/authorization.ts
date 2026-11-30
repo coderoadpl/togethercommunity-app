@@ -56,6 +56,7 @@ export const CAPABILITIES = [
   'course:write',
   'course:history:read',
   'course:catalog:read',
+  'coupon:catalog:read',
   'lesson:play',
   'community:read',
   'community:write',
@@ -130,6 +131,7 @@ export const CAPABILITIES = [
   'proposal:submit:settings',
   'proposal:submit:integrations',
   'proposal:submit:courses',
+  'proposal:submit:coupons',
   'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
@@ -312,6 +314,7 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:submit:settings',
   'proposal:submit:integrations',
   'proposal:submit:courses',
+  'proposal:submit:coupons',
   'proposal:asset:upload',
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
@@ -320,6 +323,7 @@ const ownerDelegatedProposalCapabilities = [
 const ownerDelegatedKeyCapabilities = [
   'integration:settings:read',
   'course:catalog:read',
+  'coupon:catalog:read',
 ] as const satisfies readonly Capability[];
 
 const organizationAdminCapabilities = [

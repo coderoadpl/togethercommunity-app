@@ -1,6 +1,6 @@
 {
-  "hash": "fd5448d3b460df6414f876932ab8a3759bf9491377e148f1c0c56723ae7e0ae6",
-  "shortId": "fd5448d3b460",
+  "hash": "d48457304a87aa92a76c6b5ea62336b9536900923491d46e6cbb15fd0c47242e",
+  "shortId": "d48457304a87",
   "schema": {
     "constraints": [
       {
@@ -149,7 +149,7 @@
         "table": "change_proposals"
       },
       {
-        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\", \"shop:courses:write\"]'::jsonb)))",
+        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\", \"shop:courses:write\", \"shop:coupons:read\", \"shop:coupons:write\"]'::jsonb)))",
         "name": "shop_management_keys_scopes_check",
         "table": "shop_management_keys"
       },
@@ -169,12 +169,17 @@
         "table": "marketing_contacts"
       },
       {
+        "definition": "CHECK (((mode <> 'direct'::text) OR (NOT (scopes ? 'shop:coupons:write'::text))))",
+        "name": "shop_management_keys_direct_coupons_write_check",
+        "table": "shop_management_keys"
+      },
+      {
         "definition": "CHECK (((mode <> 'direct'::text) OR (NOT (scopes ? 'shop:courses:write'::text))))",
         "name": "shop_management_keys_direct_courses_write_check",
         "table": "shop_management_keys"
       },
       {
-        "definition": "CHECK (((mode <> 'propose'::text) OR (((NOT (scopes ? 'shop:catalog:write'::text)) OR (scopes ? 'shop:catalog:read'::text)) AND ((NOT (scopes ? 'shop:settings:write'::text)) OR (scopes ? 'shop:settings:read'::text)) AND ((NOT (scopes ? 'shop:courses:write'::text)) OR (scopes ? 'shop:courses:read'::text)))))",
+        "definition": "CHECK (((mode <> 'propose'::text) OR (((NOT (scopes ? 'shop:catalog:write'::text)) OR (scopes ? 'shop:catalog:read'::text)) AND ((NOT (scopes ? 'shop:settings:write'::text)) OR (scopes ? 'shop:settings:read'::text)) AND ((NOT (scopes ? 'shop:courses:write'::text)) OR (scopes ? 'shop:courses:read'::text)) AND ((NOT (scopes ? 'shop:coupons:write'::text)) OR ((scopes ? 'shop:coupons:read'::text) AND (scopes ? 'shop:catalog:read'::text))))))",
         "name": "shop_management_keys_propose_read_scopes_check",
         "table": "shop_management_keys"
       },
@@ -774,7 +779,7 @@
         "table": "meta_capi_events"
       },
       {
-        "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text])))",
+        "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text, 'coupon'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
       },

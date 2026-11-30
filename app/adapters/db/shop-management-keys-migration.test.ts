@@ -34,6 +34,7 @@ const LAST_MIGRATION_WITHOUT_SHOP_KEYS = 154;
 const LAST_MIGRATION_WITHOUT_COURSE_READS = 177;
 const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 178;
 const LAST_MIGRATION_WITHOUT_STRUCTURE_TARGETS = 179;
+const LAST_MIGRATION_WITHOUT_COUPON_SCOPES = 180;
 const SCOPES_BEFORE_COURSE_READS = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:fulfilment:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:integrations:write'];
 const TEST_DB = uniqueTestDatabaseName('together_shop_management_keys_test');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -57,6 +58,11 @@ let partialMigrations: string;
 let migrationsBeforeCourseReads: string;
 let migrationsBeforeCourseWrites: string;
 let migrationsBeforeStructureTargets: string;
+let migrationsBeforeCouponScopes: string;
+let checksBeforeCouponScopes: Array<{ table: string; conname: string; definition: string }> = [];
+let proposalsBeforeCouponScopes: unknown[] = [];
+let keyIdsBeforeCouponScopes: string[] = [];
+let keysBeforeCouponScopes: unknown[] = [];
 let checksBeforeStructureTargets: Array<{ table: string; conname: string; definition: string }> = [];
 let proposalsBeforeStructureTargets: unknown[] = [];
 let legacyShapeBefore: unknown;
@@ -143,6 +149,9 @@ const insertProposal = (proposal: (typeof PROPOSALS_BEFORE_COURSE_WRITES)[number
   ],
 );
 
+const storedKeys = async (ids: readonly string[]) =>
+  (await pool.query('select * from shop_management_keys where id = any($1) order by id collate "C"', [ids])).rows;
+
 const storedProposals = async () => (await pool.query('select * from change_proposals order by id collate "C"')).rows;
 
 const KEYS_BEFORE_COURSE_WRITES: ReadonlyArray<readonly [string, readonly string[], 'direct' | 'propose']> = [
@@ -184,6 +193,7 @@ beforeAll(async () => {
   migrationsBeforeCourseReads = migrationsUpTo(LAST_MIGRATION_WITHOUT_COURSE_READS);
   migrationsBeforeCourseWrites = migrationsUpTo(LAST_MIGRATION_WITHOUT_COURSE_WRITES);
   migrationsBeforeStructureTargets = migrationsUpTo(LAST_MIGRATION_WITHOUT_STRUCTURE_TARGETS);
+  migrationsBeforeCouponScopes = migrationsUpTo(LAST_MIGRATION_WITHOUT_COUPON_SCOPES);
 
   pool = new pg.Pool({ connectionString: testUrl });
   db = drizzle(pool, { schema: dbSchema });
@@ -220,6 +230,11 @@ beforeAll(async () => {
   checksBeforeStructureTargets = await checksOfBothTables();
   await insertProposal(COURSE_PROPOSAL_BEFORE_STRUCTURE_TARGETS);
   proposalsBeforeStructureTargets = await storedProposals();
+  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeCouponScopes });
+  checksBeforeCouponScopes = await checksOfBothTables();
+  proposalsBeforeCouponScopes = await storedProposals();
+  keyIdsBeforeCouponScopes = (await pool.query<{ id: string }>('select id from shop_management_keys')).rows.map((row) => row.id);
+  keysBeforeCouponScopes = await storedKeys(keyIdsBeforeCouponScopes);
   await runMigrations({ connectionString: testUrl, migrationsFolder: 'drizzle' });
 }, 120_000);
 
@@ -229,6 +244,7 @@ afterAll(async () => {
   rmSync(migrationsBeforeCourseReads, { recursive: true, force: true });
   rmSync(migrationsBeforeCourseWrites, { recursive: true, force: true });
   rmSync(migrationsBeforeStructureTargets, { recursive: true, force: true });
+  rmSync(migrationsBeforeCouponScopes, { recursive: true, force: true });
   const admin = new pg.Client({ connectionString: baseDatabaseUrl });
   await admin.connect();
   await admin.query(`DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)`);
@@ -811,7 +827,7 @@ describe('lesson and module target kind migration', () => {
   );
 
   it('leaves every other check of both tables exactly as it was and only adds the lesson and module kinds, validated', async () => {
-    const after = await checksOfBothTables();
+    const after = checksBeforeCouponScopes;
     const untouched = (rows: typeof after) => rows.filter((row) => row.conname !== 'change_proposals_target_kind_check');
     expect(untouched(after)).toEqual(untouched(checksBeforeStructureTargets));
     expect(untouched(after).length).toBeGreaterThan(5);
@@ -819,12 +835,10 @@ describe('lesson and module target kind migration', () => {
       .map((match) => match[1]);
     expect(kinds(checksBeforeStructureTargets)).toEqual(['product', 'price', 'sales-link', 'settings', 'course']);
     expect(kinds(after)).toEqual([...kinds(checksBeforeStructureTargets), 'lesson', 'module']);
-    const validated = await pool.query<{ validated: boolean }>("select convalidated as validated from pg_constraint where conname = 'change_proposals_target_kind_check'");
-    expect(validated.rows).toEqual([{ validated: true }]);
   });
 
-  it('keeps every stored proposal exactly as it was', async () => {
-    expect(await storedProposals()).toEqual(proposalsBeforeStructureTargets);
+  it('keeps every stored proposal exactly as it was', () => {
+    expect(proposalsBeforeCouponScopes).toEqual(proposalsBeforeStructureTargets);
   });
 
   it('accepts a lesson and a module target and still refuses an unknown kind by the constraint name', async () => {
@@ -840,6 +854,90 @@ describe('lesson and module target kind migration', () => {
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(1);
     expect(migration.match(/ALTER TABLE "(\w+)" (\w+) CONSTRAINT "(\w+)"/gu)).toEqual([
+      'ALTER TABLE "change_proposals" DROP CONSTRAINT "change_proposals_target_kind_check"',
+      'ALTER TABLE "change_proposals" ADD CONSTRAINT "change_proposals_target_kind_check"',
+      'ALTER TABLE "change_proposals" VALIDATE CONSTRAINT "change_proposals_target_kind_check"',
+    ]);
+    expect(migration.trimEnd()).toMatch(/SET LOCAL statement_timeout = DEFAULT;$/u);
+  });
+});
+
+describe('coupon scope migration', () => {
+  const COUPON_CHECKS = [
+    'shop_management_keys_scopes_check', 'shop_management_keys_direct_coupons_write_check', 'shop_management_keys_propose_read_scopes_check', 'change_proposals_target_kind_check',
+  ];
+  const COUPON_SETS: ReadonlyArray<readonly string[]> = [[], ['shop:coupons:read'], ['shop:coupons:write'], ['shop:coupons:read', 'shop:coupons:write']];
+  const OLDER_SETS: ReadonlyArray<readonly string[]> = [[], ['shop:catalog:read', 'shop:catalog:write'], ['shop:courses:read'], ...SCOPES_BEFORE_COURSE_READS.map((scope) => [scope])];
+  let sequence = 0;
+  const kinds = (rows: typeof checksBeforeCouponScopes) => [...(rows.find((row) => row.conname === 'change_proposals_target_kind_check')?.definition ?? '').matchAll(/'([a-z-]+)'::text/gu)]
+    .map((match) => match[1]);
+
+  it('validates every check it adds or replaces and leaves every other check of both tables exactly as it was', async () => {
+    const after = await checksOfBothTables();
+    const untouched = (rows: typeof after) => rows.filter((row) => !COUPON_CHECKS.includes(row.conname));
+    expect(untouched(after)).toEqual(untouched(checksBeforeCouponScopes));
+    expect(untouched(after).length).toBeGreaterThan(5);
+    expect(kinds(after)).toEqual([...kinds(checksBeforeCouponScopes), 'coupon']);
+    const validated = await pool.query<{ conname: string; validated: boolean }>(
+      'select conname, convalidated as validated from pg_constraint where conname = any($1) order by conname collate "C"',
+      [COUPON_CHECKS],
+    );
+    expect(validated.rows).toEqual([...COUPON_CHECKS].sort().map((conname) => ({ conname, validated: true })));
+  });
+
+  it('keeps every stored key and proposal exactly as it was', async () => {
+    expect(await storedProposals()).toEqual(proposalsBeforeCouponScopes);
+    expect(keysBeforeCouponScopes.length).toBeGreaterThan(3);
+    expect(await storedKeys(keyIdsBeforeCouponScopes)).toEqual(keysBeforeCouponScopes);
+  });
+
+  it.each(['direct', 'propose'] as const)('accepts at the database exactly the %s-mode keys that key creation issues', async (mode) => {
+    for (const couponScopes of COUPON_SETS) {
+      for (const older of OLDER_SETS) {
+        const scopes = [...older, ...couponScopes];
+        if (scopes.length === 0) continue;
+        const issued = createShopManagementKeyInputSchema.safeParse({ name: 'Matrix', scopes, expiresAt: EXPIRY, mode }).success;
+        const id = `coupon-matrix-${String(++sequence)}`;
+        const stored = await insertScopes(id, scopes, mode).then(() => true, () => false);
+        expect(stored, `${mode} ${scopes.join(',')}`).toBe(issued);
+      }
+    }
+  });
+
+  it.each([
+    ['a direct-mode key with the coupon write scope', ['shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write'], 'direct', 'shop_management_keys_direct_coupons_write_check'],
+    ['a propose-mode key without the coupon read scope', ['shop:catalog:read', 'shop:coupons:write'], 'propose', 'shop_management_keys_propose_read_scopes_check'],
+    ['a propose-mode key without the catalog read scope', ['shop:coupons:read', 'shop:coupons:write'], 'propose', 'shop_management_keys_propose_read_scopes_check'],
+  ] as const)('names the check that refuses %s', async (_label, scopes, mode, check) => {
+    await expect(insertScopes('refused-coupon-key', scopes, mode)).rejects.toThrow(new RegExp(check, 'u'));
+  });
+
+  it('accepts a coupon target and still refuses an unknown kind by the constraint name', async () => {
+    const insertTarget = (id: string, targetKind: string) => pool.query(
+      `insert into change_proposals (id, tenant_id, operation, input, effect, target_kind, target_id, status, proposed_by_key_id, proposed_by_key_name,
+         proposed_by_issuer_user_id, created_at, expires_at)
+       values ($1, $2, $3, '{}'::jsonb, '{}'::jsonb, $4, null, 'pending', 'before-writes-propose', 'Before writes', 'user-owner', $5, $6)`,
+      [id, TENANT, `${targetKind}.create`, targetKind, NOW, EXPIRY],
+    );
+    await insertTarget('coupon-target', 'coupon');
+    await expect(insertTarget('voucher-target', 'voucher')).rejects.toThrow(/change_proposals_target_kind_check/u);
+    await pool.query("delete from change_proposals where id = 'coupon-target'");
+  });
+
+  it('bounds its lock wait and statement time, validates each check it adds, and changes only those checks', () => {
+    const migration = readFileSync('drizzle/0181_shop_coupons_scopes.sql', 'utf8');
+    expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
+    expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
+    expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(4);
+    expect(migration.match(/ALTER TABLE "(\w+)" (\w+) CONSTRAINT "(\w+)"/gu)).toEqual([
+      'ALTER TABLE "shop_management_keys" DROP CONSTRAINT "shop_management_keys_scopes_check"',
+      'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_scopes_check"',
+      'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_scopes_check"',
+      'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_direct_coupons_write_check"',
+      'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_direct_coupons_write_check"',
+      'ALTER TABLE "shop_management_keys" DROP CONSTRAINT "shop_management_keys_propose_read_scopes_check"',
+      'ALTER TABLE "shop_management_keys" ADD CONSTRAINT "shop_management_keys_propose_read_scopes_check"',
+      'ALTER TABLE "shop_management_keys" VALIDATE CONSTRAINT "shop_management_keys_propose_read_scopes_check"',
       'ALTER TABLE "change_proposals" DROP CONSTRAINT "change_proposals_target_kind_check"',
       'ALTER TABLE "change_proposals" ADD CONSTRAINT "change_proposals_target_kind_check"',
       'ALTER TABLE "change_proposals" VALIDATE CONSTRAINT "change_proposals_target_kind_check"',

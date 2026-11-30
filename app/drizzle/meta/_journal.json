@@ -1268,6 +1268,13 @@
       "when": 1795581000000,
       "tag": "0180_change_proposal_structure_targets",
       "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1795582000000,
+      "tag": "0181_shop_coupons_scopes",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,8 @@ import {
   createShopManagementKeyInputSchema,
   isKnownShopManagementScope,
   issuableShopManagementKeySchema,
+  SHOP_COUPONS_READ_DISCLOSURE,
+  SHOP_COUPONS_WRITE_DISCLOSURE,
   SHOP_COURSES_READ_DISCLOSURE,
   SHOP_COURSES_WRITE_DISCLOSURE,
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE,
@@ -266,7 +268,7 @@ describe('the course write scope', () => {
     createShopManagementKeyInputSchema.safeParse({ name: 'Courses', scopes, expiresAt: EXPIRY, ...(mode === undefined ? {} : { mode }) });
 
   it('is refused for a direct-mode key, the default mode included, alone and beside its read scope', () => {
-    expect(SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE).toEqual(['shop:courses:write']);
+    expect(SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE).toEqual(['shop:courses:write', 'shop:coupons:write']);
     for (const mode of ['direct', undefined] as const) {
       for (const scopes of [['shop:courses:write'], ['shop:courses:read', 'shop:courses:write'], ['shop:catalog:read', 'shop:courses:read', 'shop:courses:write']]) {
         const parsed = create(scopes, mode);
@@ -310,6 +312,55 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for a lesson or a new title or prefix for a module, or the removal of its prefix');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('carries the key\'s own input, the status, a generic failure code and the decision note');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('the key learns that the lesson or module id exists in this workspace, whether a proposed value equals the stored one and, through the size refusal, that the stored values the rename would replace are very large');
+  });
+});
+
+describe('the coupon scopes', () => {
+  const create = (scopes: string[], mode: 'direct' | 'propose' | undefined) =>
+    createShopManagementKeyInputSchema.safeParse({ name: 'Coupons', scopes, expiresAt: EXPIRY, ...(mode === undefined ? {} : { mode }) });
+  const messages = (scopes: string[], mode: 'direct' | 'propose' | undefined) => create(scopes, mode).error?.issues.map((issue) => issue.message) ?? [];
+  const FULL = ['shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write'];
+
+  it.each(['direct', 'propose'] as const)('issues the read scope to a %s-mode key, granting only the key coupon read', (mode) => {
+    expect(create(['shop:coupons:read'], mode).success).toBe(true);
+    expect(shopManagementCapabilities(['shop:coupons:read'], 'direct')).toEqual(['coupon:catalog:read']);
+    expect(shopManagementCapabilities(['shop:coupons:read'], mode)).not.toContain('coupon:read');
+  });
+
+  it('refuses the write scope on a direct-mode key, the default mode included', () => {
+    for (const mode of ['direct', undefined] as const) {
+      expect(messages(FULL, mode)).toEqual(['shop:coupons:write cannot be granted to a direct-mode key']);
+    }
+  });
+
+  it.each([
+    [['shop:coupons:write'], ['shop:coupons:write on a propose-mode key needs shop:coupons:read as well', 'shop:coupons:write on a propose-mode key needs shop:catalog:read as well']],
+    [['shop:catalog:read', 'shop:coupons:write'], ['shop:coupons:write on a propose-mode key needs shop:coupons:read as well']],
+    [['shop:coupons:read', 'shop:coupons:write'], ['shop:coupons:write on a propose-mode key needs shop:catalog:read as well']],
+    [FULL, []],
+  ])('on a propose-mode key with %j answers %j', (scopes, expected) => {
+    expect(messages(scopes, 'propose')).toEqual(expected);
+    expect(create(scopes, 'propose').success).toBe(expected.length === 0);
+  });
+
+  it('grants nothing in direct mode and only coupon proposals in propose mode', () => {
+    expect(shopManagementCapabilities(['shop:coupons:write'], 'direct')).toEqual([]);
+    expect(shopManagementCapabilities(FULL, 'propose'))
+      .toEqual(['product:read', 'product:price:read', 'coupon:catalog:read', 'proposal:submit:coupons', 'proposal:own:manage']);
+    for (const capability of ['proposal:submit:coupons', 'coupon:catalog:read'] as const) {
+      expect(capabilitiesForPrincipal('owner')).toContain(capability);
+      for (const principal of ['admin', 'member'] as const) expect(capabilitiesForPrincipal(principal)).not.toContain(capability);
+    }
+  });
+
+  it('states what each scope shows and lets a key do', () => {
+    expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('archived ones included');
+    expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('treat this key as able to hand out discounts');
+    expect(SHOP_COUPONS_READ_DISCLOSURE).toContain('no partner labels, no payment-provider identifiers and nothing about redemptions, members or buyers');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('that also holds shop:coupons:read and shop:catalog:read');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('the answer tells the key whether such a code exists');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).not.toMatch(/look-alike|lookalike|partner/u);
   });
 });
 

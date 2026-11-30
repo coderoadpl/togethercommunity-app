@@ -15,6 +15,8 @@ export const shopManagementScopeSchema = z.enum([
   'shop:integrations:write',
   'shop:courses:read',
   'shop:courses:write',
+  'shop:coupons:read',
+  'shop:coupons:write',
 ]);
 
 export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
@@ -40,6 +42,7 @@ const SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE = [
 
 export const SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE = [
   'shop:courses:write',
+  'shop:coupons:write',
 ] as const satisfies readonly ShopManagementScope[];
 
 const scopeRefusedInProposeMode = (scope: ShopManagementScope): boolean =>
@@ -48,10 +51,11 @@ const scopeRefusedInProposeMode = (scope: ShopManagementScope): boolean =>
 export const shopManagementScopeRefusedInDirectMode = (scope: string): boolean =>
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_DIRECT_MODE.some((refused) => refused === scope);
 
-const readScopeRequiredInProposeMode: Partial<Record<ShopManagementScope, ShopManagementScope>> = {
-  'shop:catalog:write': 'shop:catalog:read',
-  'shop:settings:write': 'shop:settings:read',
-  'shop:courses:write': 'shop:courses:read',
+const readScopesRequiredInProposeMode: Partial<Record<ShopManagementScope, readonly ShopManagementScope[]>> = {
+  'shop:catalog:write': ['shop:catalog:read'],
+  'shop:settings:write': ['shop:settings:read'],
+  'shop:courses:write': ['shop:courses:read'],
+  'shop:coupons:write': ['shop:coupons:read', 'shop:catalog:read'],
 };
 
 export const SHOP_MANAGEMENT_KEY_MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -121,13 +125,14 @@ export const createShopManagementKeyInputSchema = z.object({
         message: `${scope} cannot be granted to a propose-mode key`,
       });
     }
-    const readScope = readScopeRequiredInProposeMode[scope];
-    if (readScope !== undefined && !input.scopes.includes(readScope)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['scopes', index],
-        message: `${scope} on a propose-mode key needs ${readScope} as well`,
-      });
+    for (const readScope of readScopesRequiredInProposeMode[scope] ?? []) {
+      if (!input.scopes.includes(readScope)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['scopes', index],
+          message: `${scope} on a propose-mode key needs ${readScope} as well`,
+        });
+      }
     }
   });
   for (const [first, second] of SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE) {
@@ -154,6 +159,8 @@ const capabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Ca
   'shop:integrations:write': ['tenant:secret:write'],
   'shop:courses:read': ['course:catalog:read'],
   'shop:courses:write': [],
+  'shop:coupons:read': ['coupon:catalog:read'],
+  'shop:coupons:write': [],
 };
 
 const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Capability[]> = {
@@ -167,11 +174,17 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:integrations:write': ['proposal:submit:integrations', 'integration:settings:read'],
   'shop:courses:read': ['course:catalog:read'],
   'shop:courses:write': ['proposal:submit:courses'],
+  'shop:coupons:read': ['coupon:catalog:read'],
+  'shop:coupons:write': ['proposal:submit:coupons'],
 };
 
 export const SHOP_COURSES_READ_DISCLOSURE = 'shop:courses:read shows the names and structure of every course, module and lesson of this workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers.';
 
 export const SHOP_COURSES_WRITE_DISCLOSURE = 'shop:courses:write lets a propose-mode key that also holds shop:courses:read propose a new course by its name and a new name for an existing course of this workspace, archived ones included. A new course is created private, not archived and without modules or lessons, and is not on the public course list; staff see it in the panel at once, and a signed-in member of this workspace who has its id can read its name. The key can also propose making a course public or private, a new sales address for a course or its removal, and archiving or restoring a course. It can also propose new lessons, by name and without content, and, in a group, new modules that place lessons proposed earlier in the same group in a course proposed earlier in the same group, and a new name for a lesson or a new title or prefix for a module, or the removal of its prefix; keys issued with this scope before this release can propose all of these too. The receipt of such a rename carries the key\'s own input, the status, a generic failure code and the decision note; from its outcomes the key learns that the lesson or module id exists in this workspace, whether a proposed value equals the stored one and, through the size refusal, that the stored values the rename would replace are very large. Nothing changes until the owner approves, and the scope cannot be granted to a direct-mode key.';
+
+export const SHOP_COUPONS_READ_DISCLOSURE = 'shop:coupons:read shows every coupon of this workspace, archived ones included: its code, discount, products, subscription rule, validity window, limits and status. A code is a working discount: anyone who learns an active code can use it at checkout, so treat this key as able to hand out discounts. The scope shows no partner labels, no payment-provider identifiers and nothing about redemptions, members or buyers.';
+
+export const SHOP_COUPONS_WRITE_DISCLOSURE = 'shop:coupons:write lets a propose-mode key that also holds shop:coupons:read and shop:catalog:read propose a new coupon of this workspace. A proposal is refused when its code is already used by a coupon of this workspace, archived ones included, so the answer tells the key whether such a code exists. Nothing changes until the owner approves, and the scope cannot be granted to a direct-mode key.';
 
 const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {
   direct: capabilitiesByShopManagementScope,

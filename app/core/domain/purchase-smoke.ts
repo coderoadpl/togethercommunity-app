@@ -18,7 +18,7 @@ export type PurchaseSmokeCheckout = z.infer<typeof purchaseSmokeCheckoutSchema>;
 
 export const purchaseSmokeReceiptSchema = z.object({
   eventId: z.string().min(1),
-  type: z.enum(['checkout.session.completed', 'charge.refunded']),
+  type: z.enum(['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'charge.refunded']),
   apiVersion: z.string().nullable(),
   appliedAt: z.string().datetime(),
   refundedAmountCents: z.number().int().nonnegative().nullable(),

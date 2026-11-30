@@ -685,6 +685,15 @@ configuration path, including provider-managed webhook registration. Without
 this variable, the normal smoke seed is unchanged. A malformed key is ignored
 with a warning. The reseed response includes `testPayments`: `configured`,
 `not-configured`, or `failed`; check this field before running purchases.
+A provider refusal is `failed`, and the audit detail names only its error code.
+
+Configuration runs after the reseed transaction commits, so the reseed writes
+its `reseed-acme` audit row first with the detail `test payments pending`, then
+a second row with `test payments configured` or `test payments failed: <code>`.
+A thrown failure while storing the payment secrets removes the new webhook
+endpoint and reaches the server error seam: the route answers a bare `internal`
+error, and the pending row is the only audit record. The reseeded workspace
+stays in place; reseed again once the cause is fixed.
 
 A verified owner of `tenant-acme` issues a shop management key with
 `purpose: "purchase-smoke"`, `scopes: []`, `mode: "direct"`, a name and
@@ -711,7 +720,9 @@ fixtures. Locker scenarios use `WAW01M`. No caller-selected buyer, product,
 price, amount, workspace, return URL or payment mode is accepted. A missing test
 slot or any configured live slot refuses checkout. The workspace cap is 40
 checkouts per UTC day, including pending checkouts; a repeated key/run/scenario
-returns the existing checkout rather than creating another.
+returns the existing checkout rather than creating another. That retry still
+needs a valid key, an unchanged test slot and no live slot, but not unchanged
+fixture settings or products.
 
 Reseeding preserves existing purchase-purpose keys, revocation state, original
 absolute expiry, request and lifecycle audit, rate-limit buckets and checkout
@@ -723,8 +734,10 @@ run id after reseeding; retained bindings keep the daily cap from resetting.
 
 Receipts are written in the same transaction that applies a payment or refund
 event to that order (a state change, or a larger cumulative refunded amount),
-never on signature acceptance or event handling alone. A late partial
-refund after a full refund and a duplicate full refund produce no new receipt.
+never on signature acceptance or event handling alone. An unpaid completion
+writes none; its later asynchronous settlement writes the paying receipt. A late
+partial refund after a full refund and a duplicate full refund produce no new
+receipt.
 A provider refund tests
 inbound refund reconciliation, not staff refund authorization or dispatch.
 The runner needs a separate restricted provider key from this same exclusive

@@ -63,8 +63,8 @@ are open to any origin.
 
 A shop management key issued by this release carries one or more of these
 scopes and nothing else, except that an exclusive
-[purchase-smoke key](#purchase-smoke-purpose) carries no scopes and grants no
-capabilities; a stored key may carry a scope a later release added
+[purchase-smoke key](#purchase-smoke-purpose) carries no scopes and holds only the
+closed `purchase-smoke:run` capability; a stored key may carry a scope a later release added
 ([Unknown scopes](#unknown-scopes)).
 Shop scopes cannot be combined with `report:read`, `enrollment`, `marketing`,
 `transactional`, `subscriptions:*` or `import:*` on one key, and a legacy key
@@ -2349,7 +2349,9 @@ grant, and a key whose issuer no longer owns the workspace stops authenticating.
 From the CLI, signed in as that owner:
 `together --tenant acme api-key shop-management create Purchase smoke --purpose purchase-smoke --expires-at <ISO datetime>`.
 
-This purpose authorizes exactly two routes:
+The purpose holds the closed `purchase-smoke:run` capability, which no session,
+role or other key holds; both use cases check it. The purpose authorizes
+exactly two routes:
 
 - `POST /api/m2m/shop/purchase-smoke/checkouts` accepts only `{runId, scenario}`.
   Scenarios are `digital-course`, `parcel-courier`, `parcel-locker`, and

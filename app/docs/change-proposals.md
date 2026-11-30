@@ -940,7 +940,7 @@ caller, the configuration or the infrastructure (`internal`, `unavailable`,
 `integration_not_configured`, `shipx_unavailable`, `ses_not_configured`,
 `broadcasts_disabled`, `transactional_platform_cap_reached`, `unauthorized`,
 `invalid_credentials`, `forbidden`, `banned`, `impersonation_read_only`,
-`tenant_not_found`) and can pass, so it never settles a proposal. The
+`tenant_not_found`, `erasure_key_mismatch`) and can pass, so it never settles a proposal. The
 classification is `describesTheRequest` in `core/domain/errors.ts`; a new error
 code cannot be added without classifying it.
 

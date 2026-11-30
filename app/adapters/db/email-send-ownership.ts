@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQLWrapper } from 'drizzle-orm';
 
 import { emailOutbox, orderStaffRefunds } from './schema.js';
 
@@ -18,3 +18,6 @@ export const buyerNoticeOrderId = sql<string>`case ${emailOutbox.payload}->>'kin
   when 'order-sold-out-refund' then ${emailOutbox.payload}->>'orderId'
   when 'm2m-transactional' then ${orderStaffRefunds.orderId}
 end`;
+
+export const erasurePlaceholder = (recipient: SQLWrapper) =>
+  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;

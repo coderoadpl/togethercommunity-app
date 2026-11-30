@@ -45,7 +45,6 @@ const OPERATOR_ACTOR = { userId: 'operator-secret', email: 'operator@together.in
 
 type TestPaymentsOutcome =
   | { status: 'configured' }
-  | { status: 'not-configured' }
   | { status: 'failed'; code: ErrorCode };
 
 /**
@@ -53,26 +52,18 @@ type TestPaymentsOutcome =
  * error code leaves this function.
  */
 const configureTestPayments = async (
-  testPayments: SmokeTenantTestPaymentsDeps | undefined,
+  testPayments: SmokeTenantTestPaymentsDeps,
 ): Promise<TestPaymentsOutcome> => {
-  if (testPayments === undefined) return { status: 'not-configured' };
   if (stripeModeFromKey(testPayments.restrictedKey) !== 'test') return { status: 'failed', code: 'validation' };
-  try {
-    const configured = await configureStripeSlot(
-      { tenantId: SMOKE_TENANT_ID, tenantSlug: SMOKE_TENANT_SLUG, mode: 'test', restrictedKey: testPayments.restrictedKey },
-      testPayments.configure,
-    );
-    return configured.ok ? { status: 'configured' } : { status: 'failed', code: configured.error.code };
-  } catch {
-    return { status: 'failed', code: 'internal' };
-  }
+  const configured = await configureStripeSlot(
+    { tenantId: SMOKE_TENANT_ID, tenantSlug: SMOKE_TENANT_SLUG, mode: 'test', restrictedKey: testPayments.restrictedKey },
+    testPayments.configure,
+  );
+  return configured.ok ? { status: 'configured' } : { status: 'failed', code: configured.error.code };
 };
 
-const testPaymentsDetail = (outcome: TestPaymentsOutcome): string | null => {
-  if (outcome.status === 'not-configured') return null;
-  if (outcome.status === 'configured') return 'test payments configured';
-  return `test payments failed: ${outcome.code}`;
-};
+const testPaymentsDetail = (outcome: TestPaymentsOutcome): string =>
+  outcome.status === 'configured' ? 'test payments configured' : `test payments failed: ${outcome.code}`;
 
 /**
  * Runs on production by design: the smoke tenant is synthetic, so this path
@@ -110,6 +101,13 @@ export const reseedSmokeTenant = async (
       ? appError('conflict', message)
       : internal('Smoke tenant reseed failed'));
   }
+  if (deps.testPayments === undefined) {
+    const durationMs = Math.max(0, Date.parse(deps.clock.nowIso()) - startedAt);
+    await audit('succeeded', null, durationMs);
+    return ok({ tenantId: reseeded.tenantId, environment: deps.environment, durationMs, wiped: reseeded.wiped, testPayments: 'not-configured' });
+  }
+  // The reseed has committed; this row stays the only record when configuring test payments throws.
+  await audit('succeeded', 'test payments pending', Math.max(0, Date.parse(deps.clock.nowIso()) - startedAt));
   const testPayments = await configureTestPayments(deps.testPayments);
   const durationMs = Math.max(0, Date.parse(deps.clock.nowIso()) - startedAt);
   await audit('succeeded', testPaymentsDetail(testPayments), durationMs);

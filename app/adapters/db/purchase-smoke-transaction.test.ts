@@ -2,7 +2,8 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { ok, SMOKE_TENANT_ID, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
-import { shopManagementKeyHash, startPurchaseSmokeCheckout } from '#core/server/index.js';
+import { shopManagementKeyCapabilities, shopManagementKeyHash, startPurchaseSmokeCheckout, type Ctx } from '#core/server/index.js';
+import { operatorIdentity } from '#core/server/testing/operator-tenant-fakes.js';
 import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js';
 
 import { createApiKeyCrypto } from '../auth/api-key-crypto.js';
@@ -31,7 +32,12 @@ const paymentCreate = vi.fn(async () => ok({ sessionId: 'cs_test_fixture', url: 
 const setSecret = (name: TenantSecretKey, value: string) => createTenantSecretRepository(database.db).upsert(SMOKE_TENANT_ID, {
   id: randomUUID(), tenantId: SMOKE_TENANT_ID, key: name, ...secretCrypto.encrypt(value), maskedPreview: 'fixture', updatedAt: NOW,
 });
-const start = () => startPurchaseSmokeCheckout(key, { runId: 'transaction', scenario: 'digital-course' }, deps);
+const keyCtx = (): Ctx => ({
+  identity: { ...operatorIdentity, userId: key.issuedByUserId, tenantAccess: 'staff', tenantId: SMOKE_TENANT_ID, staffRole: 'owner' },
+  capabilities: shopManagementKeyCapabilities(key),
+  machineActor: { kind: 'shop_management_key', apiKeyId: key.id, mode: key.mode },
+});
+const start = () => startPurchaseSmokeCheckout(keyCtx(), { runId: 'transaction', scenario: 'digital-course' }, deps);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_purchase_transaction', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres');
@@ -87,14 +93,10 @@ it.each([false, true])('uses one pooled connection including checkout cleanup (f
   const resolver = createTenantSecretResolver(createTenantSecretRepository(single), secretCrypto);
   const resolve = vi.spyOn(resolver, 'resolve');
   const fake = createFakePaymentProvider(resolver);
-  const createCheckoutSession: typeof fake.createCheckoutSession = async (input, credential) => {
-    const result = await fake.createCheckoutSession(input, credential);
-    return result.ok ? ok({ ...result.value, sessionId: 'cs_test_single' }) : result;
-  };
-  const payment = { ...fake, createCheckoutSession: vi.fn(createCheckoutSession), expireCheckoutSession: vi.fn(fake.expireCheckoutSession) };
+  const payment = { ...fake, createCheckoutSession: vi.fn(fake.createCheckoutSession), expireCheckoutSession: vi.fn(fake.expireCheckoutSession) };
   const transaction = createPurchaseSmokeTransaction(single, { payment, secretCrypto, ids, clock });
   try {
-    const result = startPurchaseSmokeCheckout(key, { runId: 'single-pool', scenario: 'digital-course' }, {
+    const result = startPurchaseSmokeCheckout(keyCtx(), { runId: 'single-pool', scenario: 'digital-course' }, {
       ...deps,
       purchaseSmokeTransaction: failOrderWrite ? {
         run: (operationTenantId, operation) => transaction.run(operationTenantId, (repositories) => operation({
@@ -105,11 +107,11 @@ it.each([false, true])('uses one pooled connection including checkout cleanup (f
     if (failOrderWrite) {
       await expect(result).rejects.toThrow('Injected order failure');
       expect(payment.expireCheckoutSession).toHaveBeenCalledExactlyOnceWith(
-        { tenantId: SMOKE_TENANT_ID, mode: 'test', sessionId: 'cs_test_single' }, { restrictedKey: 'rk_test_fixture' },
+        { tenantId: SMOKE_TENANT_ID, mode: 'test', sessionId: expect.stringMatching(/^cs_test_fake_/) }, { restrictedKey: 'rk_test_fixture' },
       );
       expect(await database.db.query.purchaseSmokeCheckouts.findMany()).toEqual([]);
     } else {
-      expect(await result).toMatchObject({ ok: true, value: { sessionId: 'cs_test_single' } });
+      expect(await result).toMatchObject({ ok: true, value: { sessionId: expect.stringMatching(/^cs_test_fake_/) } });
     }
     expect(payment.createCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test' }), { restrictedKey: 'rk_test_fixture' });
     expect(resolve).not.toHaveBeenCalled();

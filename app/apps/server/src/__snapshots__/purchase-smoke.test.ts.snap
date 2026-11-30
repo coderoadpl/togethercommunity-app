@@ -113,6 +113,8 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "POST | /api/internal/dispatch-ksef | Scheduler operator secret | secret |  |  | deny",
   "GET | /api/internal/domain-check | Scheduler operator secret | session |  |  | deny",
   "POST | /api/internal/domain-check | Scheduler operator secret | secret |  |  | deny",
+  "ALL | /api/internal/erasure/backfill-addresses | middleware:operator-secret | session |  |  | deny",
+  "POST | /api/internal/erasure/backfill-addresses | Operator secret | secret |  |  | deny",
   "GET | /api/internal/marketing/imports/tick | Scheduler operator secret | session |  |  | deny",
   "GET | /api/internal/marketing/tick | Scheduler operator secret | session |  |  | deny",
   "POST | /api/internal/marketing/tick | Scheduler operator secret | secret |  |  | deny",

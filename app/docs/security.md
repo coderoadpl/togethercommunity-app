@@ -1311,6 +1311,22 @@ from being forwarded to another origin.
 See [operator tenant provisioning](tenant-provisioning.md) for the procedure,
 readiness evidence limits and recovery behavior.
 
+## Operator erasure backfill
+
+`POST /api/internal/erasure/backfill-addresses` requires the `erasure:backfill`
+capability and the `x-scheduler-operator-secret` header. The route-specific
+operator-secret guard rejects invalid secrets before session resolution, and
+the endpoint checks the secret before parsing input or accessing repositories.
+Session roles cannot run the backfill. The CLI limits its scope only when given
+`--tenant-id <id>`; global workspace settings do not narrow an instance-wide run.
+
+The server encrypts and authenticates its continuation cursor. The cursor binds
+mode, workspace scope, the checked workspaces, and progress, and expires after
+six hours. Like neighboring operator routes, this route has no separate rate
+limiter. The instance-level privilege of this maintenance operation is why it
+reuses `OPERATOR_SECRET` rather than introducing a second operator credential.
+See [the operator backfill procedure](member-erasure.md#operator-erased-address-backfill).
+
 ## Download copy privacy
 
 The copy registry is tenant-scoped and requires `order:read`. Public and member
@@ -1514,7 +1530,9 @@ retry rules are described in [Meta Conversions API](integrations/meta-capi.md).
 
 The exclusive `purchase-smoke` purpose belongs only to `tenant-acme`. Verified
 owners issue and revoke it through the existing shop key flow, with no ordinary
-scopes and no propose mode. The maximum lifetime remains 30 days. Authentication
+scopes and no propose mode; it holds only the closed `purchase-smoke:run`
+capability, which no session, role or other key holds. The maximum lifetime
+remains 30 days. Authentication
 rechecks the issuer's verified owner grant, expiry and revocation; machine keys
 never become human sessions. The machine registrar denies every route except
 `POST /api/m2m/shop/purchase-smoke/checkouts` and

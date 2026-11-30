@@ -33,18 +33,18 @@ export const createPurchaseSmokeRepository = (db: Db): PurchaseSmokeRepository =
       throw new Error('Purchase smoke checkout write failed');
     }
   },
-  result: async (tenantId, apiKeyId, reference) => {
-    const [checkout] = await db.select().from(purchaseSmokeCheckouts).where(and(
+  result: (tenantId, apiKeyId, reference) => db.transaction(async (tx) => {
+    const [checkout] = await tx.select().from(purchaseSmokeCheckouts).where(and(
       eq(purchaseSmokeCheckouts.tenantId, tenantId), eq(purchaseSmokeCheckouts.apiKeyId, apiKeyId),
       eq(purchaseSmokeCheckouts.reference, reference),
     )).limit(1);
     if (checkout === undefined) return null;
-    const [order] = await db.select({ status: orders.status }).from(orders).where(and(
+    const [order] = await tx.select({ status: orders.status }).from(orders).where(and(
       eq(orders.tenantId, tenantId), eq(orders.mode, 'test'),
       sql`${orders.providerObjectIds}->>'checkoutSession' = ${checkout.sessionId}`,
     )).limit(1);
     if (order === undefined) return null;
-    const receipts = (await db.select().from(purchaseSmokeReceipts).where(and(
+    const receipts = (await tx.select().from(purchaseSmokeReceipts).where(and(
       eq(purchaseSmokeReceipts.tenantId, tenantId), eq(purchaseSmokeReceipts.reference, reference),
     ))).map(({ receipt }) => purchaseSmokeReceiptSchema.parse(receipt))
       .sort((a, b) => a.appliedAt.localeCompare(b.appliedAt) || a.eventId.localeCompare(b.eventId));
@@ -55,7 +55,7 @@ export const createPurchaseSmokeRepository = (db: Db): PurchaseSmokeRepository =
       refundedAmountCents: Math.max(0, ...receipts.map((receipt) => receipt.refundedAmountCents ?? 0)),
       receipts,
     });
-  },
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' }),
   recordAppliedEvent: async (tenantId, sessionId, receipt, refundAdvance) => {
     const findCheckout = db.select({ reference: purchaseSmokeCheckouts.reference }).from(purchaseSmokeCheckouts)
       .where(and(eq(purchaseSmokeCheckouts.tenantId, tenantId), eq(purchaseSmokeCheckouts.sessionId, sessionId))).limit(1);

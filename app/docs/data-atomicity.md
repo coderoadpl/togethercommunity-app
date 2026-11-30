@@ -61,6 +61,16 @@ at all.
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
   one commit.
+- Purchase smoke checkouts: `PurchaseSmokeTransaction.run` takes the smoke
+  fixture advisory lock, re-reads the calling key, and writes the consent
+  capture, the pending order and the key's checkout binding in one commit, so
+  the daily cap and the one-checkout-per-run rule hold across overlapping
+  instances. A provider refusal rolls all of it back. The provider checkout call
+  runs inside the lock. The serverless function's 60-second maximum duration
+  (`vercel.json`) bounds it, before the payment client's own 80-second request
+  timeout; only the synthetic smoke workspace waits behind it. Key issue, revoke
+  and purge, key event writes, and the key rate-limit claim and release take the
+  same lock for that workspace only.
 - Physical collection: `OrderVerificationRepository.issueLine` serializes on the
   order row and writes the physical line counter and append-only issue event in
   one commit.

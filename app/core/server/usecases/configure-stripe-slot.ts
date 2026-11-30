@@ -45,8 +45,8 @@ export const configureStripeSlot = async (
     const removed = await deleteWebhookEndpoint({
       restrictedKey,
       webhookEndpointId: configured.value.webhookEndpointId,
-    }).catch(() => null);
-    if (removed === null || !removed.ok) {
+    });
+    if (!removed.ok) {
       deps.logger?.warn(`[stripe] Could not remove the ${mode} webhook endpoint after its secrets failed to store`);
     }
   };

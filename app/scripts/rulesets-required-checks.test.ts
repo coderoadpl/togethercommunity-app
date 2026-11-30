@@ -68,6 +68,7 @@ const planDrivenRaw = (overrides: Record<string, unknown> = {}) => ({
   postDeploy: { staging: [], production: [] },
   deletionProtectedBranches: [],
   serviceContainerStepPrefix: 'Start service container',
+  advisorySteps: [],
   ...overrides,
 });
 

@@ -191,7 +191,7 @@ link checkout and the hosted cart page through `DeliveryStep`:
 ### Layout of the Together checkout page
 
 `/checkout/<productRef>` and `/offer/<slug>?checkout=together` show one short
-step before Stripe and keep only what Stripe Checkout does not show:
+step before Stripe with what Together needs before payment:
 
 1. A step indicator, `1 Delivery · 2 Details and payment`, or `1 Your order`
    when nothing is shipped. It is shown only when the order continues to
@@ -201,8 +201,9 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the description and, for a sales link, the per-line net amount, VAT rate,
    VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
-   delivery options with the parcel locker picker under the locker option, and
-   the personalisation rows.
+   delivery options with the parcel locker picker under the locker option, the
+   Polish mobile number for every InPost option (Stripe still asks for a phone
+   during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (the invoice data stays on the
    page because Stripe's tax ID form does not guarantee an address for the
    invoice) and **I have a discount code** (the coupon rules and the lowest
@@ -211,7 +212,7 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
    bottom of the screen, a line that names what Stripe asks for next (email,
-   delivery address, terms) and, when the button is disabled, the reason under
+   delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
 
 The email and the terms acceptance move to Stripe when the workspace has both a
@@ -550,8 +551,8 @@ trimmed and must have 4 to 64 characters. In one transaction the order row is
 locked, the status is checked again, `orders.shipment` receives
 `{ carrier, trackingNumber, shippedAt, shippedBy }`, an immutable
 `order_fulfilment_events` row (`type = 'shipped'`, the carrier and tracking
-number as payload, the staff user and the time) is appended and the buyer
-e-mail is queued. A unique index on the order and event type keeps one shipped
+number as payload, the staff user and the time) is appended and, except for a
+test-mode order, the buyer e-mail is queued. A unique index on the order and event type keeps one shipped
 event per order. Two concurrent requests serialize on the order row: one ships
 the order, the other returns `fulfilment_conflict` and queues nothing.
 
@@ -882,8 +883,9 @@ first and last name at the last space), the member e-mail and the delivery phone
 street line is split into street and building number; an address without a
 building number is refused with a validation message. Staff can
 [correct the delivery address](#correct-delivery-details) when no shipment
-blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off
-because Together sends its own shipment e-mail. The ShipX `reference` is the
+blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off;
+Together sends its own shipment e-mail for a live order, and none for a
+test-mode order. The ShipX `reference` is the
 order id (cut to 100 characters).
 
 `POST /api/orders/<orderId>/shipx` then:
@@ -917,7 +919,8 @@ order id (cut to 100 characters).
    or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
    opts in to the one-step flow: the existing **Mark as shipped** use-case runs
    with `inpost` and the stored tracking number. Its conditional transaction
-   writes the fulfilment event and queues the buyer e-mail. In either create
+   writes the fulfilment event and, except for a test-mode order, queues the
+   buyer e-mail. In either create
    mode, if another request dispatched the same InPost label meanwhile, the
    request returns the shipped order without queuing another e-mail. If the
    other request used a different carrier or tracking number, create returns

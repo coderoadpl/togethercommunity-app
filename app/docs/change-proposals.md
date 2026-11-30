@@ -248,10 +248,10 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
-`6befddc8` and every later release read such rows the same way. The
-server of a release before `6befddc8` that reads these tables checks the rows
-it reads more strictly than its clients do: a read fails when it parses a row
-that holds one of these values, whatever the status of that row:
+Every release from `6befddc8` on reads such rows the same way. The server of
+a release before `6befddc8` that reads these tables checks the rows it reads
+more strictly than its clients do: a read fails when it parses a row that
+holds one of these values, whatever the status of that row:
 
 - a key with a scope it does not know;
 - a proposal with a target kind it does not know, or with an operation it knows
@@ -276,7 +276,7 @@ proposal, and a panel tab loaded from such a release fails the same way on the
 proposal answers it reads. An image kind it does not know is no such cause:
 in these answers an image appears only as an address string. Nor is an
 operation it does not know, on a target kind it knows, nor an operation it
-knows stored with another target kind it knows: that release already reads
+knows stored with another target kind it knows: such a release already reads
 both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
 that release does not know.
@@ -287,13 +287,14 @@ a scope no release before `6befddc8` knows. A release before `6befddc8` that
 reads shop management keys (migration `0159_shop_management_keys` or later)
 parses their scopes with a closed list, so it fails on every key created with
 that scope: its key authentication, the workspace's key list and revocation;
-a release before `0159` never reads shop management keys. This release is
-therefore merged into the staging branch only after a separate promotion that
-carries `6befddc8` or a later release is deployed to production, and once a
-key with `shop:courses:read` exists, no release before `6befddc8`, such as the
-production release before that promotion, may be a rollback target. A retreat
-to `6befddc8` itself needs no data step; what that release does with such a
-key is under [Rollback](shop-management-keys.md#rollback).
+a release before `0159` never reads shop management keys. `6befddc8` is in
+the history this release is built on, so this release reaches production only
+together with `6befddc8` or after it, and once a key with `shop:courses:read`
+exists, no release before `6befddc8`, such as a production release deployed
+before the promotion that carries `6befddc8`, may be a rollback target. A
+retreat to the release before this one, or further to `6befddc8`, needs no
+data step for that scope; what those releases do with such a key is under
+[Rollback](shop-management-keys.md#rollback).
 
 Migration `0176_propose_integration_scope` replaces the check
 `shop_management_keys_propose_scopes_check`: a propose-mode row may now hold
@@ -306,13 +307,38 @@ rollback the relaxed check stays. Reverting the scope later needs a reviewed
 migration that first rewrites the scopes of the incompatible rows, revoked keys
 included, because revocation keeps a key's scopes.
 
-Rolling back to `883a763a`, the release on production when the sender proposal
-was added:
+Rolling back to the release the sender proposal followed, which carries the
+readers described under Values this release does not know, above. Read from
+its code:
+
+- its key schema reads a stored propose-mode key row holding
+  `shop:integrations:write`; its propose-mode mapping gives that scope no
+  capability and leaves what the key's other scopes grant as it is, so the key
+  reads and proposes nothing of the integrations there; its creation schema
+  refuses a new such key;
+- its registry has no `shipx.set-sender`, so it reads a stored sender proposal,
+  whose target kind `settings` it knows, as an [unknown operation](#approval):
+  listed, shown and counted, open to rejection and withdrawal, never applied.
+  Its approval ends the proposal `stale` with the unknown-operation note before
+  any target lock. A group that holds the sender item takes no new item, and
+  its approval, unless the group has expired, ends before any item runs, with
+  every item `stale` and nothing applied.
+
+The tests of that release, not of this one, check the same rules on other
+values: its propose-mode mapping test gives `shop:integrations:write` no
+capability, and its tests of operations it does not know (`image.attach-cover`
+alone, `course.update` in a group) end the approval `stale` with the
+unknown-operation note and change nothing. No test runs a `shipx.set-sender`
+proposal through that release.
+
+Rolling back further, to `883a763a`, the release on production when the
+sender proposal was added:
 `scripts/change-proposal-sender-rollback-883a763a.test.ts` holds copies of that
 release's key schemas and propose-mode capability mapping, its stored proposal
 and owner detail schemas, its registry lookup and the first statements of its
 approval step (up to the unknown-operation check, before any target lock),
-taken from that release as it shipped. Its assertions on those copies show:
+taken from that release as it shipped. Its assertions on those copies show the
+behaviour of that older release:
 
 - the copied key schema parses a stored propose-mode key row holding
   `shop:integrations:write`, and the copied propose-mode mapping gives that
@@ -340,34 +366,37 @@ and file checks first, and an earlier check can end the group before any item
 runs. Otherwise the items run in order inside a savepoint: an earlier item can
 end the group before the sender item is reached, and otherwise the sender item
 ends `stale`; the savepoint is then rolled back. In every case no live effect
-of the group is committed. On that release the four integration writes without
-a resource id (Stripe configuration and probe, storage configuration and the
-ShipX configuration) again record a top-level `id` or `productId` of the
-request body as the resource id in the key history, also for a request the
-route then refuses.
+of the group is committed. On both earlier releases the four integration writes
+without a resource id (Stripe configuration and probe, storage configuration
+and the ShipX configuration) again record a top-level `id` or `productId` of
+the request body as the resource id in the key history, also for a request the
+route then refuses; this too is read from their code.
 
-Before such a rollback, count the pending, unexpired proposals that release
-cannot apply (the summary counts a pending row only until it expires):
+Before either rollback, count the pending, unexpired proposals that neither
+release can apply (the summary counts a pending row only until it expires):
 
 ```sql
 select count(*) from change_proposals where status = 'pending' and operation = 'shipx.set-sender'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `d5857f06`, the build this change was made on and the one its
-rollback test checks: migration
-`0178_shop_courses_write_scope` widens the scope check of
+Rolling back to `a4a2e295`, the release before this one, which holds the
+readers described under Values this release does not know, above, the sender
+proposal, the atomic course writes and the course structure reads, and the one
+its rollback test checks: migration
+`0179_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with
 `course`, each added `NOT VALID` and validated in the same migration
 ([Rollback](shop-management-keys.md#rollback) names the locks and the counts to
 record). Migrations are not rolled back, so the widened checks stay after an
-application rollback. `scripts/change-proposal-courses-c2a-rollback-d5857f06.test.ts`
+application rollback. `scripts/change-proposal-courses-c2a-rollback-a4a2e295.test.ts`
 holds literal copies of that build's key schemas and capability mapping, its
 stored proposal schema, its registry lookup, applicability checks and
 reference check, its choice of the first item of a group it cannot apply, and
-its owner view, owner list and rejection answer schemas;
+its owner view, owner list and rejection answer schemas, taken from the earlier
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`;
 around them it models that build's approval step up to the target lock and
 its group approval's choice between ending a group `stale` and replaying the
 items. It does not run that build. Its assertions on those copies and models,
@@ -406,7 +435,7 @@ listed, that both single course proposals can be rejected and their rows are
 still read by the copied stored proposal schema, and that a revoked key keeps
 `shop:courses:write` as stored under the copied key schema; these run this
 release's code over the copied schemas, not that build. A CLI, a typed
-client or a panel tab built from `d5857f06` parses an owner view with a strict
+client or a panel tab built from `a4a2e295` parses an owner view with a strict
 schema that has no [`targetCourse`](#courses) field, so it fails to parse an
 owner list page, a proposal or a group of this release that holds a course
 proposal whose course exists; update the CLI and the typed client, and reload

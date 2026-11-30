@@ -1392,7 +1392,7 @@ export const pl: Messages = {
     freeOrderUnavailable: 'Dostawa nie jest dostępna dla darmowych zamówień',
     shippedTo: ({ destination }) => `Wysyłka do: ${destination}`,
     settingsHeading: 'Wysyłka',
-    settingsIntro: 'Sposoby dostawy oferowane przy zakupie produktów fizycznych z wysyłką. Stripe zbiera adres dostawy i numer telefonu, a opłata jest pobierana raz za zamówienie. Maksymalnie pięć sposobów.',
+    settingsIntro: 'Sposoby dostawy oferowane przy zakupie produktów fizycznych z wysyłką. Przy każdej opcji InPost kupujący podaje polski numer komórkowy, który trafia do zamówienia. Stripe zbiera adres dostawy i też prosi o telefon, z którego korzystają inni przewoźnicy. Opłata jest pobierana raz za zamówienie. Maksymalnie pięć sposobów.',
     rateId: 'Identyfikator',
     rateLabel: 'Nazwa widoczna dla kupujących',
     ratePrice: 'Cena',
@@ -1496,7 +1496,7 @@ export const pl: Messages = {
     markShippedTest: 'Oznacz od razu jako wysłane (bez wysyłania e-maila)',
     createConfirmBody: ({ service, size }) => `InPost utworzy i opłaci przesyłkę: ${service}, gabaryt ${size}. Etykieta będzie gotowa do wydruku, a zamówienie pozostanie do spakowania, dopóki nie oznaczysz go jako wysłanego.`,
     createConfirmBodyShipped: ({ service, size, email }) => `InPost utworzy i opłaci przesyłkę: ${service}, gabaryt ${size}. Zamówienie zostanie od razu oznaczone jako wysłane, a ${email} dostanie e-mail z numerem przesyłki.`,
-    createConfirmBodyTest: ({ service, size }) => `Zamówienie testowe: przesyłkę utworzy sandbox InPost (${service}, gabaryt ${size}). Nic nie zostanie pobrane i nie wyślemy e-maila.`,
+    createConfirmBodyTest: ({ service, size }) => `Zamówienie testowe: sandbox InPost utworzy i kupi przesyłkę (${service}, gabaryt ${size}). Nie wyślemy e-maila.`,
     createConfirm: 'Utwórz przesyłkę',
     parcelTemplateOverrideLabel: 'Gabaryt paczki tej przesyłki',
     parcelTemplateAutomatic: ({ size }) => `Automatycznie: największy gabaryt produktów, ${size}`,
@@ -4248,7 +4248,7 @@ export const pl: Messages = {
     breakdownTotal: 'Razem',
     goToPayment: ({ price }) => format('Przejdź do płatności · {price}', { price }),
     nextStep: ({ email, address, terms }) => {
-      const parts = [...(email ? ['e-mail'] : []), ...(address ? ['adres dostawy'] : []), ...(terms ? ['regulamin'] : []), 'płatność'];
+      const parts = [...(email ? ['e-mail'] : []), ...(address ? ['adres dostawy', 'telefon'] : []), ...(terms ? ['regulamin'] : []), 'płatność'];
       const list = parts.length === 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} i ${parts.at(-1) ?? ''}`;
       return `Następny krok, na stronie Stripe: ${list}.`;
     },

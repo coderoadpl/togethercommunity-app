@@ -1,6 +1,6 @@
 {
-  "hash": "e7649b9b1d6f85e8532f00151501f52266860b523a6c272e19a8e2d785e783d9",
-  "shortId": "e7649b9b1d6f",
+  "hash": "a3abce89196468c64c0d2c5976dcc7cf7acc5e65685a24be623a2f9bd2bc3ac6",
+  "shortId": "a3abce891964",
   "schema": {
     "constraints": [
       {
@@ -3216,6 +3216,11 @@
         "definition": "CREATE INDEX email_events_tenant_ref_occurred_idx ON email_events USING btree (tenant_id, ref_id, occurred_at, sequence)",
         "name": "email_events_tenant_ref_occurred_idx",
         "table": "email_events"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_buyer_order_timeline_idx ON email_outbox USING btree (tenant_id, ( CASE (payload ->> 'kind'::text) WHEN 'order-shipped'::text THEN (payload #>> '{shipment,orderNumber}'::text[]) WHEN 'welcome-sign-in'::text THEN (payload #>> '{purchase,orderNumber}'::text[]) WHEN 'order-sold-out-refund'::text THEN (payload ->> 'orderId'::text) ELSE NULL::text END), created_at, id) WHERE ( CASE (payload ->> 'kind'::text) WHEN 'order-shipped'::text THEN (payload #>> '{shipment,orderNumber}'::text[]) WHEN 'welcome-sign-in'::text THEN (payload #>> '{purchase,orderNumber}'::text[]) WHEN 'order-sold-out-refund'::text THEN (payload ->> 'orderId'::text) ELSE NULL::text END IS NOT NULL)",
+        "name": "email_outbox_buyer_order_timeline_idx",
+        "table": "email_outbox"
       },
       {
         "definition": "CREATE INDEX email_outbox_dispatch_idx ON email_outbox USING btree (status, next_attempt_at)",

@@ -77,7 +77,8 @@ Equivalent configuration reads include:
 
 For a live paid checkout, `stripeConfigured` checks for the workspace's live
 restricted key **and** webhook signing secret, including a key-mode conflict
-check. A creator checklist flag or a stored key alone is not a live-payment
+check. A workspace whose live payments are taken from its organization reports
+`false` (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)). A creator checklist flag or a stored key alone is not a live-payment
 certification. Leave an already configured provider alone. Creating or replacing
 provider configuration is a real external operation: obtain separate operational
 approval and verify the provider-side result before opening sales. A platform
@@ -851,11 +852,17 @@ The corresponding staff-session read is
 `GET /api/orders?mode=live&status=paid&page=1&pageSize=100`. Success has
 `data.orders`, `total`, `page`, `pageSize` and `sources`. `pageSize` is at most
 100. The list also accepts `productId`, `kind`, `couponId`, `fulfilmentStatus`,
-`search`, `source` and `sourceMatch` (`exact`). Omitted mode preserves the mixed
+`search`, `source`, `sourceMatch` (`exact`), `invoice` (`with`, `without`),
+`billing` (`requested`, `company`, `private`, `none`), `invoiceRequested`
+(`yes`, `no`, `unknown`), `sortBy` (`createdAt`, `amountCents`) and
+`sortDirection` (`asc`, `desc`); `GET /api/orders/export` accepts the same
+filters and sort. Omitted mode preserves the mixed
 live/test list; `mode=test` selects test rows; an unknown or empty mode is a
 validation error. Workspace authorization still applies independently of mode.
 
-The list is newest-first offset pagination: new orders can shift page
+By default the list is newest-first (`sortBy=createdAt`,
+`sortDirection=desc`); `sortBy` and `sortDirection` change that order. It is
+offset pagination: new orders can shift page
 boundaries, and older orders can change state. To follow every new order and
 every later change, read the change feed below instead of rescanning the list.
 Use `GET /api/orders/<order-id>` for protected detail (`data.order` and nullable
@@ -1024,8 +1031,10 @@ or certify a live provider/KSeF submission.
   current behavior). Download, course and other non-physical products allow
   quantity 1 only; membership products cannot be in a cart. The single-product
   and sales-link requests buy one unit of each product.
-- **One delivery fee per order.** The fee of the chosen delivery option is
-  charged once, whatever the number of products and units.
+- **One delivery fee per order.** The chosen delivery option is charged once,
+  not per product or unit: its price, or zero once the list-price product
+  subtotal reaches that option's free-delivery threshold. If a coupon makes the
+  products free, the option's price applies again.
 - **Coupon scope.** A coupon limited to some products applies only when every
   product of the cart is in its scope.
 - **Server-side prices.** The server sets every price; a request cannot override

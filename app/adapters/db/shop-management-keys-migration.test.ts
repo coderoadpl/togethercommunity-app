@@ -31,8 +31,8 @@ import * as dbSchema from './schema.js';
 import { uniqueTestDatabaseName } from './test-database-name.js';
 
 const LAST_MIGRATION_WITHOUT_SHOP_KEYS = 154;
-const LAST_MIGRATION_WITHOUT_COURSE_READS = 176;
-const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 177;
+const LAST_MIGRATION_WITHOUT_COURSE_READS = 177;
+const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 178;
 const SCOPES_BEFORE_COURSE_READS = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:fulfilment:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:integrations:write'];
 const TEST_DB = uniqueTestDatabaseName('together_shop_management_keys_test');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -315,7 +315,7 @@ describe('course structure read scope migration', () => {
   });
 
   it('bounds its lock wait and statement time and changes only the scope check', () => {
-    const migration = readFileSync('drizzle/0177_shop_courses_read_scope.sql', 'utf8');
+    const migration = readFileSync('drizzle/0178_shop_courses_read_scope.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/ALTER TABLE "(\w+)" (\w+) CONSTRAINT "(\w+)"/gu)).toEqual([
@@ -394,7 +394,7 @@ describe('course write scope migration', () => {
   });
 
   it('bounds its lock wait and statement time, validates each check it adds, and changes only those checks', () => {
-    const migration = readFileSync('drizzle/0178_shop_courses_write_scope.sql', 'utf8');
+    const migration = readFileSync('drizzle/0179_shop_courses_write_scope.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(4);

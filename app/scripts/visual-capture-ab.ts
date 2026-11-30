@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { Browser, Page } from 'playwright-core';
 import { captureStorybookFrame, launchStorybookBrowser, screenshotStorybookFrame } from './storybook-capture-frame.js';
@@ -17,6 +18,8 @@ const defaultBudgetMs = 825_000;
 const shutdownBudgetMs = 10_000;
 const chromePages = ['gpu', 'version'] as const;
 const chromePageTimeoutMs = 3_000;
+const chromePageSettleMs = 250;
+const chromePageMinimumLength = 200;
 
 type ChromePage = typeof chromePages[number];
 type Viewport = typeof VIEWPORTS[number];
@@ -105,22 +108,26 @@ const readGpuInfo = async (browser: Browser) => {
 
 const readChromePage = async (page: Page, name: ChromePage) => {
   await page.goto(`chrome://${name}/`, { waitUntil: 'load', timeout: chromePageTimeoutMs });
-  await page.waitForFunction((name) => {
-    if (name === 'gpu') {
-      const bridge: unknown = Reflect.get(window, 'browserBridge');
-      return Reflect.get(window, 'gpuPagePopulated') === true && typeof bridge === 'object' && bridge !== null &&
-        'gpuInfo' in bridge && Boolean(bridge.gpuInfo) && 'clientInfo' in bridge && Boolean(bridge.clientInfo);
-    }
-    const variations = document.getElementById('variations-section');
-    return Boolean(document.getElementById('profile_path')?.textContent) &&
-      (variations?.hidden === true || Boolean(document.getElementById('variations-list')?.textContent));
-  }, name, { timeout: chromePageTimeoutMs });
-  return page.evaluate((name) => {
-    const bodyText = document.body.innerText;
-    if (name !== 'gpu' || bodyText !== '') return bodyText;
-    const shadowReport = document.querySelector('info-view')?.shadowRoot?.querySelector('#content');
-    return shadowReport instanceof HTMLElement ? shadowReport.innerText : bodyText;
-  }, name);
+  const stopAt = performance.now() + chromePageTimeoutMs;
+  let text = '';
+  let settled = false;
+  while (!settled && performance.now() < stopAt) {
+    const next = await page.evaluate(() => {
+      const unrendered = new Set(['STYLE', 'SCRIPT', 'TEMPLATE']);
+      const shadowText = (root: Document | ShadowRoot): string[] => [...root.querySelectorAll('*')].flatMap((element) => {
+        const shadow = element.shadowRoot;
+        if (!shadow) return [];
+        const own = [...shadow.children].flatMap((child) => child instanceof HTMLElement && !unrendered.has(child.tagName) ? [child.innerText] : []);
+        return [...own, ...shadowText(shadow)];
+      });
+      return [document.body.innerText, ...shadowText(document)].join('\n');
+    });
+    settled = next.trim().length >= chromePageMinimumLength && next === text;
+    text = next;
+    if (!settled) await delay(chromePageSettleMs);
+  }
+  if (text.trim() === '') throw new Error(`chrome://${name} rendered no text`);
+  return text;
 };
 
 const loadCapture = (spec: ScreenSpec, viewport: Viewport): Capture => {
